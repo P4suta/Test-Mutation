@@ -324,10 +324,14 @@ It holds the lines of such a block and the last line without a newline in memory
 The reader takes bytes, and it reads a stream as C<prove> reads the output of a test process.
 Under version 12 a line stays bytes, and only ASCII counts as a space, a digit, or a letter.
 After a version line of 13 or 14 the reader decodes each line from UTF-8, as the iterator of a process in C<prove> does.
+A letter immediately after C<ok> makes a longer word, so the line contains no test.
 The process iterator on POSIX replaces malformed UTF-8 with the Unicode replacement character.
-The Windows process iterator uses the PerlIO C<:utf8> layer.
-An unreadable row fails the test, while a malformed byte in a comment can leave the verdict unchanged.
-So a letter right after C<ok> ends the word, and the line counts as no test.
+The Windows process iterator uses the PerlIO C<:utf8> layer, which assumes valid input.
+Its verdict can vary between runs when a test writes malformed bytes.
+The reader uses only the valid prefix of a Windows line to identify test results and directives.
+In a comment or a delimited test description, a C<0xFE> or C<0xFF> byte ends the readable text.
+A partial final character with at least one valid continuation byte can also end a comment or description.
+Malformed result fields, directive names, and YAML lines fail the stream.
 
 C<prove> drops an empty line that ends one read of the pipe.
 Its verdict on such a stream under the pragma C<strict> depends on where the system cuts the output, so no reader of the stream alone can match it.
