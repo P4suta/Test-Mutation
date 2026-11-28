@@ -1,5 +1,6 @@
 param([string]$Mode, [string]$Path)
 $ErrorActionPreference = 'Stop'
+$PSModuleAutoLoadingPreference = 'None'
 $marker = [System.Security.Principal.SecurityIdentifier]::new('S-1-5-21-101-202-303-4242')
 $acl = Get-Acl -LiteralPath $Path
 if ($Mode -eq 'prepare') {
