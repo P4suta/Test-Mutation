@@ -84,12 +84,10 @@ sub run_command {
 
 sub _run {
     my ( $root, $cwd, $environment, $command ) = @_;
-    my $out = "$root/stdout.txt";
-    my $err = "$root/stderr.txt";
-    my $status =
-      $^O eq 'MSWin32'
-      ? _run_windows( $cwd, $environment, $command, $out, $err )
-      : _run_posix( $cwd, $environment, $command, $out, $err );
+    return _run_windows( $cwd, $environment, $command ) if $^O eq 'MSWin32';
+    my $out    = "$root/stdout.txt";
+    my $err    = "$root/stderr.txt";
+    my $status = _run_posix( $cwd, $environment, $command, $out, $err );
     return { status => $status >> 8, signal => $status & 127, stdout => _slurp($out), stderr => _slurp($err) };
 }
 
@@ -116,31 +114,19 @@ sub _run_posix {
 }
 
 sub _run_windows {
-    my ( $cwd, $environment, $command, $out, $err ) = @_;
-    require IPC::Open3;
-    open my $stdout, '>', $out or die "stdout: $!";
-    open my $stderr, '>', $err or die "stderr: $!";
-    my $here = Cwd::getcwd();
-    chdir $cwd or die "chdir $cwd: $!";
-    my ( $pid, $input, $reason );
-    {
-        local %ENV = %{$environment};
-        $pid    = eval { IPC::Open3::open3( $input, '>&' . fileno($stdout), '>&' . fileno($stderr), @{$command} ) };
-        $reason = "$!";
-    }
-    chdir $here or die "chdir $here: $!";
-    if ( !defined $pid || $pid <= 1 ) {
-        print {$stderr} "exec $command->[0]: $reason\n" or die "write $err: $!";
-        return 127 << 8;
-    }
-    close $input               or die "close stdin: $!";
-    waitpid( $pid, 0 ) == $pid or die "wait for $command->[0]: $!";
-    return $?;
+    my ( $cwd, $environment, $command ) = @_;
+    require Test::Mutation::Pool;
+    local %ENV = %{$environment};
+    my $result = Test::Mutation::Pool::capture( $command, $cwd );
+    my ( $stdout, $stderr ) = @$result{qw(output errors)};
+    s/\r\n/\n/g for $stdout, $stderr;
+    return { status => $result->{exit}, signal => $result->{signal}, stdout => $stdout, stderr => $stderr };
 }
 
 sub run_bare {
     my (%run) = @_;
-    return run_command( %run, command => [ $^X, @{ $run{args} } ] );
+    my $perl = defined $run{perl} ? $run{perl} : $^X;
+    return run_command( %run, command => [ $perl, @{ $run{args} } ] );
 }
 
 sub all_records {
