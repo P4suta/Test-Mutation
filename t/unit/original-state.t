@@ -686,11 +686,12 @@ subtest 'a substituted POSIX lease prevents restoration of the original project'
     my $path   = $workspace->directory . '/processes';
     my $lease  = Test::Mutation::Workspace::Processes::inherit($path);
     rename $path, "$path.original" or die "move lease: $!";
-    write_file( $path, q{} );
+    write_file( $path,        q{} );
     write_file( "$root/file", 'changed during the test' );
     like dies { Test::Mutation::Runner::_release_workspace($run) }, qr/still hold the workspace/,
       'restoration requires the original lease';
-    is Test::Mutation::Source::read_bytes("$root/file"), 'changed during the test', 'the original project is left alone';
+    is Test::Mutation::Source::read_bytes("$root/file"), 'changed during the test',
+      'the original project is left alone';
     ok -f "$backup/file", 'the backup remains available';
     close $lease or die "release original lease: $!";
     Test::Mutation::Tree::remove( $workspace->directory ) if -d $workspace->directory;

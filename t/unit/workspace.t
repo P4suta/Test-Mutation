@@ -111,7 +111,7 @@ subtest 'workspace cleanup requires the lease file created with its owner marker
             open my $replacement, '>', $path or die "make the replacement: $!";
             close $replacement or die "close the replacement: $!";
         }
-        symlink $outside->filename, $path or die "link the replacement: $!" if $entry eq 'link';
+        symlink $outside->filename,  $path or die "link the replacement: $!"   if $entry eq 'link';
         symlink "$directory/absent", $path or die "link the absent target: $!" if $entry eq 'dangling';
         ok !$workspace->release(0), "the live workspace rejects a $entry lease entry";
         undef $workspace;
@@ -137,7 +137,7 @@ subtest 'a POSIX owner marker without a lease identity keeps its workspace' => s
     undef $workspace;
     open my $marker, '>', "$directory/owner" or die "open marker: $!";
     print {$marker} "Test::Mutation workspace\n" or die "write old marker: $!";
-    close $marker or die "close marker: $!";
+    close $marker                                or die "close marker: $!";
     my $peer = Test::Mutation::Workspace::acquire($project);
     ok -f "$directory/owner", 'the original marker format supplies no proof of lease identity';
     ok $peer->release(0),     'the peer completes';

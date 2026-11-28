@@ -1,7 +1,6 @@
 use v5.36;
 use Test2::V0;
 use Cwd        ();
-use File::Path qw(make_path);
 use File::Temp ();
 use Fcntl      qw(:flock);
 use POSIX      ();
@@ -124,11 +123,13 @@ subtest 'acquisition either returns a complete workspace or removes the partial 
 };
 
 subtest 'a candidate is reclaimed only while the opened marker still names the same file' => sub {
-    my $reclaim = \&Test::Mutation::Workspace::_reclaim_directory;    ## no critic (Variables::ProtectPrivateVars)
-    my $dir     = "$parent/mutation-aaaaaa";
-    make_path($dir);
-    my $path   = "$dir/owner";
-    my $marker = "Test::Mutation workspace\n";
+    my $reclaim = \&Test::Mutation::Workspace::_reclaim_directory;           ## no critic (Variables::ProtectPrivateVars)
+    my $dir     = Test::Mutation::Workspace::acquire($project)->directory;
+    my $path    = "$dir/owner";
+    open my $record, '<:raw', $path or die "open workspace marker: $!";
+    my $marker = do { local $/ = undef; readline $record };
+    close $record or die "close workspace marker: $!";
+    unlink $path  or die "remove workspace marker: $!";
     put( "$parent/marker", $marker );
     symlink "$parent/marker", $path or die $!;
     {
@@ -163,7 +164,6 @@ subtest 'a candidate is reclaimed only while the opened marker still names the s
         local $after_read = sub { die "a linked directory was entered\n" };
         $reclaim->("$parent/mutation-bbbbbb");
     }
-    put( "$dir/processes", q{} );
     {
         no warnings 'redefine';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
         local *Test::Mutation::Workspace::Processes::finish = sub { return 0 };

@@ -45,6 +45,25 @@ subtest 'the lease survives exec and blocks an exclusive cleanup lock' => sub {
       'a missing lease cannot prove that cleanup finished';
 };
 
+subtest 'the marker records the device and inode of the opened POSIX lease' => sub {
+    open my $file, '<', $lease or die "open lease: $!";
+    my ( $device, $inode ) = ( stat $file )[ 0, 1 ];
+    my $header = "Test::Mutation workspace\n";
+    my $marker = Test::Mutation::Workspace::Processes::marker($file);
+    is $marker, "$header$device:$inode\n", 'the marker identifies the opened file';
+    ok Test::Mutation::Workspace::Processes::finish( $lease, $marker ), 'the original unlocked lease can finish';
+    for my $identity ( [ $device + 1, $inode ], [ $device, $inode + 1 ] ) {
+        my $other = $header . join( q{:}, @$identity ) . "\n";
+        ok !Test::Mutation::Workspace::Processes::finish( $lease, $other ), 'a different lease cannot finish the run';
+    }
+    {
+        local $^O = 'MSWin32';
+        is Test::Mutation::Workspace::Processes::marker($file), $header, 'Windows retains its Job Object marker';
+        ok Test::Mutation::Workspace::Processes::finish( $lease,  $header ), 'Windows accepts its original marker';
+        ok !Test::Mutation::Workspace::Processes::finish( $lease, $marker ), 'Windows rejects an unrelated marker';
+    }
+};
+
 subtest 'a process reading the lease stays independent of workspace cleanup' => sub {
     pipe my $ready, my $started or die "pipe: $!";
     pipe my $until, my $finish  or die "pipe: $!";
