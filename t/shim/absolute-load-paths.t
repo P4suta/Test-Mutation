@@ -1,12 +1,14 @@
 use strict;
 use warnings;
 use Cwd        ();
+use File::Path ();
 use File::Spec ();
 use Test::More;
 use lib 't/shim/lib';
 use ShimHarness qw(all_records lib_dir project run_bare write_file);
 
-my $root    = project();
+my $root = project() . '/load [inputs]';
+File::Path::mkpath("$root/records");
 my $target  = write_file( "$root/lib/Located.pm", "package Located; sub result { 43 } 1;\n" );
 my $library = File::Spec->canonpath("$root/lib");
 my $native  = File::Spec->canonpath($target);
