@@ -8,7 +8,7 @@ use File::Temp ();
 # Experiment E14: the placement of a mutant writes a temporary file and renames it over the target.
 # A built distribution keeps its copies under blib with mode 0444, so the rename has to work over a file that nobody may write.
 
-my $dir = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+my $dir       = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
 my $windows   = $^O eq 'MSWin32';
 my $superuser = !$windows && $> == 0;
 
