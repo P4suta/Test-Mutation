@@ -20,6 +20,10 @@ is Test::Mutation::Source::read_bytes($source), "replacement\n", 'the replacemen
 ok !( ( stat $source )[2] & oct '200' ), 'the replacement remains read-only';
 is Test::Mutation::Source::read_bytes($alias), "initial\n", 'a hard link outside the slot retains the original bytes';
 ok !( ( stat $alias )[2] & oct '200' ), 'a hard link outside the slot remains read-only';
+is Test::Mutation::Workspace::Slot::install( $slot, 'library.pm', "second replacement\n", {} ), ['library.pm'],
+  'a read-only file with a single name can also be replaced';
+is Test::Mutation::Source::read_bytes($source), "second replacement\n", 'the second replacement publishes its bytes';
+ok !( ( stat $source )[2] & oct '200' ), 'the second replacement remains read-only';
 like dies { Test::Mutation::Workspace::Slot::install( $slot, '../neighbor/library.pm', 'misplaced', {} ) },
   qr/outside the job copy/, 'the resolved parent must remain in the slot';
 is Test::Mutation::Source::read_bytes($outside), "outside\n", 'the neighboring source retains its contents';
@@ -28,7 +32,7 @@ if ( $^O eq 'MSWin32' ) {
     open my $reader, '<:raw', $source or die "hold source: $!";
     like dies { Test::Mutation::Workspace::Slot::install( $slot, 'library.pm', 'not installed', {} ) },
       qr/cannot rename/, 'a sharing violation prevents replacement';
-    is Test::Mutation::Source::read_bytes($source), "replacement\n",
+    is Test::Mutation::Source::read_bytes($source), "second replacement\n",
       'a sharing violation retains the preceding contents';
     ok !( ( stat $source )[2] & oct '200' ), 'a sharing violation restores the original read-only attribute';
     close $reader or die "close source: $!";
