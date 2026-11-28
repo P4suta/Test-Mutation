@@ -132,7 +132,7 @@ Installs the new bytes in the source and the matching products listed by C<produ
 
 Replaces the source and matching built copies with the supplied bytes and returns their relative paths.
 The replacement preserves executable and read-only modes.
-On Windows, a read-only destination requires support for C<FileRenameInfoEx> with C<FILE_RENAME_FLAG_IGNORE_READONLY_ATTRIBUTE>.
+On Windows, a read-only destination requires the FileRenameInfoEx operation with C<FILE_RENAME_FLAG_IGNORE_READONLY_ATTRIBUTE>.
 Windows 10 version 1809 and Windows Server 2019 introduced the flag.
 If Windows refuses the rename, the original file retains its contents and attributes.
 A built script can retain its installed interpreter line.
