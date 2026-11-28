@@ -293,7 +293,6 @@ for my $target (@targets) {
 }
 
 write_file( "$root/publish.pl", <<'PERL' );
-use File::Temp ();
 BEGIN {
     my $count = 0;
     *CORE::GLOBAL::close = sub (;*) {
@@ -344,11 +343,12 @@ closedir $records or die "close record directory: $!";
 my $blocked     = write_file( "$root/blocked-record", "unchanged\n" );
 my $unavailable = run_perl(
     root => $root,
-    env  => { TEST_MUTATION_COMPILER_INPUTS => "$blocked/inputs", TEST_MUTATION_COMPILER_READS => q{} },
-    args => [ '-I' . lib_dir(), '-c', 'closing.pl' ],
+    env  => { TEST_MUTATION_COMPILER_INPUTS => "$blocked/inputs", TEST_MUTATION_COMPILER_READS => q{?} },
+    args => [ '-I' . lib_dir(), 'publish.pl' ],
 );
 is $unavailable->{status}, 0, 'an unavailable record directory preserves compiler success'
   or diag $unavailable->{stderr};
+is $unavailable->{stderr}, q{}, 'unavailable staging produces no write or close diagnostics';
 ok !-e "$blocked/inputs", 'unavailable staging leaves no visible record';
 
 write_file( "$root/backend/B/RecordInputs.pm", <<'PERL' );
