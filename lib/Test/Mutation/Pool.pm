@@ -520,13 +520,17 @@ Test::Mutation::Pool - run test processes in parallel with limits of time and ou
 
 =head1 DESCRIPTION
 
-The pool starts every task in its own process group and reads its standard output as TAP and its standard error apart.
-It waits in one C<select> on the pipes of its tasks and on a pipe of its own, which the handlers of C<CHLD> and of the signals of L<Test::Mutation::Signals> write.
-The wait ends at the nearest deadline, so the pool never turns without a wait.
+The pool reads standard output as TAP and captures standard error separately for each task.
+On POSIX systems, each task starts in its own process group.
+The pool waits in C<select> on the pipes of its tasks and on a pipe that the signal handlers write.
+On Windows, each task starts in a job object and an I/O completion port wakes the pool when a pipe or process is ready.
+Both waits end at the nearest deadline.
 
 The pool ends a task that exceeds its time limit, that prints more than its output limit, or that asked to stop at its first failure.
-It signals the whole group, and it kills the group when the task outlives a grace of half a second.
-Before a forced end the pool lists the descendants of the task with C<ps>, and it ends those that left the group too.
+On POSIX systems it signals the whole group and kills the group after half a second of grace.
+Before a forced end it lists descendants with C<ps> and ends those that left the group.
+On Windows the job contains the root process and all its descendants until the pool releases them.
+Windows also terminates those processes when the driver exits unexpectedly and its last job handle closes.
 
 =head1 FUNCTIONS
 

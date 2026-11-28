@@ -112,4 +112,35 @@ Test::Mutation::Pool::Windows - run test commands in Windows job objects
 
 L<Test::Mutation::Pool> passes each argument to the Windows executable through its C runtime command line.
 
+=head1 FUNCTIONS
+
+=head2 selector
+
+Opens the I/O completion port for a pool and loads the Windows adapter on first use.
+
+=head2 command_line
+
+Encodes an array of arguments as a Windows C runtime command line.
+
+=head2 run_command
+
+Runs a command in the requested working directory with the caller's standard input, output, and error handles.
+Returns the wait status, whether a missing executable prevented launch, and the launch error message.
+
+=head1 METHODS
+
+=head2 spawn
+
+Starts a task in a new Windows job and returns its process and process ID.
+A failed launch returns an undefined process and a Windows error code.
+
+=head2 can_read
+
+Waits for a completion or the specified number of seconds.
+The pool reads the completed operations from each process.
+
+=head2 count
+
+Returns the number of open streams plus the completion port.
+
 =cut
