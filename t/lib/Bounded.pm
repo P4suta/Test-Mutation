@@ -4,7 +4,8 @@ use POSIX       ();
 use Time::HiRes ();
 
 my $STOPPED = "the bound stopped the code\n";
-my $alarm   = Time::HiRes::d_ualarm() || Time::HiRes::d_setitimer()
+my $alarm =
+  Time::HiRes::d_ualarm() || Time::HiRes::d_setitimer()
   ? \&Time::HiRes::alarm
   : sub ($seconds) { return alarm POSIX::ceil($seconds) };
 

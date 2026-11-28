@@ -21,7 +21,7 @@ subtest 'code that ends gives its values' => sub {
     is bounded( 5, sub { return 0 } ),        [ 1, 0 ],    'a false value is an end all the same';
     my $calls = 0;
     is bounded( 0.2, sub { return ++$calls } ), [ 1, 1 ], 'a quick operation accepts a fractional limit';
-    is $calls, 1, 'the bounded operation updates its caller';
+    is $calls,                                  1,        'the bounded operation updates its caller';
 };
 
 subtest 'the bound rejects code that never ends' => sub {
