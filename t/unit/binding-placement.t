@@ -143,5 +143,39 @@ subtest 'a binding without a reserved descriptor writes only to the directory of
       ['Error::TypeTiny'], 'the public binding probe requires a qualified Perl name';
 };
 
-ok $workspace->release(0), 'the measurement releases its records and descriptor';
+subtest 'a native witness can find its task when the direct environment record is absent' => sub {
+    my $project      = File::Temp::tempdir( CLEANUP => 1 );
+    my $task_records = "$project/records";
+    mkdir $task_records or die "create record directory: $!";
+    my $resolver = Test::Mutation::Witness::trace_package($project);
+    write_file( "$project/trace.pl", "package $resolver; sub native_record_directory { \$ENV{WITNESS_RECORD} } 1;" );
+    delete local $ENV{TEST_MUTATION_RECORD_G9};
+    local $ENV{WITNESS_RECORD} = $task_records;
+
+    my ( $compiled, $checked );
+    {
+        local $^O = 'MSWin32';
+        $compiled = Test::Mutation::Witness::insert( '1;', 0, 9, 3, $task_records, 8 );
+        $checked  = Test::Mutation::Witness::binding( $name, 9, $path, $task_records, 8 );
+    }
+    my $script = write_file( "$project/observed.pl", $checked . $compiled );
+    is system( {$^X} $^X, $script ), 0, 'both compiled probes execute without a preloaded shim';
+    my @loaded = bsd_glob("$task_records/blind-*.rec");
+    is [ map { Test::Mutation::Source::read_bytes($_) } @loaded ], ["blind\t3\n"],
+      'the compile witness reaches the task selected by the native resolver';
+    my @called = bsd_glob("$task_records/call-*.rec");
+    is [ map { Test::Mutation::Source::read_bytes($_) } @called ],
+      ["seen\t$path\tunresolved\nseen\t$path\tunresolved-at-exit\n"],
+      'the binding witness reaches the same task in both phases';
+
+    local $^O = 'linux';
+    my ( $posix, $warnings );
+    $warnings = warnings { $posix = Test::Mutation::Witness::binding( $name, 9, $path, $task_records, 8 ) };
+    is $warnings, [], 'embedding a POSIX witness produces a complete empty loader';
+    unlike $posix, qr/CORE::require/, 'the POSIX witness uses the descriptor directly';
+};
+
+my $work = $workspace->directory;
+Test::Mutation::Runner::_release_workspace($run);    ## no critic (Subroutines::ProtectPrivateSubs)
+ok !-e $work, 'the measurement releases its records and descriptor';
 done_testing;
