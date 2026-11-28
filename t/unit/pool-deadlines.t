@@ -126,11 +126,11 @@ subtest 'a command reaped before its deadline keeps its result while the supervi
     my $request = Test::Mutation::Pool::Posix->can('request');
     my @requests;
     no warnings 'redefine';
-    local *Test::Mutation::Pool::Posix::_reply = sub ( $channel, $kind, $status, @rest ) {    ## no critic (Variables::ProtectPrivateVars)
-        die "the command was not reaped with a clean exit\n" unless $kind == 1 && $status == 0;
+    local *Test::Mutation::Pool::Posix::_reply = sub ( $channel, $kind, $requested, $status ) {    ## no critic (Variables::ProtectPrivateVars)
+        die "the command was not reaped with a clean exit\n" unless $kind == 1 && $requested == 0 && $status == 0;
         syswrite( $supervisor, 'R' ) == 1 or die "announce exit: $!";
         $expect->( $supervisor, 'T' );
-        return $reply->( $channel, $kind, $status, @rest );
+        return $reply->( $channel, $kind, $requested, $status );
     };
     local *Test::Mutation::Pool::Posix::request = sub ( $process, $cause ) {
         $request->( $process, $cause );
