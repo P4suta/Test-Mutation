@@ -30,4 +30,30 @@ mkdir "$work/records" or die "create records: $!";
     my $owner = Test::Mutation::Witness::native_handle($task);
     ok ref($owner) && defined fileno($owner), 'a scalar caller retains ownership of an open handle';
 }
+my $child = write_file( "$work/reserve.pl", <<'PERL' );
+use strict;
+use warnings;
+use Fcntl ();
+BEGIN {
+    if ($^O ne 'MSWin32') {
+        no warnings 'redefine';
+        *Fcntl::F_DUPFD = sub () { die "this platform has no F_DUPFD" };
+    }
+}
+use Test::Mutation::Witness ();
+close STDIN;
+close STDOUT;
+close STDERR;
+my $owner = Test::Mutation::Witness::reserve($0);
+exit 1 unless fileno($owner) > 2;
+my @actual = stat $owner;
+my @source = stat $0;
+exit 2 unless $actual[0] == $source[0] && $actual[1] == $source[1];
+for my $stream (0 .. 2) {
+    exit 3 if open my $unexpected, '<&', $stream;
+}
+exit 0;
+PERL
+my $status = system {$^X} $^X, '-Ilib', $child;
+is $status, 0, 'reserving an identity leaves all three initially closed standard streams closed';
 done_testing;
