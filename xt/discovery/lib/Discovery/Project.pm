@@ -2,6 +2,7 @@ package Discovery::Project;
 use v5.36;
 use Cwd         ();
 use Digest::SHA ();
+use Fcntl       qw(LOCK_EX LOCK_NB LOCK_UN);
 use File::Copy  ();
 use File::Find  ();
 use File::Path  ();
@@ -235,45 +236,56 @@ sub changes ( $before, $after ) {
     ];
 }
 
-# A signal to the group of process 0 or 1 reaches processes of other work, so such a name is no registration.
 sub _registered ($registry) {
-    opendir my $handle, $registry or return {};
-    my %label;
-    for my $pid ( grep { /\A[0-9]+\z/ && $_ > 1 } readdir $handle ) {
-        open my $file, '<', "$registry/$pid" or next;
+    opendir my $directory, $registry or return [];
+    my @entries;
+    for my $name ( sort readdir $directory ) {
+        next unless $name =~ /\Afixture-[A-Za-z0-9_]+\z/;
+        my $path = "$registry/$name";
+        next if -l $path || !-f $path;
+        open my $file, '<:raw', $path or next;
         my $label = readline $file;
-        close $file or die "close: $!";
-        chomp( $label = defined $label ? $label : 'a process' );
-        $label{$pid} = $label;
+        chomp( $label = $label // 'a registered fixture' );
+        push @entries, { file => $file, label => $label, path => $path };
     }
-    closedir $handle or die "close $registry: $!";
-    return \%label;
+    closedir $directory or die "close $registry: $!";
+    return \@entries;
 }
 
-sub _alive ($pid) {
-    return kill( 0, $pid ) || $!{EPERM} ? 1 : 0;
+sub _held ($entry) {
+    my $file = $entry->{file};
+    if ( flock $file, LOCK_EX | LOCK_NB ) {
+        flock $file, LOCK_UN or die "unlock $entry->{path}: $!";
+        return 0;
+    }
+    return 1 if $!{EWOULDBLOCK} || $!{EAGAIN};
+    die "inspect $entry->{path}: $!";
 }
 
-# The labels of the registered processes that still run, after the time a signalled process needs to end.
-sub living ($self) {
-    my $label    = _registered( $self->{registry} );
-    my $deadline = Time::HiRes::time() + $GRACE_SECONDS;
-    my @alive    = grep { _alive($_) } sort keys $label->%*;
-    while ( @alive && Time::HiRes::time() < $deadline ) {
+sub _holding ( $entries, $seconds ) {
+    my $deadline = Time::HiRes::time() + $seconds;
+    my @held     = grep { _held($_) } @$entries;
+    while ( @held && Time::HiRes::time() < $deadline ) {
         Time::HiRes::sleep(0.05);
-        @alive = grep { _alive($_) } @alive;
+        @held = grep { _held($_) } @held;
     }
-    return [ sort map { $label->{$_} } @alive ];
+    return @held;
 }
 
-# No process of a case may outlive it on a shared machine, so every registered process ends here with its group.
+sub living ($self) {
+    my $entries = _registered( $self->{registry} );
+    return [ sort map { $_->{label} } _holding( $entries, $GRACE_SECONDS ) ];
+}
+
 sub _reap ($registry) {
-    my $label = _registered($registry);
-    for my $pid ( sort keys $label->%* ) {
-        kill 'KILL', -$pid, $pid if _alive($pid);
-        unlink "$registry/$pid";
+    my $entries = _registered($registry);
+    for my $entry (@$entries) {
+        next if unlink $entry->{path};
+        die "release $entry->{path}: $!" unless $!{ENOENT};
     }
-    return scalar keys $label->%*;
+    my @held = _holding( $entries, 5 );
+    die "fixtures did not release their registrations: " . join( ', ', map { $_->{label} } @held ) . "\n" if @held;
+    return scalar @$entries;
 }
 
 sub reap ($self) {
