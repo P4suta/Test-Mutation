@@ -163,15 +163,18 @@ signature_for reserve => ( positional => [Str], returns => FileHandle );
 sub reserve ($path) {
     my $number = POSIX::open( $path, Fcntl::O_RDONLY() );
     defined $number or Test::Mutation::Error::raise( 'file-unreadable', path => $path, reason => "$!" );
-    my @streams;
-    while ( defined $number && $number <= 2 ) {
-        push @streams, $number;
+    my %streams;
+    for my $standard ( 0 .. 2 ) {
+        next unless defined $number && $number == $standard;
+        $streams{$standard} = 1;
         $number = POSIX::dup($number);
     }
     my $duplicate_error = defined $number ? undef : "$!";
-    for my $stream (@streams) {
-        POSIX::close($stream);
+    if ( defined $number && $number <= 2 ) {
+        $streams{ 0 + $number } = 1;
+        $duplicate_error = 'cannot reserve a standard descriptor';
     }
+    POSIX::close($_) for keys %streams;
     Test::Mutation::Error::raise( 'file-unreadable', path => $path, reason => $duplicate_error )
       if defined $duplicate_error;
     my $file;
