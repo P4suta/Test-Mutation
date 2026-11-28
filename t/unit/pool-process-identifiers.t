@@ -1,94 +1,180 @@
 use v5.36;
 use Test2::V0;
 use English    qw(-no_match_vars);
+use Errno      ();
 use File::Temp ();
+use IO::Select ();
 use POSIX      ();
+use Socket     ();
 use lib 't/lib';
+use Capability;
 use ManualClock;
 
-my @requests;
+my ( @requests, %kernel );
 
 BEGIN {
     die "load process fixtures after installing the recording boundary\n"
       if grep { exists $INC{$_} }
-      qw(FixtureProcess.pm Test/Mutation/Pool.pm Test/Mutation/Signals.pm Test/Mutation/Workspace/Processes.pm);
+      qw(FixtureProcess.pm Test/Mutation/Pool.pm Test/Mutation/Pool/Posix.pm Test/Mutation/Signals.pm Test/Mutation/Workspace/Processes.pm);
     no warnings 'once';
+    *CORE::GLOBAL::fork = sub {
+        die "unexpected fork\n" unless exists $kernel{fork};
+        return $kernel{fork};
+    };
+    *CORE::GLOBAL::getpgrp = sub ($pid) {
+        push @requests, [ group => $pid ];
+        die "unexpected process group lookup\n" unless exists $kernel{group};
+        return $kernel{group};
+    };
     *CORE::GLOBAL::kill = sub {
         push @requests, [ signal => @_ ];
         return scalar @_ - 1;
     };
     *CORE::GLOBAL::waitpid = sub ( $pid, $flags ) {
         push @requests, [ wait => $pid, $flags ];
-        return $pid;
+        die "unexpected wait\n" unless $kernel{wait};
+        return $kernel{wait}->( $pid, $flags );
     };
 }
 use FixtureProcess ();
 use Test::Mutation::Pool;
+use Test::Mutation::Pool::Posix;
 use Test::Mutation::Signals;
 
-my $group  = Test::Mutation::Pool->can('_signal_group');
-my $family = Test::Mutation::Pool->can('_end_escaped');
-my $reap   = Test::Mutation::Pool->can('_reaped');
-my $wait   = Test::Mutation::Pool->can('_waited');
-
-# Each successful wait in the recorder releases both the child's PID and its otherwise empty process group.
-sub signals_to_reused_ids (@already_reaped) {
-    my %reused = map { $_ => 1 } @already_reaped;
-    my @delivered;
-    for my $request (@requests) {
-        my ( $kind, $value, @targets ) = @$request;
-        if ( $kind eq 'wait' ) {
-            $reused{$value} = 1;
-            next;
-        }
-        for my $target (@targets) {
-            push @delivered, "$value $target" if $reused{ abs $target };
-        }
-    }
-    return \@delivered;
+sub posix_channels () {
+    return Capability::has( 'posix-processes', $^O ne 'MSWin32',
+        'the supervisor communicates through Unix-domain sockets' );
 }
 
-subtest 'specific child processes pass through the operating system boundary' => sub {
-    $group->( { pid => 42 }, 'TERM' );
-    $family->( 51, 52 );
-    my @signals = map { @$_[ 2 .. $#$_ ] } grep { $_->[0] eq 'signal' } @requests;
-    is \@signals, [ -42, 42, -51, 51, -52, 52 ], 'signals name only the requested groups and processes';
-    ok $reap->( { pid => 2 }, 10 ), 'the smallest specific group identifier can be reaped';
-    is [ grep { $_->[0] eq 'wait' } @requests ], [ [ wait => 2, POSIX::WNOHANG() ] ], 'the wait names the child';
-};
+sub controller ($pid) {
+    socketpair my $host, my $worker, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0 or die "socketpair: $!";
+    return ( { pid => $pid, channel => $host }, $worker );
+}
 
-subtest 'reaping a child sends no signal to a process or group that reused its identifier' => sub {
-    @requests = ();
-    ok $reap->( { pid => 42 }, 10 ), 'the simulated wait returns the exited child';
-    is signals_to_reused_ids(), [], 'no signal reaches a later process or group';
+sub channel_bytes ($peer) {
+    die "controller is still open without a request\n" unless IO::Select->new($peer)->can_read(0);
+    defined sysread $peer, my $bytes, 16 or die "read controller: $!";
+    return $bytes;
+}
+
+sub already_reaped ( $pid, $flags ) {
+    $OS_ERROR = Errno::ECHILD();    ## no critic (Variables::RequireLocalizedPunctuationVars)
+    return -1;
+}
+
+subtest 'the supervisor signals its own group and its unreaped command' => sub {
+    posix_channels() or return;
+    local $PROCESS_ID = 42;
+    local $kernel{fork} = 52;
+    no warnings 'redefine';
+    local *POSIX::setsid = sub { return $PROCESS_ID };
+    local *POSIX::_exit  = sub { die "unexpected exit from the simulated supervisor\n" };    ## no critic (Variables::ProtectPrivateVars)
+    my $serve = Test::Mutation::Pool::Posix->can('_serve');
+    for my $case (
+        [ 'T',   42, 1,     [ [ signal => 'TERM', -42 ], [ signal => 'KILL', -42 ] ] ],
+        [ 'K',   42, undef, [ [ signal => 'KILL', 52 ], [ signal => 'KILL', -42 ] ] ],
+        [ undef, 42, undef, [ [ signal => 'KILL', 52 ], [ signal => 'KILL', -42 ] ] ],
+        [ 'K',   42, 1,     [ [ signal => 'KILL', -42 ] ] ],
+        [ 'T',   91, 1,     [] ],
+      )
+    {
+        my ( $request, $group, $running_polls, $expected ) = @$case;
+        my ( $process, $worker ) = controller($PROCESS_ID);
+        Test::Mutation::Pool::Posix::request( $process, $request ) if defined $request;
+        shutdown $process->{channel}, 1 or die "shutdown controller: $!";
+        @requests = ();
+        local $kernel{group} = $group;
+        my ( $polls, $reaped ) = ( 0, 0 );
+        local $kernel{wait} = sub ( $pid, $flags ) {
+            die "wait for unrelated PID $pid\n" unless $pid == $kernel{fork};
+            die "wait after PID reuse\n"   if $reaped;
+            die "too many command waits\n" if ++$polls > 4;
+            return 0 if $flags == POSIX::WNOHANG() && ( !defined $running_polls || $polls <= $running_polls );
+            $reaped = 1;
+            push @requests, [ reaped => $pid ];
+            $CHILD_ERROR = 7 << 8;    ## no critic (Variables::RequireLocalizedPunctuationVars)
+            return $pid;
+        };
+        $serve->( $worker, sub { die "the simulated fork started a command\n" }, [] );
+        shutdown $worker, 1 or die "shutdown worker: $!";
+        is [ grep { $_->[0] eq 'signal' } @requests ], $expected, 'signals stay with the live command or owned group';
+        ok $reaped, 'the command was reaped';
+        my $reassigned = 0;
+        for my $event (@requests) {
+            $reassigned = 1 if $event->[0] eq 'reaped';
+            isnt abs $event->[2], 52, 'a reused command identifier receives no signal'
+              if $reassigned && $event->[0] eq 'signal';
+        }
+        is [ grep { $_->[0] eq 'group' && $_->[1] != 0 } @requests ], [],
+          'only the current process group was inspected';
+        local $kernel{wait} = \&already_reaped;
+        @requests = ();
+        is Test::Mutation::Pool::Posix::finish($process), 7 << 8,
+          'the channel retains the externally reaped supervisor result';
+        is \@requests, [ [ wait => 42, 0 ] ], 'reaping the supervisor sends no signal to its reassigned PID';
+    }
 };
 
 subtest 'shutting down while output drains respects completed and newly reaped children' => sub {
-    my $clock    = ManualClock->new( at => 10, limit => 0 );
-    my $draining = { pid   => 51, status => 0, ended => $clock->now, open => 1 };
-    my $exiting  = { pid   => 52, open   => 0 };
-    my $pool     = { slots => { first => $draining, second => $exiting }, clock => $clock, wake => File::Temp->new };
+    posix_channels() or return;
+    my $clock = ManualClock->new(
+        at    => 10,
+        limit => 1,
+        steps => [ sub ( $clock, $seconds, $select ) { return $clock->move($seconds) } ]
+    );
+    my ( $completed_process, $completed_peer ) = controller(51);
+    my ( $active_process,    $active_peer )    = controller(52);
+    for my $peer ( $completed_peer, $active_peer ) {
+        my $reply = pack 'CN', 1, 0;
+        syswrite( $peer, $reply ) == length $reply or die "write result: $!";
+        shutdown $peer, 1 or die "shutdown worker: $!";
+    }
+    pipe my $output, my $output_writer or die "output pipe: $!";
+    pipe my $wake,   my $wake_writer   or die "wake pipe: $!";
+    my $draining = {
+        process => $completed_process,
+        handles => { control => $completed_process->{channel}, output => $output },
+        open    => 1
+    };
+    my $exiting = { process => $active_process, handles => { control => $active_process->{channel} }, open => 0 };
+    my $pool    = {
+        slots  => { completed => $draining, active => $exiting },
+        clock  => $clock,
+        wake   => $wake,
+        select => IO::Select->new( $wake, $output, $completed_process->{channel}, $active_process->{channel} ),
+    };
+    local $kernel{wait} = \&already_reaped;
     my $finished = Test::Mutation::Pool->can('_finished');
     my $end_all  = Test::Mutation::Pool->can('_end_all');
-    ok !$finished->( $draining, $clock->now ), 'the first output stream is still draining';
-
-    no warnings qw(once redefine);
-    local *Test::Mutation::Pool::_descendants = sub { return };    ## no critic (Variables::ProtectPrivateVars)
+    my $take     = Test::Mutation::Pool->can('_take');
     @requests = ();
+    $take->( $pool, $completed_process->{channel} );
+    is $draining->{status}, 0, 'the completed command has a result';
+    ok !$finished->( $draining, $clock->now ), 'the first output stream is still draining';
     $end_all->($pool);
-    is [ map { $_->[1] } grep { $_->[0] eq 'wait' } @requests ], [ $exiting->{pid} ],
-      'cleanup reaps the remaining child';
-    is signals_to_reused_ids( $draining->{pid} ), [], 'cleanup leaves both reassigned identifiers alone';
+    is channel_bytes($completed_peer), q{},                  'the completed command receives no shutdown request';
+    is channel_bytes($active_peer),    'T',                  'the running command receives its own graceful request';
+    is $exiting->{status},             0,                    'the second result arrived during the grace period';
+    is \@requests, [ [ wait => 51, 0 ], [ wait => 52, 0 ] ], 'neither reassigned identifier received a signal';
 };
 
 subtest 'reserved and out-of-range process identifiers never reach the operating system' => sub {
+    my $channel = File::Temp->new;
     for my $pid ( undef, -1, 0, 1, 1.5, 'anything', 4_294_967_295 ) {
+        my $process = { pid => $pid, channel => $channel };
         @requests = ();
-        ok dies { $group->( { pid => $pid }, 'TERM' ) }, 'an invalid group cannot be signaled';
-        ok dies { $family->( 42, $pid ) },               'a list with an invalid identifier is rejected as a unit';
-        ok dies { $reap->( { pid => $pid }, 10 ) },      'an invalid child cannot be reaped';
-        ok dies { $wait->( { pid => $pid }, 0 ) },       'cleanup cannot wait on an invalid child';
-        is \@requests, [], 'neither a signal nor a wait crossed the boundary';
+        ok dies { Test::Mutation::Pool::Posix::request( $process, 'K' ) },
+          'an invalid supervisor cannot receive a request';
+        ok dies { Test::Mutation::Pool::Posix::finish($process) }, 'an invalid supervisor cannot be reaped';
+        is \@requests, [], 'neither a signal nor a wait reached the operating system';
+    }
+    is -s $channel->filename, 0, 'no request was written';
+    my $group = Test::Mutation::Pool::Posix->can('_signal_group');
+    for my $pid ( -1, 0, 1, 4_294_967_295 ) {
+        local $PROCESS_ID = $pid;
+        @requests = ();
+        ok dies { $group->('TERM') }, 'an invalid session leader cannot signal a group';
+        is \@requests, [], 'the group identity check precedes operating system access';
     }
 };
 
