@@ -47,8 +47,8 @@ for my $case (qw(alias replaced observed-alias observed-replaced)) {
     my $include = $alias ? "$dir/alias" : "$dir/original";
     local %ENV = %ENV;
     delete @ENV{qw(PERL5OPT PERL5LIB PERLLIB)};
-    $ENV{"TEST_MUTATION_SPEC_G$generation"}   = $spec;
-    $ENV{"TEST_MUTATION_RECORD_G$generation"} = "$dir/records";
+    local $ENV{"TEST_MUTATION_SPEC_G$generation"}   = $spec;
+    local $ENV{"TEST_MUTATION_RECORD_G$generation"} = "$dir/records";
     open my $output, '-|', $target, "-I$run->{work}/shim", "-I$include", $child, $generation, $original, $alias ? q{} : $fresh
       or die "run target Perl: $!";
     my $printed = do { local $/ = undef; readline $output };
