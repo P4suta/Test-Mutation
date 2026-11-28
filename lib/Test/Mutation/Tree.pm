@@ -72,16 +72,14 @@ sub temporary ( $parent, $prefix ) {
     my $made = List::Util::first {
         if ( $^O eq 'MSWin32' ) {
             require Test::Mutation::Windows::Path;
-            return Test::Mutation::Windows::Path::make_private( $parent, $_ );
+            Test::Mutation::Windows::Path::make_private( $parent, $_ );
         }
-        return mkdir $_, oct '700';
+        else {
+            mkdir $_, oct '700';
+        }
     }
     @candidates;
-    Test::Mutation::Error::raise(
-        'directory-uncreatable',
-        path   => $candidates[-1],
-        reason => $^O eq 'MSWin32' ? "$^E" : "$!"
-    ) if !defined $made;
+    Test::Mutation::Error::raise( 'directory-uncreatable', path => $candidates[-1], reason => "$^E" ) if !defined $made;
     return $made;
 }
 
