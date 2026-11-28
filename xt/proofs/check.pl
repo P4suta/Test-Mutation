@@ -33,7 +33,7 @@ sub rules ($variant) {
 rules('Rules');
 checked('Measurement');
 my $axioms   = checked('Contracts');
-my %expected = map { $_ => 1 } qw(shardPosition sameVerdicts preparedBound twoConfirmations);
+my %expected = map { $_ => 1 } qw(shardPosition sameVerdicts preparedBound twoConfirmations specificProcessTargets);
 my %allowed  = map { $_ => 1 } qw(propext Classical.choice Quot.sound);
 for my $line ( split /\n/, $axioms ) {
     my ( $name, $uses ) =
@@ -52,7 +52,12 @@ while ( readline $model ) {
     $declaration{$.} = $theorem;
 }
 close $model or die "close model: $!";
-for my $case ( [ WrongShard => 'sameVerdicts' ], [ ExtraJob => 'preparedBound' ] ) {
+for my $case (
+    [ WrongShard  => 'sameVerdicts' ],
+    [ ExtraJob    => 'preparedBound' ],
+    [ ReservedPid => 'specificProcessTargets' ]
+  )
+{
     my ( $variant, $obligation ) = @$case;
     rules($variant);
     my ( $status, $diagnostic ) = run_lean('Measurement');

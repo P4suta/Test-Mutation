@@ -24,7 +24,15 @@ For any sequence of admissions, retries, confirmations, publications, and interr
 Two simultaneous confirmations reach the bound for two jobs.
 Native tests measure process lifetime, the behavior of the filesystem, and recovery after interruption.
 
-The checker also runs with a reversed shard predicate and with one extra admission at capacity.
+## Process targets
+
+The pool validates a POSIX child identifier against the integer range from 2 to the platform's C integer limit.
+The source check reads the bounds and verifies the calls to `waitpid` and `kill`.
+The theorem establishes that the validated identifier and its negated group identifier stay within their respective ranges.
+The reserved targets `0` and `-1` can reach processes beyond the requested child.
+[Linux kill(2)](https://man7.org/linux/man-pages/man2/kill.2.html)
+
+The checker also runs with a reversed shard predicate, an extra admission at capacity, and a lower bound that admits process 1.
 Each change must fail its corresponding theorem.
 The project inspects theorem dependencies using the procedure in the [Lean reference](https://lean-lang.org/doc/reference/latest/ValidatingProofs/).
 

@@ -4,7 +4,7 @@ use lib 'lib', 'xt/lib';
 use ProofRules;
 use Test::Mutation::Source;
 
-my %source = map { $_ => Test::Mutation::Source::read_bytes("lib/Test/Mutation/$_.pm") } qw(Select Merge Runner);
+my %source = map { $_ => Test::Mutation::Source::read_bytes("lib/Test/Mutation/$_.pm") } qw(Select Merge Runner Pool);
 die "usage: measurement-proof-rules DIRECTORY\n" unless @ARGV == 1 && -d $ARGV[0];
 
 sub write_rules ( $name, $source ) {
@@ -22,3 +22,6 @@ write_rules( 'WrongShard', \%opposite );
 my %extra = %source;
 $extra{Runner} =~ s/keys %unfinished >=/keys %unfinished >/ or die 'missing admission mutation site';
 write_rules( 'ExtraJob', \%extra );
+my %reserved = %source;
+$reserved{Pool} =~ s/IntRange \[ 2,/IntRange [ 1,/ or die 'missing child identifier mutation site';
+write_rules( 'ReservedPid', \%reserved );

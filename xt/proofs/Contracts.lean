@@ -18,7 +18,12 @@ example (jobs : Nat) (state : Work) (history : Reachable jobs state) :
 
 example : Reachable 2 ⟨0, 2⟩ := twoConfirmations
 
+example (pid limit : Int) (valid : child pid limit) :
+    2 ≤ waitTarget pid ∧ waitTarget pid ≤ limit ∧ -limit ≤ groupTarget pid ∧ groupTarget pid ≤ -2 :=
+  specificProcessTargets pid limit valid
+
 #print axioms Measurement.sameVerdicts
 #print axioms Measurement.shardPosition
 #print axioms Measurement.preparedBound
 #print axioms Measurement.twoConfirmations
+#print axioms Measurement.specificProcessTargets

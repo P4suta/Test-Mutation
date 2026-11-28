@@ -13,6 +13,29 @@ sub statements ( $document, $name, $first ) {
     return @{ $sub->find( sub { $_[1]->isa('PPI::Statement') && $_[1]->schild(0)->content eq $first } ) || [] };
 }
 
+sub process_rules ($pool) {
+    my ($minimum) = compact($pool) =~ /my\$CHILD_PID=IntRange\[([0-9]+),POSIX::INT_MAX\(\)\];/;
+    die 'unknown child identifier range' unless defined $minimum;
+    my @wait = map { compact($_) } statements( $pool, '_waited', 'my' ), statements( $pool, '_waited', 'return' );
+    die 'unknown process wait target'
+      unless join( q{}, @wait ) eq 'my$pid=$CHILD_PID->assert_return($slot->{pid});returnwaitpid($pid,$flags)==$pid;';
+    my @signal =
+      map { compact($_) } statements( $pool, '_signal_processes', 'my' ),
+      statements( $pool, '_signal_processes', 'kill' );
+    die 'unknown process targets'
+      unless join( q{}, @signal ) eq
+      'my@children=map{$CHILD_PID->assert_return($_)}@pids;kill$signal,map{(-$_,$_)}@childrenif@children;';
+    my @calls =
+      sort map { $_->content }
+      grep { $_->isa('PPI::Token::Word') && $_->content =~ /\A(?:kill|waitpid)\z/ } $pool->tokens;
+    die 'unverified process call' unless "@calls" eq 'kill waitpid';
+    return (
+        "def child (pid limit : Int) : Prop := $minimum ≤ pid ∧ pid ≤ limit",
+        'def waitTarget (pid : Int) : Int := pid',
+        'def groupTarget (pid : Int) : Int := -pid',
+    );
+}
+
 sub lean ($source) {
     my %doc    = map { $_ => PPI::Document->new( \$source->{$_} ) || die "cannot parse $_" } keys %$source;
     my @shards = map { compact($_) =~ /\A\@mutants=\@mutants\[grep\{\$_%\$parts(==|!=)\$part-1\}0\.\.\$\#mutants\];\z/ }
@@ -45,6 +68,7 @@ sub lean ($source) {
     return join "\n", 'namespace Measurement',
       "def selected (position width part : Nat) : Bool := position % width $shards[0] part - 1",
       "def room (outstanding jobs : Nat) : Prop := ¬ (outstanding $order{$stop} jobs)",
+      process_rules( $doc{Pool} ),
       'end Measurement', q{};
 }
 

@@ -60,4 +60,10 @@ theorem twoConfirmations : Reachable 2 ⟨0, 2⟩ :=
     |>.next (.confirm 1 0)
     |>.next (.confirm 0 1)
 
+theorem specificProcessTargets (pid limit : Int) (valid : child pid limit) :
+    2 ≤ waitTarget pid ∧ waitTarget pid ≤ limit ∧ -limit ≤ groupTarget pid ∧ groupTarget pid ≤ -2 := by
+  simp only [child] at valid
+  simp only [waitTarget, groupTarget]
+  omega
+
 end Measurement
