@@ -162,7 +162,6 @@ signature_for reserve => ( positional => [Str], returns => FileHandle );
 
 sub reserve ($path) {
     my $number = POSIX::open( $path, Fcntl::O_RDONLY() );
-    defined $number or Test::Mutation::Error::raise( 'file-unreadable', path => $path, reason => "$!" );
     my %streams;
     for my $standard ( 0 .. 2 ) {
         next unless defined $number && $number == $standard;
