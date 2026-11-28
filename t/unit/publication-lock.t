@@ -1,6 +1,6 @@
 use v5.36;
 use Test2::V0;
-use Fcntl qw(LOCK_EX LOCK_NB LOCK_SH);
+use Fcntl      qw(LOCK_EX LOCK_NB LOCK_SH);
 use File::Temp ();
 use IPC::Open2 ();
 use Test::Mutation::Report::Publication;
@@ -12,11 +12,11 @@ sub take ( $path, $mode ) {
     return Test::Mutation::Report::Publication::directory_lock( $path, $mode | LOCK_NB, $path );
 }
 
-my $first  = take( $directory, LOCK_SH );
+my $first  = take( $directory,     LOCK_SH );
 my $second = take( "$directory/.", LOCK_SH );
 ok $first && $second, 'readers share the same directory through different paths';
 ok !take( $directory, LOCK_EX ), 'a writer waits for the readers';
-ok take( $other, LOCK_EX ), 'a second directory can publish independently';
+ok take( $other,      LOCK_EX ), 'a second directory can publish independently';
 close $first or die "close the first reader: $!";
 ok !take( $directory, LOCK_EX ), 'the last reader still excludes writers';
 close $second or die "close the second reader: $!";
@@ -40,7 +40,7 @@ PERL
 my $pid = IPC::Open2::open2( my $reply, my $command, $^X, '-Ilib', '-Iblib/arch', '-e', $child, $directory );
 is scalar <$reply>, "locked\n", 'a new process can publish after an exception releases the writer';
 ok !take( "$directory/.", LOCK_EX ), 'the other process excludes a second writer';
-ok !take( $directory, LOCK_SH ), 'the other process excludes readers';
+ok !take( $directory,     LOCK_SH ), 'the other process excludes readers';
 close $command or die "end the child command: $!";
 close $reply   or die "close the child reply: $!";
 is waitpid( $pid, 0 ), $pid, 'the child exited without running Perl destructors';
