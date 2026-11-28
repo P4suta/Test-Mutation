@@ -17,7 +17,7 @@ my $digest = Digest::SHA::sha256_hex('sample');
 
 sub contents ($file) {
     open my $in, '<:raw', $file or die "open $file: $!";
-    local $/;
+    local $/ = undef;
     return scalar <$in>;
 }
 
@@ -29,10 +29,10 @@ is Test::Mutation::Report::Publication::outputs( $dir, 'artifacts/reports' ),
   { $name => $digest, $marker => undef }, 'nested publication uses the project-relative path';
 ok grep( { $_ eq "artifacts/reports/$name" } Test::Mutation::Store::Key::published_outputs( $root, [], [] )->@* ),
   'the input reader recognizes the same directory as the publisher';
-my $second = 'mutation.html';
-Test::Mutation::Report::Publication::record( $root, $dir, { $second => $digest } );
+my $html = 'mutation.html';
+Test::Mutation::Report::Publication::record( $root, $dir, { $html => $digest } );
 is Test::Mutation::Report::Publication::outputs( $dir, 'artifacts/reports' ),
-  { $name => $digest, $second => $digest, $marker => undef }, 'a later publication retains both digests';
+  { $name => $digest, $html => $digest, $marker => undef }, 'a later publication retains both digests';
 Test::Mutation::Report::Publication::record( $root, "$other/elsewhere", { $name => $digest } );
 ok !-e "$other/elsewhere/$marker", 'an external destination receives no metadata';
 
@@ -61,7 +61,7 @@ for my $existing ( 0, 1 ) {
             }
             return $sha->(@bytes);
         };
-        Test::Mutation::Report::Publication::record( $root, $race, { $second => $digest } );
+        Test::Mutation::Report::Publication::record( $root, $race, { $html => $digest } );
     }
     is contents($path), 'project input', "the replacement retains its bytes with an existing record of $existing";
 }

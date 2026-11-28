@@ -37,6 +37,10 @@ sub directory_lock ( $directory, $mode, $display ) {
 
 sub _seal ( $relative, @digests ) {
     my $path = length $relative ? $relative : q{.};
+    if ( $^O eq 'MSWin32' ) {
+        require Test::Mutation::Windows::Path;
+        $path = Test::Mutation::Windows::Path::characters($path);
+    }
     utf8::encode($path) if utf8::is_utf8($path);
     return Digest::SHA::sha256_hex( join "\0", $path, @digests );
 }
@@ -50,11 +54,24 @@ sub names () {
 signature_for outputs => ( positional => [ Str, Str ], returns => HashRef [ Maybe [Str] ] );
 
 sub outputs ( $directory, $relative ) {
-    my $path = "$directory/$NAME";
-    sysopen my $input, $path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK or return {};
+    my $path   = "$directory/$NAME";
+    my $input  = _marker( $path, O_RDONLY ) or return {};
     my $values = _outputs( $input, $relative );
     close $input or Test::Mutation::Error::raise( 'file-unclosable', path => $path, reason => "$!" );
     return $values;
+}
+
+sub _marker ( $path, $mode ) {
+    my $create = $mode & O_CREAT;
+    if ( $^O eq 'MSWin32' ) {
+        require Test::Mutation::Report::Windows;
+        return Test::Mutation::Report::Windows::marker( $path, $mode & O_RDWR ? 1 : 0, $create ? 1 : 0 );
+    }
+    my $flags = $create ? $mode | O_EXCL : $mode | O_NOFOLLOW | O_NONBLOCK;
+    my $handle;
+    return $handle if sysopen $handle, $path, $flags, oct '600';
+    return if !$create || $!{EEXIST};
+    return Test::Mutation::Error::raise( 'file-unwritable', path => $path, reason => "$!" );
 }
 
 sub _outputs ( $input, $relative ) {
@@ -73,14 +90,15 @@ signature_for record => ( positional => [ Str, Str, $RECORD ], returns => Undef 
 
 sub record ( $root, $directory, $digests ) {
     my $relative = File::Spec->abs2rel( Cwd::abs_path($directory), Cwd::abs_path($root) );
-    return if $relative eq q{..} || index( $relative, '../' ) == 0;
+    my @parts    = File::Spec->splitdir($relative);
+    return if File::Spec->file_name_is_absolute($relative) || @parts && $parts[0] eq File::Spec->updir;
+    $relative = join q{/}, @parts;
     my $path = "$directory/$NAME";
     my $old  = {};
-    my $file;
-    if ( !sysopen $file, $path, O_RDWR | O_CREAT | O_EXCL, oct '600' ) {
-        Test::Mutation::Error::raise( 'file-unwritable', path => $path, reason => "$!" ) unless $!{EEXIST};
-        sysopen $file, $path, O_RDWR | O_NOFOLLOW | O_NONBLOCK or return;
-        $old = _outputs( $file, $relative );
+    my $file = _marker( $path, O_RDWR | O_CREAT );
+    if ( !$file ) {
+        $file = _marker( $path, O_RDWR ) or return;
+        $old  = _outputs( $file, $relative );
         return unless exists $old->{$NAME};
         sysseek $file, 0, SEEK_SET or Test::Mutation::Error::raise( 'file-unwritable', path => $path, reason => "$!" );
     }

@@ -22,14 +22,14 @@ sub take ( $path, $mode ) {
     return Test::Mutation::Report::Publication::directory_lock( $path, $mode | LOCK_NB, $path );
 }
 
-my $first  = take( $directory,     LOCK_SH );
-my $second = take( "$directory/.", LOCK_SH );
-ok $first && $second, 'readers share the same directory through different paths';
+my $reader = take( $directory,     LOCK_SH );
+my $alias  = take( "$directory/.", LOCK_SH );
+ok $reader && $alias, 'readers share the same directory through different paths';
 ok !take( $directory, LOCK_EX ), 'a writer waits for the readers';
 ok take( $other,      LOCK_EX ), 'a second directory can publish independently';
-close $first or die "close the first reader: $!";
+close $reader or die "close the first reader: $!";
 ok !take( $directory, LOCK_EX ), 'the last reader still excludes writers';
-close $second or die "close the second reader: $!";
+close $alias or die "close the second reader: $!";
 
 like dies {
     my $writer = take( $directory, LOCK_EX ) or die "no writer";
@@ -41,8 +41,8 @@ is scalar <$reply>, "locked\n", 'a new process can publish after an exception re
 ok !take( "$directory/.", LOCK_EX ), 'the other process excludes a second writer';
 ok !take( $directory,     LOCK_SH ), 'the other process excludes readers';
 print {$command} "release\n" or die "signal the child: $!";
-close $command or die "end the child command: $!";
-close $reply   or die "close the child reply: $!";
+close $command               or die "end the child command: $!";
+close $reply                 or die "close the child reply: $!";
 is waitpid( $pid, 0 ), $pid, 'the child exited without running Perl destructors';
 ok take( $directory, LOCK_EX ), 'the operating system released the abandoned lock';
 opendir my $dir, $directory or die "open the directory: $!";
