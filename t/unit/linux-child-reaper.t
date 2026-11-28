@@ -14,15 +14,22 @@ BEGIN {
         return $kernel{call}->(@_);
     };
     *CORE::GLOBAL::sysread = sub : prototype(*\$$;$) ( $handle, $buffer, $length, @offset ) {
-        if ( $kernel{reads} && caller eq 'Test::Mutation::Pool::Linux' ) {
-            if ( my $error = shift $kernel{reads}->@* ) {
-                $OS_ERROR = $error;    ## no critic (Variables::RequireLocalizedPunctuationVars)
-                return;
-            }
-            $length = 2 if $length > 2;
+        my $probe = caller eq 'Test::Mutation::Pool::Linux' ? $kernel{read} : undef;
+        die "read after the process table ended\n" if $probe && $probe->{ended};
+        my $error = $probe ? shift $probe->{errors}->@* : undef;
+        my $count;
+        if ($error) {
+            $OS_ERROR = $error;    ## no critic (Variables::RequireLocalizedPunctuationVars)
         }
-        return CORE::sysread( $handle, $$buffer, $length, $offset[0] ) if @offset;
-        return CORE::sysread( $handle, $$buffer, $length );
+        else {
+            $length = 2 if $probe && $length > 2;
+            $count =
+              @offset
+              ? CORE::sysread( $handle, $$buffer, $length, $offset[0] )
+              : CORE::sysread( $handle, $$buffer, $length );
+        }
+        $probe->{ended} = defined $count ? $count == 0 : $OS_ERROR != Errno::EINTR() if $probe;
+        return $count;
     };
 }
 
@@ -224,21 +231,21 @@ subtest 'procfs distinguishes an empty child table from a read failure' => sub {
     open my $out, '>:raw', $file or die "open $file: $!";
     print {$out} "24 61 " or die "write $file: $!";
     close $out            or die "close $file: $!";
-    my $read = Test::Mutation::Pool::Linux->can('_read_proc');
+    my $read_proc = Test::Mutation::Pool::Linux->can('_read_proc');
+    my $read      = sub ( $path, @errors ) {
+        local $kernel{read} = { errors => \@errors };
+        return $read_proc->($path);
+    };
     is $read->($file), '24 61 ', 'all child records were read';
-    {
-        local $kernel{reads} = [ 0, Errno::EINTR() ];
-        is $read->($file), '24 61 ', 'an interrupted read resumes after the first child record has begun';
-    }
-    {
-        local $kernel{reads} = [ 0, Errno::EIO() ];
-        is $read->($file), undef, 'a read error after partial data invalidates the entire table';
-    }
+    is $read->( $file, 0, Errno::EINTR() ), '24 61 ', 'an interrupted read resumes after partial data';
+    is $read->( $file, 0, Errno::EIO() ),   undef,    'a read error after partial data invalidates the entire table';
     open $out, '>:raw', $file or die "open $file: $!";
     close $out or die "close $file: $!";
     is $read->($file),                 q{},   'zero bytes are a valid snapshot';
     is $read->( $directory->dirname ), undef, 'a directory cannot provide a child table';
-    is $read->("$file.missing"),       undef, 'a missing table is unavailable';
+    my $missing;
+    is warnings { $missing = $read->("$file.missing") }, [], 'a missing procfs file leaves diagnostics to its caller';
+    is $missing,                                         undef, 'a missing table is unavailable';
 };
 
 done_testing;
