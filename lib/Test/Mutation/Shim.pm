@@ -69,12 +69,12 @@ sub activate {
         $target->{device} = $stat[0];
         $target->{inode}  = $stat[1];
         my $base = _basename( $target->{original} );
-        push @{ $disk_files{$base} }, [ $target->{original}, @stat[ 0, 1 ] ] if @stat;
+        push @{ $disk_files{$base} }, [ _disk_path( $target->{original} ), @stat[ 0, 1 ] ] if @stat;
         if ( defined $target->{outside} ) {
             my @outside = stat $target->{outside};
             $target->{outside_device} = $outside[0];
             $target->{outside_inode}  = $outside[1];
-            push @{ $disk_files{$base} }, [ $target->{outside}, @outside[ 0, 1 ] ] if @outside;
+            push @{ $disk_files{$base} }, [ _disk_path( $target->{outside} ), @outside[ 0, 1 ] ] if @outside;
         }
         push @{ $by_base{$base} }, $target;
     }
@@ -143,8 +143,15 @@ sub _trace_main {
     return;
 }
 
+sub _disk_path {
+    my ($path) = @_;
+    $path =~ tr{\\}{/} if $^O eq 'MSWin32';
+    return $path;
+}
+
 sub _basename {
     my ($path) = @_;
+    $path = _disk_path($path);
     return $path =~ m{([^/]+)\z} ? $1 : $path;
 }
 
@@ -174,7 +181,14 @@ sub _include_directories {
     my @new;
     for my $entry (@INC) {
         next if ref $entry;
-        my $path = $entry =~ m{\A/} ? $entry : Cwd::getcwd() . "/$entry";
+        my $path;
+        if ( $^O eq 'MSWin32' ) {
+            require File::Spec;
+            $path = _disk_path( File::Spec->rel2abs($entry) );
+        }
+        else {
+            $path = $entry =~ m{\A/} ? $entry : Cwd::getcwd() . "/$entry";
+        }
         next if exists $STATE{include_seen}{$path};
         $STATE{include_seen}{$path} = 1;
         push @new, unpack 'H*', $path;
@@ -432,9 +446,10 @@ sub _loaded_from_disk {
     my $name    = _basename( $target->{original} );
     my $program = $STATE{program};
     return 1 if $program && $program->[0] eq $name && $program->[1] == $device && $program->[2] == $inode;
-    for my $path ( grep { defined && !ref } values %INC ) {
+    for my $path ( map { _disk_path($_) } grep { defined && !ref } values %INC ) {
         next if _basename($path) ne $name;
-        next if $path !~ m{\A/} && !_relative_disk_match( $path, $name, $device, $inode );
+        my $absolute = $^O eq 'MSWin32' ? $path =~ m{\A(?:[A-Za-z]:/|//)} : $path =~ m{\A/};
+        next if !$absolute && !_relative_disk_match( $path, $name, $device, $inode );
         my @stat = stat $path or next;
         return 1 if $stat[1] == $inode && $stat[0] == $device;
     }
