@@ -187,7 +187,7 @@ subtest 'an explicit release reports whether the lock and cleanup completed' => 
     like dies { Test::Mutation::Workspace::release( bless( {}, 'ForeignWorkspace' ), 0 ) },
       qr/not isa Test::Mutation::Workspace/, 'only a workspace can release its lease';
     my $kept = $saved->directory;
-    is $saved->release(1), 1,                'the caller receives one when a completed run is kept';
+    is $saved->release(1), 1, 'the caller receives one when a completed run is kept';
     ok -f "$kept/kept" && !-e "$kept/owner", 'retention replaces the reclaimable marker';
     ok !defined fileno $saved->_lock,        'the retained workspace releases the file lock';
     my $fails = Test::Mutation::Workspace::acquire($project);

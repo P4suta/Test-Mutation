@@ -3,7 +3,7 @@ use v5.36;
 use Moo;
 use Fcntl           qw(:DEFAULT :flock);
 use File::Spec      ();
-use Types::Standard qw(Bool FileHandle InstanceOf Int Str);
+use Types::Standard qw(Bool Enum FileHandle InstanceOf Int Str);
 use Type::Params    qw(signature_for);
 use Test::Mutation::Error;
 use Test::Mutation::Tree;
@@ -132,9 +132,19 @@ sub finish_lease ($self) {
 signature_for release => ( method => InstanceOf [__PACKAGE__], positional => [Bool], returns => Bool );
 
 sub release ( $self, $keep ) {
-    return 0 if $$ != $self->_pid;
+    return $self->release_status($keep) eq 'released' ? 1 : 0;
+}
+
+signature_for release_status => (
+    method     => InstanceOf [__PACKAGE__],
+    positional => [Bool],
+    returns    => Enum [qw(released lease-unverified incomplete)]
+);
+
+sub release_status ( $self, $keep ) {
+    return 'incomplete' if $$ != $self->_pid;
     my $lock = $self->_lock;
-    return 1 if !defined fileno $lock;
+    return 'released' if !defined fileno $lock;
     my $directory = $self->directory;
     my $attempt   = Test::Mutation::Try::attempt(
         sub {
@@ -147,9 +157,10 @@ sub release ( $self, $keep ) {
             return 1;
         }
     );
-    return 0 unless $attempt->{value};
+    return 'incomplete' if exists $attempt->{error};
+    return 'lease-unverified' unless $attempt->{value};
     close $lock or Test::Mutation::Error::raise( 'file-unclosable', path => "$directory/owner", reason => "$!" );
-    return 1;
+    return 'released';
 }
 
 1;
@@ -189,5 +200,11 @@ Checks whether the workspace's recorded process lease has been released.
 
 The acquiring process removes the workspace, or retains it when the argument is true.
 Returns true on success.
+
+=head2 release_status
+
+Releases the workspace and returns C<released> on success.
+C<lease-unverified> means the driver could not confirm release of the original process lease.
+C<incomplete> means another cleanup step failed or a different process requested release.
 
 =cut
