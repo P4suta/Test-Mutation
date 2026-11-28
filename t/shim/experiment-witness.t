@@ -1,8 +1,12 @@
 use strict;
 use warnings;
 use Test::More;
+use File::Temp ();
 use lib 't/shim/lib';
 use ShimHarness qw(project write_file write_spec run_perl run_bare all_records lib_dir);
+
+my $temporary = File::Temp::tempdir( 'witness records XXXXXXXX', TMPDIR => 1, CLEANUP => 1 );
+local @ENV{qw(TMPDIR TMP TEMP)} = ($temporary) x 3;
 
 # Experiment E9: the witness, one statement at the start of the last top-level statement of a target file.
 # It records from inside the file that the file compiled, so the record depends on no hook and on no load path.
@@ -339,7 +343,7 @@ my $ok = eval { require Seen::Module; 1 };
 print STDERR $@ unless $ok;
 print $ok ? 'loaded' : 'failed';
 PERL
-        my %command = ( root => $root, env => { $variable => "$root/records" }, args => [ '-Ilib', 'script.pl' ] );
+        my %command = ( root => $root, env => { $variable => "$root/records" }, args => [ "-I$root/lib", "$root/script.pl" ] );
         ( my $plain = $text ) =~ s/\Q$statement\E//;
         write_file( $file, $plain );
         my $ordinary = run_bare(%command);
