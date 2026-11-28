@@ -5,7 +5,6 @@ use Errno          ();
 use File::Basename ();
 use File::Temp     ();
 use IO::Select     ();
-use POSIX          ();
 our $faults;    ## no critic (Variables::ProhibitPackageVars)
 
 sub _sysread : prototype(*\$;$) {    ## no critic (Subroutines::RequireArgUnpacking)
@@ -87,14 +86,9 @@ sub refused ($code) {
 }
 
 subtest 'a child that cannot execute the interpreter terminates at the version probe' => sub {
-    my $pid = fork;
-    die "fork: $!" unless defined $pid;
-    if ( !$pid ) {
-        Test::Mutation::Select::_print_version("$project/missing-version-probe");    ## no critic (Subroutines::ProtectPrivateSubs)
-        POSIX::_exit(92);
-    }
-    waitpid $pid, 0;
-    is $? >> 8, 127, 'a failed exec cannot return into the driver';
+    my $result = Test::Mutation::Pool::capture( [ "$project/missing-version-probe", '-e', 'print $]' ], $project );
+    is [ $result->@{qw(exit signal)} ], [ 127, 0 ], 'the process supervisor reports the failed exec';
+    like $result->{errors}, qr/missing-version-probe/, 'the launch error identifies the missing program';
 };
 
 subtest 'the usable report destinations are checked before a test starts' => sub {
