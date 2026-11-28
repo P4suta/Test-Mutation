@@ -61,6 +61,7 @@ use lib 't/contract/lib', 't/e2e/lib', 't/lib';
 use Gate;
 use Invariants;
 use Library;
+use Raised;
 use Samples;
 use Sources;
 use Space;
@@ -583,6 +584,44 @@ measured(
     local *Test::Mutation::Tree::remove = sub (@) { die "stuck\n" };
     measured( { 'lib/Small.pm' => $module, 't/small.t' => $test }, in_place => 1 );
 }
+
+subtest 'run and exec report the workspace retained after an unverified lease' => sub {
+    my $project = directory( 'lib/Small.pm' => $module, 't/small.t' => $test );
+    my $mutant  = Test::Mutation::mutants( { root => $project } )->[0];
+    my $finish  = \&Test::Mutation::Workspace::Processes::finish;
+    for my $command (qw(run exec)) {
+        my $temporary = directory();
+        local @ENV{qw(TMPDIR TMP TEMP)} = ($temporary) x 3;
+        my @checked;
+        no warnings 'redefine';
+        local *Test::Mutation::Workspace::Processes::finish = sub ( $path, $marker ) {
+            push @checked, $path;
+            return $finish->( $path, $marker ) if @checked > 1;
+            rename $path, "$path.saved" or die "set aside the original lease: $!";
+            my $clear = $finish->( $path, $marker );
+            rename "$path.saved", $path or die "restore the original lease: $!";
+            return $clear;
+        };
+        my $error;
+        if ( $command eq 'run' ) {
+            $error = Raised::error( sub { Test::Mutation::run( { root => $project, jobs => 1, cache => 0 } ) } );
+            like $error, [ 'environment', 'workspace-lease-unverified', D() ], 'a run raises a typed environment error';
+        }
+        else {
+            my $result =
+              World::observe( [ 'exec', $mutant->id, '--keep-work', '--', $^X, '-e', 'exit 0' ], cwd => $project );
+            is $result->{exit}, 125, 'exec reports a tool failure after a successful command';
+            $error = [ undef, undef, $result->{stderr} ];
+        }
+        my ($retained) = glob "$temporary/mutation-*";
+        ok defined $retained, "$command preserves the workspace";
+        next if !defined $retained;
+        is \@checked, ["$retained/processes"], 'the release decision uses the original lease check once';
+        like $error && $error->[2], qr/\Q$retained\E/, "$command identifies the retained directory";
+        my $marker = $command eq 'exec' ? 'kept' : 'owner';
+        ok -f "$retained/$marker", "$command preserves the requested retention policy";
+    }
+};
 
 # A mutant that leaves a file in the project, which breaks another test from then on.
 my $writer =
