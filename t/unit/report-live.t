@@ -168,6 +168,7 @@ subtest 'phase events identify their start and only the measuring process publis
             die "fork: $!" unless defined $pid;
             if ( !$pid ) {
                 Test::Mutation::Event::checkpoint();
+                exit scalar @notifications if $^O eq 'MSWin32';
                 POSIX::_exit( scalar @notifications );
             }
             waitpid $pid, 0;
