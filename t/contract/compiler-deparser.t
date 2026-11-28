@@ -1,7 +1,9 @@
 use v5.36;
 use Test2::V0;
+use Cwd        ();
+use File::Temp ();
 use lib 't/e2e/lib';
-use Fixture qw(copy_of write_file);
+use Fixture qw(copy_of run_fixture write_file);
 use Test::Mutation;
 use Test::Mutation::Pool;
 use Test::Mutation::Runner;
@@ -67,4 +69,33 @@ for my $perl ( $^X, grep { defined && length } $ENV{TEST_MUTATION_SECOND_PERL} )
     };
 }
 ok $workspace->release(0), 'the inputs and generated backend can be removed';
+
+subtest 'a source that checks for the deparser cannot certify its compiler comparison' => sub {
+    my $project = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    write_file( "$project/lib/Limit.pm", <<'PERL' );
+package Limit;
+BEGIN {
+    require constant;
+    constant->import('LIMIT', exists $INC{'B/Deparse.pm'} ? 100 : 7);
+}
+sub below { return $_[0] < LIMIT }
+1;
+PERL
+    write_file( "$project/t/check.t", "use Test::More tests => 1; use Limit; ok Limit::below(1);\n" );
+    for ( 1 .. 2 ) {
+        my ($result) = run_fixture(
+            $project,
+            jobs    => 1,
+            cache   => 1,
+            shard   => '1/1',
+            enable  => ['comparison-boundary'],
+            disable => [qw(@removal arithmetic comparison-negation logical)]
+        );
+        my ($entry) = grep { $_->{mutant}->mutator eq 'comparison-boundary' } $result->entries->@*;
+        is $entry->{status},            'Survived', 'the covering test can accept a changed boundary';
+        is $entry->{compiled_digest},   undef,      'the program can distinguish the compile-time module set';
+        is $result->measurement_digest, undef,      'the source cannot certify a report for merging';
+        is $result->reused,             0,          'each run measures the comparison again';
+    }
+};
 done_testing;
