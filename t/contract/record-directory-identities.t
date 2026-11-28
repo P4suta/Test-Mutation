@@ -4,8 +4,9 @@ use Fcntl      ();
 use File::Temp ();
 use IO::File   ();
 use POSIX      ();
-use lib 't/e2e/lib';
+use lib 't/e2e/lib', 't/lib';
 use Fixture qw(write_file);
+use Raised;
 use Test::Mutation::Witness;
 use Test::Mutation::Shim ();
 use Test::Mutation::Runner;
@@ -17,6 +18,10 @@ my $task = "$work/tmp/first";
 my $file = write_file( "$task/marker", 'one' );
 mkdir "$work/records" or die "create records: $!";
 {
+    my ( @create, @flags, @closed );
+    my ( $failure, $descriptor );
+    local $^E = 5;
+    my $denied = "$^E";
     no warnings 'redefine';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
     local $INC{'Win32API/File.pm'}                    = __FILE__;
     local *Win32API::File::GENERIC_READ               = sub { 1 };
@@ -26,14 +31,63 @@ mkdir "$work/records" or die "create records: $!";
     local *Win32API::File::OPEN_EXISTING              = sub { 3 };
     local *Win32API::File::FILE_FLAG_BACKUP_SEMANTICS = sub { 16 };
     local *Win32API::File::HANDLE_FLAG_INHERIT        = sub { 1 };
-    local *Win32API::File::CreateFileW                = sub { 42 };
-    local *Win32API::File::SetHandleInformation       = sub { 1 };
-    local *Win32API::File::OsFHandleOpen = sub ( $owner, $handle, $access ) { return open $owner, '<', $file };
+    local *Win32API::File::CreateFileW                = sub (@args) {
+        push @create, \@args;
+        return $failure eq 'open' ? 0 : 42;
+    };
+    local *Win32API::File::SetHandleInformation = sub (@args) {
+        push @flags, \@args;
+        return 1 unless $failure eq 'inherit';
+        $^E = 5;    ## no critic (RequireLocalizedPunctuationVars)
+        return 0;
+    };
+    local *Win32API::File::CloseHandle = sub ($handle) {
+        push @closed, $handle;
+        $^E = 6;    ## no critic (RequireLocalizedPunctuationVars)
+        return 1;
+    };
+    local *Win32API::File::OsFHandleOpen = sub ( $owner, $handle, $access ) {
+        if ( $failure eq 'adopt' ) {
+            $^E = 5;    ## no critic (RequireLocalizedPunctuationVars)
+            return 0;
+        }
+        open $owner, '<', $file or die "open mock handle: $!";
+        $descriptor = fileno $owner;
+        return 1;
+    };
+    $failure = 'none';
     my ( $list_owner, $value ) = Test::Mutation::Witness::native_handle($task);
     is $value, 42, 'the pool receives the native handle in list context';
     ok defined fileno($list_owner), 'the pool can retain the handle for the duration of process creation';
     my $owner = Test::Mutation::Witness::native_handle($task);
     ok ref($owner) && defined fileno($owner), 'a scalar caller retains ownership of an open handle';
+    is [ $create[0]->@[ 1, 2, 4, 5 ] ], [ 1, 14, 3, 16 ], 'the file API opens the directory with cooperative sharing';
+    is $flags[0], [ 42, 1, 1 ], 'the child can inherit the registered handle';
+
+    $failure = 'open';
+    like Raised::error( sub { Test::Mutation::Witness::native_handle($task) } ),
+      [ 'environment', 'directory-unopenable', qr/\Q$task\E/ ], 'a missing directory does not create an open handle';
+    is \@closed, [], 'a failed open yields no handle to close';
+
+    $failure = 'adopt';
+    like Raised::error( sub { Test::Mutation::Witness::native_handle($task) } ),
+      [ 'environment', 'test-streams-unset', qr/\Q$denied\E/ ], 'a failed adoption preserves the system error';
+    is \@closed, [42], 'the unadopted native handle is released exactly once';
+
+    $failure = 'inherit';
+    like Raised::error( sub { Test::Mutation::Witness::native_handle($task) } ),
+      [ 'environment', 'test-streams-unset', qr/\Q$denied\E/ ], 'a non-inheritable handle cannot identify a child';
+    my $duplicate = POSIX::dup($descriptor);
+    ok !defined $duplicate, 'an adopted handle is released when setting inheritance fails';
+    POSIX::close($duplicate) if defined $duplicate;
+    is \@closed, [42], 'a Perl-owned handle does not use the manual release path';
+
+    $failure = 'none';
+    my $blocked = "$work/blocked";
+    write_file( "$blocked/records",           q{} );
+    write_file( "$blocked/tmp/fourth/marker", q{} );
+    like Raised::error( sub { Test::Mutation::Witness::native_handle("$blocked/tmp/fourth") } ),
+      [ 'environment', 'file-unwritable', qr/handle-42/ ], 'the child receives no unregistered measurement handle';
 }
 my $child = write_file( "$work/reserve.pl", <<'PERL' );
 use strict;
