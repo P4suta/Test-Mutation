@@ -1,6 +1,7 @@
 use v5.36;
 use Test2::V0;
 use Cwd        ();
+use File::Spec ();
 use File::Temp ();
 use lib 't/lib';
 use Raised;
@@ -321,7 +322,7 @@ subtest 'a call of the library' => sub {
     unlink "$root/mutation.toml";
     my $config = $call->( jobs => 2, min_score => 50, source => ['lib/A.pm'], in_place => 1 );
     is [ $config->jobs, $config->min_score, $config->source, $config->in_place, $config->root ],
-      [ 2, 50, ['lib/A.pm'], 1, $root ], 'the settings of a call';
+      [ 2, 50, ['lib/A.pm'], 1, File::Spec->canonpath($root) ], 'the settings of a call';
     write_file( 'mutation.toml', qq{jobs = 3\nsource = ["src"]\n} );
     my $over = $call->( jobs => 2 );
     is [ $over->jobs, $over->source ],       [ 2, ['src'] ], 'over the file';
@@ -354,7 +355,8 @@ subtest 'a call of the library' => sub {
       ),
       [ 'setting-invalid', 'cache takes true or false, not code' ],
       'code for a flag';
-    is Test::Mutation::Settings::of_call( {} )->root, Cwd::getcwd(), 'the directory of the process by default';
+    is Test::Mutation::Settings::of_call( {} )->root, File::Spec->canonpath( Cwd::getcwd() ),
+      'the directory of the process by default';
 };
 
 done_testing;
