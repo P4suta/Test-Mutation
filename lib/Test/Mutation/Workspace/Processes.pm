@@ -39,6 +39,13 @@ sub finish ( $path, $expected = undef ) {
         my $actual = marker($file);
         return 0 if !defined $actual || $actual ne $expected;
     }
+    return 0 unless _exclusive($file);
+    my @named  = lstat $path;
+    my @locked = stat $file;
+    return @named && @locked && $named[0] == $locked[0] && $named[1] == $locked[1];
+}
+
+sub _exclusive ($file) {
     return 1 if flock $file, LOCK_EX | LOCK_NB;
     my $until = Time::HiRes::time() + 1;
 
@@ -78,6 +85,7 @@ Forked descendants inherit the descriptor even when they leave the test process 
 
 On POSIX, returns true when the driver acquires an exclusive lock.
 An optional owner marker must match the opened lease.
+After the wait, the lease path must still name the locked file.
 If a shared lease remains open after one second, returns false so the workspace can be reclaimed later.
 On Windows, the Job Object controls process lifetime and C<finish> checks the lease file.
 
