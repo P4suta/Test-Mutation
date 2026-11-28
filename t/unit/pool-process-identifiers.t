@@ -160,12 +160,14 @@ subtest 'shutting down while output drains respects completed and newly reaped c
 
 subtest 'reserved and out-of-range process identifiers never reach the operating system' => sub {
     my $channel = File::Temp->new;
+    my $force   = Test::Mutation::Pool::Posix->can('_force');
     for my $pid ( undef, -1, 0, 1, 1.5, 'anything', 4_294_967_295 ) {
         my $process = { pid => $pid, channel => $channel };
         @requests = ();
         ok dies { Test::Mutation::Pool::Posix::request( $process, 'K' ) },
           'an invalid supervisor cannot receive a request';
         ok dies { Test::Mutation::Pool::Posix::finish($process) }, 'an invalid supervisor cannot be reaped';
+        ok dies { $force->($pid) }, 'an invalid command cannot enter the forced wait or signal path';
         is \@requests, [], 'neither a signal nor a wait reached the operating system';
     }
     is -s $channel->filename, 0, 'no request was written';
@@ -176,6 +178,25 @@ subtest 'reserved and out-of-range process identifiers never reach the operating
         ok dies { $group->('TERM') }, 'an invalid session leader cannot signal a group';
         is \@requests, [], 'the group identity check precedes operating system access';
     }
+};
+
+subtest 'only a specific fork result can identify the supervisor' => sub {
+    posix_channels() or return;
+    my $command = sub { die "a simulated supervisor started its command\n" };
+    no warnings 'redefine';
+    local *POSIX::setsid = sub { die "a simulated supervisor entered a session\n" };
+    local *POSIX::_exit  = sub { die "unexpected exit from the simulated supervisor\n" };    ## no critic (Variables::ProtectPrivateVars)
+    for my $pid ( undef, -1, 1, 1.5, 'anything', 4_294_967_295 ) {
+        local $kernel{fork} = $pid;
+        @requests = ();
+        ok dies { return scalar Test::Mutation::Pool::Posix::start( $command, [] ) },
+          'the invalid fork result is rejected';
+        is \@requests, [], 'neither a signal nor a wait used the rejected result';
+    }
+    local $kernel{fork} = 2;
+    my $supervisor = Test::Mutation::Pool::Posix::start( $command, [] );
+    is $supervisor->{pid},                      2,   'the first specific child PID is accepted';
+    is channel_bytes( $supervisor->{channel} ), q{}, 'the parent closed its copy of the peer';
 };
 
 subtest 'an inherited signal handler only addresses a specific process' => sub {
