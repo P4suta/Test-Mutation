@@ -47,12 +47,7 @@ _directory_id(handle)
             SetLastError(ERROR_DIRECTORY);
             XSRETURN_UNDEF;
         }
-        if (!GetFileInformationByHandleEx(directory, FileIdInfo, &id, sizeof(id))) {
-            ZeroMemory(&id, sizeof(id));
-            id.VolumeSerialNumber = info.dwVolumeSerialNumber;
-            CopyMemory(id.FileId.Identifier, &info.nFileIndexHigh, sizeof(DWORD));
-            CopyMemory(id.FileId.Identifier + sizeof(DWORD), &info.nFileIndexLow, sizeof(DWORD));
-        }
+        tm_file_id(directory, &info, &id);
         RETVAL = newSVpvn((const char *)&id, sizeof(id));
     OUTPUT:
         RETVAL

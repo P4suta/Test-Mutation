@@ -25,6 +25,41 @@ tm_error(const char *operation, DWORD error)
     croak("%s failed with Windows error %lu", operation, (unsigned long)error);
 }
 
+static void
+tm_file_id(HANDLE file, const BY_HANDLE_FILE_INFORMATION *info, FILE_ID_INFO *id)
+{
+    if (!GetFileInformationByHandleEx(file, FileIdInfo, id, sizeof(*id))) {
+        ZeroMemory(id, sizeof(*id));
+        id->VolumeSerialNumber = info->dwVolumeSerialNumber;
+        CopyMemory(id->FileId.Identifier, &info->nFileIndexHigh, sizeof(DWORD));
+        CopyMemory(id->FileId.Identifier + sizeof(DWORD), &info->nFileIndexLow, sizeof(DWORD));
+    }
+}
+
+#define TM_FILE_SNAPSHOT_SIZE 60
+
+static SV *
+tm_file_snapshot(HANDLE file)
+{
+    FILE_BASIC_INFO basic;
+    BY_HANDLE_FILE_INFORMATION info;
+    FILE_ID_INFO id;
+    char bytes[TM_FILE_SNAPSHOT_SIZE];
+
+    if (!GetFileInformationByHandleEx(file, FileBasicInfo, &basic, sizeof(basic))
+        || !GetFileInformationByHandle(file, &info))
+        return NULL;
+    tm_file_id(file, &info, &id);
+    CopyMemory(bytes, &basic.LastAccessTime, 8);
+    CopyMemory(bytes + 8, &basic.LastWriteTime, 8);
+    CopyMemory(bytes + 16, &basic.ChangeTime, 8);
+    CopyMemory(bytes + 24, &id, 24);
+    CopyMemory(bytes + 48, &info.nFileSizeLow, sizeof(DWORD));
+    CopyMemory(bytes + 52, &info.nFileSizeHigh, sizeof(DWORD));
+    CopyMemory(bytes + 56, &basic.FileAttributes, sizeof(DWORD));
+    return newSVpvn(bytes, sizeof(bytes));
+}
+
 #define TM_PORT "Test::Mutation::Pool::Windows::Port"
 #define TM_PROCESS "Test::Mutation::Pool::Windows::Process"
 
@@ -185,3 +220,52 @@ DESTROY(object)
         sv_setiv(SvRV(object), 0);
 
 INCLUDE: report.xsi
+
+MODULE = Test::Mutation  PACKAGE = Test::Mutation::Windows::FileTime
+
+SV *
+_times(path, stamp)
+        SV *path
+        SV *stamp
+    PREINIT:
+        HANDLE file;
+        FILETIME saved[2];
+        DWORD error, access;
+        STRLEN length;
+        const char *bytes;
+    CODE:
+        access = FILE_READ_ATTRIBUTES;
+        if (SvOK(stamp)) {
+            bytes = SvPVbyte(stamp, length);
+            if (length != TM_FILE_SNAPSHOT_SIZE)
+                croak("Expected a native file snapshot");
+            CopyMemory(saved, bytes, sizeof(saved));
+            access = FILE_WRITE_ATTRIBUTES;
+        }
+        file = CreateFileW((const WCHAR *)SvPVbyte_nolen(path), access,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+            OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+        if (file == INVALID_HANDLE_VALUE)
+            XSRETURN_UNDEF;
+        if (SvOK(stamp))
+            RETVAL = SetFileTime(file, NULL, &saved[0], &saved[1]) ? newSViv(1) : NULL;
+        else
+            RETVAL = tm_file_snapshot(file);
+        error = GetLastError();
+        CloseHandle(file);
+        if (!RETVAL) {
+            SetLastError(error);
+            XSRETURN_UNDEF;
+        }
+    OUTPUT:
+        RETVAL
+
+SV *
+_handle_snapshot(handle)
+        UV handle
+    CODE:
+        RETVAL = tm_file_snapshot(INT2PTR(HANDLE, handle));
+        if (!RETVAL)
+            XSRETURN_UNDEF;
+    OUTPUT:
+        RETVAL
