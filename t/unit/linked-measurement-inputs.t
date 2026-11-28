@@ -45,10 +45,11 @@ symlink $project, "$base/checkout" or die "alias the project root: $!";
 is Test::Mutation::Store::Key::published_outputs( "$base/checkout", [], [] ), [],
   'the linked directory keeps its reports when the project root also has an alias';
 my $physical = Test::Mutation::Tree->can('physical');
+
 for my $unavailable ( $project, "$project/inputs" ) {
     no warnings 'redefine';
     local *Test::Mutation::Tree::physical = sub ($path) {
-        return undef if $path eq $unavailable;
+        return if $path eq $unavailable;
         return $physical->($path);
     };
     is warnings {
@@ -67,6 +68,7 @@ symlink "$base/other", "$project/inputs" or die "point the alias at external dat
     is [ sort @{ Test::Mutation::Store::Key::published_outputs( $project, [], [] ) } ], [ sort @$published ],
       'an external volume path does not preserve a same-named project output';
 }
+unlink "$project/inputs" or die "remove the external directory link: $!";
 
 my $outside = "$base/other";
 symlink $outside, "$project/external" or die "link the external data: $!";

@@ -154,7 +154,7 @@ sub _project ( $root, $skip, $links, $outputs_only ) {
     $reports->{candidates} = { map { $_ => 1 } Test::Mutation::Report::Publication::names()->@* };
     my $digest  = _tree( $root, $skip, $reports, $links );
     my @targets = keys $reports->{targets}->%*;
-    my @outputs = grep {
+    my @outputs = $reports->{unresolved} ? () : grep {
         my $path = "$_/";
         !grep { index( "$_/", $path ) == 0 || index( $path, "$_/" ) == 0 } @targets;
     } $reports->{names}->@*;
@@ -271,7 +271,10 @@ sub _node ( $state, $path, $observed, $reports ) {
 
 sub _link_target ( $state, $reports, $absolute ) {
     my $target = Test::Mutation::Tree::physical($absolute);
-    return unless defined $target && defined $state->{physical_root};
+    if ( !defined $target || !defined $state->{physical_root} ) {
+        $reports->{unresolved} = 1 if -e $absolute;
+        return;
+    }
     my ( $kind, $relative ) = _location( $state->{physical_root}, $target );
     return unless $kind eq 'project' && length $relative;
     my $identity = join q{/}, ( stat $absolute )[ 0, 1 ];
