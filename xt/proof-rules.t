@@ -109,9 +109,10 @@ subtest 'validated identifiers reach their operating-system call unchanged' => s
 subtest 'a command cannot unwind into its supervisor cleanup' => sub {
     my $original = Test::Mutation::Source::read_bytes('lib/Test/Mutation/Try.pm');
     for my $case (
-        [ 'if $$ == $owner', 'if $$ != $owner' ],
+        [ 'if $$ == $owner',                    'if $$ != $owner' ],
         [ q{attempt( $code, 'interruption' );}, q{attempt( $code, 'interruption' ); $owner = $$;} ],
-    ) {
+      )
+    {
         my ( $before, $after ) = @$case;
         my %changed = ( %source, Try => $original );
         $changed{Try} =~ s/\Q$before\E/$after/ or die 'missing cleanup owner';

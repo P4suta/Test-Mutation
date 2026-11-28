@@ -6,7 +6,7 @@ use Library;
 use Test::Mutation::Source ();
 
 sub sources () {
-    my %required = map { $_ => 1 } qw(Select Merge Runner Pool Pool/Posix Types Workspace/Processes Signals);
+    my %required = map { $_ => 1 } qw(Select Merge Runner Pool Pool/Posix Types Workspace/Processes Signals Try);
     my %source;
     for my $path ( Library::modules()->@* ) {
         my $name = $path =~ s{\Alib/(?:Test/Mutation/)?}{}r =~ s{[.]pm\z}{}r;
@@ -156,6 +156,15 @@ sub check_signal_recipient ($signals) {
     return;
 }
 
+sub check_cleanup_owner ($try) {
+    my $capture = q!my$owner=$$;my$attempt=attempt($code,'interruption');!;
+    my $cleanup = q!Test::Mutation::Signals::deferred(sub{return[$cleanup->()]})if$$==$owner;!;
+    my $result  = q!die$attempt->{error}ifexists$attempt->{error};return$attempt->{value};!;
+    die 'unknown supervisor cleanup owner'
+      unless body( $try, 'with_cleanup' ) eq '{' . $capture . $cleanup . $result . '}';
+    return;
+}
+
 sub process_rules ( $types, $posix, $signals ) {
     check_supervisor_callers($posix);
     my ($minimum) = compact($types) =~ /declarePosixChildPid,asIntRange\[([0-9]+),POSIX::INT_MAX\(\)\];/;
@@ -184,6 +193,7 @@ sub process_rules ( $types, $posix, $signals ) {
 
 sub lean ($source) {
     my %doc = map { $_ => PPI::Document->new( \$source->{$_} ) || die "cannot parse $_" } keys %$source;
+    check_cleanup_owner( $doc{Try} );
     for my $name ( keys %doc ) {
         next if $name eq 'Pool/Posix';
         die "private supervisor operation in $name"
