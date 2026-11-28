@@ -1,6 +1,8 @@
 use v5.36;
 use utf8;
 use Test2::V0;
+use CPAN::Meta::YAML ();
+use TOML::Tiny       ();
 use lib 't/lib', 'xt/lib';
 use Gate;
 use ProofRules;
@@ -22,4 +24,11 @@ subtest 'the checked rules reject changes to the production decisions' => sub {
 };
 
 Gate::checked( 'production modules linked to the proof', scalar keys %source, at_least => 3 );
+
+my $tasks = TOML::Tiny::from_toml( Test::Mutation::Source::read_bytes('mise.toml') )->{tasks};
+is $tasks->{proofs}{run}, 'sh xt/bin/check-measurement-proofs', 'one command runs the pinned proof checker';
+ok scalar grep( { $_ eq 'mise run proofs' } $tasks->{'release-gate'}{run}->@* ), 'a local release checks the proofs';
+my $release = CPAN::Meta::YAML->read('.github/workflows/release-gate.yml')->[0]{jobs}{release};
+ok scalar grep( { ( $_->{run} || q{} ) eq 'mise run proofs' } $release->{steps}->@* ),
+  'the Linux distribution job checks the same kernel proofs';
 done_testing;
