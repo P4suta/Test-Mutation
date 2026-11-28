@@ -355,8 +355,8 @@ PERL
         my $run = run_bare(%command);
         is_deeply [ @{$run}{qw(status signal stderr)} ], [ @{$ordinary}{qw(status signal stderr)} ],
           "the $which statement preserves the ordinary compile failure for $case";
-        is "exit=$run->{status} output=$run->{stdout} records=" . blind_records("$root/records"),
-          ( $form eq 'module' ? 'exit=0 output=failed' : 'exit=255 output=' ) . " records=$records",
+        is_deeply [ $run->{stdout}, blind_records("$root/records") ],
+          [ $form eq 'module' ? 'failed' : q{}, $records ],
           "E9: the $which statement in $case";
     }
 }
