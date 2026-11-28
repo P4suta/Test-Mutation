@@ -70,6 +70,38 @@ sub run_in_project (@command) {
 
 sub record () { return run_in_project( 'sh', $runner ) }
 
+sub run_mounts ($arguments) {
+    my ($options) = $arguments =~ /^run\n(.*?)^sha256:[a-f0-9]{64}\n/ms;
+    die 'missing Docker run image' unless defined $options;
+    my @options = split /\n/, $options;
+    my @mounts;
+    while (@options) {
+        my $option = shift @options;
+        if ( $option =~ /\A(?:--(?:mount|tmpfs|volume|volumes-from)|-v)\z/ ) {
+            die "missing Docker option value for $option" if !@options;
+            push @mounts, "$option=" . shift @options;
+        }
+        elsif ( $option =~ /\A(--(?:mount|tmpfs|volume|volumes-from))=(.*)\z/ || $option =~ /\A(-v)(.+)\z/ ) {
+            push @mounts, "$1=$2";
+        }
+    }
+    return \@mounts;
+}
+
+sub expected_mounts ($hints) {
+    return bag {
+        item('--tmpfs=/work:exec,size=3g,uid=1000,gid=1000,mode=0755');
+        item('--tmpfs=/tmp:exec,size=512m,mode=1777');
+        item(
+            match(
+                qr{\A--mount=type=bind,source=\Q$project\E/mutation-report/[.]self-measurement[.][^/,]+/candidate[.]bundle,target=/candidate[.]bundle,readonly\z}
+            )
+        );
+        item("--mount=type=bind,source=$hints,target=/hints,readonly") if defined $hints;
+        end;
+    };
+}
+
 my ( $status, $events ) = record()->@*;
 is $status, 0, 'the checked release can record success';
 my @events = split /\n/, $events;
@@ -161,25 +193,28 @@ SH
     {
         like $arguments, qr/^\Q$setting\E$/m, "self-measurement passes $setting to Docker";
     }
-    like $arguments, qr/^type=bind,source=.*candidate[.]bundle,target=\/candidate[.]bundle,readonly$/m,
-      'the candidate bundle is read-only';
-    like $arguments,   qr/^type=bind,source=\Q$directory\E,target=\/hints,readonly$/m, 'detector hints are read-only';
-    unlike $arguments, qr/target=\/output/, 'self-measurement cannot write to a host mount';
+    is run_mounts($arguments), expected_mounts($directory),
+      'only the read-only bundle and detector hints come from the host';
+    for my $extra ( "--mount\ntype=bind,source=$scratch,target=/extra", "-v$scratch:/extra", '--volumes-from=extra' ) {
+        my $changed = $arguments =~ s/(?=^sha256:)/$extra\n/rm;
+        isnt run_mounts($changed), expected_mounts($directory), 'an additional mount fails the isolation check';
+    }
     is Test::Mutation::Source::read_bytes("$project/mutation-report/mutation.json"), "{}\n",
       'the release reads the new report from the container';
 
     local $ENV{TEST_MUTATION_DETECTOR_DIR} = q{};
     my $fresh = run_in_project( 'sh', $script );
-    is $fresh->[0], 0, 'the full measurement can run without earlier reports';
-    unlike $fresh->[1], qr/target=\/hints/, 'a fresh run mounts no detector hints';
+    is $fresh->[0],               0,                      'the full measurement can run without earlier reports';
+    is run_mounts( $fresh->[1] ), expected_mounts(undef), 'a fresh run mounts only the read-only bundle from the host';
 
     {
         local $ENV{MISSING_REPORT} = 1;
         isnt run_in_project( 'sh', $script )->[0], 0, 'a missing report rejects the run despite an earlier report';
         my $corpus = run_in_project( 'sh', $script, qw(prove -l xt/mutants) );
         is $corpus->[0], 0, 'the corpus requires its own test exit and no self-measurement report';
-        unlike $corpus->[1], qr/target=\/output/,              'the corpus has no writable host mount';
-        like $corpus->[1],   qr/^prove\n-l\nxt\/mutants\n\z/m, 'the test command reaches the isolated runtime';
+        is run_mounts( $corpus->[1] ), expected_mounts(undef),
+          'the corpus mounts only the read-only bundle from the host';
+        like $corpus->[1], qr/^prove\n-l\nxt\/mutants\n\z/m, 'the test command reaches the isolated runtime';
         like $corpus->[1], qr/^--cpus=2\n--memory=8g\n--memory-swap=8g$/m,
           'the corpus keeps its larger working set under a fixed memory limit';
     }
