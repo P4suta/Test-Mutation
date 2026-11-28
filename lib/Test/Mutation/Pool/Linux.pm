@@ -16,7 +16,7 @@ my $GET_CHILD_SUBREAPER = 37;
 my $POLL_EXIT           = 0x01000000 | 4 | 1;                                   # WNOWAIT, WEXITED and WNOHANG.
 
 sub _calls () {
-    return unless $^O eq 'linux' && $Config{ptrsize} == 8 && $Config{longsize} == 8;
+    return unless $^O eq 'linux' && $Config{ptrsize} == 8 && $Config{longsize} == 8 && $Config{intsize} == 4;
     my ($cpu) = split /-/, $Config{archname};
     return $CALLS{$cpu};
 }
@@ -99,7 +99,8 @@ sub has_children () {
 signature_for children => ( positional => [], returns => ArrayRef [PosixChildPid] );
 
 sub children () {
-    return _children()
+    my $local = _calls() ? _children() : undef;
+    return $local
       // Test::Mutation::Error::raise( 'process-wait-failed', reason => 'cannot read local child process identifiers' );
 }
 
