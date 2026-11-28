@@ -7,12 +7,15 @@ use File::Path       ();
 use File::Temp       ();
 use IO::Select       ();
 use IO::Socket::UNIX ();
+use POSIX            ();
 use Socket           ();
 use lib 't/lib', 't/e2e/lib';
 use Capability;
 use Fixture qw(write_file);
 use Test::Mutation::Pool;
+use Test::Mutation::Types qw(PosixChildPid);
 use Test::Mutation::Workspace;
+use Test::Mutation::Workspace::Processes;
 
 Capability::need( 'darwin', $^O eq 'darwin', 'the retained-workspace cases exercise macOS process supervision' );
 
@@ -67,8 +70,8 @@ if (mkdir $ENV{DETACHED_STARTED}) {
 is Sum::add(4, 1), 5, 'addition';
 PERL
 
-sub reply ($peer) {
-    return unless IO::Select->new($peer)->can_read(5);
+sub reply ( $peer, $seconds = 5 ) {
+    return unless IO::Select->new($peer)->can_read($seconds);
     my $count = sysread $peer, my $byte, 1;
     return defined $count ? $byte : undef;
 }
@@ -136,4 +139,49 @@ for my $shape (qw(group daemon)) {
         ok $next->release(0), 'the following workspace also closes';
     };
 }
+
+subtest 'a process that predates acquisition can hold the same lease independently' => sub {
+    my $temporary = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $project   = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    local $ENV{TMPDIR} = $temporary;
+    socketpair my $controller, my $peer, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0 or die "create socket: $!";
+    my $worker = fork;
+    die "fork independent reader: $!" unless defined $worker;
+    if ( !$worker ) {
+        close $controller or POSIX::_exit(1);
+        my $request = reply( $peer, 30 );
+        POSIX::_exit(1) unless defined $request && $request eq 'L';
+        my @paths = File::Glob::bsd_glob("$temporary/mutation-*/processes");
+        POSIX::_exit(1) unless @paths == 1;
+        my $lease = Test::Mutation::Workspace::Processes::inherit( $paths[0] );
+        syswrite( $peer, 'R' ) == 1 or POSIX::_exit(1);
+        $request = reply( $peer, 30 );
+        POSIX::_exit(1) unless defined $request && $request eq '?';
+        syswrite( $peer, '!' ) == 1 or POSIX::_exit(1);
+        my $released = reply( $peer, 30 );
+        close $lease or POSIX::_exit(1);
+        POSIX::_exit( defined $released && $released eq q{} ? 0 : 1 );
+    }
+
+    close $peer or die "close peer socket: $!";
+    my $workspace = Test::Mutation::Workspace::acquire($project);
+    my $held      = $workspace->directory;
+    local $SIG{PIPE} = 'IGNORE';
+    syswrite( $controller, 'L' ) == 1 or die "request the original lease: $!";
+    is reply($controller), 'R', 'the preexisting process opened the original shared lease';
+    my $state = eval { $workspace->release_status(0) };
+    is $state, 'lease-unverified', 'the workspace identifies a lease held outside its tasks' or diag $@;
+    ok -f "$held/owner", 'the marked directory remains for a later acquisition';
+    undef $workspace;
+    syswrite( $controller, '?' ) == 1 or die "request independent response: $!";
+    is reply($controller), '!', 'the independent process responds after release was refused';
+    shutdown $controller, Socket::SHUT_WR() or die "release the independent holder: $!";
+    is reply($controller), q{}, 'the independent holder closes its socket';
+    my $ended  = waitpid( PosixChildPid->assert_return($worker), 0 );
+    my $status = $?;
+    is [ $ended, $status ], [ $worker, 0 ], 'the original child releases its lease and exits normally';
+    my $next = Test::Mutation::Workspace::acquire($project);
+    ok !-e $held,         'the next acquisition reclaims the independently held workspace';
+    ok $next->release(0), 'the replacement workspace closes';
+};
 done_testing;
