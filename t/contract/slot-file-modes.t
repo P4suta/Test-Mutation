@@ -62,14 +62,14 @@ subtest 'an unresolved root or parent prevents placing new bytes' => sub {
     }
 };
 subtest 'placement stays in the inspected directory when a link changes' => sub {
-    my $alias    = "$slot/route";
+    my $route    = "$slot/route";
     my $physical = "$slot/validated";
     my $input    = write_file( "$physical/input.pm", 'original' );
     chmod oct '444', $input or die "protect the linked input: $!";
     return
       unless Capability::has(
         'directory-symlinks',
-        symlink( $physical, $alias ),
+        symlink( $physical, $route ),
         'the account cannot create directory symbolic links'
       );
     my $resolve = \&Test::Mutation::Tree::physical;
@@ -80,9 +80,9 @@ subtest 'placement stays in the inspected directory when a link changes' => sub 
         no warnings 'redefine';
         local *Test::Mutation::Tree::physical = sub ($path) {
             my $result = $resolve->($path);
-            if ( $path eq $alias ) {
-                unlink $alias or die "remove the inspected link: $!";
-                symlink "$base/neighbor", $alias or die "redirect the fixture link: $!";
+            if ( $path eq $route ) {
+                unlink $route or die "remove the inspected link: $!";
+                symlink "$base/neighbor", $route or die "redirect the fixture link: $!";
             }
             return $result;
         };
@@ -91,9 +91,8 @@ subtest 'placement stays in the inspected directory when a link changes' => sub 
             die "unverified temporary directory\n" if $options{DIR} ne $where;
             return $create->( $class, %options );
         };
-        is eval { Test::Mutation::Workspace::Slot::install( $slot, 'route/input.pm', 'placed', {} ) },
-          ['route/input.pm'], 'the inspected file is replaced after the link moves'
-          or diag $@;
+        my $installed = eval { Test::Mutation::Workspace::Slot::install( $slot, 'route/input.pm', 'placed', {} ) };
+        is $installed, ['route/input.pm'], 'the inspected file is replaced after the link moves' or diag $@;
     }
     is \@temporary,                                [$where], 'the replacement is prepared beside the inspected file';
     is Test::Mutation::Source::read_bytes($input), 'placed', 'the inspected directory receives the new bytes';
