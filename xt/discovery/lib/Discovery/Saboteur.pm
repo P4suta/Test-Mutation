@@ -1,8 +1,9 @@
 package Discovery::Saboteur;
 use v5.36;
-use File::Path  ();
-use POSIX       ();
-use Time::HiRes ();
+use Fcntl      qw(F_SETFD);
+use File::Path ();
+use POSIX      ();
+use Discovery::Registration;
 
 # Each saboteur is the adapter with one part replaced: it breaks one invariant, and the check of that invariant must say so.
 # Damage is done for real in the files and processes of the run, so the observation code of the adapter is what detects it.
@@ -70,28 +71,28 @@ sub _loses_when ($condition) {
     );
 }
 
-# The sleeper leaves the harness as a grandchild, registers itself, and ends on its own after its sleep.
+my $SLEEPER = <<'PERL';
+my ($module, $descriptor, $seconds) = @ARGV;
+require $module;
+open my $lease, "<&=$descriptor" or die "open inherited fixture registration: $!";
+Discovery::Registration::wait_for_release($lease, $seconds);
+PERL
+
 sub _leave_process ( $project, $temporary, $settings ) {
     my $registry = $project->registry;
+    my $lease    = Discovery::Registration::create( $registry, 'the sleeper of the saboteur' );
     my $pid      = fork;
     die "fork: $!" if !defined $pid;
     if ( !$pid ) {
         my $inner = fork;
         POSIX::_exit( defined $inner ? 0 : 1 ) if !defined $inner || $inner;
-        if ( open my $handle, '>', "$registry/$$.new" ) {
-            print {$handle} "the sleeper of the saboteur\n";
-            close $handle;
-            rename "$registry/$$.new", "$registry/$$";
-        }
-        exec {$^X} $^X, '-e', "sleep $SLEEP_SECONDS" or POSIX::_exit(127);
+        fcntl $lease, F_SETFD, 0 or POSIX::_exit(126);
+        exec {$^X} $^X, '-e', $SLEEPER, "$registry/Registration.pm", fileno($lease), $SLEEP_SECONDS
+          or POSIX::_exit(127);
     }
-    waitpid $pid, 0;
-    my $deadline = Time::HiRes::time() + 5;
-    while ( Time::HiRes::time() < $deadline ) {
-        my @registered = glob "$registry/[0-9]*[0-9]";
-        last if @registered;
-        Time::HiRes::sleep(0.01);
-    }
+    close $lease                          or die "close fixture registration: $!";
+    my $waited = waitpid( $pid, 0 );
+    die "start sleeper: $?" if $waited != $pid || $? != 0;
     return;
 }
 

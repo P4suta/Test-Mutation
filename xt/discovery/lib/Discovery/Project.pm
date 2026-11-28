@@ -10,13 +10,15 @@ use File::Temp  ();
 use POSIX       ();
 use Time::HiRes ();
 use Discovery::Child;
+use Discovery::Registration;
 
 # A generated project stands in a scratch directory of its own, next to the registry of the processes its tests start.
 # The scratch directory holds every file of a case, so one removal ends the case.
 
-my $GRACE_SECONDS = 1;
-my $PROVE_SECONDS = 30;
-my %OUTSIDE       = map { $_ => 1 } '.mutation', 'mutation-report', '.git';
+my $GRACE_SECONDS     = 1;
+my $PROVE_SECONDS     = 30;
+my $REGISTRATION_FILE = Cwd::abs_path( $INC{'Discovery/Registration.pm'} );
+my %OUTSIDE           = map { $_ => 1 } '.mutation', 'mutation-report', '.git';
 my %OWNER;
 
 sub new ( $class, %arg ) {
@@ -26,6 +28,7 @@ sub new ( $class, %arg ) {
       $class;
     File::Path::make_path( $self->{root}, $self->{registry} );
     $OWNER{$scratch} = $$;
+    File::Copy::copy( $REGISTRATION_FILE, "$self->{registry}/Registration.pm" ) or die "copy fixture registration: $!";
     return $self;
 }
 
