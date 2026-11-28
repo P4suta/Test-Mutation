@@ -1,0 +1,126 @@
+use v5.36;
+use Test2::V0;
+use Encode     ();
+use Fcntl      qw(LOCK_EX LOCK_NB LOCK_SH);
+use File::Temp ();
+use IO::File   ();
+use XSLoader   ();
+use Test::Mutation::Report::Windows;
+use Test::Mutation::Signals;
+
+my $adapter = 'Test::Mutation::Report::Windows';
+local $INC{'Test/Mutation/Windows/Path.pm'} = __FILE__;
+local $INC{'Win32API/File.pm'}              = __FILE__;
+no warnings qw(once redefine);
+local *Test::Mutation::Windows::Path::wide = sub ($path) { return Encode::encode( 'UTF-16LE', "$path\0" ) };
+{
+    my @boot;
+    local *XSLoader::load = sub (@args) { push @boot, \@args; return };
+    $adapter->can('_native')->();
+    is \@boot, [ [ 'Test::Mutation', $Test::Mutation::Report::Windows::VERSION ] ],
+      'the adapter loads the native extension on first use';
+}
+
+my ( @opens, @closes, @locks, @waits );
+my ( $directory, $id, $close_error ) = ( 12, "\x0f\x80", 0 );
+my @tokens;
+local *Win32API::File::FILE_SHARE_READ            = sub () { return 1 };
+local *Win32API::File::FILE_SHARE_WRITE           = sub () { return 2 };
+local *Win32API::File::OPEN_EXISTING              = sub () { return 3 };
+local *Win32API::File::FILE_FLAG_BACKUP_SEMANTICS = sub () { return 0x02000000 };
+local *Win32API::File::CreateFileW = sub (@args) { push @opens, \@args;     return $directory };
+local *Win32API::File::CloseHandle = sub ($handle) { push @closes, $handle; return $handle != $close_error };
+local *Test::Mutation::Report::Windows::_directory_id = sub ($handle) { return $handle == 12 ? $id : undef };         ## no critic (Variables::ProtectPrivateVars)
+local *Test::Mutation::Report::Windows::_try_lock     = sub (@args) { push @locks, \@args; return shift @tokens };    ## no critic (Variables::ProtectPrivateVars)
+local *Time::HiRes::sleep                             = sub ($time) { push @waits, $time;  return };
+
+subtest 'a directory lock holds the directory and its object until close' => sub {
+    @tokens = ( 0, 19 );
+    my $writer = Test::Mutation::Report::Windows::directory_lock( 'base', LOCK_EX, 'shown' );
+    is \@opens, [ [ Encode::encode( 'UTF-16LE', "base\0" ), 0, 3, [], 3, 0x02000000, [] ] ],
+      'directory access preserves paths and allows concurrent readers and writers';
+    is \@locks, [ ( [ 'Global\\Test-Mutation-Report-0f80', LOCK_EX ] ) x 2 ],
+      'the same volume and file identity is retried after contention';
+    is \@waits, [0.01], 'a blocking request waits before retrying';
+    ok $adapter->CLONE_SKIP, 'the creating interpreter owns the handles';
+    is \@closes, [], 'both handles remain open';
+    $close_error = 19;
+    ok !close($writer), 'the caller observes a failed release';
+    is \@closes, [ 19, 12 ], 'the remaining handle is closed after a release error';
+    undef $writer;
+    is \@closes, [ 19, 12 ], 'scope exit cannot close a reused handle';
+    $close_error = 0;
+};
+
+subtest 'directory errors retain the operation and release each acquired handle' => sub {
+    $directory = 0;
+    like dies { Test::Mutation::Report::Windows::directory_lock( 'base', LOCK_SH, 'shown' ) }, qr/cannot open shown/,
+      'an inaccessible directory reports its visible name';
+    $directory = 12;
+    $id        = undef;
+    @closes    = ();
+    like dies { Test::Mutation::Report::Windows::directory_lock( 'base', LOCK_EX, 'shown' ) }, qr/cannot open shown/,
+      'the directory must supply its identity';
+    is \@closes, [12], 'an unidentified directory closes';
+    $id = "\x0f\x80";
+
+    for my $mode ( LOCK_SH, LOCK_EX ) {
+        @tokens = (undef);
+        @closes = ();
+        my $error = dies { Test::Mutation::Report::Windows::directory_lock( 'base', $mode, 'shown' ) };
+        is $error->id, $mode == LOCK_SH ? 'file-unreadable' : 'file-unwritable', 'the lock error names the operation';
+        is \@closes,   [12], 'an object error releases the directory';
+    }
+    @tokens = (0);
+    @closes = @waits = ();
+    is Test::Mutation::Report::Windows::directory_lock( 'base', LOCK_SH | LOCK_NB, 'shown' ), undef,
+      'a busy nonblocking reader returns to its caller';
+    is [ \@closes, \@waits, $locks[-1] ], [ [12], [], [ 'Global\\Test-Mutation-Report-0f80', 0 ] ],
+      'a nonblocking read releases the directory without waiting';
+    isa_ok dies { Test::Mutation::Report::Windows::directory_lock( [], LOCK_SH, 'shown' ) }, ['Error::TypeTiny'];
+};
+
+subtest 'a pending interruption releases a waiting directory' => sub {
+    @tokens = ( 0, 19 );
+    @closes = ();
+    local *Test::Mutation::Signals::check = sub { die "interrupted while waiting" };
+    like dies { Test::Mutation::Report::Windows::directory_lock( 'base', LOCK_SH, 'shown' ) },
+      qr/interrupted while waiting/, 'a blocking reader observes the pending interruption';
+    is \@closes, [12], 'the interrupted attempt holds no handle';
+};
+
+subtest 'marker access retains the opened file and rejects unknown objects' => sub {
+    my $fixture = File::Temp->new;
+    my ( $raw, $convert ) = ( 17, 1 );
+    my ( @markers, @modes );
+    local *Test::Mutation::Report::Windows::_open_marker = sub (@args) { push @markers, \@args; return $raw };    ## no critic (Variables::ProtectPrivateVars)
+    local *Win32API::File::OsFHandleOpen                 = sub ( $file, $handle, $mode ) {
+        push @modes, [ $handle, $mode ];
+        return unless $convert;
+        return $file->open( $fixture->filename, $mode eq 'rb' ? '<:raw' : '+<:raw' );
+    };
+    for my $mode ( [ 0, 0 ], [ 1, 1 ], [ 1, 0 ] ) {
+        my $file = Test::Mutation::Report::Windows::marker( 'record', @$mode );
+        ok close($file), 'the converted handle can be closed by the caller';
+    }
+    is \@modes, [ [ 17, 'rb' ], [ 17, 'rwb' ], [ 17, 'rwb' ] ], 'the native file is opened in binary mode';
+    is \@markers, [ map { [ Encode::encode( 'UTF-16LE', "record\0" ), @$_ ] } [ 0, 0 ], [ 1, 1 ], [ 1, 0 ] ],
+      'the adapter distinguishes new records, updates, and reads';
+    $raw = 0;
+    is Test::Mutation::Report::Windows::marker( 'record', 0, 0 ), undef,
+      'an unsuitable metadata object stays untouched';
+    $raw = undef;
+    is dies { Test::Mutation::Report::Windows::marker( 'record', 1, 1 ) }->id, 'file-unwritable',
+      'an exclusive creation error reaches the publisher';
+    ( $raw, $convert ) = ( 18, 0 );
+    @closes = ();
+
+    for my $write ( 0, 1 ) {
+        my $error = dies { Test::Mutation::Report::Windows::marker( 'record', $write, 0 ) };
+        is $error->id, $write ? 'file-unwritable' : 'file-unreadable', 'conversion preserves the operation';
+    }
+    is \@closes, [ 18, 18 ], 'failed conversions close their native handles';
+    isa_ok dies { Test::Mutation::Report::Windows::marker( [], 1, 1 ) }, ['Error::TypeTiny'];
+};
+
+done_testing;

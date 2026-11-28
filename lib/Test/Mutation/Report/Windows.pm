@@ -63,6 +63,8 @@ sub directory_lock ( $directory, $mode, $display ) {
         ) unless defined $token;
         last   if $token;
         return if $mode & LOCK_NB;
+        require Test::Mutation::Signals;
+        Test::Mutation::Signals::check();
         Time::HiRes::sleep(0.01);
     }
     push @$held, $token;
