@@ -2,6 +2,7 @@ use v5.36;
 use Test2::V0;
 use Encode     ();
 use File::Temp ();
+use XSLoader   ();
 use Test::Mutation::Windows::FileTime;
 
 my $epoch    = pack 'V2', 0xd53e8000,  0x019db1de;
@@ -11,6 +12,36 @@ my $id       = pack 'V6', 4 .. 9;
 my $details  = $id . pack( 'V3', 13, 0, 32 );
 my $stamp    = $older . $later . $epoch . $details;
 my $expected = Encode::encode( 'UTF-16LE', "C:/sample\0" );
+
+subtest 'each Windows file operation can load the native adapter on first use' => sub {
+    my $file       = File::Temp->new;
+    my @operations = (
+        [ sub { Test::Mutation::Windows::FileTime::snapshot('C:/sample') },        $stamp ],
+        [ sub { Test::Mutation::Windows::FileTime::snapshot_handle($file) },       $stamp ],
+        [ sub { Test::Mutation::Windows::FileTime::apply( 'C:/sample', $stamp ) }, 1 ],
+    );
+    for my $operation (@operations) {
+        my @loads;
+        no warnings 'redefine';
+        local $INC{'Win32API/File.pm'} = __FILE__;
+        local *Win32API::File::GetOsFHandle = sub ($fh) { return fileno $fh };
+        local *Test::Mutation::Windows::FileTime::_times;              ## no critic (RequireInitializationForLocalVars, ProtectPrivateVars)
+        local *Test::Mutation::Windows::FileTime::_handle_snapshot;    ## no critic (RequireInitializationForLocalVars, ProtectPrivateVars)
+        local *XSLoader::load = sub ( $module, $version ) {
+            push @loads, [ $module, $version ];
+            *Test::Mutation::Windows::FileTime::_times = sub ( $path, $value ) {    ## no critic (ProtectPrivateVars)
+                return defined $value ? 1 : $stamp;
+            };
+            *Test::Mutation::Windows::FileTime::_handle_snapshot = sub ($handle) { return $stamp };    ## no critic (ProtectPrivateVars)
+            return;
+        };
+        is $operation->[0]->(), $operation->[1], 'the first call uses the registered operation';
+        is $operation->[0]->(), $operation->[1], 'the next call reuses the adapter';
+        is \@loads, [ [ 'Test::Mutation', $Test::Mutation::Windows::FileTime::VERSION ] ],
+          'the release library loads once';
+    }
+};
+
 my @requests;
 {
     no warnings 'redefine';                                                       ## no critic (TestingAndDebugging::ProhibitNoWarnings)
