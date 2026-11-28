@@ -29,6 +29,12 @@ sub physical ($path) {
     return Test::Mutation::Windows::Path::resolved($path);
 }
 
+signature_for relative => ( positional => [ Str, Str ], returns => Str );
+
+sub relative ( $root, $path ) {
+    return join '/', File::Spec->splitdir( File::Spec->abs2rel( $path, $root ) );
+}
+
 signature_for contains => ( positional => [ Str, Str ], returns => Bool );
 
 sub contains ( $root, $path ) {
@@ -340,6 +346,10 @@ Every function dies with a L<Test::Mutation::Error> of the kind C<environment> w
 =head2 physical
 
 Resolves a filesystem path through symbolic links and returns C<undef> when the operating system cannot resolve the path.
+
+=head2 relative
+
+Returns the relative path using the forward slashes of the source inventory.
 
 =head2 contains
 

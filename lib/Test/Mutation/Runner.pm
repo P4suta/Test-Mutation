@@ -308,9 +308,9 @@ sub _build_command ( $run, $root, $command ) {
 sub _inside ( $project, $path ) {
     my $absolute = File::Spec->rel2abs( $path, $project );
     return unless Test::Mutation::Tree::contains( $project, $absolute );
-    my $relative = File::Spec->abs2rel( $absolute, $project );
+    my $relative = Test::Mutation::Tree::relative( $project, $absolute );
     return if $relative eq File::Spec->curdir;
-    return join '/', File::Spec->splitdir($relative);
+    return $relative;
 }
 
 # Each copy has the name of the project inside a directory of its own.

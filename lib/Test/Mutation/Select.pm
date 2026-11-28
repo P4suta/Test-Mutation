@@ -15,6 +15,7 @@ use Test::Mutation::Selection;
 use Test::Mutation::Signals;
 use Test::Mutation::Source;
 use Test::Mutation::Suppression;
+use Test::Mutation::Tree;
 use Test::Mutation::Try;
 use Test::Mutation::Error;
 use Test::Mutation::Types qw(PathSelection);
@@ -52,7 +53,9 @@ sub paths ( $root, $operands, $sources ) {
         ( $path, $lines ) = ( $1, $2 ) if !-e File::Spec->rel2abs( $path, $root ) && $operand =~ /\A(.+):([^:]*)\z/;
         my $absolute = File::Spec->rel2abs( $path, $root );
         _refuse( $operand, 'the path does not exist' ) if !length $path || !-e $absolute;
-        my $relative  = File::Spec->abs2rel( Cwd::abs_path($absolute), $root );
+        my $physical = Cwd::abs_path($absolute);
+        _refuse( $operand, 'the path does not exist' ) unless defined $physical;
+        my $relative  = Test::Mutation::Tree::relative( $root, $physical );
         my $directory = -d $absolute;
         _refuse( $operand, 'a line range needs a file' ) if defined $lines && ( $directory || !length $lines );
         my $ranges = defined $lines ? _ranges( $operand, $lines ) : [];
