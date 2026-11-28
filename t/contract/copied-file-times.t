@@ -1,43 +1,18 @@
 use v5.36;
 use Test2::V0;
-use Cwd         ();
-use File::Temp  ();
-use Time::HiRes ();
-use lib 't/e2e/lib';
-use Fixture qw(write_file);
+use Cwd        ();
+use File::Temp ();
+use lib 't/e2e/lib', 't/lib';
+use FileTimeFixture ();
+use Fixture         qw(write_file);
 use Test::Mutation::Build;
 use Test::Mutation::Tree;
 
 my $base   = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
 my $source = write_file( "$base/original/lib/Clock.pm", "1;\n" );
-my $clock  = write_file( "$base/clock.ps1",             <<'POWERSHELL' );
-param([string]$Mode,[string]$Path,[int]$Access=0,[int]$Write=0)
-$ErrorActionPreference='Stop'
-$epoch=[DateTimeOffset]::FromUnixTimeSeconds(1600000000).UtcDateTime
-if ($Mode -eq 'set') {
-    [IO.File]::SetLastAccessTimeUtc($Path,$epoch.AddTicks($Access))
-    [IO.File]::SetLastWriteTimeUtc($Path,$epoch.AddTicks($Write))
-} else {
-    Write-Output ([IO.File]::GetLastAccessTimeUtc($Path).Ticks - $epoch.Ticks)
-    Write-Output ([IO.File]::GetLastWriteTimeUtc($Path).Ticks - $epoch.Ticks)
-}
-POWERSHELL
 
 sub clocks ( $mode, $path, @times ) {
-    if ( $^O eq 'MSWin32' ) {
-        open my $out, '-|', 'powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $clock, $mode, $path,
-          @times
-          or die "run native clock: $!";
-        chomp( my @result = <$out> );
-        close $out or die "native clock failed with status $?";
-        return @result;
-    }
-    if ( $mode eq 'set' ) {
-        my @seconds = map { 1_600_000_000 + $_ / 10_000_000 } @times;
-        Time::HiRes::utime( $seconds[0], $seconds[1], $path ) or die "set subsecond times: $!";
-        return;
-    }
-    return map { sprintf '%.0f', ( $_ - 1_600_000_000 ) * 10_000_000 } ( Time::HiRes::stat($path) )[ 8, 9 ];
+    return FileTimeFixture::ticks( $mode, $path, 1_600_000_000, @times );
 }
 
 my ( $access, $modified ) = $^O eq 'MSWin32' ? ( 2_500_001, 7_500_007 ) : ( 2_500_000, 7_500_000 );

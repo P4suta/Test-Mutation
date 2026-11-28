@@ -1,10 +1,10 @@
 use v5.36;
 use Test2::V0;
-use Config      qw(%Config);
-use File::Temp  ();
-use Time::HiRes ();
+use Config     qw(%Config);
+use File::Temp ();
 use lib 't/lib', 't/e2e/lib';
-use Fixture qw(write_file);
+use FileTimeFixture ();
+use Fixture         qw(write_file);
 use Raised;
 use Test::Mutation::Build;
 use Test::Mutation::Launch;
@@ -16,11 +16,15 @@ use Test::Mutation::Workspace::Slot;
 sub directory () { return File::Temp::tempdir( CLEANUP => 1 ) }
 
 sub stamp ( $path, $seconds ) {
-    Time::HiRes::utime( $seconds, $seconds, $path ) or die "utime $path: $!";
+    my $ticks = int( $seconds * 10_000_000 );
+    FileTimeFixture::ticks( 'set', $path, 0, $ticks, $ticks );
     return;
 }
 
-sub mtime ($path) { return ( Time::HiRes::stat($path) )[9] }
+sub mtime ($path) {
+    my ( undef, $modified ) = FileTimeFixture::ticks( 'get', $path, 0 );
+    return $modified / 10_000_000;
+}
 
 subtest 'a platform-specific XS input requires a build only on its platform' => sub {
     my $root = directory();
@@ -182,10 +186,10 @@ subtest 'build failures report the process result and the end of its diagnostic'
     my $config    = Test::Mutation::Settings::of_call( { root => $root } );
     my $run       = { workspace => $workspace, config => $config };
     for my $case (
-        [ 'exit 0',                                                          undef ],
-        [ 'exit 7',                                                          'exit 7, signal 0' ],
-        [ 'kill 15, $$; sleep 10',                                           'exit 0, signal 15' ],
-        [ 'sleep 20',                                                        'time limit', 1 ],
+        [ 'exit 0',                undef ],
+        [ 'exit 7',                'exit 7, signal 0' ],
+        [ 'kill 15, $$; sleep 10', $^O eq 'MSWin32' ? 'Terminating on signal SIGBREAK(21)' : 'exit 0, signal 15' ],
+        [ 'sleep 20',              'time limit', 1 ],
         [ 'print "build\n\nsteps"; print STDERR "last\tmessage \n"; exit 1', 'build steps last message' ],
         [ 'print "discarded", "a" x 477, "end\n"; exit 1', ( 'a' x 477 ) . 'end' ],
       )
