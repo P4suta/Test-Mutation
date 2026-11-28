@@ -1,6 +1,5 @@
 use v5.36;
 use Test2::V0;
-use Cwd ();
 use lib 't/e2e/lib';
 use Fixture qw(copy_of write_file);
 use Test::Mutation;
@@ -31,11 +30,11 @@ for my $perl ( $^X, grep { defined && length } $ENV{TEST_MUTATION_SECOND_PERL} )
         local $ENV{REAL_PERL_CONFIG} = $config->{output};
         $run->{perl} = $perl;
         for my $entry (
-            [ plain => q{package Example; sub small { $_[0] < 3 } 1;}, 0 ],
-            [ blocks => q{BEGIN { print "begin\n" } CHECK { print "check\n" } sub small { $_[0] < 3 }}, undef ],
+            [ plain  => q{package Example; sub small { $_[0] < 3 } 1;},                                        0 ],
+            [ blocks => q{BEGIN { print "begin\n" } CHECK { print "check\n" } sub small { $_[0] < 3 }},        undef ],
             [ config => q{package Example; use Config (); sub version { return $Config::Config{version} } 1;}, 1 ],
-            [ syntax => q{my $broken = ;}, undef ],
-            [ phase  => q{BEGIN { die "phase failure\n" }}, undef ],
+            [ syntax => q{my $broken = ;},                                                                     undef ],
+            [ phase  => q{BEGIN { die "phase failure\n" }},                                                    undef ],
           )
         {
             my ( $case, $text, $expected ) = @$entry;
@@ -44,19 +43,19 @@ for my $perl ( $^X, grep { defined && length } $ENV{TEST_MUTATION_SECOND_PERL} )
             delete $run->{source_reads}{$path};
             for my $deparse ( 0, 1 ) {
                 $run->{config} = Test::Mutation::Settings::of_call( { root => $root, equivalence => $deparse } );
-                my $task = Test::Mutation::Runner::_compile_task( $run, $job, 'syntax-original', $source, '-c' );    ## no critic (Subroutines::ProtectPrivateSubs)
+                my $task    = Test::Mutation::Runner::_compile_task( $run, $job, 'syntax-original', $source, '-c' );   ## no critic (Subroutines::ProtectPrivateSubs)
                 my @command = $task->{command}->@*;
                 splice @command, 1, 0, "-I$vendor";
-                local @ENV{ keys $task->{env}->%* } = values $task->{env}->%*;
+                local %ENV = ( %ENV, $task->{env}->%* );
                 my $option = $deparse ? '-MO=Deparse' : '-c';
                 my $native = Test::Mutation::Pool::capture( [ $perl, "-I$vendor", $option, $source ], $task->{cwd} );
-                my $actual = Test::Mutation::Pool::capture( \@command, $task->{cwd} );
+                my $actual = Test::Mutation::Pool::capture( \@command,                                $task->{cwd} );
                 is $actual, $native, "$case preserves the output, warnings and exit of $option";
                 next unless defined $expected;
                 is $actual->{exit}, 0, "$case compiles successfully" or diag $actual->{errors};
-                ok -e $task->{env}{TEST_MUTATION_COMPILER_INPUTS}, "$case produces a compiler input record"
-                  or do { diag "operands=$task->{env}{TEST_MUTATION_COMPILER_READS} arguments=@command"; next };
-                my $record = Test::Mutation::Source::read_bytes( $task->{env}{TEST_MUTATION_COMPILER_INPUTS} );
+                my $file = $task->{env}{TEST_MUTATION_COMPILER_INPUTS};
+                next unless ok -f $file, "$case produces a compiler input record";
+                my $record = Test::Mutation::Source::read_bytes($file);
                 my $needle = 'm' . unpack( 'H*', $module );
                 is !!( $record =~ /^\Q$needle\E$/m ), !!$expected, "$case records only the program's configuration";
             }

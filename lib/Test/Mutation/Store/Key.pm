@@ -43,7 +43,8 @@ sub environment ( $env, $project = undef ) {
     my %values = %$env;
     if ( defined $project ) {
         my $separator = $Config{path_sep};
-        my $root      = Test::Mutation::Tree::physical($project) || ( $^O eq 'MSWin32' ? File::Spec->rel2abs($project) : $project );
+        my $root =
+          Test::Mutation::Tree::physical($project) || ( $^O eq 'MSWin32' ? File::Spec->rel2abs($project) : $project );
         for my $name ( grep { defined $values{$_} } qw(PATH PERL5LIB PERLLIB) ) {
             $values{$name} =
               digest( map { _search_path( $project, $root, $_ ) } split /\Q$separator\E/, $values{$name}, -1 );

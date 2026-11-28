@@ -14,10 +14,10 @@ write_file( "$directory/inputs", join( "\n", ( map { unpack 'H*', $_ } @observed
 my $workspace = Test::Mutation::Workspace->new( directory => 'C:/work/tmp', _lock => File::Temp->new );
 my $run       = { project => 'C:/project', workspace => $workspace };
 {
-    local $^O = 'MSWin32';
+    local $^O              = 'MSWin32';
     local @File::Spec::ISA = ('File::Spec::Win32');
     no warnings 'redefine';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
-    local *Cwd::abs_path = sub ($path) { return $path };
+    local *Cwd::abs_path                           = sub ($path) { return $path };
     local *Test::Mutation::Windows::Path::resolved = sub ($path) {
         $path =~ tr{\\}{/};
         return $path eq 'C:/project/link' ? 'D:/vendor/linked' : $path;

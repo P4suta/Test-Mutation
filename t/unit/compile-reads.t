@@ -1,6 +1,6 @@
 use v5.36;
 use Test2::V0;
-use Config qw(%Config);
+use Config     qw(%Config);
 use Cwd        ();
 use File::Temp ();
 use lib 't/e2e/lib';

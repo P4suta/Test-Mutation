@@ -2354,7 +2354,7 @@ sub _compile_task ( $run, $job, $kind, $file, $switch ) {
     my $standard_hints = $option eq '-MO=Deparse' && $source =~ /\buse\s+charnames\b/ && $source !~ /[\$%]\^H/;
     my $imports        = $run->{compiler_imports}{$path} || q{};
     my $observer       = "Test::Mutation::CompilerInputs::G$run->{generation}";
-    my @switches       = $option eq '-MO=Deparse' ? ("-MO=$observer") : ("-MB::$observer", $option);
+    my @switches       = $option eq '-MO=Deparse' ? ("-MO=$observer") : ( "-MB::$observer", $option );
     my $launch         = _launch(
         $run, $root, $tmp, $path,
         program   => $file,

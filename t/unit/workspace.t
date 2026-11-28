@@ -57,6 +57,7 @@ subtest 'POSIX reclaims escaped lease holders and refuses release by a forked ch
     ok Test::Mutation::Workspace::Processes::finish( $other->directory . '/processes' ),
       'the escaped worker releases its lease';
     my $done = 0;
+
     for ( 1 .. 100 ) {
         $done = waitpid $worker, POSIX::WNOHANG();
         last if $done == $worker;
