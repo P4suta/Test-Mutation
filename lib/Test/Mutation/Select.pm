@@ -280,11 +280,13 @@ sub _files ( $config, $root, $name, $matches ) {
 }
 
 sub _interpreter ( $root, $name ) {
-    my @candidates =
-      $name =~ m{/}
-      ? ( File::Spec->rel2abs( $name, $root ) )
-      : map { File::Spec->rel2abs( File::Spec->catfile( $_, $name ), $root ) } File::Spec->path;
-    my ($program) = grep { -f $_ && -x _ } @candidates;
+    my ( $volume, $directory, $file ) = File::Spec->splitpath($name);
+    my $executable = $^O eq 'MSWin32' && $file !~ /[.]/ ? "$name.exe" : $name;
+    my @locations =
+      length $volume || length $directory
+      ? ($executable)
+      : map { File::Spec->catfile( $_, $executable ) } File::Spec->path;
+    my ($program) = grep { -f $_ && -x _ } map { File::Spec->rel2abs( $_, $root ) } @locations;
     Test::Mutation::Error::raise( 'interpreter-invalid', program => $name ) if !defined $program;
     return ( $program, 0 + $] )                                             if $program eq $^X;
     delete local $ENV{PERL5OPT};
