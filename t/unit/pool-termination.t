@@ -8,7 +8,7 @@ use ManualClock;
 use FixtureProcess qw(deliver_signal release_script);
 use Test::Mutation::Pool;
 
-# Every way through the loop of the pool ends by itself, and the pool counts the processes that it started and listed.
+# Every way through the loop of the pool ends by itself, and the pool counts the commands that it started.
 # The clock moves by hand, so no case waits for a deadline, and the cases together take less than a second.
 # A pool that never ends meets the limit of the waits of the clock or the alarm, and either ends this file at once.
 # A pool that loops forever therefore fails here long before the time limit of a mutation run would call it a timeout.
@@ -124,8 +124,7 @@ subtest 'each cause ends a test that would not end' => sub {
     my %cause = map { $_ => [ $run->{results}{$_}->@{qw(stopped overflowed timed_out)} ] } $failing, $chatty, $sleeping;
     is \%cause, { $failing => [ 1, 0, 0 ], $chatty => [ 0, 1, 0 ], $sleeping => [ 0, 0, 1 ] },
       'the first failure, the output limit, and the time limit';
-    my $work = $^O eq 'MSWin32' ? { spawns => 3 } : { spawns => 3, listings => 3 };
-    is $run->{work}, $work, 'each task uses its platform process supervisor';
+    is $run->{work}, { spawns => 3 }, 'each task uses its platform process supervisor';
 };
 
 subtest 'a test that ignores the request to end is killed' => sub {

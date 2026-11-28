@@ -227,7 +227,8 @@ Epoch seconds.
 The work of the run, as counts that a busy machine leaves the same.
 C<copies> counts the copies of the project, and C<walks> the walks over a tree that record its state.
 C<compiles> counts the processes that compile a file without its tests: the syntax checks and the decompiled code.
-C<spawns> counts every process that the pool started, and C<listings> every list of processes that it read before it ended a test.
+C<spawns> counts each command that the pool started.
+C<listings> is zero for current measurements and preserves the count from earlier reports.
 C<baseline_tests> counts the runs of tests in the unmodified run, and C<verifications> the runs that check the unmodified run once more.
 Such a run follows a failure of tests side by side and a change of the project by the mutants.
 

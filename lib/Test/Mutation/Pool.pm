@@ -13,10 +13,10 @@ use Type::Params           qw(signature_for);
 use Test::Mutation::Clock;
 use Test::Mutation::Error;
 use Test::Mutation::Message;
+use Test::Mutation::Pool::Posix;
 use Test::Mutation::Signals;
 use Test::Mutation::Tap;
 use Test::Mutation::Try;
-use Test::Mutation::Types qw(PosixChildPid);
 use Test::Mutation::Workspace::Processes;
 use Test::Mutation::Witness;
 use if $^O eq 'MSWin32', 'Test::Mutation::Pool::Windows';
@@ -176,7 +176,7 @@ sub _flush ( $pool, $checkpoints ) {
 sub _start ( $pool, $task ) {
     $TASK->assert_valid($task);
     my $now  = $pool->{clock}->now;
-    my $slot = $pool->{windows} ? _start_windows( $pool, $task, $now ) : _spawn( $task, $now );
+    my $slot = $pool->{windows} ? _start_windows( $pool, $task, $now ) : _spawn( $pool, $task, $now );
     $pool->{work}{spawns}++;
     $pool->{slots}{ Scalar::Util::refaddr($slot) } = $slot;
     $pool->{select}->add( values $slot->{handles}->%* ) unless $pool->{windows};
@@ -251,6 +251,10 @@ sub _deadline ($slot) {
 # One read of the pipe of the pool takes every byte that the handlers wrote, so that pipe never fills.
 sub _take ( $pool, $handle ) {
     my ( $slot, $name ) = _owner( $pool, $handle );
+    if ( $slot && $name eq 'control' ) {
+        _collect( $pool, $slot );
+        return;
+    }
     my $count = sysread( $handle, my $chunk, $CHUNK_BYTES );
     return if !$slot;
     if ( !defined $count ) {
@@ -269,7 +273,7 @@ sub _take ( $pool, $handle ) {
 sub _owner ( $pool, $handle ) {
     my $number = fileno $handle;
     for my $slot ( values $pool->{slots}->%* ) {
-        my ($name) = grep { fileno $slot->{handles}{$_} == $number } @STREAMS;
+        my ($name) = grep { fileno( $slot->{handles}{$_} ) == $number } keys $slot->{handles}->%*;
         return ( $slot, $name ) if defined $name;
     }
     return;
@@ -322,7 +326,7 @@ sub _supervise ( $pool, $slot, $now ) {
       :                                                                                        undef;
     _ask_to_end( $pool, $slot, $now, $cause ) if defined $cause && !defined $slot->{asked};
     return if !defined $slot->{asked} || $slot->{killed} || $now < $slot->{asked} + $GRACE_SECONDS;
-    _signal_group( $slot, 'KILL' );
+    Test::Mutation::Pool::Posix::request( $slot->{process}, 'K' );
     $slot->{killed} = 1;
     return;
 }
@@ -335,40 +339,27 @@ sub _ask_to_end ( $pool, $slot, $now, $cause ) {
         $slot->{ended}  = $pool->{clock}->now;
         return;
     }
-    $slot->{asked}   = $now;
-    $slot->{escaped} = [ _descendants( $pool, $slot->{pid} ) ];
-    _signal_group( $slot, 'TERM' );
+    $slot->{asked} = $now;
+    Test::Mutation::Pool::Posix::request( $slot->{process}, 'T' );
     return;
 }
 
 sub _reaped ( $slot, $now ) {
-    if ( $slot->{job} ) {
-        my $exit = $slot->{job}->exit_code;
-        return 0 unless defined $exit;
-        $slot->{status} = $exit << 8;
-        $slot->{ended}  = $now;
-        $slot->{job}->end_job;
-        return 1;
-    }
-    return 0 unless _waited( $slot, POSIX::WNOHANG );
-    $slot->{status} = $?;
+    return 0 unless $slot->{job};
+    my $exit = $slot->{job}->exit_code;
+    return 0 unless defined $exit;
+    $slot->{status} = $exit << 8;
     $slot->{ended}  = $now;
-    _signal_group( $slot, 'KILL' );
-    _end_escaped( $slot->{escaped}->@* ) if $slot->{escaped};
+    $slot->{job}->end_job;
     return 1;
 }
 
-sub _waited ( $slot, $flags ) {
-    my $pid = PosixChildPid->assert_return( $slot->{pid} );
-    my $waited;
-    do {
-        $waited = waitpid( $pid, $flags );
-    } while ( $waited == -1 && $! == Errno::EINTR() );
-    if ( $waited == -1 ) {
-        $slot->{wait_failed} = 1;
-        return Test::Mutation::Error::raise( 'process-wait-failed', reason => "$!" );
-    }
-    return $waited == $pid;
+sub _collect ( $pool, $slot ) {
+    $pool->{select}->remove( $slot->{handles}{control} );
+    $slot->{collecting} = 1;
+    $slot->{status}     = Test::Mutation::Pool::Posix::finish( $slot->{process} );
+    $slot->{ended}      = $pool->{clock}->now;
+    return;
 }
 
 # A process that left the group may hold a pipe after the test ended, so the pool reads for a while and then stops.
@@ -399,52 +390,45 @@ sub _end_all ($pool) {
         _close_streams( $pool, $_ ) for @slots;
         return;
     }
-    @slots = grep { !$_->{wait_failed} } @slots;
-    my @escaped = _descendants( $pool, map { $_->{pid} } @slots );
-    _signal_group( $_, 'TERM' ) for @slots;
-    my $clock   = $pool->{clock};
-    my $until   = $clock->now + $GRACE_SECONDS;
-    my $signals = IO::Select->new( $pool->{wake} );
-    my @running = grep { !defined $_->{status} } @slots;
-
-    while ( @running = grep { !_waited( $_, POSIX::WNOHANG ) } @running ) {
+    my @running = grep { !$_->{collecting} && !defined $_->{status} } @slots;
+    Test::Mutation::Pool::Posix::request( $_->{process}, 'T' ) for @running;
+    my $clock = $pool->{clock};
+    my $until = $clock->now + $GRACE_SECONDS;
+    while (@running) {
         my $now = $clock->now;
         last if $now >= $until;
+        my $signals = IO::Select->new( $pool->{wake}, map { $_->{handles}{control} } @running );
         _take( $pool, $_ ) for $clock->wait_for( $signals, $until - $now )->@*;
+        @running = grep { !$_->{collecting} } @running;
     }
+    Test::Mutation::Pool::Posix::request( $_->{process}, 'K' ) for @running;
     for my $slot (@running) {
-        _signal_group( $slot, 'KILL' );
-        _waited( $slot, 0 );
+        _collect( $pool, $slot );
     }
-    _signal_group( $_, 'KILL' ) for @slots;
-    _end_escaped(@escaped);
+    _close_streams( $pool, $_ ) for @slots;
     return;
 }
 
-sub _spawn ( $task, $now ) {
+sub _spawn ( $pool, $task, $now ) {
     my %pipe;
     for my $name (@STREAMS) {
         pipe my $read, my $write or Test::Mutation::Error::raise( 'pipe-unopenable', reason => "$!" );
         $pipe{$name} = [ $read, $write ];
     }
-    my $pid = fork;
-    Test::Mutation::Error::raise( 'process-unstartable', reason => "$!" ) if !defined $pid;
-    return _started( $task, $pid, $now, \%pipe )                          if $pid;
-
-    # The child ends here, since code after this point would run the rest of the driver a second time.
-    setpgrp 0, 0;
-    _exec_child( $task, map { $pipe{$_}[1] } @STREAMS );
-    POSIX::_exit(127);
-    return;
+    my @controllers = map { $_->{handles}{control} } values $pool->{slots}->%*;
+    my @writers     = map { $pipe{$_}[1] } @STREAMS;
+    my $process =
+      Test::Mutation::Pool::Posix::start( sub { return _exec_child( $task, @writers ) }, \@controllers, \@writers );
+    return _started( $task, $process, $now, \%pipe );
 }
 
-sub _started ( $task, $pid, $now, $pipe ) {
+sub _started ( $task, $process, $now, $pipe ) {
     for my $name (@STREAMS) {
         close $pipe->{$name}[1] or Test::Mutation::Error::raise( 'pipe-unclosable', reason => "$!" );
     }
     my $slot = _slot( $task, $now );
-    $slot->{pid}     = $pid;
-    $slot->{handles} = { map { $_ => $pipe->{$_}[0] } @STREAMS };
+    $slot->{process} = $process;
+    $slot->{handles} = { control => $process->{channel}, map { $_ => $pipe->{$_}[0] } @STREAMS };
     return $slot;
 }
 
@@ -504,39 +488,6 @@ sub _take_standard_descriptors (@handles) {
     return;
 }
 
-sub _signal_group ( $slot, $signal ) {
-    _signal_processes( $signal, $slot->{pid} );
-    return;
-}
-
-sub _descendants ( $pool, @roots ) {
-    no warnings 'exec';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
-    open my $listing, q{-|}, 'ps', '-A', '-o', 'pid=,ppid=' or return;
-    $pool->{work}{listings}++;
-    my %children;
-    while ( my $line = readline $listing ) {
-        my ( $pid, $parent ) = $line =~ /\A\s*(\d+)\s+(\d+)\s*\z/ or next;
-        $children{$parent}{$pid} = 1;
-    }
-    close $listing or return;
-    return _below( \%children, @roots );
-}
-
-sub _below ( $children, @parents ) {
-    return map { ( $_, _below( $children, $_ ) ) } map { keys( ( $children->{$_} || {} )->%* ) } @parents;
-}
-
-sub _end_escaped (@pids) {
-    _signal_processes( 'KILL', @pids );
-    return;
-}
-
-sub _signal_processes ( $signal, @pids ) {
-    my @children = map { PosixChildPid->assert_return($_) } @pids;
-    kill $signal, map { ( -$_, $_ ) } @children if @children;
-    return;
-}
-
 sub _result ($slot) {
     my $tail = delete $slot->{digest_tail};
     if ( defined $tail ) {
@@ -580,14 +531,14 @@ Test::Mutation::Pool - run test processes in parallel with limits of time and ou
 =head1 DESCRIPTION
 
 The pool reads standard output as TAP and captures standard error separately for each task.
-On POSIX systems, each task starts in its own process group.
+On POSIX systems, a supervisor starts each task in a dedicated session.
 The pool waits in C<select> on the pipes of its tasks and on a pipe that the signal handlers write.
 On Windows, each task starts in a job object and an I/O completion port wakes the pool when a pipe or process is ready.
 Both waits end at the nearest deadline.
 
 The pool ends a task that exceeds its time limit, that prints more than its output limit, or that asked to stop at its first failure.
-On POSIX systems it signals the whole group and kills the group after half a second of grace.
-Before a forced end it lists descendants with C<ps> and ends those that left the group.
+On POSIX systems the supervisor signals its own group and kills remaining members after half a second of grace.
+Descendants outside the group can keep the workspace until they release its lease.
 On Windows the job contains the root process and all its descendants until the pool releases them.
 Windows also terminates those processes when the driver exits unexpectedly and its last job handle closes.
 
@@ -602,7 +553,7 @@ C<checkpoints> holds completion callbacks in publication order.
 Each callback returns true after publication and may block only when its argument is true and all children have finished.
 While a checkpoint is pending, the pool supervises active children and retries before starting more work.
 C<clock> gives the time and the wait, and L<Test::Mutation::Clock> is its default.
-C<work> is a hash where the pool adds the processes that it started under C<spawns> and the process listings that it read under C<listings>.
+C<work> is a hash where the pool adds the commands it started under C<spawns>.
 
 A task has the keys C<command>, C<env>, C<cwd>, C<timeout>, C<output_limit>, C<stop_on_failure>, and an optional C<payload> hash.
 An undefined value in C<env> removes the variable.

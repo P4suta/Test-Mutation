@@ -271,14 +271,15 @@ close STDOUT;
 close STDERR;
 select undef, undef, undef, 0.01 until -e "$0.gate";
 PERL
-    my $limit = 300_000;
+    my $limit    = 300_000;
+    my $controls = $^O eq 'MSWin32' ? 1 : 2;
     for my $case ( [ 'at', 150_000, 0, 0 ], [ 'past', 150_001, 1, $^O eq 'MSWin32' ? 0 : 15 ] ) {
         my ( $name, $errors, $overflowed, $signal ) = $case->@*;
         my $path  = script( "$name-limit.t", sprintf $code, $errors );
         my $clock = ManualClock->new(
             steps => [
                 sub ( $clock, $seconds, $select ) {
-                    return 0 if $select->count > 1;
+                    return 0 if $select->count > $controls;
                     open my $gate, '>', "$path.gate" or die "open: $!";
                     return 1;
                 }
@@ -332,9 +333,20 @@ subtest 'a signal ends the polite tasks, the stubborn tasks, and their children'
     my $family   = script( 'family.t',
         qq{if ( !fork ) { open my \$out, '>', "\$0.child"; print {\$out} \$\$; close \$out; sleep 30; exit 0 }\n$note sleep 30;}
     );
-    my $loose = script( 'loose.t',
-        qq{if ( !fork ) { setpgrp 0, 0; open my \$out, '>', "\$0.child"; print {\$out} \$\$; close \$out; sleep 30; exit 0 }\n$note sleep 30;}
-    );
+    my $loose = script( 'loose.t', <<'PERL' );
+if ( !fork ) {
+    setpgrp 0, 0 or die $!;
+    open my $out, '>', "$0.child" or die $!;
+    print {$out} $$;
+    close $out or die $!;
+    select undef, undef, undef, 0.01 while -e $0;
+    exit 0;
+}
+open my $out, '>', "$0.pid" or die $!;
+print {$out} $$;
+close $out or die $!;
+sleep 30;
+PERL
 
     pipe my $read, my $write or die "pipe: $!";
     my $runner = fork;
@@ -365,7 +377,10 @@ subtest 'a signal ends the polite tasks, the stubborn tasks, and their children'
     ok -s "$polite.cleaned",              'a task that handles the signal cleans up';
     ok $elapsed < 10,                     'the pool does not wait for the tasks to finish on their own';
     ok gone( read_pid("$family.child") ), 'the child of a task is ended';
-    ok gone( read_pid("$loose.child") ),  'and so is a child that left the process group';
+    my $escaped = read_pid("$loose.child");
+    ok !has_exited($escaped), 'a descendant outside the process group receives no signal';
+    release_script($loose);
+    ok gone($escaped), 'the escaped descendant ends when its own fixture releases it';
 };
 
 subtest 'a forced end works and stays quiet without the ps command' => sub {
@@ -383,11 +398,11 @@ subtest 'a forced end works and stays quiet without the ps command' => sub {
     is -s "$dir/driver.err", 0, 'the driver prints no warning';
 };
 
-subtest 'a forced end reaches a child that left the process group' => sub {
-    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'a POSIX child can leave its process group' ) or return;
+subtest 'a forced end reaches a child in the process group' => sub {
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'POSIX process groups contain the task family' ) or return;
     my $code = <<'PERL';
 $| = 1;
-if ( !fork ) { setpgrp 0, 0; open my $out, '>', "$0.child"; print {$out} $$; close $out; sleep 30; exit 0 }
+if ( !fork ) { open my $out, '>', "$0.child"; print {$out} $$; close $out; sleep 30; exit 0 }
 select undef, undef, undef, 0.01 until -s "$0.child";
 print "1..2\nnot ok 1\n";
 sleep 30;

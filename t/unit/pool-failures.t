@@ -1,10 +1,10 @@
 use v5.36;
 use Test2::V0;
-use File::Temp  ();
-use Time::HiRes ();
+use Errno      ();
+use File::Temp ();
+use POSIX      ();
 use lib 't/lib';
 use Capability;
-use FixtureProcess qw(release_script);
 
 # A process that cannot start and a handle that cannot close are rare, so two overrides provoke them.
 # The close override closes the handle and then reports a failure to the subroutine that the pattern names.
@@ -13,7 +13,8 @@ our ( $fork_fails, $close_fails_in );    ## no critic (Variables::ProhibitPackag
 BEGIN {
     no warnings 'once';
     *CORE::GLOBAL::fork = sub {
-        return CORE::fork() if !$fork_fails;
+        return CORE::fork() if !$fork_fails || ( caller 0 )[0] ne 'Test::Mutation::Pool::Posix';
+        return CORE::fork() if ( caller 1 )[3] ne $fork_fails;
         $! = 35;    ## no critic (Variables::RequireLocalizedPunctuationVars)
         return;
     };
@@ -30,7 +31,7 @@ BEGIN {
 
 use Test::Mutation::Pool;
 
-Capability::need( 'posix-processes', $^O ne 'MSWin32', 'the POSIX supervisor uses fork, pipes and ps' );
+Capability::need( 'posix-processes', $^O ne 'MSWin32', 'the POSIX supervisor uses fork and local sockets' );
 
 my $dir = File::Temp::tempdir( CLEANUP => 1 );
 
@@ -53,12 +54,12 @@ sub pool_error (%task) {
 }
 
 subtest 'a process that cannot start stops the pool' => sub {
-    my $path  = script( 'unreached.t', 'exit 3;' );
-    my $error = do {
-        local $fork_fails = 1;
-        pool_error( command => [ $^X, $path ] );
-    };
-    like $error, qr/\Acannot start a process: \S/, 'the error names the reason';
+    my $path = script( 'unreached.t', 'exit 3;' );
+    for my $place (qw(start _supervise)) {
+        local $fork_fails = "Test::Mutation::Pool::Posix::$place";
+        like pool_error( command => [ $^X, $path ] ), qr/\Acannot start a process: \S/,
+          "a failed fork in $place names the reason";
+    }
 };
 
 subtest 'a pipe that does not close stops the pool' => sub {
@@ -74,51 +75,28 @@ subtest 'a pipe that does not close stops the pool' => sub {
     }
 };
 
-subtest 'only complete process rows identify descendants' => sub {
-    my $listing = script( 'ps', "#!$^X\n" . <<'PERL' );
-print "PID PPID\nbad 43 40\n44 40 trailing\n 41\t40 \n42   41";
-PERL
-    chmod 0755, $listing or die "chmod $listing: $!";
-    local $ENV{PATH} = $dir;
-    my $scan = Test::Mutation::Pool->can('_descendants');
-    my @children;
-    is warnings { @children = $scan->( { work => {} }, 40 ) }, [], 'a listing header and malformed rows stay quiet';
-    is [ sort { $a <=> $b } @children ], [ 41, 42 ], 'only the child and grandchild from complete rows are eligible';
-};
-
-subtest 'a process listing that does not close names no process to end' => sub {
-    my $path = script( 'grand.t', <<'PERL' );
-$| = 1;
-if ( !fork ) {
-    if ( !fork ) {
-        setpgrp 0, 0;
-        open my $out, '>', "$0.grandchild" or die $!;
-        print {$out} $$;
-        close $out or die $!;
-        alarm 30;
-        select undef, undef, undef, 0.01 while -e $0;
-        open my $done, '>', "$0.released" or die $!;
-        close $done or die $!;
-        exit 0;
-    }
-    sleep 30;
-    exit 0;
-}
-sleep 1 while !-s "$0.grandchild";
-print "1..1\n";
-sleep 30;
-PERL
-    my $error = do {
-        local $close_fails_in = qr/::Pool::_descendants\z/;
-        pool_error( command => [ $^X, $path ], timeout => 2 );
+subtest 'a supervisor error ends the child and cannot return to the driver' => sub {
+    my $path   = script( 'supervisor-error.t', 'select undef, undef, undef, 0.02 while -e $0;' );
+    my $driver = $$;
+    my $read   = Test::Mutation::Pool::Posix->can('_receive');
+    my $error  = do {
+        no warnings qw(once redefine);
+        ## no critic (Variables::ProtectPrivateVars)
+        local *Test::Mutation::Pool::Posix::_receive = sub (@args) {
+            die "failed controller read\n" if $$ != $driver;
+            return $read->(@args);
+        };
+        ## use critic
+        pool_error( command => [ $^X, $path ], timeout => 0.2 );
     };
-    is $error, undef, 'the pool ends the test at its time limit';
-    release_script( $path, 'grandchild' );
-    for ( 1 .. 200 ) {
-        last if -e "$path.released";
-        Time::HiRes::sleep(0.01);
+    if ( $$ != $driver ) {
+        script( 'returned', 'the supervisor returned to the driver' );
+        POSIX::_exit(1);
     }
-    ok -e "$path.released", 'the unlisted grandchild acknowledged its release after the pool ended';
+    unlink $path or die "release test: $!";
+    ok !-e "$dir/returned", 'the supervisor did not return to the copied driver';
+    my $reason = do { local $! = Errno::EIO(); "$!" };
+    like $error, qr/\Acannot wait for a process: \Q$reason\E/, 'the supervisor relayed a typed failure';
 };
 
 done_testing;

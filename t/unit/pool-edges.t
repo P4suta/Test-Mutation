@@ -90,13 +90,15 @@ subtest 'a test gets no descriptor beyond the standard three' => sub {
     is $pooled, $alone, 'the open descriptors match a run from a shell';
 };
 
-subtest 'a test that moved into the process group of the pool is ended at its time limit' => sub {
-    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'a POSIX child can join the process group of the pool' )
+subtest 'a test stays outside the group of the pool and can leave the group of its supervisor' => sub {
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'POSIX lets a child choose a group in its own session' )
       or return;
-    my $path = script( 'joined.t', <<'PERL' );
+    my $parent_group = getpgrp 0;
+    my $path         = script( 'joined.t', "my \$parent_group = $parent_group;\n" . <<'PERL' );
 $| = 1;
-setpgrp 0, getpgrp getppid;
-print "1..1\n";
+die "joined the driver group\n" if setpgrp 0, $parent_group;
+setpgrp 0, 0 or die "cannot leave the supervisor group: $!\n";
+print "1..1\n# changed group\n";
 sleep 30;
 PERL
     my $result = do {
@@ -106,7 +108,9 @@ PERL
         alarm 0;
         $got;
     };
-    is [ $result->@{qw(timed_out passed)} ], [ 1, 0 ], 'the signal reaches the process itself';
+    is [ $result->@{qw(timed_out passed signal errors)} ], [ 1, 0, 9, q{} ],
+      'the supervisor can still kill its own unreaped child';
+    like $result->{output}, qr/# changed group/, 'the child changed its group inside the session';
     ok $result->{duration} < 10, 'without a wait for the end of its sleep';
 };
 
@@ -184,35 +188,13 @@ subtest 'a line that arrives in two pieces is one line' => sub {
     ok Time::HiRes::time() - $started < 4, 'at once';
 };
 
-subtest 'ending an escaped group reaches a member absent from the process listing' => sub {
-    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'POSIX process group IDs identify the unlisted member' )
+subtest 'a grandchild in the session group is ended at the time limit' => sub {
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'POSIX process groups keep a grandchild with its test' )
       or return;
-    my @children;
-    for ( 1 .. 2 ) {
-        my $child = fork;
-        die "fork: $!" unless defined $child;
-        if ( !$child ) {
-            sleep 20;
-            POSIX::_exit(0);
-        }
-        push @children, $child;
-        setpgrp $child, $children[0] or die "setpgrp: $!";
-    }
-    my ( $leader, $member ) = @children;
-    my $end = Test::Mutation::Pool->can('_end_escaped');
-    $end->($leader);
-    my $ended = gone($member);
-    kill 'KILL', @children;
-    waitpid $_, 0 for @children;
-    ok $ended, 'the unlisted member of the escaped group ended with its leader';
-};
-
-subtest 'a grandchild that left the process group is ended at the time limit' => sub {
-    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'a POSIX grandchild can leave its process group' ) or return;
     my $path = script( 'grand.t', <<'PERL' );
 $| = 1;
 if ( !fork ) {
-    if ( !fork ) { setpgrp 0, 0; open my $out, '>', "$0.grandchild"; print {$out} $$; close $out; sleep 30; exit 0 }
+    if ( !fork ) { open my $out, '>', "$0.grandchild"; print {$out} $$; close $out; sleep 30; exit 0 }
     sleep 30;
     exit 0;
 }
@@ -281,11 +263,8 @@ PERL
 };
 
 subtest 'a signal ends a child that ignores it, with or without the ps command' => sub {
-    Capability::has(
-        'posix-processes',
-        $^O ne 'MSWin32',
-        'POSIX process groups and ps identify the interrupted family'
-    ) or return;
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'POSIX process groups contain the interrupted family' )
+      or return;
     my $code = <<'PERL';
 if ( !fork ) { $SIG{TERM} = 'IGNORE'; open my $out, '>', "$0.child"; print {$out} $$; close $out; sleep 30; exit 0 }
 $SIG{TERM} = sub { exit 0 };

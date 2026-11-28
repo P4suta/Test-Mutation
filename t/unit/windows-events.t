@@ -28,8 +28,6 @@ sub exercise ( $execute, @results ) {
     my $clock = bless { now => 10, step => 0, counts => [] }, 'WindowsEvents::Clock';
     no warnings qw(once redefine);
     ## no critic (Variables::ProtectPrivateVars)
-    local *Test::Mutation::Pool::_descendants =
-      sub { die "unexpected POSIX process listing in a Windows event test\n" };
     local *Test::Mutation::Pool::Windows::_new_port = sub { return $port };
     local *Test::Mutation::Pool::Windows::_wait     = sub ( $got, $ms ) {
         die 'wrong completion port' if $got != $port;

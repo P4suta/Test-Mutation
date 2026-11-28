@@ -7,7 +7,7 @@ use Fixture qw(run_fixture statuses write_file);
 use Test::Mutation::Pool;
 
 # The result of a run counts its work, and each project here knows the exact count of each kind.
-# A test that fails under a mutant waits afterwards, so the pool always meets it alive and lists its processes once.
+# A test that fails under a mutant waits afterwards, so the pool stops it while it runs.
 
 my $MODULE = "package Small;\nuse strict;\nuse warnings;\nsub next_one { return \$_[0] + 1 }\n1;\n";
 my $WAITS  = <<'PERL';
@@ -37,12 +37,12 @@ sub work (%counts) {
     };
 }
 
-subtest 'a run in copies counts each copy, walk, process, and listing' => sub {
+subtest 'a run in copies counts each copy, walk, and command' => sub {
     my ($result) =
       run_fixture( project( 'lib/Small.pm' => $MODULE, 't/waits.t' => $WAITS ), jobs => 1, equivalence => 0 );
     is [ sort values statuses($result)->%* ], [ ('Killed') x 3 ], 'the test detects the three mutants';
     is $result->stats,
-      work( copies => 2, walks => 5, spawns => 4, listings => 3, baseline_tests => 1 ),
+      work( copies => 2, walks => 5, spawns => 4, baseline_tests => 1 ),
       'one copy of the project and one of the job, two baseline walks, one walk and one test for each mutant, and no compile';
 };
 
@@ -53,7 +53,7 @@ subtest 'an in-place run backs up the project and checks for changes before retu
         equivalence => 0,
         in_place    => 1
     );
-    is $result->stats, work( copies => 1, walks => 6, spawns => 4, listings => 3, baseline_tests => 1 ), 'the counts';
+    is $result->stats, work( copies => 1, walks => 6, spawns => 4, baseline_tests => 1 ), 'the counts';
 };
 
 subtest 'an undetected mutant shares one original compile with all mutants of its file' => sub {
