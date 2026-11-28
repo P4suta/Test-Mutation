@@ -177,16 +177,18 @@ subtest 'the driver releases its own lease before deleting the workspace' => sub
         config          => Test::Mutation::Settings::of_call( { root => $work } ),
         task_descriptor => Test::Mutation::Witness::reserve($lease),
     };
-    my $number  = fileno $run->{task_descriptor};
-    my $release = \&Test::Mutation::Workspace::release;
+    my $number = fileno $run->{task_descriptor};
+    my $finish = \&Test::Mutation::Workspace::finish_lease;
+    my $closed;
     no warnings 'redefine';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
-    local *Test::Mutation::Workspace::release = sub ( $owner, $keep ) {
+    local *Test::Mutation::Workspace::finish_lease = sub ($owner) {
         my $duplicate = POSIX::dup($number);
-        ok !defined $duplicate, 'the recorded stream is closed before cleanup starts';
+        $closed = !defined $duplicate;
         POSIX::close($duplicate) if defined $duplicate;
-        return $release->( $owner, $keep );
+        return $finish->($owner);
     };
     Test::Mutation::Runner::_release_workspace($run);    ## no critic (Subroutines::ProtectPrivateSubs)
+    ok $closed,                   'the recorded stream is closed when the original lease is checked';
     ok !-e $workspace->directory, 'the filesystem can remove the lease and its directory';
 };
 

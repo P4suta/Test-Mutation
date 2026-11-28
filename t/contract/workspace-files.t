@@ -182,12 +182,12 @@ subtest 'an explicit release reports whether the lock and cleanup completed' => 
     {
         no warnings 'redefine';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
         local *Test::Mutation::Workspace::Processes::finish = sub { return 0 };
-        ok !$saved->release(0), 'the caller receives a refusal while a process holds the lease';
+        is $saved->release(0), 0, 'the caller receives zero while a process holds the lease';
     }
     like dies { Test::Mutation::Workspace::release( bless( {}, 'ForeignWorkspace' ), 0 ) },
       qr/not isa Test::Mutation::Workspace/, 'only a workspace can release its lease';
     my $kept = $saved->directory;
-    ok $saved->release(1),                   'a completed run can be kept';
+    is $saved->release(1), 1,                'the caller receives one when a completed run is kept';
     ok -f "$kept/kept" && !-e "$kept/owner", 'retention replaces the reclaimable marker';
     ok !defined fileno $saved->_lock,        'the retained workspace releases the file lock';
     my $fails = Test::Mutation::Workspace::acquire($project);
