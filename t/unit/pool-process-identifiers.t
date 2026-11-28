@@ -6,10 +6,14 @@ use File::Temp ();
 use POSIX      ();
 use lib 't/lib';
 use Capability;
+use ManualClock;
 
 my @requests;
 
 BEGIN {
+    die "load process fixtures after installing the recording boundary\n"
+      if grep { exists $INC{$_} }
+      qw(FixtureProcess.pm Test/Mutation/Pool.pm Test/Mutation/Signals.pm Test/Mutation/Workspace/Processes.pm);
     no warnings 'once';
     *CORE::GLOBAL::kill = sub {
         push @requests, [ signal => @_ ];
@@ -30,13 +34,54 @@ my $family = Test::Mutation::Pool->can('_end_escaped');
 my $reap   = Test::Mutation::Pool->can('_reaped');
 my $wait   = Test::Mutation::Pool->can('_waited');
 
+# Each successful wait in the recorder releases both the child's PID and its otherwise empty process group.
+sub signals_to_reused_ids (@already_reaped) {
+    my %reused = map { $_ => 1 } @already_reaped;
+    my @delivered;
+    for my $request (@requests) {
+        my ( $kind, $value, @targets ) = @$request;
+        if ( $kind eq 'wait' ) {
+            $reused{$value} = 1;
+            next;
+        }
+        for my $target (@targets) {
+            push @delivered, "$value $target" if $reused{ abs $target };
+        }
+    }
+    return \@delivered;
+}
+
 subtest 'specific child processes pass through the operating system boundary' => sub {
     $group->( { pid => 42 }, 'TERM' );
     $family->( 51, 52 );
-    ok $reap->( { pid => 2 }, 10 ), 'the smallest specific group identifier can be reaped';
     my @signals = map { @$_[ 2 .. $#$_ ] } grep { $_->[0] eq 'signal' } @requests;
-    is \@signals, [ -42, 42, -51, 51, -52, 52, -2, 2 ], 'signals name only the requested groups and processes';
+    is \@signals, [ -42, 42, -51, 51, -52, 52 ], 'signals name only the requested groups and processes';
+    ok $reap->( { pid => 2 }, 10 ), 'the smallest specific group identifier can be reaped';
     is [ grep { $_->[0] eq 'wait' } @requests ], [ [ wait => 2, POSIX::WNOHANG() ] ], 'the wait names the child';
+};
+
+subtest 'reaping a child sends no signal to a process or group that reused its identifier' => sub {
+    @requests = ();
+    ok $reap->( { pid => 42 }, 10 ), 'the simulated wait returns the exited child';
+    is signals_to_reused_ids(), [], 'no signal reaches a later process or group';
+};
+
+subtest 'shutting down while output drains respects completed and newly reaped children' => sub {
+    my $clock    = ManualClock->new( at => 10, limit => 0 );
+    my $draining = { pid   => 51, status => 0, ended => $clock->now, open => 1 };
+    my $exiting  = { pid   => 52, open   => 0 };
+    my $pool     = { slots => { first => $draining, second => $exiting }, clock => $clock, wake => File::Temp->new };
+    my $finished = Test::Mutation::Pool->can('_finished');
+    my $end_all  = Test::Mutation::Pool->can('_end_all');
+    ok !$finished->( $draining, $clock->now ), 'the first output stream is still draining';
+
+    no warnings qw(once redefine);
+    local *Test::Mutation::Pool::_descendants = sub { return };    ## no critic (Variables::ProtectPrivateVars)
+    @requests = ();
+    $end_all->($pool);
+    is [ map { $_->[1] } grep { $_->[0] eq 'wait' } @requests ], [ $exiting->{pid} ],
+      'cleanup reaps the remaining child';
+    is signals_to_reused_ids( $draining->{pid} ), [], 'cleanup leaves both reassigned identifiers alone';
 };
 
 subtest 'reserved and out-of-range process identifiers never reach the operating system' => sub {
