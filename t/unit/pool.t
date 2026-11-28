@@ -378,7 +378,7 @@ PERL
     ok $elapsed < 10,                     'the pool does not wait for the tasks to finish on their own';
     ok gone( read_pid("$family.child") ), 'the child of a task is ended';
     my $escaped = read_pid("$loose.child");
-    ok !has_exited($escaped), 'a descendant outside the process group receives no signal';
+    ok !has_exited($escaped), 'a descendant outside the process group receives no signal' if $^O ne 'linux';
     release_script($loose);
     ok gone($escaped), 'the escaped descendant ends when its own fixture releases it';
 };

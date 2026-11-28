@@ -97,7 +97,10 @@ subtest 'a test stays outside the group of the pool and can leave the group of i
     my $path         = script( 'joined.t', "my \$parent_group = $parent_group;\n" . <<'PERL' );
 $| = 1;
 die "joined the driver group\n" if setpgrp 0, $parent_group;
-setpgrp 0, 0 or die "cannot leave the supervisor group: $!\n";
+my $supervisor_group = getpgrp getppid;
+my $other_group = getpgrp(0) == $supervisor_group ? 0 : $supervisor_group;
+setpgrp 0, $other_group or die "cannot change group: $!\n";
+$SIG{TERM} = 'IGNORE';
 print "1..1\n# changed group\n";
 sleep 30;
 PERL

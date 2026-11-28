@@ -259,6 +259,8 @@ subtest 'the pool reads a pipe that a process outside the group holds for a seco
         $^O ne 'MSWin32',
         'a POSIX descendant can hold a pipe outside its process group'
     ) or return;
+    no warnings 'redefine';
+    local *Test::Mutation::Pool::Linux::adopt = sub { return 0 };
     my $code = <<'PERL';
 if ( !fork ) {
     alarm 30;
@@ -305,6 +307,8 @@ subtest 'the end of a test whose pipes another process holds wakes the pool at o
         $^O ne 'MSWin32',
         'POSIX SIGCHLD wakes the pool while another process holds its pipes'
     ) or return;
+    no warnings 'redefine';
+    local *Test::Mutation::Pool::Linux::adopt = sub { return 0 };
     my $code = <<'PERL';
 if ( !fork ) { alarm 30; setpgrp 0, 0; select undef, undef, undef, 0.01 until -e "$0.late"; print "1..1\nok 1\n"; exit 0 }
 PERL

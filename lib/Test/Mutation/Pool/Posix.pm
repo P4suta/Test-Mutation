@@ -4,9 +4,11 @@ use Errno           ();
 use IO::Select      ();
 use POSIX           ();
 use Socket          ();
+use Time::HiRes     ();
 use Types::Standard qw(ArrayRef Bool CodeRef Dict Enum FileHandle Int Undef);
 use Type::Params    qw(signature_for);
 use Test::Mutation::Error;
+use Test::Mutation::Pool::Linux;
 use Test::Mutation::Try;
 use Test::Mutation::Types qw(PosixChildPid);
 
@@ -30,18 +32,18 @@ sub start ( $command, $controllers, $streams ) {
         return { pid => $pid, channel => $host };
     }
 
-    Test::Mutation::Try::attempt(
+    my $served = Test::Mutation::Try::attempt(
         sub {
             close $host or POSIX::_exit(127);
             for my $controller (@$controllers) {
                 close $controller or POSIX::_exit(127);
             }
-            _serve( $worker, $command, $streams );
+            _serve( $worker, $command, $streams, Test::Mutation::Pool::Linux::adopt() );
             return 1;
         },
         'interruption'
     );
-    POSIX::_exit(127);
+    POSIX::_exit( exists $served->{value} ? 0 : 127 );
     return;
 }
 
@@ -78,50 +80,60 @@ sub finish ($supervisor) {
     return Test::Mutation::Error::raise( 'process-wait-failed', reason => "$!" );
 }
 
-sub _serve ( $channel, $command, $streams ) {
+sub _serve ( $channel, $command, $streams, $linux = 0 ) {
     my $session = POSIX::setsid();
     return _reply( $channel, 0, 0, 0 + $! ) unless defined $session && $session == $$;
 
-    Test::Mutation::Try::with_cleanup( sub { _supervise( $channel, $command, $streams ); return 1 },
+    if ($linux) {
+        my $outcome = Test::Mutation::Try::with_cleanup(
+            sub { return _supervise( $channel, $command, $streams, 1 ) },
+            sub { return _reap_adopted() },
+        );
+        return _reply( $channel, @$outcome );
+    }
+    Test::Mutation::Try::with_cleanup(
+        sub { _reply( $channel, _supervise( $channel, $command, $streams, 0 )->@* ); return 1 },
         sub { return _signal_group('KILL') } );
     return;
 }
 
-sub _supervise ( $channel, $command, $streams ) {
-    pipe my $wake, my $woken or return _reply( $channel, 0, 0, 0 + $! );
+sub _supervise ( $channel, $command, $streams, $linux ) {
+    pipe my $wake, my $woken or return [ 0, 0, 0 + $! ];
     local $SIG{CHLD} = sub { syswrite $woken, q{.}; return };
     local $SIG{TERM} = sub { return };
     my $child = fork;
-    return _reply( $channel, 0, 0, 0 + $! ) unless defined $child;
+    return [ 0, 0, 0 + $! ] unless defined $child;
     if ( !$child ) {
         close $_ or POSIX::_exit(127) for $channel, $wake, $woken;
+        POSIX::_exit(127) if $linux && !setpgrp( 0, 0 );
         local $SIG{TERM} = 'DEFAULT';
         $command->();
         POSIX::_exit(127);
     }
-    my $pid     = PosixChildPid->assert_return($child);
+    my $pid = PosixChildPid->assert_return($child);
+    setpgrp( $pid, $pid ) if $linux;
     my $attempt = Test::Mutation::Try::attempt(
         sub {
             for my $stream (@$streams) {
                 close $stream or Test::Mutation::Error::raise( 'pipe-unclosable', reason => "$!" );
             }
-            return [ _drive( $channel, $wake, $pid ) ];
+            return [ _drive( $channel, $wake, $pid, $linux ) ];
         },
         'interruption'
     );
     if ( exists $attempt->{error} ) {
-        _force($pid);
-        return _reply( $channel, 2, 0, Errno::EIO() );
+        _force( $pid, $linux );
+        return [ 2, 0, Errno::EIO() ];
     }
     my ( $waited, $status, $requested ) = $attempt->{value}->@*;
-    return _reply( $channel, $waited > 0 ? 1 : 2, $requested, $status );
+    return [ $waited > 0 ? 1 : 2, $requested, $status ];
 }
 
-sub _drive ( $channel, $wake, $pid ) {
+sub _drive ( $channel, $wake, $pid, $linux ) {
     my $events    = IO::Select->new( $wake, $channel );
     my $requested = 0;
     while (1) {
-        my ( $waited, $status ) = _wait( $pid, POSIX::WNOHANG() );
+        my ( $waited, $status ) = _observed( $pid, $linux );
         return ( $waited, $status, $requested ) if $waited;
 
         for my $ready ( $events->can_read ) {
@@ -130,22 +142,40 @@ sub _drive ( $channel, $wake, $pid ) {
                 next;
             }
             if ( _receive( $channel, 1 ) eq 'T' ) {
-                ( $waited, $status ) = _wait( $pid, POSIX::WNOHANG() );
+                ( $waited, $status ) = _observed( $pid, $linux );
                 return ( $waited, $status, $requested ) if $waited;
-                _signal_group('TERM');
-                $requested = 1;
+                if ($linux) {
+                    my $acted = _signal_command( $pid, 'TERM' );
+                    $requested ||= $acted;
+                }
+                else {
+                    _signal_group('TERM');
+                    $requested = 1;
+                }
                 next;
             }
 
-            my ( $forced_wait, $forced_status, $forced ) = _force($pid);
+            my ( $forced_wait, $forced_status, $forced ) = _force( $pid, $linux );
             return ( $forced_wait, $forced_status, $requested || $forced );
         }
     }
     return;
 }
 
-sub _force ($child) {
+sub _observed ( $pid, $linux ) {
+    return _wait( $pid, POSIX::WNOHANG() ) unless $linux;
+    return ( 0, 0 )                        unless Test::Mutation::Pool::Linux::exited($pid);
+    _signal_command( $pid, 'KILL' );
+    return _wait( $pid, 0 );
+}
+
+sub _force ( $child, $linux ) {
     my $pid = PosixChildPid->assert_return($child);
+    if ($linux) {
+        my $requested = _signal_command( $pid, 'KILL' );
+        my ( $waited, $status ) = _wait( $pid, 0 );
+        return ( $waited, $status, $requested );
+    }
     my ( $waited, $status ) = _wait( $pid, POSIX::WNOHANG() );
     return ( $waited, $status, 0 ) if $waited;
 
@@ -153,6 +183,34 @@ sub _force ($child) {
     kill 'KILL', $pid;
     ( $waited, $status ) = _wait( $pid, 0 );
     return ( $waited, $status, 1 );
+}
+
+sub _signal_command ( $child, $signal ) {
+    my $pid   = PosixChildPid->assert_return($child);
+    my $ended = Test::Mutation::Pool::Linux::exited($pid);
+    return 0 if $ended && $signal eq 'TERM';
+
+    # The unreaped command reserves its group number even after it exits.
+    kill $signal, -$pid;
+    kill $signal, $pid if !$ended && getpgrp($pid) != $pid;
+    return $ended ? 0 : 1;
+}
+
+sub _reap_adopted () {
+    local $SIG{CHLD} = 'DEFAULT';
+    my $until = Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) + 1;
+    while ( Test::Mutation::Pool::Linux::has_children() ) {
+        for my $child ( Test::Mutation::Pool::Linux::children()->@* ) {
+            my $pid = PosixChildPid->assert_return($child);
+            my ($waited) = _wait( $pid, POSIX::WNOHANG() );
+            kill 'KILL', $pid if !$waited;
+        }
+        last unless Test::Mutation::Pool::Linux::has_children();
+        return Test::Mutation::Error::raise( 'process-wait-failed', reason => 'the supervisor still has live children' )
+          if Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) >= $until;
+        Time::HiRes::sleep(0.005);
+    }
+    return;
 }
 
 sub _wait ( $pid, $flags ) {
