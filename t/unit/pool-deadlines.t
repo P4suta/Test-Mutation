@@ -80,8 +80,7 @@ sub move_by ($seconds) {
     return sub ( $clock, @ ) { return $clock->move($seconds) };
 }
 
-# The process of a test is a child of this one, so its end shows as a zombie until the pool reaps it.
-# The signal of that end reaches this process while it waits here, outside the wait of the pool.
+# The supervisor owns the command, whose exit can be observed from outside the pool.
 sub ended ($path) {
     for ( 1 .. 500 ) {
         return 1 if -s "$path.pid" && has_exited( read_pid("$path.pid") );
@@ -380,13 +379,28 @@ subtest 'a signal ends the wait at once and leaves the tests their grace, then f
     ) or return;
     my $code   = qq{\$SIG{TERM} = 'IGNORE';\nopen my \$pid, '>', "\$0.pid";\nprint {\$pid} \$\$;\nclose \$pid;\n};
     my $after  = qq{open my \$out, '>', "\$0.passed";\nclose \$out;\n};
-    # The process of a test is a child of this one, so a process that the pool left unreaped is still there to reap.
-    my $reaped = sub ($path) { return waitpid( read_pid("$path.pid"), POSIX::WNOHANG() ) == -1 ? 1 : 0 };
+    my $exited = sub ($path) { return has_exited( read_pid("$path.pid") ) };
+    my $wait   = Test::Mutation::Pool::Posix->can('_wait');
+    no warnings 'redefine';
+    local *Test::Mutation::Pool::Posix::_wait = sub ( $pid, $flags ) {    ## no critic (Variables::ProtectPrivateVars)
+        my ( $waited, $status ) = $wait->( $pid, $flags );
+        if ( $waited == $pid ) {
+            open my $out, '>', "$dir/reaped-$pid" or die "record wait: $!";
+            print {$out} "$status\n" or die "write wait: $!";
+            close $out               or die "close wait: $!";
+        }
+        return ( $waited, $status );
+    };
+    my $status = sub ($path) {
+        my $pid = read_pid("$path.pid");
+        open my $in, '<', "$dir/reaped-$pid" or return;
+        return scalar readline $in;
+    };
     my $signal = sub ($path) {
         return ManualClock::after_ready(
             "$path.pid",
             sub (@) {
-                is $reaped->($path), 0, 'the supervised command is alive before the interruption';
+                is $exited->($path), 0, 'the supervised command is alive before the interruption';
                 kill 'TERM', $$;
                 return 1;
             }
@@ -396,16 +410,14 @@ subtest 'a signal ends the wait at once and leaves the tests their grace, then f
     my $patient = gated( 'interrupted-patient.t', $code, $after );
     my $clock   = ManualClock->new(
         at    => 100,
-        steps => [
-            $signal->($patient),
-            sub ( $clock, @ ) { $clock->move(0.25); open_gate($patient) }
-        ]
+        steps => [ $signal->($patient), sub ( $clock, @ ) { $clock->move(0.25); open_gate($patient) } ]
     );
     my $error = dies { pooled( $clock, task( $patient, timeout => 20 ) ) };
     is $error && $error->can('signal') ? $error->signal : $error, 'TERM', 'the pool ends with the signal';
     ok -e "$patient.passed", 'a test that ends a quarter of a second into the grace ends on its own';
     is [ $clock->asked->@[ 0, 1 ] ], [ 5, 0.5 ], 'the end of the pool waits for the grace';
-    is $reaped->($patient),          1,          'and the pool reaps it';
+    is $exited->($patient),          1,          "the patient command has exited";
+    is $status->($patient),          "0\n",      'its supervisor reaped its clean exit';
 
     my $stubborn = gated( 'interrupted-stubborn.t', $code, $after );
     $clock =
@@ -413,7 +425,8 @@ subtest 'a signal ends the wait at once and leaves the tests their grace, then f
     $error = dies { pooled( $clock, task( $stubborn, timeout => 20 ) ) };
     is $error && $error->can('signal') ? $error->signal : $error, 'TERM', 'the pool ends with the signal';
     ok !-e "$stubborn.passed", 'a test that is still running when the grace ends is killed';
-    is $reaped->($stubborn), 1, 'and reaped';
+    is $exited->($stubborn), 1,     "the stubborn command has exited";
+    is $status->($stubborn), "9\n", 'its supervisor reaped its signal termination';
 };
 
 done_testing;
