@@ -161,12 +161,12 @@ SH
     }
     like $arguments, qr/^type=bind,source=.*candidate[.]bundle,target=\/candidate[.]bundle,readonly$/m,
       'the candidate bundle is read-only';
-    like $arguments, qr/^type=bind,source=\Q$directory\E,target=\/hints,readonly$/m, 'detector hints are read-only';
+    like $arguments,   qr/^type=bind,source=\Q$directory\E,target=\/hints,readonly$/m, 'detector hints are read-only';
     unlike $arguments, qr/target=\/output/, 'self-measurement cannot write to a host mount';
     is Test::Mutation::Source::read_bytes("$project/mutation-report/mutation.json"), "{}\n",
       'the release reads the new report from the container';
 
-    local $ENV{TEST_MUTATION_DETECTOR_DIR};
+    local $ENV{TEST_MUTATION_DETECTOR_DIR} = q{};
     my $fresh = run_in_project( 'sh', $script );
     is $fresh->[0], 0, 'the full measurement can run without earlier reports';
     unlike $fresh->[1], qr/target=\/hints/, 'a fresh run mounts no detector hints';
@@ -178,6 +178,8 @@ SH
         is $corpus->[0], 0, 'the corpus requires its own test exit and no self-measurement report';
         unlike $corpus->[1], qr/target=\/output/,              'the corpus has no writable host mount';
         like $corpus->[1],   qr/^prove\n-l\nxt\/mutants\n\z/m, 'the test command reaches the isolated runtime';
+        like $corpus->[1], qr/^--cpus=2\n--memory=8g\n--memory-swap=8g$/m,
+          'the corpus keeps its larger working set under a fixed memory limit';
     }
     my $unknown = run_in_project( 'sh', $script, 'unsupported' );
     isnt $unknown->[0], 0,   'the launcher rejects an unsupported check';
