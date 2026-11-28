@@ -61,8 +61,8 @@ env = { DISCOVERY_TIER = "full" }
 run = "prove -l -j4 xt/discovery"
 
 [tasks.mutation]
-description = "Measure the tests of Test::Mutation with its own command"
-run = "perl -Ilib bin/mutation"
+description = "Measure the committed Test::Mutation source in a private Linux container"
+run = "sh xt/bin/measure-self-in-container"
 
 [tasks.benchmark-measurement]
 description = "Measure cold and warm runs and five indexed lookups among 8,064 mutants on macOS"
@@ -79,7 +79,7 @@ run = "curl --fail --silent --show-error --location --output xt/schema/mutation-
 [tasks.discover-mutants]
 description = "Judge the mutants of every installed module and of every generated snippet with perl"
 # The run takes minutes, so the fast gate holds its subset under t/discovery and the release gate holds this task.
-run = "prove -l xt/mutants"
+run = "sh xt/bin/measure-self-in-container prove -l xt/mutants"
 
 [tasks.mutation-gate]
 description = "Measure Test::Mutation with itself and check the release conditions"

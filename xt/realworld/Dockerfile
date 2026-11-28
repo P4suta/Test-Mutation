@@ -20,10 +20,11 @@ RUN --mount=type=cache,target=/root/.perl-cpm \
 ENV PERL5LIB=/opt/mutation/lib/perl5 HOME=/work/home TMPDIR=/work/tmp
 WORKDIR /work
 USER 1000:1000
-CMD ["sh", "-ec", "\
+ENTRYPOINT ["sh", "-ec", "\
     mkdir -p /work/home /work/tmp; \
     git clone --quiet /candidate.bundle /work/project; \
     cd /work/project; \
+    if [ \"$1\" != measure ]; then ln -s /opt/mutation local; exec \"$@\"; fi; \
     set --; \
     for hint in /hints/*.json; do if [ -f \"$hint\" ]; then set -- \"$@\" \"$hint\"; fi; done; \
     status=0; \
@@ -31,7 +32,8 @@ CMD ["sh", "-ec", "\
     if [ -f mutation-report/mutation.json ] && [ ! -L mutation-report/mutation.json ]; then \
         cp mutation-report/mutation.json /output/mutation.json; \
     fi; \
-    exit \"$status\""]
+    exit \"$status\"", "sh"]
+CMD ["measure"]
 
 FROM perl@sha256:cc3e7edf000b83217e8979124d9575409391bb07312b08c4ea237e2d3acb0046 AS perl5101
 FROM perl@sha256:21171e4d8839f510a179e3dab25b22d9b784dce99a176e5f2fde99ec3f6f55db AS perl5144
