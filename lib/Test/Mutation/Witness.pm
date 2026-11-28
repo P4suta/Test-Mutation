@@ -186,10 +186,11 @@ signature_for native_handle => ( positional => [Str] );
 sub native_handle ($directory) {
     require IO::File;
     require Win32API::File;
+    require Test::Mutation::Windows::Path;
     my $sharing =
       Win32API::File::FILE_SHARE_READ() | Win32API::File::FILE_SHARE_WRITE() | Win32API::File::FILE_SHARE_DELETE();
     my $native = Win32API::File::CreateFileW(
-        Encode::encode( 'UTF-16LE', "$directory\0" ),
+        Test::Mutation::Windows::Path::wide($directory),
         Win32API::File::GENERIC_READ(),
         $sharing, [],
         Win32API::File::OPEN_EXISTING(),
