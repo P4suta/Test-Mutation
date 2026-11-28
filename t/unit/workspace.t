@@ -7,7 +7,6 @@ use Cwd         ();
 use Encode      ();
 use File::Temp  ();
 use POSIX       ();
-use Time::HiRes ();
 use Test::Mutation::Pool;
 use Test::Mutation::Tree;
 use Test::Mutation::Types qw(PosixChildPid);
@@ -39,38 +38,54 @@ PERL
     is [ $peer->@{qw(exit signal)} ], [ 0, 0 ], 'the child can release only its own workspace' or diag $peer->{errors};
 };
 
-subtest 'POSIX reclaims escaped lease holders and refuses release by a forked child' => sub {
+subtest 'POSIX defers workspace reclamation until an escaped child releases its inherited lease' => sub {
     Capability::has( 'posix-processes', $^O ne 'MSWin32', 'Windows supervises child processes with Job Objects' )
       or return;
-    pipe my $ready, my $signal or die "pipe: $!";
+    my $workspace = Test::Mutation::Workspace::acquire($project);
+    my $directory = $workspace->directory;
+    my $lease     = Test::Mutation::Workspace::Processes::inherit("$directory/processes");
+    pipe my $ready, my $started or die "pipe: $!";
+    pipe my $until, my $finish or die "pipe: $!";
     my $worker = fork;
-    die "fork: $!" if !defined $worker;
+    die "fork: $!" unless defined $worker;
     if ( !$worker ) {
-        close $ready or die $!;
-        my $lease = Test::Mutation::Workspace::Processes::inherit( $other->directory . '/processes' );
-        setpgrp 0, 0 or die $!;
-        syswrite $signal, '!' or die $!;
-        exec {$^X} $^X, '-e', 'sleep 20' or POSIX::_exit(1);
+        close $ready  or POSIX::_exit(1);
+        close $finish or POSIX::_exit(1);
+        open STDIN,  '<&', $until   or POSIX::_exit(1);
+        open STDOUT, '>&', $started or POSIX::_exit(1);
+        setpgrp 0, 0 or POSIX::_exit(1);
+        my $command = <<'PERL';
+alarm 30;
+syswrite STDOUT, 'R' or exit 1;
+my $count = sysread STDIN, my $message, 1;
+exit defined $count && $count == 0 ? 0 : 1;
+PERL
+        exec {$^X} $^X, '-e', $command or POSIX::_exit(1);
     }
     $worker = PosixChildPid->assert_return($worker);
-    close $signal or die $!;
-    is sysread( $ready, my $byte, 1 ), 1, 'the worker took the lease before leaving its process group';
-    close $ready or die $!;
-    ok Test::Mutation::Workspace::Processes::finish( $held . '/processes' ), 'finishing an independent run succeeds';
-    ok kill( 0, $worker ),                                                   'the other run keeps its worker';
-    ok Test::Mutation::Workspace::Processes::finish( $other->directory . '/processes' ),
-      'the escaped worker releases its lease';
-    my $done = 0;
+    close $started or die "close ready pipe: $!";
+    close $until   or die "close finish pipe: $!";
+    close $lease   or die "close parent lease: $!";
+    is sysread( $ready, my $byte, 1 ), 1, 'the independent Perl process started with its inherited descriptor';
+    close $ready or die "close ready pipe: $!";
+    ok !$workspace->release(0), 'the escaped child keeps the workspace alive';
+    undef $workspace;
+    my $peer = Test::Mutation::Workspace::acquire($project);
+    ok -f "$directory/owner", 'a later measurement preserves the abandoned workspace while the lease is held';
+    ok $peer->release(0),     'the later measurement can release its own workspace';
+    close $finish or die "release child: $!";
+    my $ended  = waitpid $worker, 0;
+    my $status = $?;
+    is $ended,  $worker, 'the parent reaps the child after releasing its pipe';
+    is $status, 0,       'the escaped child exits normally';
+    my $next = Test::Mutation::Workspace::acquire($project);
+    ok !-e $directory,    'the next measurement reclaims the abandoned workspace after the lease closes';
+    ok $next->release(0), 'the last measurement releases its own workspace';
+};
 
-    for ( 1 .. 100 ) {
-        $done = waitpid $worker, POSIX::WNOHANG();
-        last if $done == $worker;
-        Time::HiRes::sleep(0.01);
-    }
-    is $done, $worker, 'cleanup ended the worker before the wait deadline';
-    if ( $done == 0 ) { kill 'TERM', $worker; waitpid $worker, 0 }
-    is $? & 127, 9, 'cleanup ended the worker that retained the lease';
-
+subtest 'a forked child cannot release its parent workspace' => sub {
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'Windows supervises child processes with Job Objects' )
+      or return;
     my $pid = fork;
     die "fork: $!" if !defined $pid;
     if ( !$pid ) {
