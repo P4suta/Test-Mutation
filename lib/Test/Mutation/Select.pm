@@ -6,15 +6,16 @@ use Types::Standard qw(ArrayRef Bool HashRef InstanceOf Maybe Optional Str Undef
 use Type::Params    qw(signature_for);
 use Digest::SHA     ();
 use File::Basename  ();
-use POSIX           ();
 use Test::Mutation::Diff;
 use Test::Mutation::Git;
 use Test::Mutation::Mutator::Catalog;
+use Test::Mutation::Pool;
 use Test::Mutation::Project;
 use Test::Mutation::Selection;
 use Test::Mutation::Signals;
 use Test::Mutation::Source;
 use Test::Mutation::Suppression;
+use Test::Mutation::Try;
 use Test::Mutation::Error;
 use Test::Mutation::Types qw(PathSelection);
 use Test::Mutation::Store::Key;
@@ -283,22 +284,16 @@ sub _interpreter ( $root, $name ) {
     my ($program) = grep { -f $_ && -x _ } @candidates;
     Test::Mutation::Error::raise( 'interpreter-invalid', program => $name ) if !defined $program;
     return ( $program, 0 + $] )                                             if $program eq $^X;
-    my $pid = open my $answer, q{-|};
-    Test::Mutation::Error::raise( 'interpreter-invalid', program => $name ) if !defined $pid;
-    _print_version($program)                                                if !$pid;
-    my $version = join q{}, readline $answer;
-    my $ok      = close $answer;
+    delete local $ENV{PERL5OPT};
+    my $attempt = Test::Mutation::Try::attempt(
+        sub { return Test::Mutation::Pool::capture( [ $program, '-e', 'print $]' ], Cwd::getcwd() ) } );
+    my $result = $attempt->{value};
     Test::Mutation::Error::raise( 'interpreter-invalid', program => $name )
-      if !$ok || $version !~ /\A[0-9]+(?:[.][0-9]+)?\z/ || $version < 5.010;
+      if !$result || $result->{exit} || $result->{signal};
+    my $version = $result->{output};
+    Test::Mutation::Error::raise( 'interpreter-invalid', program => $name )
+      if $version !~ /\A[0-9]+(?:[.][0-9]+)?\z/ || $version < 5.010;
     return ( $program, 0 + $version );
-}
-
-sub _print_version ($program) {
-    delete $ENV{PERL5OPT};
-    open STDERR, '>', File::Spec->devnull or POSIX::_exit(126);
-    no warnings 'exec';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
-    exec {$program} $program, '-e', 'print $]';
-    return POSIX::_exit(127);
 }
 
 signature_for by_id => (

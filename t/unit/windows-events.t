@@ -145,6 +145,20 @@ subtest 'each failed launch completes independently' => sub {
     is $r->{counts}, [1], 'a failed launch opens no streams';
 };
 
+subtest 'an enumerated environment name without a value is absent in the child' => sub {
+    my $r = exercise(
+        sub ($clock) {
+            local $ENV{REMOVED} = undef;
+            local $ENV{EMPTY}   = q{};
+            run_tasks( $clock, sub { }, task() );
+        },
+        [ undef, 2 ]
+    );
+    my $block = $r->{launched}[0][3];
+    unlike $block, qr/REMOVED=/, 'a missing value does not create an environment entry';
+    like $block, qr/EMPTY=\0/, 'a defined empty value survives';
+};
+
 subtest 'native bytes are decoded before paths and environment blocks are joined' => sub {
     no warnings qw(once redefine);
     local $INC{'Win32.pm'} = __FILE__;

@@ -7,22 +7,7 @@ use File::Basename ();
 use File::Spec     ();
 use File::Temp     ();
 use POSIX          ();
-use Symbol         ();
 our $faults;    ## no critic (Variables::ProhibitPackageVars)
-
-sub _open : prototype(*;$@) {    ## no critic (Subroutines::RequireArgUnpacking)
-                                 # Aliasing the caller handle lets open initialize a lexical handle.
-    if ( $faults && $faults->{probe_pipe} && caller eq 'Test::Mutation::Select' && $_[1] eq '-|' ) {
-        $! = Errno::EMFILE();    ## no critic (Variables::RequireLocalizedPunctuationVars)
-        return;
-    }
-    if ( defined $_[0] && !ref $_[0] ) {
-        return CORE::open( Symbol::qualify_to_ref( $_[0], scalar caller ), $_[1], @_[ 2 .. $#_ ] );
-    }
-    return CORE::open( $_[0], $_[1], @_[ 2 .. $#_ ] ) if @_ > 2;
-    return CORE::open( $_[0], $_[1] ) if @_ == 2;
-    return CORE::open( $_[0] );
-}
 
 sub _sysread : prototype(*\$;$) {    ## no critic (Subroutines::RequireArgUnpacking)
                                      # The prototype passes the destination buffer by reference.
@@ -59,7 +44,6 @@ sub _waitpid : prototype($$) ( $pid, $flags ) {
 
 BEGIN {
     no warnings 'once';
-    *CORE::GLOBAL::open    = \&_open;
     *CORE::GLOBAL::sysread = \&_sysread;
     *CORE::GLOBAL::waitpid = \&_waitpid;
 }
@@ -99,14 +83,9 @@ sub refused ($code) {
 }
 
 subtest 'a child that cannot execute the interpreter terminates at the version probe' => sub {
-    my $pid = fork;
-    die "fork: $!" unless defined $pid;
-    if ( !$pid ) {
-        Test::Mutation::Select::_print_version("$project/missing-version-probe");    ## no critic (Subroutines::ProtectPrivateSubs)
-        POSIX::_exit(92);
-    }
-    waitpid $pid, 0;
-    is $? >> 8, 127, 'a failed exec cannot return into the driver';
+    my $result = Test::Mutation::Pool::capture( [ "$project/missing-version-probe", '-e', 'print $]' ], $project );
+    is [ $result->@{qw(exit signal)} ], [ 127, 0 ], 'the process supervisor reports the failed exec';
+    like $result->{errors}, qr/missing-version-probe/, 'the launch error identifies the missing program';
 };
 
 subtest 'the usable report destinations are checked before a test starts' => sub {
@@ -174,8 +153,18 @@ subtest 'the library resolves the actual root and checks the executable before a
     my $selected = $select->( perl => './program' );
     is $selected->perl, $path, 'the selected interpreter can be relative to the project';
     {
-        local $faults = { probe_pipe => 1 };
-        is refused( sub { $select->( perl => './program' ) } ), 'interpreter-invalid', 'the version probe needs a pipe';
+        no warnings 'redefine';
+        local *Test::Mutation::Pool::capture = sub { die "the version probe could not start\n" };
+        is refused( sub { $select->( perl => './program' ) } ), 'interpreter-invalid',
+          'the interpreter must start under the process supervisor';
+    }
+    {
+        no warnings 'redefine';
+        local *Test::Mutation::Pool::capture = sub {
+            return { exit => 0, signal => 15, output => '5.040', errors => q{} };
+        };
+        is refused( sub { $select->( perl => './program' ) } ), 'interpreter-invalid',
+          'a signaled interpreter cannot supply its version';
     }
     write_file( $path, "#!$^X\nprint STDERR qq{version diagnostic\\n};\nprint q{5.040};\n" );
     is ran( 0, $project, 'list', '--perl', './program' )->{stderr}, q{},

@@ -68,7 +68,11 @@ sub run_command ( $command, $cwd ) {
 
 sub _launch_task ( $self, $task, $relay ) {
     my $characters = \&Test::Mutation::Windows::Path::characters;
-    my %env        = map { uc( $characters->($_) ) => $characters->( $ENV{$_} ) } keys %ENV;
+    my %env;
+    for my $name ( keys %ENV ) {
+        my $value = $ENV{$name};
+        $env{ uc $characters->($name) } = $characters->($value) if defined $value;
+    }
     for my $key ( keys $task->{env}->%* ) {
         my $name = uc $characters->($key);
         if ( defined $task->{env}{$key} ) { $env{$name} = $characters->( $task->{env}{$key} ) }
