@@ -1,6 +1,7 @@
 use v5.36;
 use Test2::V0;
 use Cwd        ();
+use File::Spec ();
 use File::Temp ();
 use lib 't/e2e/lib', 't/lib';
 use Fixture qw(write_file);
@@ -31,15 +32,16 @@ for my $absent ( q{}, 'missing.yml' ) {
     is Test::Mutation::Schedule::rules($project), undef, 'an explicitly absent rules file disables the defaults';
 }
 local $ENV{HARNESS_RULESFILE} = 'invalid.yml';
+my $invalid_rules = File::Spec->rel2abs( 'invalid.yml', $project );
 write_file( "$project/invalid.yml", "---\nmode: unexpected\n" );
 my $error = Raised::error( sub { Test::Mutation::Schedule::rules($project) } );
 is $error->[1], 'input-malformed', 'an invalid rule cannot schedule a test';
-like $error->[2], qr{\Q$project/invalid.yml\E}, 'the error identifies the selected file';
-like $error->[2], qr/HarnessRule/,              'an invalid rule is identified by its structural contract';
+like $error->[2], qr{\Q$invalid_rules\E}, 'the error identifies the selected file';
+like $error->[2], qr/HarnessRule/,        'an invalid rule is identified by its structural contract';
 write_file( "$project/invalid.yml", "---\npar: 't/{a,b'\n" );
 my $pattern_error = Raised::error( sub { Test::Mutation::Schedule::rules($project) } );
 is $pattern_error->[1], 'input-malformed', 'the scheduler checks path patterns before there are tests to run';
-like $pattern_error->[2], qr{\Q$project/invalid.yml\E}, 'a malformed pattern identifies its rules file';
+like $pattern_error->[2], qr{\Q$invalid_rules\E}, 'a malformed pattern identifies its rules file';
 like dies { Test::Mutation::Schedule::rules( [] ) }, qr/type constraint "Str"/, 'a rules directory must be a path';
 like dies { Test::Mutation::Schedule::queue( undef, [ [] ] ) }, qr/type constraint/,
   'every scheduled test must be a path';
