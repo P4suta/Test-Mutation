@@ -110,4 +110,20 @@ subtest 'all Git queries use the shared process supervisor' => sub {
       'a system that refuses a process gives its reason at once';
 }
 
+subtest 'Git distinguishes missing diagnostics from supervisor failures' => sub {
+    no warnings 'redefine';
+    local *Test::Mutation::Pool::capture = sub (@) {
+        return { exit => 2, signal => 0, output => q{}, errors => q{} };
+    };
+    is Raised::error( sub { changed( $root, 'HEAD' ) } ),
+      [ 'environment', 'git-silent', 'git rev-parse failed' ], 'an unsuccessful command can have no stderr';
+
+    local *Test::Mutation::Pool::capture = sub (@) { die "unexpected supervisor failure\n" };
+    is dies { changed( $root, 'HEAD' ) }, "unexpected supervisor failure\n", 'a plain exception propagates';
+
+    my $error = bless {}, 'GitTest::Unexpected';
+    local *Test::Mutation::Pool::capture = sub (@) { die $error };
+    ok( ( dies { changed( $root, 'HEAD' ) } ) == $error, 'an unrelated exception keeps its identity' );
+};
+
 done_testing;
