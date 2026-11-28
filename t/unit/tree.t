@@ -1,12 +1,15 @@
 use v5.36;
 use Test2::V0;
+use Config      qw(%Config);
 use File::Path  ();
+use File::Spec  ();
 use File::Temp  ();
 use List::Util  ();
 use Time::HiRes ();
 use lib 't/lib';
 use Bounded;
 use Capability;
+use FixtureProcess qw(deliver_signal);
 use Raised;
 use Test::Mutation::Signals;
 use Test::Mutation::Tree;
@@ -58,7 +61,7 @@ subtest 'a snapshot records a file that disappears during traversal' => sub {
     my $lstat = \&Time::HiRes::lstat;
     no warnings 'redefine';
     local *Time::HiRes::lstat = sub ($path) {
-        if ( $path eq "$root/vanished" && -e $path ) {
+        if ( File::Spec->canonpath($path) eq File::Spec->canonpath("$root/vanished") && -e $path ) {
             unlink $path or die "remove $path: $!";
         }
         return $lstat->($path);
@@ -145,10 +148,11 @@ subtest 'another mode of a file or a directory is a change' => sub {
     chmod oct '644', "$root/bin/tool" or die "chmod: $!";
     chmod oct '755', "$root/data"     or die "chmod: $!";
     my $before = snapshot($root);
-    chmod oct '755', "$root/bin/tool" or die "chmod: $!";
-    chmod oct '700', "$root/data"     or die "chmod: $!";
+    my ( $file_mode, $directory_mode ) = $^O eq 'MSWin32' ? qw(444 555) : qw(755 700);
+    chmod oct $file_mode,      "$root/bin/tool" or die "chmod: $!";
+    chmod oct $directory_mode, "$root/data"     or die "chmod: $!";
     is Test::Mutation::Tree::changes( $before, snapshot($root) ), [ 'changed bin/tool', 'changed data' ],
-      'a file that may run now and a directory that others may not read';
+      'the snapshot records both permission changes';
 };
 
 subtest 'a path that changes its kind is a change' => sub {
@@ -198,8 +202,9 @@ sub project_tree () {
         '.mutation/run/x'      => 'work',
         'local/lib/perl5/B.pm' => "1;\n",
     );
-    chmod oct '755', "$root/bin/tool" or die "chmod: $!";
-    chmod oct '750', "$root/t/data"   or die "chmod: $!";
+    my ( $file_mode, $directory_mode ) = $^O eq 'MSWin32' ? qw(444 555) : qw(755 750);
+    chmod oct $file_mode,      "$root/bin/tool" or die "chmod: $!";
+    chmod oct $directory_mode, "$root/t/data"   or die "chmod: $!";
     mkdir "$root/empty" or die "mkdir: $!";
     symlink 'lib/A.pm', "$root/link"    or die "symlink: $!";
     symlink 'lib',      "$root/library" or die "symlink: $!";
@@ -219,10 +224,12 @@ subtest 'copy reproduces the files, directories, and links of a tree' => sub {
     my $copy = copy_of( $root, skip => [ '.git', '.mutation' ], link => [ 'local', 'absent' ] );
     is content( $copy, 'local' ), content( $root, '.git', '.mutation', 'local' ),
       'the same paths, kinds, contents, modes, and link targets, without the skipped paths';
-    is content($copy)->{'bin/tool'},     "file 0755 #!perl\n", 'a command keeps its right to run';
-    is content($copy)->{'t/data'},       'directory 0750',     'a directory keeps its mode';
-    is readlink "$copy/local",           "$root/local",        'a linked path points at the original';
-    is [ ( stat "$copy/lib/A.pm" )[9] ], [1_000_000_000],      'a file keeps its modification time';
+    my ( $file_mode, $directory_mode ) = $^O eq 'MSWin32' ? qw(0444 0555) : qw(0755 0750);
+    is content($copy)->{'bin/tool'}, "file $file_mode #!perl\n",  'the copied file keeps its mode';
+    is content($copy)->{'t/data'},   "directory $directory_mode", 'the copied directory keeps its mode';
+    is File::Spec->canonpath( readlink "$copy/local" ), File::Spec->canonpath("$root/local"),
+      'a linked path points at the original';
+    is [ ( stat "$copy/lib/A.pm" )[9] ], [1_000_000_000], 'a file keeps its modification time';
     ok !-e "$copy/absent" && !-l "$copy/absent", 'a linked name that the tree lacks adds nothing';
     is content( copy_of($root) ), content($root), 'without a skip or a link, the copy holds everything';
     my $counted = File::Temp::tempdir( CLEANUP => 1 ) . '/copy';
@@ -230,19 +237,25 @@ subtest 'copy reproduces the files, directories, and links of a tree' => sub {
       scalar( keys content( $counted, 'local' )->%* ), 'the number of the copied paths, without the linked one';
 };
 
+sub add_fifo_if_supported ($path) {
+    return unless $Config{d_mkfifo};
+    require POSIX;
+    POSIX::mkfifo( $path, oct '600' ) or die "mkfifo: $!";
+    return;
+}
+
 subtest 'copy keeps a link as a link and leaves out what is no file' => sub {
     my $root = tree( 'real/file.txt' => 'x' );
     symlink 'real',            "$root/inside"  or die "symlink: $!";
     symlink '/nonexistent/at', "$root/dangles" or die "symlink: $!";
-    require POSIX;
-    POSIX::mkfifo( "$root/pipe", oct '600' ) or die "mkfifo: $!";
+    add_fifo_if_supported("$root/pipe");
     my $copy = copy_of($root);
     is content($copy),
       {
         'real'          => content( $root, 'pipe' )->{real},
         'real/file.txt' => sprintf( 'file %04o x', ( stat "$root/real/file.txt" )[2] & oct '7777' ),
         'inside'        => 'link to real',
-        'dangles'       => 'link to /nonexistent/at'
+        'dangles'       => 'link to ' . readlink("$root/dangles")
       },
       'a link to a directory stays one link, a dangling link stays, and a pipe is left out';
     my $counted = File::Temp::tempdir( CLEANUP => 1 ) . '/copy';
@@ -273,9 +286,10 @@ subtest 'restore undoes what was created, removed, and changed' => sub {
     unlink "$slot/t/a.t" or die "unlink: $!";
     File::Path::remove_tree("$slot/t/data");
     tree_file( "$slot/lib/A.pm", "0;\n# changed\n" );
-    chmod oct '555', "$slot/t"    or die "chmod: $!";
-    chmod oct '711', "$slot/lib"  or die "chmod: $!";
-    chmod oct '700', "$slot/docs" or die "chmod: $!";
+    chmod oct '555', "$slot/t" or die "chmod: $!";
+    my ( $lib_mode, $docs_mode ) = $^O eq 'MSWin32' ? qw(555 555) : qw(711 700);
+    chmod oct $lib_mode,  "$slot/lib"  or die "chmod: $!";
+    chmod oct $docs_mode, "$slot/docs" or die "chmod: $!";
     unlink "$slot/library" or die "unlink: $!";
     symlink 'docs', "$slot/library" or die "symlink: $!";
 
@@ -338,8 +352,11 @@ subtest 'temporary creates a new directory for its caller alone' => sub {
     my @paths = map { Test::Mutation::Tree::temporary( $root, 'run-' ) } 1 .. 3;
     like \@paths, [ map { qr{\A\Q$root\E/run-[[:alnum:]]{6}\z} } 1 .. 3 ], 'a name with the prefix and six letters';
     is [ List::Util::uniq(@paths) ], \@paths, 'each call gives another name';
-    is [ map { sprintf '%04o', ( stat $_ )[2] & oct '7777' } @paths ], [ ('0700') x 3 ],
-      'the directory is open to its owner alone';
+    ok !( grep { !-d $_ } @paths ), 'each returned name identifies a directory';
+    if ( $^O ne 'MSWin32' ) {
+        is [ map { sprintf '%04o', ( stat $_ )[2] & oct '7777' } @paths ], [ ('0700') x 3 ],
+          'the directory is open to its owner alone';
+    }
     my $last_path;
     my $error = do {
         my $first = \&List::Util::first;
@@ -350,7 +367,15 @@ subtest 'temporary creates a new directory for its caller alone' => sub {
         Raised::error( sub { Test::Mutation::Tree::temporary( "$root/absent", 'run-' ) } );
     };
     like $last_path, qr{\A\Q$root\E/absent/run-[[:alnum:]]{6}\z}, 'the last attempted name uses the requested parent';
-    is $error, [ 'environment', 'directory-uncreatable', "cannot create $last_path: No such file or directory" ],
+    my @reasons = ('No such file or directory');
+    if ( $^O eq 'MSWin32' ) {
+        @reasons = ();
+        for my $code ( 2, 3 ) {    # ERROR_FILE_NOT_FOUND and ERROR_PATH_NOT_FOUND.
+            local $^E = $code;
+            push @reasons, "$^E";
+        }
+    }
+    is $error, [ 'environment', 'directory-uncreatable', in_set( map { "cannot create $last_path: $_" } @reasons ) ],
       'the error names the directory whose creation produced the reported system error';
 };
 
@@ -382,7 +407,7 @@ subtest 'a copy ends at a signal that waits' => sub {
     my $error = dies {
         Test::Mutation::Signals::watch(
             sub {
-                kill 'TERM', $$;
+                deliver_signal('TERM');
                 Test::Mutation::Tree::copy( from => $root, to => "$root-copy", skip => [], link => [] );
             }
         )
@@ -418,8 +443,7 @@ like dies { Test::Mutation::Tree::changes( {}, [] ) }, qr/did not pass type cons
 
 subtest 'the copy records the same state as an independent snapshot and retains it after restoration' => sub {
     my $source = project_tree();
-    require POSIX;
-    POSIX::mkfifo( "$source/unused.pipe", oct '600' ) or die "fifo: $!";
+    add_fifo_if_supported("$source/unused.pipe");
     my $state = {};
     my $copy  = copy_of( $source, skip => [ '.git', '.mutation' ], link => ['local'], state => $state );
     is $state, snapshot($copy), 'the state represents files, completed directory modes and the selected link';
