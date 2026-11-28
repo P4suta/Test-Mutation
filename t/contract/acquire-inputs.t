@@ -4,6 +4,7 @@ use Config         qw(%Config);
 use Cwd            ();
 use Errno          ();
 use File::Basename ();
+use File::Copy     ();
 use File::Spec     ();
 use File::Temp     ();
 our $faults;    ## no critic (Variables::ProhibitPackageVars)
@@ -49,7 +50,7 @@ BEGIN {
 
 use lib 't/contract/lib', 't/e2e/lib', 't/lib';
 use Capability;
-use Fixture qw(ran write_file);
+use Fixture qw(write_file);
 use Raised;
 use World;
 use Test::Mutation::Git;
@@ -79,6 +80,25 @@ sub checked ( $config, $summary = undef ) {
 sub refused ($code) {
     my $error = Raised::error($code);
     return ref $error ? $error->[1] : $error;
+}
+
+sub version_program ($root) {
+    if ( $^O eq 'MSWin32' ) {
+        require ExtUtils::CBuilder;
+        my $builder = ExtUtils::CBuilder->new( quiet => 1 );
+        my $object  = $builder->compile(
+            source      => 't/contract/fixtures/interpreter-version.c',
+            object_file => "$root/probe$Config{obj_ext}"
+        );
+        return $builder->link_executable( objects => $object, exe_file => "$root/program.exe" );
+    }
+    my $path = write_file( "$root/program", "#!$^X\n" . <<'PROGRAM' );
+print $ENV{TEST_MUTATION_PROBE_VERSION};
+print STDERR $ENV{TEST_MUTATION_PROBE_DIAGNOSTIC};
+exit $ENV{TEST_MUTATION_PROBE_EXIT};
+PROGRAM
+    chmod 0700, $path or die $!;
+    return $path;
 }
 
 subtest 'a child that cannot execute the interpreter terminates at the version probe' => sub {
@@ -144,13 +164,15 @@ subtest 'the library resolves the actual root and checks the executable before a
     symlink $project, $alias or die $!;
     is $select->( root => $alias )->project, $project, 'the selection identifies the physical directory';
     is refused( sub { $select->( root => "$project/absent" ) } ), 'directory-closed', 'a missing library root';
-    my $path = write_file( "$project/program", "#!$^X\nprint q{5.040};\n" );
-    chmod 0700, $path or die $!;
+    my $path = version_program($project);
+    local @ENV{qw(TEST_MUTATION_PROBE_VERSION TEST_MUTATION_PROBE_DIAGNOSTIC TEST_MUTATION_PROBE_EXIT)} =
+      ( '5.040', q{}, 0 );
     is refused( sub { $select->( root => $path ) } ), 'directory-closed',
       'an executable file cannot be the project root';
     is refused( sub { $select->( perl => 'reports' ) } ), 'interpreter-invalid', 'the interpreter must be a program';
     my $selected = $select->( perl => './program' );
-    is $selected->perl, $path, 'the selected interpreter can be relative to the project';
+    is File::Spec->canonpath( $selected->perl ), File::Spec->canonpath($path),
+      'the selected interpreter can be relative to the project';
     {
         no warnings 'redefine';
         local *Test::Mutation::Pool::capture = sub { die "the version probe could not start\n" };
@@ -165,38 +187,52 @@ subtest 'the library resolves the actual root and checks the executable before a
         is refused( sub { $select->( perl => './program' ) } ), 'interpreter-invalid',
           'a signaled interpreter cannot supply its version';
     }
-    write_file( $path, "#!$^X\nprint STDERR qq{version diagnostic\\n};\nprint q{5.040};\n" );
-    is ran( 0, $project, 'list', '--perl', './program' )->{stderr}, q{},
-      'a successful probe keeps its diagnostics private';
+    local $ENV{TEST_MUTATION_PROBE_DIAGNOSTIC} = "version diagnostic\n";
+    my $listing = Test::Mutation::Pool::capture(
+        [ $^X, '-Ilib', '-Iblib/arch', 'bin/mutation', '-C', $project, 'list', '--perl', './program' ],
+        Cwd::getcwd() );
+    is [ $listing->@{qw(exit signal errors)} ], [ 0, 0, q{} ], 'a successful probe keeps its diagnostics private';
     ok $selected->DOES('Test::Mutation::Value'), 'the selection refuses unknown constructor arguments';
-    write_file( $path, "#!$^X\nprint q{5.040};\nexit 1;\n" );
+    local $ENV{TEST_MUTATION_PROBE_EXIT} = 1;
     is refused( sub { $select->( perl => './program' ) } ), 'interpreter-invalid',
       'a failed version probe cannot supply a version';
-    write_file( $path, "#!$^X\nprint q{5.009};\n" );
+    local $ENV{TEST_MUTATION_PROBE_EXIT}    = 0;
+    local $ENV{TEST_MUTATION_PROBE_VERSION} = '5.009';
     is refused( sub { $select->( perl => './program' ) } ), 'interpreter-invalid', 'the shim requires Perl 5.10';
     {
-        my $hidden = write_file( "$project/first/candidate",  "not executable\n" );
-        my $usable = write_file( "$project/second/candidate", "#!$^X\nprint q{5.040};\n" );
+        my $name   = $^O eq 'MSWin32' ? 'candidate.exe' : 'candidate';
+        my $hidden = write_file( "$project/first/candidate", "not executable\n" );
+        my $usable = "$project/second/$name";
+        mkdir "$project/second"            or die $!;
+        File::Copy::copy( $path, $usable ) or die "copy test interpreter: $!";
         chmod 0600, $hidden or die $!;
         chmod 0700, $usable or die $!;
-        local $ENV{PATH} = "$project/first:$project/second";
-        is $select->( perl => 'candidate' )->perl, $usable, 'PATH skips a nonexecutable file before an interpreter';
-        unlink $hidden or die $!;
-        mkdir $hidden  or die $!;
-        is $select->( perl => 'candidate' )->perl, $usable, 'PATH skips a searchable directory before an interpreter';
+        local $ENV{PATH} = join $Config{path_sep}, "$project/first", "$project/second";
+        local $ENV{TEST_MUTATION_PROBE_VERSION} = '5.040';
+        is File::Spec->canonpath( $select->( perl => 'candidate' )->perl ), File::Spec->canonpath($usable),
+          'PATH skips a nonexecutable file before an interpreter';
+        unlink $hidden               or die $!;
+        mkdir "$project/first/$name" or die $!;
+        is File::Spec->canonpath( $select->( perl => 'candidate' )->perl ), File::Spec->canonpath($usable),
+          'PATH skips a searchable directory before an interpreter';
     }
-    write_file( $path, "#!$^X\nprint q{6wrong};\n" );
+    local $ENV{TEST_MUTATION_PROBE_VERSION} = '6wrong';
     is refused( sub { $select->( perl => './program' ) } ), 'interpreter-invalid', 'the entire version must be numeric';
-    write_file( $path, "#!$^X\nprint q{5.010};\n" );
-    is $select->( perl => './program' )->perl, $path, 'the first supported interpreter is accepted';
-    write_file( $path, "#!$^X\n" );
+    local $ENV{TEST_MUTATION_PROBE_VERSION} = '5.010';
+    is File::Spec->canonpath( $select->( perl => './program' )->perl ), File::Spec->canonpath($path),
+      'the first supported interpreter is accepted';
+    local $ENV{TEST_MUTATION_PROBE_VERSION} = q{};
     is refused( sub { $select->( perl => './program' ) } ), 'interpreter-invalid',
       'a successful silent probe gives no version';
-    write_file( $path, "#!/absent-interpreter-for-mutation\n" );
-    is refused( sub { $select->( perl => './program' ) } ), 'interpreter-invalid',
+    my $invalid = $^O eq 'MSWin32' ? 'invalid.exe' : 'invalid';
+    write_file( "$project/$invalid", "#!/absent-interpreter-for-mutation\n" );
+    chmod 0700, "$project/$invalid" or die $!;
+    is refused( sub { $select->( perl => "./$invalid" ) } ), 'interpreter-invalid',
       'an executable that cannot start gives no version';
-    chmod 0600, $path or die $!;
-    is refused( sub { $select->( perl => './program' ) } ), 'interpreter-invalid',
+    File::Copy::copy( $path, "$project/inert.txt" ) or die "copy test interpreter: $!";
+    chmod 0600, "$project/inert.txt" or die $!;
+    local $ENV{TEST_MUTATION_PROBE_VERSION} = '5.040';
+    is refused( sub { $select->( perl => './inert.txt' ) } ), 'interpreter-invalid',
       'a non-executable file cannot run tests';
     return if !Capability::has( 'unprivileged', $> != 0, 'the root search permission needs an unprivileged account' );
     chmod 0600, $output or die $!;
