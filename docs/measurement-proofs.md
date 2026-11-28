@@ -13,7 +13,7 @@ The proof reconstructs the entire list even when the last row has gaps or some s
 Applying the shared verdict function to the reconstructed list gives the same result as applying it to the original list.
 
 The Perl source supplies the shard predicate and the admission guard used in the proof.
-The source check also locates the interleave operation and both calls to the verdict function.
+The source check follows the part number through ordering and interleaving to the shared verdict function.
 The merge tests exercise report validation, compiler inputs, and the first representative of identical compiled code.
 
 ## Prepared work
