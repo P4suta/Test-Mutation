@@ -1,12 +1,13 @@
 use v5.36;
 use Test2::V0;
-use Config         qw(%Config);
-use Cwd            ();
-use Errno          ();
-use File::Basename ();
-use File::Copy     ();
-use File::Spec     ();
-use File::Temp     ();
+use Config                qw(%Config);
+use Cwd                   ();
+use Errno                 ();
+use File::Basename        ();
+use File::Copy            ();
+use File::Spec            ();
+use File::Temp            ();
+use Test::Mutation::Types qw(PosixChildPid);
 our $faults;    ## no critic (Variables::ProhibitPackageVars)
 
 sub _sysread : prototype(*\$;$) {    ## no critic (Subroutines::RequireArgUnpacking)
@@ -25,20 +26,29 @@ sub _sysread : prototype(*\$;$) {    ## no critic (Subroutines::RequireArgUnpack
     return $count;
 }
 
+sub _record_wait ( $target, $event ) {
+    my $line = "$target $event\n";
+    syswrite( $faults->{events}, $line ) == length $line or die "record process wait: $!";
+    return;
+}
+
 sub _waitpid : prototype($$) ( $pid, $flags ) {
-    if ( $faults && caller eq 'Test::Mutation::Pool' ) {
-        die "Git waited after reaping its child\n" if ++$faults->{waits} > 200;
-        if ( my $error = shift $faults->{wait_errors}->@* ) {
-            CORE::waitpid( $pid, 0 ) if $error == Errno::ECHILD();
+    return CORE::waitpid( $pid, $flags ) unless $faults && caller eq 'Test::Mutation::Pool::Posix';
+    $pid = PosixChildPid->assert_return($pid);
+    die "Git waited after reaping its child\n" if ++$faults->{waits} > 200;
+    my $target = $$ == $faults->{driver} ? 'supervisor' : 'command';
+    if ( my $error = shift $faults->{"${target}_errors"}->@* ) {
+        _record_wait( $target, 'fault' );
+        if ( $error != Errno::ECHILD() ) {
             $! = $error;    ## no critic (Variables::RequireLocalizedPunctuationVars)
             return -1;
         }
+        CORE::waitpid( $pid, 0 ) == $pid or die "reap the fixture $target: $!";
+        _record_wait( $target, 'reaped' );
     }
     my $waited = CORE::waitpid( $pid, $flags );
-    if ( $faults && caller eq 'Test::Mutation::Pool' && $waited == $pid ) {
-        $faults->{reaped}++;
-    }
-    $! = Errno::EINTR() if $faults && $faults->{stale_errno} && caller eq 'Test::Mutation::Pool';    ## no critic (Variables::RequireLocalizedPunctuationVars)
+    _record_wait( $target, 'reaped' ) if $waited == $pid;
+    $! = Errno::EINTR()               if $waited >= 0 && $faults->{stale_errno};    ## no critic (Variables::RequireLocalizedPunctuationVars)
     return $waited;
 }
 
@@ -270,7 +280,8 @@ PROGRAM
     local $ENV{PATH} = join $Config{path_sep}, "$project/tools", File::Spec->path;
     my $run = sub (%fault) {
         my $events = File::Temp->new( DIR => $project );
-        local $faults = { driver => $$, events => $events, read_errors => [], command_errors => [], supervisor_errors => [], %fault };
+        local $faults =
+          { driver => $$, events => $events, read_errors => [], command_errors => [], supervisor_errors => [], %fault };
         local $SIG{ALRM} = sub { die "Git did not finish its fixture commands\n" };
         my $owner = \&Test::Mutation::Pool::_owner;    ## no critic (Variables::ProtectPrivateVars)
         no warnings 'redefine';
@@ -289,6 +300,7 @@ PROGRAM
         seek $events, 0, 0 or die "read process events: $!";
         my @events = readline $events;
         chomp @events;
+
         if ($observed) {
             is [ sort grep { / reaped\z/ } @events ], [ ('command reaped') x 3, ('supervisor reaped') x 3 ],
               'each Git command and its supervisor were reaped';
@@ -299,8 +311,14 @@ PROGRAM
         }
         return $observed || $error;
     };
-    for my $fault ( {}, { read_errors => [ Errno::EINTR() ] }, { command_errors => [ Errno::EINTR() ] },
-        { supervisor_errors => [ Errno::EINTR() ] }, { supervisor_errors => [ Errno::ECHILD() ] }, { stale_errno => 1 } )
+    for my $fault (
+        {},
+        { read_errors       => [ Errno::EINTR() ] },
+        { command_errors    => [ Errno::EINTR() ] },
+        { supervisor_errors => [ Errno::EINTR() ] },
+        { supervisor_errors => [ Errno::ECHILD() ] },
+        { stale_errno       => 1 }
+      )
     {
         my $observed = $run->(%$fault);
         is ref $observed, 'HASH', 'a successful read completes after a signal';
