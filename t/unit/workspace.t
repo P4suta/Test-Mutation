@@ -93,8 +93,10 @@ subtest 'a forked child cannot release its parent workspace' => sub {
     if ( !$pid ) {
         POSIX::_exit( $first->release(0) ? 1 : 0 );
     }
-    waitpid PosixChildPid->assert_return($pid), 0;
-    is $? >> 8, 0, 'a forked child receives a refusal when releasing its parent workspace';
+    my $waited = waitpid PosixChildPid->assert_return($pid), 0;
+    my $status = $?;
+    is $waited, $pid, 'the parent reaps the child that attempted the release';
+    is $status, 0,    'a forked child receives a refusal when releasing its parent workspace';
 };
 
 subtest 'workspace cleanup requires the lease file created with its owner marker' => sub {
