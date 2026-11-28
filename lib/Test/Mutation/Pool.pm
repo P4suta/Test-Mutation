@@ -16,6 +16,7 @@ use Test::Mutation::Tap;
 use Test::Mutation::Try;
 use Test::Mutation::Workspace::Processes;
 use Test::Mutation::Witness;
+use if $^O eq 'MSWin32', 'Test::Mutation::Pool::Windows';
 
 our $VERSION = '0.001';
 
@@ -62,13 +63,14 @@ signature_for run => (
 );
 
 sub run ($arg) {
-    pipe my $wake, my $woken or Test::Mutation::Error::raise( 'pipe-unopenable', reason => "$!" );
+    my ( $windows, $wake, $woken ) = _channels();
     my $pool = {
-        clock  => $arg->clock,
-        work   => $arg->work,
-        wake   => $wake,
-        select => IO::Select->new($wake),
-        slots  => {},
+        clock   => $arg->clock,
+        work    => $arg->work,
+        wake    => $wake,
+        select  => $windows || IO::Select->new($wake),
+        windows => $windows,
+        slots   => {},
     };
     my $exhausted   = 0;
     my $completed   = 0;
@@ -114,12 +116,20 @@ sub run ($arg) {
     my $end = sub { _end_all($pool) if $pool->{slots}->%*; return };
 
     # The end of a test that holds no pipe of its own reaches the wait through the pipe of the pool alone.
-    return Test::Mutation::Signals::watch(
-        sub {
-            local $SIG{CHLD} = sub { syswrite $woken, q{.}; return };
-            return Test::Mutation::Signals::waking( $woken, sub { Test::Mutation::Try::with_cleanup( $turns, $end ) } );
-        }
-    );
+    return Test::Mutation::Signals::watch( sub { _watch( $windows, $woken, $turns, $end ) } );
+}
+
+sub _channels () {
+    return Test::Mutation::Pool::Windows::selector() if $^O eq 'MSWin32';
+    pipe my $wake, my $woken or Test::Mutation::Error::raise( 'pipe-unopenable', reason => "$!" );
+    return ( undef, $wake, $woken );
+}
+
+sub _watch ( $windows, $woken, $turns, $end ) {
+    my $work = sub { Test::Mutation::Try::with_cleanup( $turns, $end ) };
+    return $work->() if $windows;
+    local $SIG{CHLD} = sub { syswrite $woken, q{.}; return };
+    return Test::Mutation::Signals::waking( $woken, $work );
 }
 
 sub _flush ( $pool, $checkpoints ) {
@@ -136,11 +146,35 @@ sub _flush ( $pool, $checkpoints ) {
 }
 
 sub _start ( $pool, $task ) {
-    my $slot = _spawn( $TASK->assert_return($task), $pool->{clock}->now );
+    $TASK->assert_valid($task);
+    my $now  = $pool->{clock}->now;
+    my $slot = $pool->{windows} ? _start_windows( $pool, $task, $now ) : _spawn( $task, $now );
     $pool->{work}{spawns}++;
     $pool->{slots}{ $slot->{pid} } = $slot;
-    $pool->{select}->add( values $slot->{handles}->%* );
+    $pool->{select}->add( values $slot->{handles}->%* ) unless $pool->{windows};
     return;
+}
+
+sub _start_windows ( $pool, $task, $now ) {
+    my ( $process, $pid ) = $pool->{windows}->spawn($task)->@*;
+    if ($process) {
+        my $slot = _slot( $task, $pid, $now );
+        $pool->{windows}{streams} += $slot->{open};
+        $slot->{job} = $process;
+        return $slot;
+    }
+    my $slot = _slot( $task, --$pool->{unstarted}, $now );
+    $slot->{status} = 127 << 8;
+    $slot->{ended}  = $now;
+    $slot->{open}   = 0;
+    $slot->{errors} = Test::Mutation::Message::line(
+        Test::Mutation::Message::text_of(
+            'command-unstartable',
+            command => $task->{command}[0],
+            reason  => "Windows error $pid"
+        )
+    );
+    return $slot;
 }
 
 # One turn waits once, for a pipe, a signal, or the nearest deadline, and then looks at every test.
@@ -148,9 +182,26 @@ sub _turn ( $pool, $maximum ) {
     my $clock = $pool->{clock};
     my $ready = $clock->wait_for( $pool->{select}, List::Util::min( $maximum, _patience( $pool, $clock->now ) ) );
     _take( $pool, $_ ) for $ready->@*;
+    for my $slot ( values $pool->{slots}->%* ) {
+        _read_windows( $pool, $slot ) if $slot->{job};
+    }
     my $now = $clock->now;
     _supervise( $pool, $_, $now ) for values $pool->{slots}->%*;
     return $now;
+}
+
+sub _read_windows ( $pool, $slot ) {
+    for my $index ( 0, 1 ) {
+        my @chunk = $slot->{job}->read_stream($index);
+        next unless @chunk;
+        if ( defined $chunk[0] ) {
+            _consume( $slot, $STREAMS[$index], $chunk[0] );
+            next;
+        }
+        --$slot->{open};
+        --$pool->{windows}{streams};
+    }
+    return;
 }
 
 sub _patience ( $pool, $now ) {
@@ -239,14 +290,27 @@ sub _supervise ( $pool, $slot, $now ) {
 }
 
 sub _ask_to_end ( $pool, $slot, $now, $cause ) {
-    $slot->{$cause}  = 1;
-    $slot->{asked}   = $now;
+    $slot->{$cause} = 1;
+    $slot->{asked} = $now;
+    if ( $slot->{job} ) {
+        $slot->{job}->end_job;
+        $slot->{killed} = 1;
+        return;
+    }
     $slot->{escaped} = [ _descendants( $pool, $slot->{pid} ) ];
     _signal_group( $slot, 'TERM' );
     return;
 }
 
 sub _reaped ( $slot, $now ) {
+    if ( $slot->{job} ) {
+        my $exit = $slot->{job}->exit_code;
+        return 0 unless defined $exit;
+        $slot->{status} = $exit << 8;
+        $slot->{ended}  = $now;
+        $slot->{job}->end_job;
+        return 1;
+    }
     return 0 if waitpid( $slot->{pid}, POSIX::WNOHANG ) != $slot->{pid};
     $slot->{status} = $?;
     $slot->{ended}  = $now;
@@ -263,6 +327,11 @@ sub _finished ( $slot, $now ) {
 }
 
 sub _close_streams ( $pool, $slot ) {
+    if ( $pool->{windows} ) {
+        $pool->{windows}{streams} -= $slot->{open};
+        delete $slot->{job};
+        return;
+    }
     for my $handle ( values $slot->{handles}->%* ) {
         $pool->{select}->remove($handle);
         close $handle or Test::Mutation::Error::raise( 'pipe-unclosable', reason => "$!" );
@@ -272,7 +341,12 @@ sub _close_streams ( $pool, $slot ) {
 
 # The tests that still run when the turns end get the grace to end on their own, and then force.
 sub _end_all ($pool) {
-    my @slots   = values $pool->{slots}->%*;
+    my @slots = values $pool->{slots}->%*;
+    if ( $pool->{windows} ) {
+        $_->{job}->end_job for grep { $_->{job} } @slots;
+        _close_streams( $pool, $_ ) for @slots;
+        return;
+    }
     my @escaped = _descendants( $pool, map { $_->{pid} } @slots );
     _signal_group( $_, 'TERM' ) for @slots;
     my $clock   = $pool->{clock};
@@ -314,10 +388,15 @@ sub _started ( $task, $pid, $now, $pipe ) {
     for my $name (@STREAMS) {
         close $pipe->{$name}[1] or Test::Mutation::Error::raise( 'pipe-unclosable', reason => "$!" );
     }
+    my $slot = _slot( $task, $pid, $now );
+    $slot->{handles} = { map { $_ => $pipe->{$_}[0] } @STREAMS };
+    return $slot;
+}
+
+sub _slot ( $task, $pid, $now ) {
     return {
         task     => $task,
         pid      => $pid,
-        handles  => { map { $_ => $pipe->{$_}[0] } @STREAMS },
         open     => scalar @STREAMS,
         output   => q{},
         errors   => q{},

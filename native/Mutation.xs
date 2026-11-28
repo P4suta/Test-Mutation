@@ -99,8 +99,10 @@ _launch(port, command, environment, cwd, witness)
             mXPUSHu(process->pid);
         }
 
+MODULE = Test::Mutation  PACKAGE = Test::Mutation::Pool::Windows::Process
+
 void
-_read(object, index)
+read_stream(object, index)
         SV *object
         unsigned int index
     PREINIT:
@@ -136,7 +138,7 @@ _read(object, index)
             tm_error("ReadFile", error);
 
 SV *
-_exit_code(object)
+exit_code(object)
         SV *object
     PREINIT:
         tm_process *process;
@@ -153,7 +155,7 @@ _exit_code(object)
         RETVAL
 
 void
-_stop(object)
+end_job(object)
         SV *object
     PREINIT:
         DWORD error;
@@ -161,8 +163,6 @@ _stop(object)
         error = tm_stop(tm_pointer(object, TM_PROCESS));
         if (error)
             tm_error("Ending test job", error);
-
-MODULE = Test::Mutation  PACKAGE = Test::Mutation::Pool::Windows::Process
 
 void
 DESTROY(object)

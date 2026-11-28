@@ -48,7 +48,7 @@ PERL
     close $marker or die $!;
     local $ENV{TM_POOL_DROP} = 'present';
     my @args = ( q{}, 'a b', 'trailing \\', q{x"y}, q{x&y} );
-    my $got = run_one( task( $code, \@args, env => { TM_POOL_ADD => 'set', tm_pool_drop => undef } ) );
+    my $got  = run_one( task( $code, \@args, env => { TM_POOL_ADD => 'set', tm_pool_drop => undef } ) );
     is $got, hash {
         field output => "1..1\nok 1\n";
         field errors => join q{|}, @args, qw(set gone 1 1);
@@ -60,8 +60,8 @@ PERL
 };
 
 subtest 'an unavailable executable reports a failed test and permits the next task' => sub {
-    my $lost = task( q{}, [], command => [ "$dir/absent.exe" ] );
-    my @got = run_tasks( sub { }, $lost, task( 'print "1..1\nok 1\n"', [] ) );
+    my $lost = task( q{}, [], command => ["$dir/absent.exe"] );
+    my @got  = run_tasks( sub { }, $lost, task( 'print "1..1\nok 1\n"', [] ) );
     is [ sort { $a <=> $b } map { $_->{exit} } @got ], [ 0, 127 ], 'both tasks return an exit code';
     my ($failed) = grep { $_->{exit} } @got;
     like $failed->{errors}, qr/absent[.]exe/, 'the error identifies the executable';
@@ -102,11 +102,14 @@ subtest 'the job reaps a grandchild after normal exit and timeout' => sub {
 };
 
 subtest 'a failing completion callback releases the other job' => sub {
-    my $marker = "$dir/other.pid";
+    my $marker      = "$dir/other.pid";
     my $until_ready = q{use Time::HiRes (); Time::HiRes::sleep(0.01) until -s $ARGV[0]; print "1..1\nok 1\n"};
     like dies {
-        run_tasks( sub { die "completion failed\n" },
-            task( $spawn_child, [ $marker, 1 ] ), task( $until_ready, [$marker] ) );
+        run_tasks(
+            sub { die "completion failed\n" },
+            task( $spawn_child, [ $marker, 1 ] ),
+            task( $until_ready, [$marker] )
+        );
     }, qr/completion failed/, 'the exception reaches the caller';
     ok !child_running($marker), 'an independent running job also released its descendant';
 };
