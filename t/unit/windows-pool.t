@@ -165,7 +165,7 @@ subtest 'Perl interpreter threads do not share native process ownership' => sub 
     require threads;
     require Scalar::Util;
     my $selector     = Test::Mutation::Pool::Windows::selector();
-    my ($process)    = $selector->spawn( task( 'sleep 5', [] ) )->@*;
+    my ($process)    = $selector->spawn( { command => [ $^X, '-e', 'sleep 5' ], cwd => $dir, env => {} } )->@*;
     my $owns_handles = !grep { !$_->can('CLONE_SKIP') || !$_->CLONE_SKIP } ref( $selector->{port} ), ref($process);
     ok $owns_handles, 'the two native resource classes keep handles in the creating interpreter';
 
