@@ -1,5 +1,6 @@
 use v5.36;
 use Test2::V0;
+use Config     qw(%Config);
 use File::Temp ();
 use lib 't/lib';
 use ManualClock;
@@ -47,7 +48,7 @@ PERL
     my $run = run_perl(
         root => $area,
         env  => {
-            PERL5LIB                          => join( q{:}, "$area/shim", $library ),
+            PERL5LIB                          => join( $Config{path_sep}, "$area/shim", $library ),
             "TEST_MUTATION_SPEC_G$generation" => "$area/spec",
         },
         args => [ "-MTest::Mutation::Shim::G$generation", 'read.pl' ],
