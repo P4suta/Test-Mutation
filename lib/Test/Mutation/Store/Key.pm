@@ -173,8 +173,9 @@ sub workspace ( $root, $skip, $links, $original ) {
 sub _tree ( $root, $skip, $reports, $links = [], $original = undef ) {
     return digest('absent') unless -d $root;
     my $state = { root => $root, files => [], skip => { map { $_ => 1 } @$skip }, parents => {} };
-    $state->{links}    = { map { $_ => 1 } @$links };
-    $state->{original} = $original;
+    $state->{physical_root} = Test::Mutation::Tree::physical($root) if $reports;
+    $state->{links}         = { map { $_ => 1 } @$links };
+    $state->{original}      = $original;
     _walk( $state, q{}, $reports );
     return digest( $state->{files}->@* );
 }
@@ -235,7 +236,7 @@ sub _node ( $state, $path, $observed, $reports ) {
     my $files    = $state->{files};
     my $linked   = $state->{links}{$path};
     if ( $linked && defined $state->{original} ) {
-        my $expected = "$state->{original}/$path";
+        my $expected = File::Spec->catfile( $state->{original}, $path );
         Test::Mutation::Error::raise( 'measurement-inputs-changed', path => $path )
           unless -l $absolute && readlink($absolute) eq $expected;
         $absolute = $expected;
@@ -269,11 +270,12 @@ sub _node ( $state, $path, $observed, $reports ) {
 }
 
 sub _link_target ( $state, $reports, $absolute ) {
-    my $target = Cwd::abs_path($absolute);
-    my $root   = $state->{root};
-    return if !defined $target || index( $target, "$root/" ) != 0;
+    my $target = Test::Mutation::Tree::physical($absolute);
+    return unless defined $target && defined $state->{physical_root};
+    my ( $kind, $relative ) = _location( $state->{physical_root}, $target );
+    return unless $kind eq 'project' && length $relative;
     my $identity = join q{/}, ( stat $absolute )[ 0, 1 ];
-    $reports->{targets}{ substr $target, 1 + length $root } = 1 unless $state->{parents}{$identity};
+    $reports->{targets}{ substr $relative, 1 } = 1 unless $state->{parents}{$identity};
     return;
 }
 
