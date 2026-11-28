@@ -7,6 +7,7 @@ use File::Spec        ();
 use File::Spec::Win32 ();
 use File::Temp        ();
 use lib 't/e2e/lib', 't/lib';
+use Capability;
 use Fixture qw(copy_of with_driver_shims write_file);
 use Raised;
 use Test::Mutation::Merge;
@@ -26,6 +27,8 @@ sub selection (@operands) {
 }
 
 subtest 'directory and file links select source paths under their physical project' => sub {
+    Capability::has( 'directory-symlinks', Capability::directory_symlinks(), 'the fixture links its project root' )
+      or return;
     my $directory = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
     my $project   = "$directory/project";
     write_file( "$project/lib/Linked.pm", "package Linked;\nsub value { 7 }\n1;\n" );

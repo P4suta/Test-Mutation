@@ -60,13 +60,10 @@ sub _paths ( $root, $operands, $sources ) {
         _refuse( $operand, 'the path does not exist' ) if !length $path || !-e $absolute;
         my $physical = Test::Mutation::Tree::physical($absolute);
         _refuse( $operand, 'the path does not exist' ) unless defined $physical;
-        my $relative  = Test::Mutation::Tree::relative( $root, $physical );
         my $directory = -d $absolute;
         _refuse( $operand, 'a line range needs a file' ) if defined $lines && ( $directory || !length $lines );
-        my $ranges = defined $lines ? _ranges( $operand, $lines ) : [];
-        my @matches =
-          grep { $_ eq $relative || ( $directory && ( $relative eq q{.} || index( $_, "$relative/" ) == 0 ) ) }
-          $sources->@*;
+        my $ranges  = defined $lines ? _ranges( $operand, $lines ) : [];
+        my @matches = _matching_sources( $root, $sources, $directory, $absolute, $physical );
         _refuse( $operand, 'no selected source matches the path' ) if !@matches;
 
         for my $file (@matches) {
@@ -76,6 +73,17 @@ sub _paths ( $root, $operands, $sources ) {
         }
     }
     return \%selected;
+}
+
+sub _matching_sources ( $root, $sources, $directory, @paths ) {
+    for my $path (@paths) {
+        my $relative = Test::Mutation::Tree::relative( $root, $path );
+        my @matches =
+          grep { $_ eq $relative || ( $directory && ( $relative eq q{.} || index( $_, "$relative/" ) == 0 ) ) }
+          $sources->@*;
+        return @matches if @matches;
+    }
+    return;
 }
 
 signature_for resolve => (
