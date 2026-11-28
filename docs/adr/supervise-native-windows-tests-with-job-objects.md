@@ -19,6 +19,7 @@ Pass only the task's standard streams and measurement handle through the explici
 Microsoft documents both attributes in [UpdateProcThreadAttribute](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute).
 
 Compile the Windows adapter with the driver.
+Name the XS input for its target OS.
 Share scheduling, test output parsing, and verdicts across platforms.
 Let the target interpreter load its own core modules.
 

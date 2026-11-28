@@ -155,7 +155,7 @@ ok in_scratch( 'make', 'dist' ), 'make packs the distribution' or diag build_log
 my $prefix = 'Test-Mutation-' . Test::Mutation->VERSION;
 my %packed = map { $_ => 1 } Archive::Tar->list_archive("$scratch/$prefix.tar.gz");
 my @wanted = qw(
-  Makefile.PL cpanfile META.json native/Mutation.xs native/job.h .perlcriticrc .perltidyrc README.md Changes LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES.md bin/mutation
+  Makefile.PL cpanfile META.json native/Mutation.xs.MSWin32 native/job.h .perlcriticrc .perltidyrc README.md Changes LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES.md bin/mutation
   lib/Test/Mutation.pm lib/Test/Mutation/Shim.pm lib/Test/Mutation/Report/resources/mutation-test-elements.js
   t/unit/tap.t t/shim/serve.t t/fixtures/calc/lib/Calc.pm
   t/e2e/confirm-detectors.t xt/bin/check-installed-driver xt/bin/confirm-self-measurement xt/lib/SelfMeasurement.pm

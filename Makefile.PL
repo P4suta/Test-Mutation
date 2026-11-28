@@ -37,9 +37,9 @@ WriteMakefile(
     ABSTRACT         => 'Measure which changes a Perl test suite detects',
     AUTHOR           => 'Yasunobu Sakashita',
     VERSION_FROM     => 'lib/Test/Mutation.pm',
-    XS               => $windows ? { 'native/Mutation.xs' => 'Mutation.c' } : {},
-    C                => $windows ? ['Mutation.c']                           : [],
-    H                => $windows ? ['native/job.h']                         : [],
+    XS               => $windows ? { 'native/Mutation.xs.MSWin32' => 'Mutation.c' } : {},
+    C                => $windows ? ['Mutation.c']                                   : [],
+    H                => $windows ? ['native/job.h']                                 : [],
     MIN_PERL_VERSION => delete $requirements{runtime}{perl},
     EXE_FILES        => ['bin/mutation'],
     PREREQ_PM        => $requirements{runtime},
@@ -66,8 +66,8 @@ WriteMakefile(
 sub MY::postamble {
     return q{} unless $windows;
     return <<'MAKE';
-Mutation.c : native/Mutation.xs $(XSUBPPDEPS)
-	$(XSUBPPRUN) $(XSPROTOARG) $(XSUBPPARGS) $(XSUBPP_EXTRA_ARGS) native/Mutation.xs > Mutation.xsc
+Mutation.c : native/Mutation.xs.MSWin32 $(XSUBPPDEPS)
+	$(XSUBPPRUN) $(XSPROTOARG) $(XSUBPPARGS) $(XSUBPP_EXTRA_ARGS) native/Mutation.xs.MSWin32 > Mutation.xsc
 	$(MV) Mutation.xsc Mutation.c
 MAKE
 }

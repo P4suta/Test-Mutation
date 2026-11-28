@@ -15,7 +15,7 @@ signature_for native => ( positional => [Str], returns => $NATIVE );
 
 sub native ($root) {
     return {
-        sources => Test::Mutation::Project::files( $root, ['**/*.xs'],                       [] ),
+        sources => Test::Mutation::Project::files( $root, [ '**/*.xs', "**/*.xs.$^O" ],      [] ),
         objects => Test::Mutation::Project::files( $root, ["blib/arch/**/*.$Config{dlext}"], [] ),
     };
 }
@@ -66,7 +66,7 @@ sub _check_products ( $arg, $command ) {
     my @products = $arg->native->{objects}->@*;
     for my $xs ( $arg->native->{sources}->@* ) {
         my $time       = ( Time::HiRes::stat("$root/$xs") )[9];
-        my ($stem)     = $xs =~ m{([^/]+)[.]xs\z};
+        my ($stem)     = $xs =~ m{([^/]+)[.]xs(?:[.]\Q$^O\E)?\z};
         my @named      = grep { m{(?:\A|/)\Q$stem.$Config{dlext}\E\z} } @products;
         my @candidates = @named ? @named : @products;
         my $current    = grep { ( Time::HiRes::stat("$root/$_") )[9] >= $time } @candidates;
@@ -98,6 +98,7 @@ Test::Mutation::Build - prepare the Perl distribution that a test loads
 =head2 native
 
 Lists XS sources and shared objects in the distribution's architecture library.
+A source with the suffix C<.xs.I<os>> participates when I<os> matches the current Perl's C<$^O>.
 
 =head2 prepare
 
