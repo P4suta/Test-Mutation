@@ -48,23 +48,23 @@ subtest 'physical paths can be joined to Perl filesystem names' => sub {
     local $^O = 'MSWin32';
     local $INC{'Win32.pm'} = __FILE__;
     no warnings qw(once redefine);
-    local *Test::Mutation::Windows::Path::_final_path = sub ($) { return $wide };    ## no critic (Variables::ProtectPrivateVars)
-    local *Win32::GetANSIPathName = sub ($path) { $requested = $path; return $bytes };
+    local *Test::Mutation::Windows::Path::_final_path = sub ($) { return $wide };                            ## no critic (Variables::ProtectPrivateVars)
+    local *Win32::GetANSIPathName                     = sub ($path) { $requested = $path; return $bytes };
     for my $case ( [ 932, '測定' ], [ 1252, 'café' ], [ 65001, '測定' ], [ 65001, 'plain' ] ) {
         my ( $page, $name ) = @$case;
         my $target = "C:/$name";
-        $wide = Encode::encode( 'UTF-16LE', $target );
-        $bytes = Encode::encode( "cp$page", $target );
+        $wide  = Encode::encode( 'UTF-16LE', $target );
+        $bytes = Encode::encode( "cp$page",  $target );
         my $physical = Test::Mutation::Tree::physical('alias');
         is $physical, $bytes, "code page $page selects the file using its native name";
         my $relative = substr "$physical/lib/Arithmetic.pm", 1 + length $physical;
         is "$bytes/$relative", "$bytes/lib/Arithmetic.pm", 'a relative source joins the original command line bytes';
         ok !utf8::is_utf8($physical), 'the filesystem path contains bytes even when the name is ASCII';
     }
-    $wide = Encode::encode( 'UTF-16LE', "C:/測定" );
+    $wide  = Encode::encode( 'UTF-16LE', "C:/測定" );
     $bytes = 'C:/SHORT~1';
-    is Test::Mutation::Tree::physical('alias'), $bytes, 'a native short name can identify an unrepresentable target';
-    is $requested, 'C:/測定', 'the native conversion receives the complete Unicode name';
+    is Test::Mutation::Tree::physical('alias'), $bytes,  'a native short name can identify an unrepresentable target';
+    is $requested,                              'C:/測定', 'the native conversion receives the complete Unicode name';
     $bytes = 'C:/??';
     is Test::Mutation::Tree::physical('alias'), undef, 'a replacement character cannot identify the physical target';
 };
