@@ -6,6 +6,7 @@ use Bounded;
 use Raised;
 use Test::Mutation::Mutant::Generator;
 use Test::Mutation::Mutator::Catalog;
+use Test::Mutation::Pool;
 use Test::Mutation::Source;
 use Test::Mutation::Syntax::PPI;
 
@@ -235,9 +236,10 @@ subtest 'a swapped call compiles' => sub {
         my $file = File::Temp->new( SUFFIX => '.pl' );
         print {$file} $source->replace_span( $mutant->start, $mutant->end, $mutant->replacement ) or die "write: $!";
         close $file                                                                               or die "close: $!";
-        my $path   = $file->filename;
-        my $answer = qx{'$^X' -c '$path' 2>&1};
-        is [ $?, $answer ], [ 0, "$path syntax OK\n" ], 'perl compiles the file with ' . $mutant->replacement;
+        my $path = $file->filename;
+        my $run  = Test::Mutation::Pool::capture( [ $^X, '-c', $path ], '.' );
+        is $run, { exit => 0, signal => 0, output => q{}, errors => match(qr/\A\Q$path\E syntax OK\r?\n\z/) },
+          'perl compiles the file with ' . $mutant->replacement;
     }
 };
 
