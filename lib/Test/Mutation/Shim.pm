@@ -69,12 +69,12 @@ sub activate {
         $target->{device} = $stat[0];
         $target->{inode}  = $stat[1];
         my $base = _basename( $target->{original} );
-        push @{ $disk_files{$base} }, [ $target->{original}, @stat[ 0, 1 ] ] if @stat;
+        push @{ $disk_files{$base} }, [ _disk_path( $target->{original} ), @stat[ 0, 1 ] ] if @stat;
         if ( defined $target->{outside} ) {
             my @outside = stat $target->{outside};
             $target->{outside_device} = $outside[0];
             $target->{outside_inode}  = $outside[1];
-            push @{ $disk_files{$base} }, [ $target->{outside}, @outside[ 0, 1 ] ] if @outside;
+            push @{ $disk_files{$base} }, [ _disk_path( $target->{outside} ), @outside[ 0, 1 ] ] if @outside;
         }
         push @{ $by_base{$base} }, $target;
     }
@@ -143,8 +143,15 @@ sub _trace_main {
     return;
 }
 
+sub _disk_path {
+    my ($path) = @_;
+    $path =~ tr{\\}{/} if $^O eq 'MSWin32';
+    return $path;
+}
+
 sub _basename {
     my ($path) = @_;
+    $path = _disk_path($path);
     return $path =~ m{([^/]+)\z} ? $1 : $path;
 }
 
@@ -174,7 +181,14 @@ sub _include_directories {
     my @new;
     for my $entry (@INC) {
         next if ref $entry;
-        my $path = $entry =~ m{\A/} ? $entry : Cwd::getcwd() . "/$entry";
+        my $path;
+        if ( $^O eq 'MSWin32' ) {
+            require File::Spec;
+            $path = _disk_path( File::Spec->rel2abs($entry) );
+        }
+        else {
+            $path = $entry =~ m{\A/} ? $entry : Cwd::getcwd() . "/$entry";
+        }
         next if exists $STATE{include_seen}{$path};
         $STATE{include_seen}{$path} = 1;
         push @new, unpack 'H*', $path;
@@ -355,14 +369,17 @@ sub _install_tracer {
     # Initializing the debugger creates its control variables and can reset $DB::trace on older interpreters.
     _trace_compile(1);
     _trace_compile(0);
-    $DB::trace = 1;    ## no critic (Variables::ProhibitPackageVars)
+    {
+        no warnings 'once';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+        $DB::trace = 1;        ## no critic (Variables::ProhibitPackageVars)
+    }
     return 1;
 }
 
 sub _define_dispatcher {
     return if defined &DB::DB;
 
-    package DB;        ## no critic (Modules::ProhibitMultiplePackages)
+    package DB;    ## no critic (Modules::ProhibitMultiplePackages)
     $Test::Mutation::Shim::DISPATCHER = sub {
 
         # A trace point lies between two statements, and the second one may read the error number of the first.
@@ -380,7 +397,7 @@ sub _define_dispatcher {
 
 sub _record_handle {
     my $dir = $STATE{record_dir};
-    return                       if !defined $dir;
+    return unless defined $dir && length $dir;
     return $STATE{record_handle} if defined $STATE{pid} && $STATE{pid} == $$;
     $STATE{pid} = $$;
     delete $STATE{record_handle};
@@ -432,9 +449,10 @@ sub _loaded_from_disk {
     my $name    = _basename( $target->{original} );
     my $program = $STATE{program};
     return 1 if $program && $program->[0] eq $name && $program->[1] == $device && $program->[2] == $inode;
-    for my $path ( grep { defined && !ref } values %INC ) {
+    for my $path ( map { _disk_path($_) } grep { defined && !ref } values %INC ) {
         next if _basename($path) ne $name;
-        next if $path !~ m{\A/} && !_relative_disk_match( $path, $name, $device, $inode );
+        my $absolute = $^O eq 'MSWin32' ? $path =~ m{\A(?:[A-Za-z]:/|//)} : $path =~ m{\A/};
+        next if !$absolute && !_relative_disk_match( $path, $name, $device, $inode );
         my @stat = stat $path or next;
         return 1 if $stat[1] == $inode && $stat[0] == $device;
     }
@@ -469,6 +487,60 @@ sub finish {
     }
     _record( 'end', $$ );
     return;
+}
+
+sub native_record_directory {
+    my ( $records, $perl, $script ) = @_;
+    local ( $!, $?, $@ );    ## no critic (Variables::RequireInitializationForLocalVars)
+    my $sequence = 0;
+    my $reply;
+    while (1) {
+        $reply = "$records/lookup-$$-" . $sequence++;
+        last if mkdir $reply;
+        return q{} unless -d $reply;
+    }
+    my $key;
+    {
+        local %ENV = ();
+        my $status = system {$perl} $perl, '-f', $script, '--native-record-directory', $records, "$reply/key";
+        if ( $status == 0 && open my $result, '<:raw', "$reply/key" ) {
+            my $line = <$result>;
+            ($key) = $line =~ /\A(\d+-\d+)\z/ if defined $line;
+            close $result;
+        }
+    }
+    unlink "$reply/key";
+    rmdir $reply;
+    return defined $key ? "$records/$key" : q{};
+}
+
+sub _write_native_record_directory {
+    my ( $records, $reply ) = @_;
+    require Symbol;
+    require Win32API::File;
+    opendir my $hints, $records or return;
+    my @numbers = map { /\Ahandle-(\d+)\z/ } readdir $hints;
+    closedir $hints;
+    my ( %directories, @handles );
+    for my $number (@numbers) {
+        next unless Win32API::File::GetFileType($number) == Win32API::File::FILE_TYPE_DISK();
+        my $handle = Symbol::gensym();
+        next unless Win32API::File::OsFHandleOpen( $handle, $number, 'rb' );
+        push @handles, $handle;
+        my @stat = stat $handle;
+        next unless @stat && -d _ && $stat[1];
+        my $key = join '-', @stat[ 0, 1 ];
+        $directories{$key} = 1 if -d "$records/$key";
+    }
+    my @keys = keys %directories;
+    return unless @keys == 1;
+    open my $result, '>:raw', $reply or return;
+    print {$result} $keys[0] or return;
+    return close $result;
+}
+
+if ( !caller && @ARGV == 3 && $ARGV[0] eq '--native-record-directory' ) {
+    exit( _write_native_record_directory( @ARGV[ 1, 2 ] ) ? 0 : 1 );
 }
 
 END {
@@ -553,5 +625,10 @@ Returns the name of the environment variable that carries the spec path.
 =head2 record_variable
 
 Returns the name of the environment variable that carries the record directory.
+
+=head2 native_record_directory
+
+A Windows target whose environment was cleared asks the driver Perl to identify its inherited directory handle.
+The driver can read the directory file ID even when the target uses a Perl version that reports zero for Windows inodes.
 
 =cut

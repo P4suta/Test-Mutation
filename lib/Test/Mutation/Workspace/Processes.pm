@@ -22,6 +22,7 @@ sub inherit ($path) {
 signature_for finish => ( positional => [Str], returns => Bool );
 
 sub finish ($path) {
+    return -f $path && !-l $path if $^O eq 'MSWin32';
     return 0 unless sysopen my $file, $path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK;
     return 0 unless -f $file;
     return 1 if flock $file, LOCK_EX | LOCK_NB;
@@ -29,6 +30,7 @@ sub finish ($path) {
     my @holders  = -d '/proc/self/fd' ? _proc_holders( \@identity ) : _lsof_holders($path);
     kill 'KILL', @holders if @holders;
     my $until = Time::HiRes::time() + 1;
+
     while ( Time::HiRes::time() < $until ) {
         return 1 if flock $file, LOCK_EX | LOCK_NB;
         Time::HiRes::sleep(0.01);
