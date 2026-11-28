@@ -64,7 +64,8 @@ signature_for snapshot => (
 );
 
 sub snapshot ($arg) {
-    my $root   = $arg->root;
+    my $root = $arg->root;
+    $root =~ tr{\\}{/} if $^O eq 'MSWin32';
     my $recent = Time::HiRes::time() - $RECENT_SECONDS;
     my %skip   = map { $_ => 1 } $arg->skip->@*;
     my %state;
@@ -92,8 +93,21 @@ sub _signature ( $path, $recent ) {
     return "link $status[1] " . readlink $path if -l _;
     my $mode = sprintf '%04o', $status[2] & oct '7777';
     return "directory $mode $status[1]" if -d _;
+    my $regular  = -f _;
     my $identity = join q{ }, 'file', $mode, @status[ 0, 1, 7, 9, 10 ];
-    return $identity if !-f _ || $status[9] < $recent && $status[10] < $recent;
+    my $changed  = $status[10];
+    if ( $^O eq 'MSWin32' && $regular ) {
+        require Test::Mutation::Windows::FileTime;
+        my $stamp = Test::Mutation::Windows::FileTime::snapshot($path);
+        if ( defined $stamp ) {
+            $identity = join q{ }, 'file', $mode, Test::Mutation::Windows::FileTime::fingerprint($stamp);
+            $changed  = Test::Mutation::Windows::FileTime::changed($stamp);
+        }
+        else {
+            $changed = $recent;
+        }
+    }
+    return $identity if !$regular || $status[9] < $recent && $changed < $recent;
     return $identity unless open my $file, '<:raw', $path;
     my $digest = Digest::SHA->new(256)->addfile($file)->hexdigest;
     close $file or Test::Mutation::Error::raise( 'file-unclosable', path => $path, reason => "$!" );
