@@ -1,5 +1,6 @@
 use v5.36;
 use Test2::V0;
+use File::Copy  ();
 use File::Temp  ();
 use File::Spec  ();
 use Config      qw(%Config);
@@ -12,6 +13,7 @@ use Raised;
 use lib 't/e2e/lib';
 use Fixture qw(run_fixture write_file);
 use Test::Mutation::Error;
+use Test::Mutation::Pool;
 use Test::Mutation::Record;
 use Test::Mutation::Runner;
 use Test::Mutation::Select;
@@ -238,14 +240,31 @@ subtest 'the interpreter key requires the binary and configuration of the Perl t
       Test::Mutation::Store::Key::digest( $perl, $binary, $perl, $binary, $configuration ),
       'the active interpreter includes its binary and compiled configuration';
     my $program = "$scratch/project perl";
-    write_file( $program, "#!$perl\nexec {q{$perl}} q{$perl}, \@ARGV or die \$!;\n" );
-    chmod oct '755', $program or die $!;
+    my $actual  = $perl;
+    local $ENV{PERL5LIB} =
+      $^O eq 'MSWin32' ? join( $Config{path_sep}, "$scratch/lib", $Config{archlib}, $Config{privlib} ) : $ENV{PERL5LIB};
+
+    if ( $^O eq 'MSWin32' ) {
+        $program .= '.exe';
+        File::Copy::copy( $perl, $program ) or die "copy the selected Perl: $!";
+        $actual = Test::Mutation::Pool::capture( [ $program, '-e', 'print $^X' ], $scratch )->{output};
+        $configuration =
+          Test::Mutation::Pool::capture( [ $program, '-MConfig', '-e', 'print Config::config_sh()' ], $scratch )
+          ->{output};
+    }
+    else {
+        write_file( $program, "#!$perl\nexec {q{$perl}} q{$perl}, \@ARGV or die \$!;\n" );
+        chmod oct '755', $program or die $!;
+    }
     {
         local $ENV{PERL5OPT} = '-MUnknown::MeasurementOption';
         is Test::Mutation::Store::Key::interpreter($program),
-          Test::Mutation::Store::Key::digest( $program, Test::Mutation::Store::Key::file($program),
-            $perl, $binary, $configuration ),
-          'the wrapper and the resolved Perl are independent inputs even with caller startup options';
+          Test::Mutation::Store::Key::digest(
+            $program, Test::Mutation::Store::Key::file($program),
+            $actual,  Test::Mutation::Store::Key::file($actual),
+            $configuration
+          ),
+          'the selected program and reported Perl both contribute even with caller startup options';
         is $ENV{PERL5OPT}, '-MUnknown::MeasurementOption', 'querying the interpreter restores the environment';
     }
     for my $body (
@@ -256,7 +275,12 @@ subtest 'the interpreter key requires the binary and configuration of the Perl t
         qq{print q{$perl}, "\\0";}
       )
     {
-        write_file( $program, "#!$perl\n$body\n" );
+        if ( $^O eq 'MSWin32' ) {
+            write_file( "$scratch/lib/Config.pm", "$body\nexit 0;\n" );
+        }
+        else {
+            write_file( $program, "#!$perl\n$body\n" );
+        }
         my $error = Raised::error( sub { Test::Mutation::Store::Key::interpreter($program) } );
         is $error->[1], 'interpreter-invalid', 'an incomplete or failed interpreter query cannot key a verdict';
     }
