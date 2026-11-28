@@ -754,7 +754,7 @@ sub _restore_project ( $run, $workspace, $guard ) {
         'directory-unopenable',
         path   => $guard->{backup},
         reason => 'test processes still hold the workspace'
-    ) unless Test::Mutation::Workspace::Processes::finish( $workspace->directory . '/processes' );
+    ) unless $workspace->finish_lease;
     my $changes = Test::Mutation::Tree::changes( $guard->{state}, _tree($run) );
     return _restore_changes( $run, $guard, $changes );
 }
