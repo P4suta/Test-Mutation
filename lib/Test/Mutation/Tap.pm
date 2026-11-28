@@ -47,11 +47,29 @@ my $BLOCK_START  = q{\A(\s+)(---.*)\z};
 my $PRAGMA       = q{\Apragma\s+([-+]\w+\s*(?:,\s*[-+]\w+\s*)*)\z};
 my $ANY_LINE     = q{\A};
 
+sub _process_line ($bytes) {
+    return Encode::decode_utf8($bytes) unless $^O eq 'MSWin32';
+    my $text = $bytes;
+    return $text if utf8::decode($text);
+
+    # The Windows process iterator reads with PerlIO's utf8 layer.
+    # Its grammar can read some malformed descriptions and comments.
+    require TAP::Parser;
+    local $SIG{__WARN__} = sub { };
+    my $input = "TAP version 13\n$bytes\n";
+    open my $stream, '<:utf8', \$input or return;    ## no critic (InputOutput::RequireEncodingWithUTF8Layer)
+    my $parser = TAP::Parser->new( { source => $stream } );
+    $parser->next;
+    my $row = $parser->next;
+    return if defined fileno($stream) && !close $stream;
+    return $row ? Encode::decode_utf8($bytes) : undef;
+}
+
 # TAP::Parser::Grammar reads the bytes of version 12, where only ASCII is a space, a digit, or a letter.
 # After a version line of 13 or 14 the iterator of a process in prove decodes each line from UTF-8, and Unicode decides.
 my %READS = (
     12 => { decode => sub ($line) { return $line }, compile => sub ($source) { return qr/$source/aa } },
-    13 => { decode => \&Encode::decode_utf8,        compile => sub ($source) { return qr/$source/u } },
+    13 => { decode => \&_process_line,              compile => sub ($source) { return qr/$source/u } },
 );
 
 # A YAML block and a pragma exist under versions 13 and 14 alone, so they read decoded text.
@@ -180,6 +198,10 @@ sub _continue_block ( $work, $line ) {
 
 sub _read ( $work, $bytes ) {
     my $line = $READS{ $work->{grammar} }{decode}->($bytes);
+    if ( !defined $line ) {
+        $work->{phase} = 'failed';
+        return;
+    }
     return _continue_block( $work, $line ) if $work->{block};
     for my $kind ( $ROWS{ $work->{grammar} }->@* ) {
         my @parts = $line =~ $kind->{pattern} or next;
@@ -303,7 +325,9 @@ It holds the lines of such a block and the last line without a newline in memory
 The reader takes bytes, and it reads a stream as C<prove> reads the output of a test process.
 Under version 12 a line stays bytes, and only ASCII counts as a space, a digit, or a letter.
 After a version line of 13 or 14 the reader decodes each line from UTF-8, as the iterator of a process in C<prove> does.
-A byte that starts no character becomes a replacement character, and Unicode then decides the spaces, digits, and letters.
+The process iterator on POSIX replaces malformed UTF-8 with the Unicode replacement character.
+The Windows process iterator uses the PerlIO C<:utf8> layer.
+An unreadable row fails the test, while a malformed byte in a comment can leave the verdict unchanged.
 So a letter right after C<ok> ends the word, and the line counts as no test.
 
 C<prove> drops an empty line that ends one read of the pipe.
