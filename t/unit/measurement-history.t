@@ -237,4 +237,22 @@ subtest 'read-only history stays available and fresh observations are private' =
     chmod oct('755'), $root or die "chmod: $!";
     is Test::Mutation::Store::History::undetected($config), $remaining, 'the checkout still holds the earlier scope';
 };
+
+subtest 'history uses the physical checkout for reads and writes' => sub {
+    my $home   = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $parent = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $alias  = "$parent/checkout";
+    Capability::has( 'directory-symlinks', symlink( $home, $alias ), 'the account cannot create a checkout link' )
+      or return;
+    my $direct = Test::Mutation::Settings::of_call( { root => $home } );
+    my $linked = Test::Mutation::Settings::of_call( { root => $alias } );
+    Test::Mutation::Store::History::record( $direct, $whole, 1 );
+    is Test::Mutation::Store::History::undetected($linked), [ map { $gap->($_) } $whole->entries->@[ 0, 1 ] ],
+      'a directory alias reads the completed scope';
+    my $found = Test::Mutation::Store::History::entries( $linked, { $file => $source }, [$first] );
+    is $found && $found->{ $first->id }{status}, 'Survived', 'the alias finds the indexed observation';
+    Test::Mutation::Store::History::record( $linked, $empty, 1 );
+    is Test::Mutation::Store::History::undetected($direct), [], 'a scope written through the alias replaces the scope';
+};
+
 done_testing;
