@@ -61,4 +61,14 @@ ok scalar grep( { $_ eq 'mise run proofs' } $tasks->{'release-gate'}{run}->@* ),
 my $release = CPAN::Meta::YAML->read('.github/workflows/release-gate.yml')->[0]{jobs}{release};
 ok scalar grep( { ( $_->{run} || q{} ) eq 'mise run proofs' } $release->{steps}->@* ),
   'the Linux distribution job checks the same kernel proofs';
+
+subtest 'each proof build has a named architecture and fixed image references' => sub {
+    my $build = Test::Mutation::Source::read_bytes('xt/proofs/Dockerfile');
+    unlike $build, qr/^FROM\s+\S*\$/m, 'base image references can be verified before a build';
+    for my $arch (qw(amd64 arm64)) {
+        like $build, qr/^FROM runtime AS proof-\Q$arch\E\nRUN --mount=from=archive-\Q$arch\E,/m,
+          "$arch extracts the pinned archive for its own architecture";
+    }
+};
+
 done_testing;
