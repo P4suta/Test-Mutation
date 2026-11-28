@@ -6,6 +6,14 @@ use File::Temp ();
 use POSIX      ();
 use lib 't/lib';
 use Capability;
+my @signals;
+
+BEGIN {
+    *CORE::GLOBAL::kill = sub {
+        push @signals, [@_];
+        return 0;
+    };
+}
 use Test::Mutation::Workspace::Processes;
 
 Capability::need( 'posix-processes', $^O ne 'MSWin32', 'workspace leases use POSIX descriptors and process listings' );
@@ -36,6 +44,33 @@ subtest 'the lease survives exec and blocks an exclusive cleanup lock' => sub {
     ok !Test::Mutation::Workspace::Processes::finish($root),        'a directory cannot act as a lease';
     ok !Test::Mutation::Workspace::Processes::finish("$root/gone"),
       'a missing lease cannot prove that cleanup finished';
+};
+
+subtest 'a process reading the lease stays independent of workspace cleanup' => sub {
+    pipe my $ready, my $started or die "pipe: $!";
+    pipe my $until, my $finish or die "pipe: $!";
+    my $reader = fork;
+    die "fork: $!" unless defined $reader;
+    if ( !$reader ) {
+        close $ready  or POSIX::_exit(1);
+        close $finish or POSIX::_exit(1);
+        alarm 30;
+        open my $ordinary, '<', $lease or POSIX::_exit(1);
+        syswrite( $started, 'R' ) == 1 or POSIX::_exit(1);
+        my $count = sysread $until, my $message, 1;
+        POSIX::_exit( defined $count && $count == 0 ? 0 : 1 );
+    }
+    close $started or die "close ready pipe: $!";
+    close $until   or die "close finish pipe: $!";
+    is sysread( $ready, my $byte, 1 ), 1, 'the other process has the file open';
+    my $held = Test::Mutation::Workspace::Processes::inherit($lease);
+    ok !Test::Mutation::Workspace::Processes::finish($lease), 'a shared lock keeps the workspace active';
+    is \@signals, [], 'finishing the workspace sends no signal to an ordinary reader';
+    close $held or die "close lease: $!";
+    ok Test::Mutation::Workspace::Processes::finish($lease), 'an ordinary open does not hold the lease';
+    close $finish or die "release reader: $!";
+    is waitpid( $reader, 0 ), $reader, 'the reader exits on request';
+    is $?,                   0,       'the reader completes normally';
 };
 
 subtest 'proc identifies an eligible process once by device and inode' => sub {
