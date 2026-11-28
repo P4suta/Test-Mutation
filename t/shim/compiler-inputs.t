@@ -341,4 +341,28 @@ is_deeply [ grep { /^(?:published|unconfirmed)[.]/ } readdir $records ], [],
   'the compiler removes its unpublished temporary files';
 closedir $records or die "close record directory: $!";
 
+write_file( "$root/backend/B/RecordInputs.pm", <<'PERL' );
+package B::RecordInputs;
+use Test::Mutation::CompilerInputs ();
+sub compile { return Test::Mutation::CompilerInputs::compile(@_); }
+1;
+PERL
+write_file( "$root/backend/B/Deparse.pm", <<'PERL' );
+package B::Deparse;
+sub compile {
+    return sub { print -e $ENV{TEST_MUTATION_COMPILER_INPUTS} ? "published\n" : "pending\n"; };
+}
+1;
+PERL
+write_file( "$root/backend.pl", "1;\n" );
+my $after_backend = "$root/records/after-backend";
+my $backend_run   = run_perl(
+    root => $root,
+    env  => { TEST_MUTATION_COMPILER_INPUTS => $after_backend, TEST_MUTATION_COMPILER_READS => q{} },
+    args => [ '-Ibackend', '-I' . lib_dir(), '-MO=RecordInputs', 'backend.pl' ],
+);
+is $backend_run->{status}, 0,           'the selected compiler backend completes' or diag $backend_run->{stderr};
+is $backend_run->{stdout}, "pending\n", 'the deparser runs before the observer publishes its file';
+ok -s $after_backend, 'the completed compiler publishes the captured inputs';
+
 done_testing;
