@@ -1,4 +1,4 @@
-# Verify shard results and prepared work
+# Verify shard results, prepared work, and POSIX process ownership
 
 Run `mise run setup`, then `mise run proofs`.
 The command reads the Perl source, checks the theorems with Lean 4.34.1, and replays them with the kernel.
@@ -24,17 +24,32 @@ For any sequence of admissions, retries, confirmations, publications, and interr
 Two simultaneous confirmations reach the bound for two jobs.
 Native tests measure process lifetime, the behavior of the filesystem, and recovery after interruption.
 
-## Process targets
+## POSIX process ownership
 
-The pool, workspace cleanup, and inherited signal handlers validate POSIX identifiers with the same `PosixChildPid` type.
-The source check reads its bounds from 2 to the platform's C integer limit and verifies the calls to `waitpid` and `kill`.
-The theorem establishes that the validated identifier and its negated group identifier stay within their respective ranges.
-The reserved targets `0` and `-1` can reach processes beyond the requested child.
-[Linux kill(2)](https://man7.org/linux/man-pages/man2/kill.2.html)
+The driver sends termination requests over a private socket.
+The supervisor calls `setsid` before starting the command.
+The group target exists only when the supervisor's PID matches both its new session ID and its current process group ID.
+For a direct signal to the command, the supervisor checks that its own child remains unreaped.
+The proofs distinguish a running supervisor from a controller, a collected supervisor, and a process observed through a workspace lease.
+A reported PID gives the last three states no signal target.
 
-The checker also runs with a reversed shard predicate, an extra admission at capacity, and a lower bound that admits process 1.
+The source check matches the fork and wait paths, control messages, and signal operations to the model.
+It checks the library's explicit Perl calls to `kill` and `waitpid` and the calls into the supervisor's private termination functions.
+The inherited POSIX signal handler can resend a signal to its own process.
+The numeric proof bounds positive targets and their negated process groups using the platform's C integer limit.
+[Linux signal targets](https://man7.org/linux/man-pages/man2/kill.2.html)
+
+The model assumes POSIX session creation and process group membership as reported by the kernel.
+The supervisor is the sole reaper of its command.
+The controller reads the command result from the socket.
+When another thread reaps children of the controller, the wait proof establishes the numeric bounds of the PID.
+Native tests check socket closure, external reaping, and workspace retention.
+
+The checker tests a reversed shard predicate, an extra admission at capacity, and a lower bound that admits process 1.
+It also supplies a caller's PID, a collected supervisor's PID, and mismatched session and group identities as candidate signal targets.
 Each change must fail its corresponding theorem.
-The project inspects theorem dependencies using the procedure in the [Lean reference](https://lean-lang.org/doc/reference/latest/ValidatingProofs/).
+The project inspects theorem dependencies using Lean's validation procedure.
+[Lean reference](https://lean-lang.org/doc/reference/latest/ValidatingProofs/)
 
 ## Test the assertions
 
