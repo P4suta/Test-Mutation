@@ -32,6 +32,33 @@ subtest 'the checked rules reject changes to the production decisions' => sub {
     like dies { ProofRules::lean( \%changed ) }, qr/interleave/, 'a join that drops ragged rows needs a new proof';
 };
 
+subtest 'lane order is preserved from numbered reports through the verdict' => sub {
+    for my $case (
+        [ '_parts($reports);', '_parts($reports); @parts = reverse @parts;', 'reversing the returned shards' ],
+        [
+            'return @parts if !@missing;',
+            '@parts = reverse @parts; return @parts if !@missing;',
+            'reordering numbered reports'
+        ],
+        [
+            'my @entries = grep { defined } mesh_longest',
+            '$#results--; my @entries = grep { defined } mesh_longest',
+            'dropping the last lane before interleaving'
+        ],
+        [
+            'my ( %duration, %active );',
+            '@entries = reverse @entries; my ( %duration, %active );',
+            'reversing entries after checking their digest'
+        ],
+      )
+    {
+        my ( $from, $to, $change ) = @$case;
+        my %variant = %source;
+        $variant{Merge} =~ s/\Q$from\E/$to/ or die "missing shard operation: $from";
+        like dies { ProofRules::lean( \%variant ) }, qr/shard order/, "$change invalidates the proof input";
+    }
+};
+
 subtest 'the source check follows the supervisor and its direct child' => sub {
     like $rules, qr/2 ≤ pid ∧ pid ≤ limit/, 'the source supplies the lower bound on a child identifier';
     my %changed = %source;
