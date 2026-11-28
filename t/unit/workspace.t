@@ -2,6 +2,7 @@ use v5.36;
 use Test2::V0;
 use Config      qw(%Config);
 use Cwd         ();
+use Encode      ();
 use File::Temp  ();
 use POSIX       ();
 use Time::HiRes ();
@@ -112,6 +113,53 @@ subtest 'an incomplete release preserves the requested recovery tree across the 
     my $later = Test::Mutation::Workspace::acquire($project);
     ok -f "$directory/tree/original", 'a subsequent run cannot reclaim a backup marked for recovery';
     ok $later->release(0),            'the following measurement releases its own workspace';
+};
+
+subtest 'Windows opens workspace markers with explicit handle ownership and sharing' => sub {
+    my $marker = File::Temp->new;
+    my ( @requests, @adoptions, @releases );
+    my $failure = q{};
+    local $^O = 'MSWin32';
+    no warnings qw(once redefine);
+    local $INC{'Win32API/File.pm'}                      = __FILE__;
+    local *Win32API::File::GENERIC_READ                 = sub { 1 };
+    local *Win32API::File::GENERIC_WRITE                = sub { 2 };
+    local *Win32API::File::FILE_SHARE_READ              = sub { 4 };
+    local *Win32API::File::FILE_SHARE_WRITE             = sub { 8 };
+    local *Win32API::File::FILE_SHARE_DELETE            = sub { 16 };
+    local *Win32API::File::FILE_FLAG_OPEN_REPARSE_POINT = sub { 32 };
+    local *Win32API::File::CREATE_NEW                   = sub { 3 };
+    local *Win32API::File::OPEN_EXISTING                = sub { 4 };
+    local *Win32API::File::CreateFileW                  = sub (@arguments) {
+        push @requests, \@arguments;
+        return $failure eq 'open' ? 0 : 42;
+    };
+    local *Win32API::File::OsFHandleOpen = sub ( $file, $handle, $mode ) {
+        push @adoptions, [ $handle, $mode ];
+        return 0 if $failure eq 'adopt';
+        return open $file, '<:raw', $marker->filename;
+    };
+    local *Win32API::File::CloseHandle = sub ($handle) { push @releases, $handle; return 1 };
+
+    my $path = "C:/\x{6e2c}\x{5b9a}/owner";
+    my $wide = Encode::encode( 'UTF-16LE', "$path\0" );
+    my $open = Test::Mutation::Workspace->can('_owner_handle');
+    for my $case ( [ 1, 3, 3, 'rwb' ], [ 0, 1, 4, 'rb' ] ) {
+        my ( $create, $access, $mode, $perl_mode ) = @$case;
+        my $file = $open->( $path, $create );
+        ok defined fileno($file), 'the caller takes ownership of the resulting stream';
+        is $requests[-1], [ $wide, $access, 28, [], $mode, 32, [] ],
+          'the marker uses the correct access and share modes';
+        is $adoptions[-1], [ 42, $perl_mode ], 'the Perl stream has the same access as the native handle';
+    }
+    is \@releases, [], 'adopted handles leave through their Perl streams';
+
+    $failure = 'open';
+    is $open->( $path, 0 ), undef, 'a failed open yields no owner';
+    is scalar @adoptions,   2,     'a failed open supplies no handle to adopt';
+    $failure = 'adopt';
+    is $open->( $path, 1 ), undef, 'failed adoption yields no owner';
+    is \@releases,          [42],  'the unadopted handle is released exactly once';
 };
 
 local $ENV{TMPDIR} = $project;
