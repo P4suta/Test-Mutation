@@ -11,6 +11,7 @@ use Time::HiRes     ();
 use Types::Standard qw(ArrayRef Bool Dict HashRef Maybe Optional Slurpy Str);
 use Type::Params    qw(signature_for);
 use Test::Mutation::Error;
+use Test::Mutation::Tree;
 
 our $VERSION = '0.001';
 
@@ -42,19 +43,13 @@ sub environment ( $env, $project = undef ) {
     my %values = %$env;
     if ( defined $project ) {
         my $separator = $Config{path_sep};
-        my $root      = _physical($project) || ( $^O eq 'MSWin32' ? File::Spec->rel2abs($project) : $project );
+        my $root      = Test::Mutation::Tree::physical($project) || ( $^O eq 'MSWin32' ? File::Spec->rel2abs($project) : $project );
         for my $name ( grep { defined $values{$_} } qw(PATH PERL5LIB PERLLIB) ) {
             $values{$name} =
               digest( map { _search_path( $project, $root, $_ ) } split /\Q$separator\E/, $values{$name}, -1 );
         }
     }
     return digest( map { ( $_, $values{$_} ) } @names );
-}
-
-sub _physical ($path) {
-    return Cwd::abs_path($path) unless $^O eq 'MSWin32';
-    require Test::Mutation::Windows::Path;
-    return Test::Mutation::Windows::Path::resolved($path);
 }
 
 sub _location ( $root, $path ) {
@@ -76,7 +71,7 @@ sub _search_path ( $project, $root, $entry ) {
     my $path = File::Spec->rel2abs( $entry, $project );
     my ( $directory, @missing ) = $path;
     my $resolved;
-    while ( !defined( $resolved = _physical($directory) ) ) {
+    while ( !defined( $resolved = Test::Mutation::Tree::physical($directory) ) ) {
         my $parent = File::Basename::dirname($directory);
         return ( 'unresolved', digest( $kind, $spelling, $path ) )
           if $parent eq $directory || -e $directory || -l $directory || $directory =~ m{(?:\A|/)\.\.(?:/|\z)};

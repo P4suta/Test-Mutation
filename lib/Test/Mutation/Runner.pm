@@ -1297,6 +1297,7 @@ sub _reusable_baseline ( $run, $test, $result, $record, $anomalies ) {
 }
 
 sub _baseline_records ( $run, $tests, $targets, $outcome ) {
+    my @roots = map { Test::Mutation::Tree::physical($_) || $_ } $run->{project}, $run->{workspace}->directory;
     my %tests;
     for my $test ( $tests->@* ) {
         my ( $result, $record ) = $outcome->{$test}->@{qw(result record)};
@@ -1316,9 +1317,10 @@ sub _baseline_records ( $run, $tests, $targets, $outcome ) {
             $anomalies{$path} = $anomaly;
             $files{$path}     = { traced => 0, hits => {} };
         }
-        my $workspace = $run->{workspace}->directory;
-        my @includes  = grep { index( "$_/", "$workspace/" ) != 0 && index( "$_/", "$run->{project}/" ) != 0 }
-          map { Cwd::abs_path($_) || $_ } @{ $record->{includes} || [] };
+        my @includes = grep {
+            my $path = $_;
+            !List::Util::any { Test::Mutation::Tree::contains( $_, $path ) } @roots;
+        } map { Test::Mutation::Tree::physical($_) || $_ } @{ $record->{includes} || [] };
         $tests{$test} = {
             includes  => \@includes,
             breakable => \%breakable,
@@ -2268,8 +2270,9 @@ sub _compiler_inputs ( $run, $tmp, $result ) {
         my $path  = join '/', File::Spec->splitdir( File::Spec->canonpath( pack 'H*', $line ) );
         my @roots = ( $run->{project}, $run->{workspace}->directory );
         if ( grep { Test::Mutation::Tree::contains( $_, $path ) } @roots ) {
-            $path = Cwd::abs_path($path) || $path;
-            next if grep { Test::Mutation::Tree::contains( $_, $path ) } @roots;
+            $path = Test::Mutation::Tree::physical($path);
+            return unless defined $path;
+            next if grep { Test::Mutation::Tree::contains( Test::Mutation::Tree::physical($_) || $_, $path ) } @roots;
         }
         my $digest = _compiler_input_digest( $run, $path );
         return unless defined $digest;

@@ -1,5 +1,6 @@
 package Test::Mutation::Tree;
 use v5.36;
+use Cwd             ();
 use Digest::SHA     ();
 use File::Basename  ();
 use File::Copy      ();
@@ -7,7 +8,7 @@ use File::Find      ();
 use File::Spec      ();
 use List::Util      ();
 use Time::HiRes     ();
-use Types::Standard qw(ArrayRef Bool HashRef Int Optional Slurpy Str);
+use Types::Standard qw(ArrayRef Bool HashRef Int Maybe Optional Slurpy Str);
 use Type::Params    qw(signature_for);
 use Test::Mutation::Error;
 use Test::Mutation::Signals;
@@ -19,6 +20,14 @@ my @LETTERS        = ( 'a' .. 'z', 'A' .. 'Z', 0 .. 9 );
 my $NAME_LENGTH    = 6;
 my $NAME_TRIES     = 20;
 my $RECENT_SECONDS = 2;
+
+signature_for physical => ( positional => [Str], returns => Maybe [Str] );
+
+sub physical ($path) {
+    return Cwd::abs_path($path) unless $^O eq 'MSWin32';
+    require Test::Mutation::Windows::Path;
+    return Test::Mutation::Windows::Path::resolved($path);
+}
 
 signature_for contains => ( positional => [ Str, Str ], returns => Bool );
 
@@ -327,6 +336,10 @@ The tests run in copies of the project, and a changed copy returns to the state 
 Every function dies with a L<Test::Mutation::Error> of the kind C<environment> when the system refuses a step.
 
 =head1 FUNCTIONS
+
+=head2 physical
+
+Resolves a filesystem path through symbolic links and returns C<undef> when the operating system cannot resolve the path.
 
 =head2 contains
 
