@@ -1,18 +1,26 @@
 use v5.36;
 use Test2::V0;
+use Cwd         ();
 use Digest::SHA ();
 use File::Temp  ();
 use POSIX       ();
 use Time::HiRes ();
 use lib 't/lib';
 use ManualClock;
-use FixtureProcess qw(read_pid release_script);
+use FixtureProcess qw(has_exited read_pid release_script);
 use Test::Mutation::Pool;
 
 my $dir = File::Temp::tempdir( CLEANUP => 1 );
 
 # A broken pool may leave a test script behind, so each script ends on its own after a while.
-my $OWN_END = "alarm 90;\n";
+my $OWN_END = "alarm 90;\nbinmode STDOUT;\nbinmode STDERR;\n";
+my ( $abrupt_exit, $abrupt_signal, $terminate ) =
+  $^O eq 'MSWin32'
+  ? (
+    37, 0,
+    q{use Win32 (); use Win32::Process (); Win32::Process::Open(my $self, Win32::GetCurrentProcessId(), 0) or die $!; $self->Kill(37) or die $!;}
+  )
+  : ( 0, 15, q{kill 'TERM', $$; sleep 5;} );
 
 sub script ( $name, $code ) {
     my $path = "$dir/$name";
@@ -64,16 +72,18 @@ subtest 'a failing test and a nonzero exit' => sub {
       hash { field passed => 1; etc }, 'a last line without a line feed is read';
     is run_one( script( 'partial-fail.t', q{$| = 1; print "1..1\nnot ok 1"; exit 0;} ) ),
       hash { field passed => 0; field early => 1; etc }, 'a failure without a line feed is a failure of the stream';
-    is run_one( script( 'signal.t', q{$| = 1; print "1..1\nok 1\n"; kill 'TERM', $$; sleep 5;} ) ),
-      hash { field passed => 0; field early => 0; field exit => 0; field signal => 15; etc }, 'the end by a signal';
+    is run_one( script( 'signal.t', q{$| = 1; print "1..1\nok 1\n";} . $terminate ) ),
+      hash { field passed => 0; field early => 0; field exit => $abrupt_exit; field signal => $abrupt_signal; etc },
+      'the result records the abrupt end of the process';
 };
 
 subtest 'the stream may ask to ignore the end of its process, as under prove' => sub {
     my $stream = q{$| = 1; print "TAP version 13\npragma +ignore_exit\n1..1\nok 1\n";};
     is run_one( script( 'ignored-exit.t', "$stream exit 3;" ) ),
       hash { field passed => 1; field exit => 3; etc }, 'a nonzero exit status passes';
-    is run_one( script( 'ignored-signal.t', "$stream kill 'TERM', \$\$; sleep 5;" ) ),
-      hash { field passed => 1; field signal => 15; etc }, 'the end by a signal passes';
+    is run_one( script( 'ignored-signal.t', $stream . $terminate ) ),
+      hash { field passed => 1; field exit => $abrupt_exit; field signal => $abrupt_signal; etc },
+      'the stream can pass after abrupt termination';
     is run_one( script( 'ignored-limit.t', "$stream sleep 30;" ), timeout => 0.5 ),
       hash { field passed => 0; field timed_out => 1; etc }, 'a test that the pool ended at its time limit fails';
 };
@@ -84,7 +94,7 @@ subtest 'the environment and the working directory reach the test' => sub {
         q{use Cwd; print "$ENV{TEST_MUTATION_POOL_ADDED}|", ( $ENV{TEST_MUTATION_POOL_REMOVED} // 'gone' ), '|', getcwd(), "\n";}
     );
     my $result = run_one( $path, env => { TEST_MUTATION_POOL_ADDED => 'added', TEST_MUTATION_POOL_REMOVED => undef } );
-    like $result->{output}, qr{\Aadded[|]gone[|].*\Q$dir\E\n\z},
+    is $result->{output}, 'added|gone|' . Cwd::abs_path($dir) . "\n",
       'variables are set and removed, and the directory is changed';
 };
 
@@ -127,8 +137,8 @@ PERL
     my $clock = ManualClock->new(
         steps => [ ManualClock::after_ready( "$path.ready", sub ( $clock, @ ) { $clock->move(0.5) } ) ] );
     my $result = run_one( $path, timeout => 0.5, clock => $clock );
-    ok -e "$path.cleaned", 'the test received TERM';
-    is $result->{timed_out}, 1, 'the result reports the time limit';
+    is -e "$path.cleaned" ? 1 : 0, $^O eq 'MSWin32' ? 0 : 1, 'only POSIX TERM runs the cleanup handler';
+    is $result->{timed_out},       1,                        'the result reports the time limit';
 
     my $stubborn = script( 'stubborn.t', q{$| = 1; $SIG{TERM} = 'IGNORE'; print "1..1\n"; sleep 30;} );
     my $started  = Time::HiRes::time();
@@ -190,14 +200,14 @@ PERL
 subtest 'no more tasks run side by side than the jobs allow' => sub {
     my $running = "$dir/running";
     mkdir $running or die "mkdir: $!";
-    my $path = script( 'crowd.t', <<"PERL" );
-\$| = 1;
-open my \$mark, '>', "$running/\$\$" or die "mark: \$!";
-close \$mark;
+    my $path = script( 'crowd.t', <<'PERL' );
+$| = 1;
+open my $mark, '>', "running/$$" or die "mark: $!";
+close $mark;
 select undef, undef, undef, 0.3;
-my \@present = glob "$running/*";
-print "1..1\\n", ( \@present <= 2 ? 'ok' : 'not ok' ), " 1 - \@{[ scalar \@present ]} running\\n";
-unlink "$running/\$\$";
+my @present = glob 'running/*';
+print "1..1\n", ( @present <= 2 ? 'ok' : 'not ok' ), " 1 - @{[ scalar @present ]} running\n";
+unlink "running/$$";
 PERL
     my @queue  = map { task($path) } 1 .. 6;
     my @passed = ();
@@ -242,7 +252,7 @@ subtest 'a test that prints without end is stopped at its output limit' => sub {
             field timed_out  => 0;
             field stopped    => 0;
             field passed     => 0;
-            field signal     => 15;
+            field signal     => $^O eq 'MSWin32' ? 0 : 15;
             etc
         }, "a test that fills its $stream{$name} is ended";
         is length( $result->{$name} ), 262_144, 'the end of the stream is kept';
@@ -261,7 +271,7 @@ close STDERR;
 select undef, undef, undef, 0.01 until -e "$0.gate";
 PERL
     my $limit = 300_000;
-    for my $case ( [ 'at', 150_000, 0, 0 ], [ 'past', 150_001, 1, 15 ] ) {
+    for my $case ( [ 'at', 150_000, 0, 0 ], [ 'past', 150_001, 1, $^O eq 'MSWin32' ? 0 : 15 ] ) {
         my ( $name, $errors, $overflowed, $signal ) = $case->@*;
         my $path  = script( "$name-limit.t", sprintf $code, $errors );
         my $clock = ManualClock->new(
@@ -301,8 +311,7 @@ sub wait_for (@paths) {
 # A container without an init process never reaps an orphan, so a process that ended can stay in the table.
 sub gone ($pid) {
     for ( 1 .. 60 ) {
-        return 1 if !kill 0, $pid;
-        return 1 if qx{ps -o stat= -p $pid 2>/dev/null} =~ /\A\s*Z/;
+        return 1 if has_exited($pid);
         Time::HiRes::sleep(0.05);
     }
     return 0;
@@ -438,7 +447,8 @@ PERL
     my $clock = ManualClock->new(
         steps => [ ManualClock::after_ready( "$path.ready", sub ( $clock, @ ) { $clock->move(0.5) } ) ] );
     my $result = run_one( $path, timeout => 0.5, clock => $clock );
-    is $result, hash { field timed_out => 1; field exit => 0; field signal => 0; field passed => 0; etc },
+    is $result,
+      hash { field timed_out => 1; field exit => $^O eq 'MSWin32' ? 1 : 0; field signal => 0; field passed => 0; etc },
       'the time limit decides';
 };
 

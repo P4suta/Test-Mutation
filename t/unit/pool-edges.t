@@ -4,13 +4,13 @@ use File::Temp  ();
 use POSIX       ();
 use Time::HiRes ();
 use lib 't/lib';
-use FixtureProcess qw(read_pid release_script);
+use FixtureProcess qw(has_exited read_pid release_script);
 use Test::Mutation::Pool;
 
 my $dir = File::Temp::tempdir( CLEANUP => 1 );
 
 # A broken pool may leave a test script behind, so each script ends on its own after a while.
-my $OWN_END = "alarm 90;\n";
+my $OWN_END = "alarm 90;\nbinmode STDOUT;\nbinmode STDERR;\n";
 
 sub script ( $name, $code ) {
     my $path = "$dir/$name";
@@ -52,8 +52,7 @@ sub wait_for (@paths) {
 
 sub gone ($pid) {
     for ( 1 .. 60 ) {
-        return 1 if !kill 0, $pid;
-        return 1 if qx{ps -o stat= -p $pid 2>/dev/null} =~ /\A\s*Z/;
+        return 1 if has_exited($pid);
         Time::HiRes::sleep(0.05);
     }
     return 0;
@@ -112,8 +111,7 @@ PERL
 subtest 'a test that leaves a child behind does not hide the output of another test' => sub {
     my $detached = script( 'leaves.t', <<'PERL' );
 $| = 1;
-if ( !fork ) {
-    setpgrp 0, 0;
+sub hold_pipe {
     open my $out, '>', "$0.child" or die $!;
     print {$out} $$;
     close $out or die $!;
@@ -121,6 +119,9 @@ if ( !fork ) {
     select undef, undef, undef, 0.01 while -e $0;
     exit 0;
 }
+hold_pipe() if @ARGV;
+if ( $^O eq 'MSWin32' ) { system(1, $^X, $0, 'child') > 0 or die "spawn: $!" }
+elsif ( !fork )         { setpgrp 0, 0; hold_pipe() }
 sleep 1 while !-s "$0.child";
 print "1..1\nok 1\n";
 PERL

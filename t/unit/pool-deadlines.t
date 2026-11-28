@@ -5,7 +5,7 @@ use POSIX       ();
 use Time::HiRes ();
 use lib 't/lib';
 use ManualClock;
-use FixtureProcess qw(read_pid release_script);
+use FixtureProcess qw(has_exited read_pid release_script);
 use Test::Mutation::Pool;
 
 # The clock of the pool stands still until a step of the test moves it, so every deadline falls at a chosen moment.
@@ -18,7 +18,7 @@ my $dir = File::Temp::tempdir( CLEANUP => 1 );
 sub script ( $name, $code ) {
     my $path = "$dir/$name";
     open my $handle, '>', $path or die "open $path: $!";
-    print {$handle} "alarm 60;\n\$| = 1;\n", $code or die "print $path: $!";
+    print {$handle} "alarm 60;\nbinmode STDOUT;\nbinmode STDERR;\n\$| = 1;\n", $code or die "print $path: $!";
     close $handle or die "close $path: $!";
     return $path;
 }
@@ -81,7 +81,7 @@ sub move_by ($seconds) {
 # The signal of that end reaches this process while it waits here, outside the wait of the pool.
 sub ended ($path) {
     for ( 1 .. 500 ) {
-        return 1 if -s "$path.pid" && qx{ps -o stat= -p @{[ read_pid("$path.pid") ]} 2>/dev/null} =~ /\A\s*Z/;
+        return 1 if -s "$path.pid" && has_exited( read_pid("$path.pid") );
         Time::HiRes::sleep(0.01);
     }
     return 0;
@@ -101,7 +101,8 @@ subtest 'the time limit ends a test at its deadline and no earlier' => sub {
     my $late = gated( 'at-limit.t', $PLAN, $OK );
     $clock = ManualClock->new( at => 100, steps => [ move_by(3) ] );
     is pooled( $clock, task($late) )->{$late},
-      hash { field timed_out => 1; field passed => 0; field signal => 15; etc }, 'at the limit the pool ends it';
+      hash { field timed_out => 1; field passed => 0; field signal => $^O eq 'MSWin32' ? 0 : 15; etc },
+      'at the limit the pool ends it';
     is $clock->asked->[0], 3, 'the first wait lasts until the deadline';
 };
 
