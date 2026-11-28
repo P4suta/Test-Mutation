@@ -98,5 +98,10 @@ isnt $key->( $first_root, 'opaque' ), $key->( $other_root, 'opaque' ),
     delete $targets{'Q:/project/not/yet'};
     is $library_key->( 'Q:/project', 'Q:/project/not/yet' ), $absent_library,
       'an uncreated suffix below a multibyte path has the same relative fingerprint';
+    my $raw_root = Encode::encode( 'cp932', $wide_root );
+    $targets{$wide_root} = $wide_root;
+    $targets{"$wide_root/lib"} = "$wide_root/lib";
+    is $library_key->( $raw_root, "$raw_root/lib" ), $portable,
+      'the native spelling in the caller also retains the multibyte project component';
 }
 done_testing;

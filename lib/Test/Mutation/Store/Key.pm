@@ -67,7 +67,7 @@ sub _location ( $root, $path ) {
     return ( 'path',    $path );
 }
 
-sub _report_path ($path) {
+sub _comparison_path ($path) {
     return $path unless $^O eq 'MSWin32';
     require Test::Mutation::Windows::Path;
     return Test::Mutation::Windows::Path::forward_slashes($path);
@@ -75,19 +75,22 @@ sub _report_path ($path) {
 
 sub _search_path ( $project, $root, $entry ) {
     my ( $kind, $spelling ) = _location( $project, $entry );
+    if ( $^O eq 'MSWin32' ) {
+        ( $project, $entry ) = map { Test::Mutation::Windows::Path::characters($_) } $project, $entry;
+    }
     my $path = File::Spec->rel2abs( $entry, $project );
     my ( $directory, @missing ) = $path;
     my $resolved;
     while ( !defined( $resolved = Test::Mutation::Tree::physical($directory) ) ) {
         my $parent = File::Basename::dirname($directory);
+        my $native = $^O eq 'MSWin32' ? Test::Mutation::Windows::Path::native($directory) : $directory;
         return ( 'unresolved', digest( $kind, $spelling, $path ) )
-          if $parent eq $directory || -e $directory || -l $directory || $directory =~ m{(?:\A|/)\.\.(?:/|\z)};
+          if $parent eq $directory || -e $native || -l $native || $directory =~ m{(?:\A|/)\.\.(?:/|\z)};
         unshift @missing, File::Basename::basename($directory);
         $directory = $parent;
     }
-    $resolved = File::Spec->catdir( $resolved, @missing ) if @missing;
-    $resolved =~ tr{\\}{/}                                if $^O eq 'MSWin32';
-    my ( $location, $target ) = _location( $root, $resolved );
+    $resolved = File::Spec->catdir( _comparison_path($resolved), @missing ) if @missing;
+    my ( $location, $target ) = _location( $root, _comparison_path($resolved) );
     return ( $kind,    $spelling ) if $kind eq $location && $spelling eq $target;
     return ( 'mapped', digest( $kind, $spelling, $location, $target ) );
 }
@@ -161,7 +164,7 @@ sub _project ( $root, $skip, $links, $outputs_only ) {
     my $digest  = _tree( $root, $skip, $reports, $links );
     my @targets = keys $reports->{targets}->%*;
     my @outputs = $reports->{unresolved} ? () : grep {
-        my $path = _report_path($_) . '/';
+        my $path = _comparison_path($_) . '/';
         !grep { index( "$_/", $path ) == 0 || index( $path, "$_/" ) == 0 } @targets;
     } $reports->{names}->@*;
     $digest = _tree( $root, [ @$skip, @outputs ], undef, $links )
@@ -284,7 +287,7 @@ sub _link_target ( $state, $reports, $absolute ) {
     my ( $kind, $relative ) = _location( $state->{physical_root}, $target );
     return unless $kind eq 'project' && length $relative;
     my $identity = join q{/}, ( stat $absolute )[ 0, 1 ];
-    $reports->{targets}{ _report_path( substr $relative, 1 ) } = 1 unless $state->{parents}{$identity};
+    $reports->{targets}{ _comparison_path( substr $relative, 1 ) } = 1 unless $state->{parents}{$identity};
     return;
 }
 
