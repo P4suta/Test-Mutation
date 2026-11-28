@@ -1,6 +1,5 @@
 package Test::Mutation::Workspace::Slot;
 use v5.36;
-use Cwd             ();
 use File::Basename  ();
 use File::Temp      ();
 use List::Util      qw(uniq);
@@ -70,14 +69,15 @@ sub install ( $root, $path, $mutant, $headers ) {
 }
 
 sub _replace ( $root, $relative, $bytes ) {
-    my $path   = "$root/$relative";
-    my $parent = File::Basename::dirname($path);
-    my $real   = Cwd::abs_path($parent);
+    my $path      = "$root/$relative";
+    my $parent    = File::Basename::dirname($path);
+    my $real_root = Test::Mutation::Tree::physical($root);
+    my $real      = Test::Mutation::Tree::physical($parent);
     Test::Mutation::Error::raise(
         'file-unwritable',
         path   => $path,
         reason => 'target directory is outside the job copy'
-    ) unless defined $real && Test::Mutation::Tree::contains( Cwd::abs_path($root), $real );
+    ) unless defined $real_root && defined $real && Test::Mutation::Tree::contains( $real_root, $real );
     my @stat = stat $path;
     Test::Mutation::Error::raise( 'file-unreadable', path => $path, reason => "$!" ) unless @stat;
     my $made =

@@ -28,7 +28,8 @@ my ( @native, $error );
 {
     local $^O = 'MSWin32';
     no warnings qw(once redefine);
-    local *Test::Mutation::Workspace::Slot::_replace_readonly = sub (@wide) {    ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Tree::physical                     = sub ($name) { return Cwd::abs_path($name) };
+    local *Test::Mutation::Workspace::Slot::_replace_readonly = sub (@wide) {                                  ## no critic (Variables::ProtectPrivateVars)
         push @native, [ map { Encode::decode( 'UTF-16LE', $_ ) } @wide ];
         return $error;
     };
