@@ -32,6 +32,32 @@ subtest 'the checked rules reject changes to the production decisions' => sub {
     like dies { ProofRules::lean( \%changed ) }, qr/interleave/, 'a join that drops ragged rows needs a new proof';
 };
 
+subtest 'an unfinished job keeps its admission slot until publication' => sub {
+    for my $case (
+        [
+            'if ($follow) { push',
+            'if ($follow) { delete $unfinished{ $task->{payload}{job}{mutant}->id }; push',
+            'removing a job while an isolated retry is queued'
+        ],
+        [
+            'if ($follow) { push',
+            'if ($follow) { $finish->( $task->{payload}{job} ); push',
+            'publishing a job before its follow-up runs'
+        ],
+        [
+            'return 0 if $cache && !_save_observation',
+            'delete $unfinished->{$id}; return 0 if $cache && !_save_observation',
+            'releasing a slot before its checkpoint can be saved'
+        ],
+      )
+    {
+        my ( $from, $to, $change ) = @$case;
+        my %variant = %source;
+        $variant{Runner} =~ s/\Q$from\E/$to/ or die "missing work transition: $from";
+        like dies { ProofRules::lean( \%variant ) }, qr/unfinished job/, "$change invalidates the work bound";
+    }
+};
+
 subtest 'lane order is preserved from numbered reports through the verdict' => sub {
     for my $case (
         [ '_parts($reports);', '_parts($reports); @parts = reverse @parts;', 'reversing the returned shards' ],
@@ -99,7 +125,7 @@ subtest 'the source check follows the supervisor and its direct child' => sub {
 
 subtest 'the POSIX handler reaches its checked recipient before relaying the signal' => sub {
     for my $case (
-        [ 'sub _recipient () {', q!die 'recipient unavailable' unless $^O eq 'MSWin32';! ],
+        [ 'sub _recipient () {',                         q!die 'recipient unavailable' unless $^O eq 'MSWin32';! ],
         [ q!if ( decide( $watch, $$ ) eq 'default' ) {!, 'return;' ],
       )
     {
