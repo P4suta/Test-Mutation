@@ -274,24 +274,25 @@ subtest 'the exit record identifies a module loaded before the observer started'
         my $root   = project();
         my $loaded = write_file( "$root/installed/Resident.pm", "package Resident;\nsub value { 37 }\n1;\n" );
         my $other  = write_file( "$root/copy/Resident.pm",      "die 'the other file was loaded';\n" );
-        my $pid    = fork;
-        die "fork: $!" unless defined $pid;
-        if ( !$pid ) {
-            require $loaded;
-            Test::Mutation::Shim::activate(
-                {
-                    observe => 1,
-                    placed  => $placed,
-                    targets => [ map { { original => $_, serve => $_ } } $other, $loaded ]
-                },
-                "$root/records"
-            );
-            exit( Resident::value() == 37 ? 0 : 1 );
-        }
-        waitpid $pid, 0;
-        is $?, 0, 'the interpreter used the implementation in the installed module';
+        my $script = write_file( "$root/preloaded.pl",          <<'PERL' );
+use Test::Mutation::Shim ();
+my ($loaded, $other, $records, $placed) = @ARGV;
+require $loaded;
+Test::Mutation::Shim::activate(
+    { observe => 1, placed => $placed, targets => [ map { { original => $_, serve => $_ } } $other, $loaded ] },
+    $records
+);
+print $$;
+exit( Resident::value() == 37 ? 0 : 1 );
+PERL
+        my $run = run_perl(
+            root => $root,
+            args => [ '-I' . lib_dir(), $script, $loaded, $other, "$root/records", $placed ],
+        );
+        is $run->{status}, 0, 'the interpreter used the implementation in the installed module' or diag $run->{stderr};
+        like $run->{stdout}, qr/\A[1-9][0-9]*\z/, 'the observation comes from an independent process';
         my $load = $placed ? [ 'blind', $loaded, 'loaded-at-exit' ] : [ 'around', $loaded ];
-        is_deeply all_records($root), [ [ 'begin', 0 ], $load, [ 'end', $pid ] ],
+        is_deeply all_records($root), [ [ 'begin', 0 ], $load, [ 'end', $run->{stdout} ] ],
           'only the loaded inode supplies an exit observation';
     }
 };
