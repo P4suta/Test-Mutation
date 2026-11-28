@@ -1,6 +1,7 @@
 use v5.36;
 use Test2::V0;
 use File::Temp ();
+use File::Spec ();
 use Cwd        ();
 use lib 't/e2e/lib', 't/lib';
 use Fixture qw(write_file);
@@ -118,7 +119,8 @@ subtest 'the runner checks the original under the state it will give to the muta
             my $ref = $reference->{root};
             is Test::Mutation::Source::read_bytes("$ref/state"), $expected, "the next job starts $expected";
             ok !-e "$ref/.git", 'the clean control omits repository metadata';
-            is readlink("$ref/kept"), "$project/kept", 'the control keeps the configured dependency link';
+            is readlink("$ref/kept"), File::Spec->catdir( $project, 'kept' ),
+              'the control keeps the configured dependency link';
         }
         is Test::Mutation::Source::read_bytes("$project/state"), 'clean', 'the original checkout retains its bytes';
     }
@@ -595,7 +597,7 @@ subtest 'a command runs the mutant in a private copy and restores the calling pr
     write_file( $program, <<'PERL' );
 use Cwd ();
 use Calc;
-open my $out, '>', $ARGV[0] or die "open: $!";
+open my $out, '>:raw', $ARGV[0] or die "open: $!";
 print {$out} join "\n", Cwd::getcwd(), Calc::add(6, 4), $ENV{HARNESS_ACTIVE} // 'absent',
   $ENV{HARNESS_VERSION} // 'absent', $ENV{TEST_MUTATION_GENERATION} // 0;
 close $out or die "close: $!";
