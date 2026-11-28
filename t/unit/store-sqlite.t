@@ -2,6 +2,7 @@ use v5.36;
 use Test2::V0;
 use DBI;
 use Cwd        ();
+use Errno      qw(EACCES EBUSY EPERM);
 use File::Temp ();
 use POSIX      ();
 use lib 't/lib';
@@ -63,7 +64,8 @@ my $db = DBI->connect( "dbi:SQLite:dbname=$database", undef, undef, { RaiseError
 is $db->selectcol_arrayref('SELECT id FROM verdict ORDER BY id'), [qw(first second)],
   'the driver persists a separately addressable row for each verdict';
 subtest 'cache paths preserve filename punctuation' => sub {
-    my $literal = "$directory/cache;name=100%24?#/measurement.sqlite";
+    my $query   = $^O eq 'MSWin32' ? '&' : '?';
+    my $literal = "$directory/cache;name=100%24$query#/measurement.sqlite";
     Test::Mutation::Store::save( $literal, { punctuated => $record } );
     ok -f $literal, 'the database occupies the complete requested path';
     is Test::Mutation::Store::load($literal), { punctuated => $record }, 'the requested database contains the verdict';
@@ -228,19 +230,24 @@ subtest 'each request reads the file acquired by its first connection' => sub {
         my $next = "$directory/$name/replacement.sqlite";
         Test::Mutation::Store::save( $path, { original    => $record } );
         Test::Mutation::Store::save( $next, { replacement => $record } );
-        my $opens = 0;
+        my ( $opens, $replaced ) = ( 0, 0 );
         my $ids;
         {
             no warnings 'redefine';
             local *DBI::connect = sub (@args) {
                 my $handle = $connect->(@args);
-                if ( ++$opens == 1 ) { rename $next, $path or die "replace $path: $!" }
+                if ( ++$opens == 1 ) {
+                    $replaced = rename $next, $path;
+                    die "replace $path: $!"
+                      unless $replaced || ( $^O eq 'MSWin32' && ( $! == EACCES || $! == EBUSY || $! == EPERM ) );
+                }
                 return $handle;
             };
             $ids = $read->($path);
         }
         is $ids,   ['original'], "the $name request keeps its first database";
         is $opens, 1,            "one $name request opens one connection";
+        rename $next, $path or die "replace the closed database: $!" unless $replaced;
         is Test::Mutation::Store::load($path), { replacement => $record }, 'a later request opens the replacement file';
     }
 };
