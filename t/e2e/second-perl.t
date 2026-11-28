@@ -13,6 +13,8 @@ die "TEST_MUTATION_SECOND_PERL names no interpreter: $named\n" if $named && !-x 
 
 my $version = -x $other ? qx{$other -e 'print \$]'} : $];
 Capability::need( 'second-perl', $version != $], "no interpreter of another version at $other" );
+like $version, qr/\A[0-9]+(?:[.][0-9]+)?\z/, 'the alternate Perl reports its numeric version'
+  or bail_out("cannot identify the interpreter at $other");
 
 my ($result) = run_fixture( copy_of('calc'), perl => $other );
 is $result->baseline_failures, [], "the unmodified run passes on Perl $version";
