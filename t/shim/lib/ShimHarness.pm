@@ -7,7 +7,8 @@ use File::Path ();
 use File::Temp ();
 use Exporter 'import';
 
-our @EXPORT_OK = qw(project write_file write_spec run_perl run_bare run_command need records all_records lib_dir);
+our @EXPORT_OK =
+  qw(project write_file write_spec run_perl run_bare run_command need records all_records lib_dir record_files);
 
 # t/lib/Capability.pm lists the same names for the tests of the driver.
 my %CAPABILITY = map { $_ => 1 } qw(toolchain);
@@ -129,10 +130,18 @@ sub run_bare {
     return run_command( %run, command => [ $perl, @{ $run{args} } ] );
 }
 
+sub record_files {
+    my ( $directory, $pattern ) = @_;
+    opendir my $handle, $directory or return;
+    my @names = sort grep { /$pattern/ } readdir $handle;
+    closedir $handle or die "close $directory: $!";
+    return map { "$directory/$_" } @names;
+}
+
 sub all_records {
     my ($root) = @_;
     my @lines;
-    for my $file ( sort glob "$root/records/*.rec" ) {
+    for my $file ( record_files( "$root/records", qr/\.rec\z/ ) ) {
         push @lines, grep { length } split /\n/, _slurp($file);
     }
     return [ map { [ split /\t/, $_, -1 ] } @lines ];

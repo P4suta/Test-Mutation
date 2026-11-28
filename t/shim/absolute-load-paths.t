@@ -5,7 +5,7 @@ use File::Path ();
 use File::Spec ();
 use Test::More;
 use lib 't/shim/lib';
-use ShimHarness qw(all_records lib_dir project run_bare write_file);
+use ShimHarness qw(all_records lib_dir project record_files run_bare write_file);
 
 my $root = project() . '/load [inputs]';
 File::Path::mkpath("$root/records");
@@ -27,7 +27,7 @@ is $run->{status}, 0,    'Perl loads the module by its native absolute path' or 
 is $run->{stdout}, '43', 'the target supplies the value';
 is_deeply [ grep { $_->[0] eq 'blind' } @{ all_records($root) } ], [ [ 'blind', $target, 'loaded-at-exit' ] ],
   'the recorded target is the file that Perl loaded';
-my ($name) = glob "$root/records/*.inc";
+my ($name) = record_files( "$root/records", qr/\.inc\z/ );
 open my $list, '<:raw', $name or die "read includes: $!";
 my @lines = <$list>;
 chomp @lines;
