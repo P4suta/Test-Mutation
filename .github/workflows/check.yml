@@ -106,3 +106,29 @@ jobs:
       - run: prove -l t/shim
         env:
           TEST_MUTATION_REQUIRE: toolchain
+
+  windows:
+    name: installed driver on Windows
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: shogo82148/actions-setup-perl@eebc5c886de14ebbfcd2493d49a12007d2c30477 # v1.44.5
+        with:
+          perl-version: "5.42"
+          distribution: strawberry
+          install-modules-with: carton
+          install-modules-args: --deployment --without develop
+        env:
+          PERL_CARTON_MIRROR: https://cpan.metacpan.org
+      - name: Install the driver and measure a repaired test
+        shell: pwsh
+        run: |
+          $prefix = Join-Path $env:RUNNER_TEMP 'mutation install'
+          perl Makefile.PL "INSTALL_BASE=$prefix"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          gmake install
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          perl xt/bin/check-installed-driver $prefix

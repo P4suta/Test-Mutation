@@ -10,7 +10,15 @@ use Gate;
 use Test::Mutation::Source ();
 
 my $workflow = CPAN::Meta::YAML->read('.github/workflows/check.yml')->[0];
-my $tasks    = TOML::Tiny::from_toml( Test::Mutation::Source::read_bytes('mise.toml') )->{tasks};
+my $windows  = $workflow->{jobs}{windows} || {};
+is $windows->{'runs-on'}, 'windows-2025', 'the installed Windows driver runs on a native host';
+my @windows_steps = @{ $windows->{steps} || [] };
+ok scalar( grep { ( $_->{with}{distribution} || q{} ) eq 'strawberry' } @windows_steps ),
+  'the native build uses Strawberry Perl';
+my $smoke = join "\n", map { $_->{run} || q{} } @windows_steps;
+like $smoke, qr/\bgmake install\b/,                      'the Windows smoke installs its compiled driver';
+like $smoke, qr{\bperl xt/bin/check-installed-driver\b}, 'the installed command and API run the consumer example';
+my $tasks = TOML::Tiny::from_toml( Test::Mutation::Source::read_bytes('mise.toml') )->{tasks};
 is $tasks->{'check-ci-interpreters'}{run}, 'perl xt/bin/check-ci-interpreters',
   'the interpreter checks are available locally';
 ok scalar( grep { $_ eq 'mise run check-ci-interpreters' } $tasks->{'release-compatibility'}{run}->@* ),
