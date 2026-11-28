@@ -17,7 +17,8 @@ my $page = 'cp' . Win32::GetACP();
 my ($name) = grep { defined } map {
     eval { Encode::encode( $page, $_, Encode::FB_CROAK() | Encode::LEAVE_SRC() ) }
 } chr(0x6e2c) . chr(0x5b9a), chr(0xe9), chr(0x3b1);
-my $base = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) ) . q{/} . ( $name // 'test' );
+my $base =
+  Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) ) . q{/} . ( $name // 'test' ) . ' measurement [records] archive';
 mkdir $base           or die "create measurement directory: $!";
 mkdir "$base/project" or die "create project: $!";
 mkdir "$base/tmp"     or die "create temp: $!";
