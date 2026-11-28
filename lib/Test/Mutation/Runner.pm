@@ -306,9 +306,11 @@ sub _build_command ( $run, $root, $command ) {
 
 # The path from the project to a place inside it, and nothing for a place outside.
 sub _inside ( $project, $path ) {
-    my $absolute = File::Spec->canonpath( File::Spec->rel2abs( $path, $project ) );
-    my $prefix   = "$project/";
-    return substr( $absolute, 0, length $prefix ) eq $prefix ? substr $absolute, length $prefix : ();
+    my $absolute = File::Spec->rel2abs( $path, $project );
+    return unless Test::Mutation::Tree::contains( $project, $absolute );
+    my $relative = File::Spec->abs2rel( $absolute, $project );
+    return if $relative eq File::Spec->curdir;
+    return join '/', File::Spec->splitdir($relative);
 }
 
 # Each copy has the name of the project inside a directory of its own.
@@ -2258,11 +2260,11 @@ sub _compiler_inputs ( $run, $tmp, $result ) {
             next;
         }
         return unless $line =~ /\A(?:[0-9a-f]{2})+\z/;
-        my $path  = File::Spec->canonpath( pack 'H*', $line );
+        my $path  = join '/', File::Spec->splitdir( File::Spec->canonpath( pack 'H*', $line ) );
         my @roots = ( $run->{project}, $run->{workspace}->directory );
-        if ( grep { index( "$path/", "$_/" ) == 0 } @roots ) {
+        if ( grep { Test::Mutation::Tree::contains( $_, $path ) } @roots ) {
             $path = Cwd::abs_path($path) || $path;
-            next if grep { index( "$path/", "$_/" ) == 0 } @roots;
+            next if grep { Test::Mutation::Tree::contains( $_, $path ) } @roots;
         }
         my $digest = _compiler_input_digest( $run, $path );
         return unless defined $digest;
