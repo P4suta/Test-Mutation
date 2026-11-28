@@ -57,5 +57,9 @@ for my $directory (@directories) {
     my @records = glob "$directory/*.rec";
     is scalar(@records), 1, 'the task receives only its own grandchild';
 }
+{
+    my $owner = Test::Mutation::Witness::native_handle("$work/tmp/1");
+    ok ref($owner) && defined fileno($owner), 'a scalar caller keeps an open task handle';
+}
 ok $workspace->release(0), 'the workspace closes every registered handle';
 done_testing;
