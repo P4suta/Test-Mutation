@@ -3,7 +3,7 @@ use warnings;
 use Config ();
 use Test::More;
 use lib 't/shim/lib';
-use ShimHarness qw(lib_dir project run_command run_perl write_file);
+use ShimHarness qw(lib_dir project run_perl write_file);
 
 sub compile_record {
     my ( $root, $name, $operands, %environment ) = @_;
@@ -201,37 +201,27 @@ my $unwritable = run_perl(
 is_deeply [ @{$unwritable}{qw(status stderr)} ], [ 0, "target diagnostic\noutput.pl syntax OK\n" ],
   'an unavailable record destination preserves the target compiler diagnostics';
 
-my $many = "$root/include";
-mkdir $many or die "mkdir $many: $!";
-for my $number ( 1 .. 128 ) {
-    my $path = "$many/" . ( 'd' x 176 ) . $number;
-    mkdir $path or die "mkdir $path: $!";
-}
 write_file( "$root/limited.pl", <<'PERL' );
-use Test::Mutation::CompilerInputs ();
 BEGIN {
-    opendir my $dir, 'include' or die "open include: $!";
-    push @INC, map { "include/$_" } grep { /^d/ } readdir $dir;
-    closedir $dir or die "close include: $!";
+    *CORE::GLOBAL::syswrite = sub (*$;$$) {
+        my ($out, $bytes, $length, $offset) = @_;
+        return CORE::syswrite($out, $bytes, $length // length($bytes), $offset // 0)
+            unless caller eq 'Test::Mutation::CompilerInputs';
+        my $count = CORE::syswrite($out, $bytes, 1);
+        warn "short record write\n" if defined $count && $count < length $bytes;
+        return $count;
+    };
 }
+use Test::Mutation::CompilerInputs ();
 PERL
 my $limited = "$root/records/limited";
-my $result  = run_command(
+my $result  = run_perl(
     root => $root,
-    env  => {
-        TEST_MUTATION_COMPILER_INPUTS => $limited,
-        TEST_MUTATION_COMPILER_READS  => q{},
-        PERL5OPT                      => $ENV{PERL5OPT},
-        PERL5LIB                      => $ENV{PERL5LIB},
-    },
-    command => [
-        '/bin/sh',  '-c', q{ulimit -f 32 && trap '' XFSZ && exec "$@"},
-        'compiler', $^X,  '-I' . lib_dir(),
-        '-c',       'limited.pl'
-    ],
+    env  => { TEST_MUTATION_COMPILER_INPUTS => $limited, TEST_MUTATION_COMPILER_READS => q{} },
+    args => [ '-I' . lib_dir(), '-c', 'limited.pl' ],
 );
-is_deeply [ @{$result}{qw(status signal)} ], [ 0, 0 ], 'the target compiles when its record exceeds the file size limit'
-  or diag $result->{stderr};
+is $result->{status}, 0, 'a short record write preserves the target compilation' or diag $result->{stderr};
+like $result->{stderr}, qr/short record write/, 'the compiler wrote a prefix of the input record';
 ok !-e $limited, 'a partially written record is discarded';
 
 write_file( "$root/closing.pl", <<'PERL' );
