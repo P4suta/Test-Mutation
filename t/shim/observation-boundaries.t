@@ -123,20 +123,32 @@ PERL
 };
 
 subtest 'an unquotable load path keeps its on-disk behavior in a placed run' => sub {
-    for my $placed ( 0, 1 ) {
-        my $root   = project();
-        my $name   = 'quoted"dir';
-        my $source = write_file( "$root/$name/Quoted.pm", "package Quoted; sub answer { 11 } 1;\n" );
-        my $copy   = write_file( "$root/mutant",          "package Quoted; sub answer { 22 } 1;\n" );
-        write_file( "$root/spec",    "trace\t0\nplaced\t$placed\ntarget\t$source\t$copy\n" );
-        write_file( "$root/test.pl", "require Quoted; print Quoted::answer(), qq{\\n};\n" );
-        my $run = run_perl(
-            root => $root,
-            args => [ '-I' . lib_dir(), "-I$name", '-MTest::Mutation::Shim', 'test.pl' ],
-            env  => { TEST_MUTATION_SPEC => "$root/spec", TEST_MUTATION_RECORD => "$root/records" }
-        );
-        is $run->{status}, 0, 'an unquotable include path remains loadable' or diag $run->{stderr};
-        is $run->{stdout}, $placed ? "11\n" : "22\n", 'only in-place interception serves alternate bytes';
+    for my $name ( 'quoted"dir', "line\nbreak" ) {
+        my $root    = project();
+        my $source  = write_file( "$root/lib/Quoted.pm", "package Quoted; sub answer { 11 } 1;\n" );
+        my $copy    = write_file( "$root/mutant",        "package Quoted; sub answer { 22 } 1;\n" );
+        my $include = "$name/../lib";
+
+        # Windows resolves the parent component before opening the file, and POSIX traverses the named directory.
+        unless ( -f "$root/$include/Quoted.pm" ) {
+            mkdir "$root/$name" or die "mkdir $name: $!";
+        }
+        write_file( "$root/test.pl", <<'PERL' );
+require Quoted;
+print Quoted::answer(), "\n", $INC{'Quoted.pm'}, "\n";
+PERL
+        for my $placed ( 0, 1 ) {
+            write_file( "$root/spec", "trace\t0\nplaced\t$placed\ntarget\t$source\t$copy\n" );
+            my $run = run_perl(
+                root => $root,
+                args => [ '-I' . lib_dir(), "-I$include", '-MTest::Mutation::Shim', 'test.pl' ],
+                env  => { TEST_MUTATION_SPEC => "$root/spec", TEST_MUTATION_RECORD => "$root/records" }
+            );
+            is $run->{status}, 0, 'an unquotable include path remains loadable' or diag $run->{stderr};
+            my $value = $placed ? 11 : 22;
+            is $run->{stdout}, "$value\n$include/Quoted.pm\n",
+              'Perl retains the unquotable load path and only in-place interception serves alternate bytes';
+        }
     }
 };
 
