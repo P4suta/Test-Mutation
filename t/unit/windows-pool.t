@@ -1,0 +1,114 @@
+use v5.36;
+use Test2::V0;
+use Digest::SHA ();
+use File::Temp  ();
+
+plan skip_all => 'Windows job objects require native Windows' unless $^O eq 'MSWin32';
+require Test::Mutation::Pool;
+require Win32::Process;
+
+my $dir = File::Temp::tempdir( CLEANUP => 1 );
+
+sub task ( $code, $arguments, %extra ) {
+    return {
+        command         => [ $^X, '-e', $code, '--', @$arguments ],
+        env             => {},
+        cwd             => $dir,
+        timeout         => 15,
+        output_limit    => 2_000_000,
+        stop_on_failure => 0,
+        %extra,
+    };
+}
+
+sub run_tasks ( $done, @queue ) {
+    my @results;
+    Test::Mutation::Pool::run(
+        jobs => 2,
+        next => sub { return shift @queue },
+        done => sub ( $task, $result ) { push @results, $result; $done->($result); return },
+    );
+    return @results;
+}
+
+sub run_one ($task) {
+    my ($result) = run_tasks( sub { }, $task );
+    return $result;
+}
+
+subtest 'streams, arguments, environment, and exit code reach their own task' => sub {
+    my $code = <<'PERL';
+binmode STDOUT;
+binmode STDERR;
+print "1..1\nok 1\n";
+print STDERR join '|', @ARGV, $ENV{TM_POOL_ADD}, $ENV{TM_POOL_DROP} // 'gone', -f 'cwd.marker', eof(STDIN);
+exit 37;
+PERL
+    open my $marker, '>', "$dir/cwd.marker" or die $!;
+    close $marker or die $!;
+    local $ENV{TM_POOL_DROP} = 'present';
+    my @args = ( q{}, 'a b', 'trailing \\', q{x"y}, q{x&y} );
+    my $got = run_one( task( $code, \@args, env => { TM_POOL_ADD => 'set', tm_pool_drop => undef } ) );
+    is $got, hash {
+        field output => "1..1\nok 1\n";
+        field errors => join q{|}, @args, qw(set gone 1 1);
+        field digest => Digest::SHA::sha256_hex("1..1\nok 1\n");
+        field exit   => 37;
+        field passed => 0;
+        etc;
+    }, 'the command runs directly with its own inherited streams';
+};
+
+subtest 'an unavailable executable reports a failed test and permits the next task' => sub {
+    my $lost = task( q{}, [], command => [ "$dir/absent.exe" ] );
+    my @got = run_tasks( sub { }, $lost, task( 'print "1..1\nok 1\n"', [] ) );
+    is [ sort { $a <=> $b } map { $_->{exit} } @got ], [ 0, 127 ], 'both tasks return an exit code';
+    my ($failed) = grep { $_->{exit} } @got;
+    like $failed->{errors}, qr/absent[.]exe/, 'the error identifies the executable';
+};
+
+subtest 'output and TAP stop a running task' => sub {
+    my $overflow = run_one( task( '$|=1; print STDERR "x"x1024; sleep 15', [], output_limit => 100 ) );
+    is $overflow->{overflowed}, 1, 'standard error counts toward the shared output limit';
+    my $failed = run_one( task( '$|=1; print "1..2\nnot ok 1\n"; sleep 15', [], stop_on_failure => 1 ) );
+    is [ $failed->@{qw(stopped early timed_out)} ], [ 1, 1, 0 ], 'a failed TAP assertion ends the job';
+};
+
+my $spawn_child = <<'PERL';
+use Time::HiRes ();
+my ($name, $hold) = @ARGV;
+my $child = q{%ENV=(); open my $f, '>', $ARGV[0] or die $!; print {$f} $$; close $f or die $!; sleep 30};
+system(1, $^X, '-e', $child, '--', $name) > 0 or die "spawn: $!";
+Time::HiRes::sleep(0.01) until -s $name;
+$|=1; print "1..1\nok 1\n";
+sleep 30 if $hold;
+PERL
+
+sub child_running ($file) {
+    open my $in, '<', $file or die "open $file: $!";
+    my $pid = readline $in;
+    close $in or die $!;
+    return 0 unless Win32::Process::Open( my $child, $pid, 0 );
+    return !$child->Wait(0);
+}
+
+subtest 'the job reaps a grandchild after normal exit and timeout' => sub {
+    my $normal = "$dir/normal.pid";
+    is run_one( task( $spawn_child, [ $normal, 0 ] ) )->{passed}, 1, 'the root TAP result survives cleanup';
+    ok !child_running($normal), 'the descendant that cleared its environment has exited';
+    my $timed = "$dir/timed.pid";
+    is run_one( task( $spawn_child, [ $timed, 1 ], timeout => 2 ) )->{timed_out}, 1, 'the job reached its deadline';
+    ok !child_running($timed), 'the timed out job released its descendant';
+};
+
+subtest 'a failing completion callback releases the other job' => sub {
+    my $marker = "$dir/other.pid";
+    my $until_ready = q{use Time::HiRes (); Time::HiRes::sleep(0.01) until -s $ARGV[0]; print "1..1\nok 1\n"};
+    like dies {
+        run_tasks( sub { die "completion failed\n" },
+            task( $spawn_child, [ $marker, 1 ] ), task( $until_ready, [$marker] ) );
+    }, qr/completion failed/, 'the exception reaches the caller';
+    ok !child_running($marker), 'an independent running job also released its descendant';
+};
+
+done_testing;
