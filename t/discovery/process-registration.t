@@ -47,4 +47,46 @@ subtest 'a fixture owns its liveness until cleanup requests release' => sub {
     $project->discard;
 };
 
+subtest 'the independent check detects the saboteur and the actual detached zoo processes' => sub {
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'the zoo includes POSIX process groups and sessions' )
+      or return;
+    require Discovery::Check;
+    require Discovery::Known;
+    require Discovery::Saboteur;
+    require Discovery::Zoo;
+
+    my $project = Discovery::Project->new;
+    my $known   = Discovery::Known->new( seed => 1, cells => 1, idle => 0, tests => 1 );
+    my $zoo     = Discovery::Zoo->new( known => $known );
+    my @members = qw(child-leaves-group daemonize);
+    my $built   = $zoo->build( $project, @members );
+    my $root    = $project->root;
+    for my $name (@members) {
+        open my $output, '-|', $^X, "-I$root/lib", "$root/$built->{$name}{test}" or die "start $name: $!";
+        my @tap = <$output>;
+        close $output or die "$name failed: $?";
+        ok scalar( grep { /\Aok / } @tap ), "$name executed its normal assertions";
+    }
+    my $saboteurs = Discovery::Saboteur::of('I2');
+    my ($leak) = values %$saboteurs;
+    my $damage;
+    {
+        no warnings qw(once redefine);
+        local *Discovery::Engine::with = sub ( $class, %changes ) { return $changes{damage} };
+        $damage = $leak->('Discovery::Engine');
+    }
+    $damage->( $project, undef, {} );
+    is [ Discovery::Check::findings( ['I2'], run => { processes => $project->living } ) ],
+      [
+        'I2 a process outlives the run: the child of t/child-leaves-group.t that left the process group',
+        'I2 a process outlives the run: the daemon of t/daemonize.t',
+        'I2 a process outlives the run: the sleeper of the saboteur',
+      ],
+      'unmodified I2 rejects each independent leak';
+    is $project->reap,   3,  'all three genuine registrations are released';
+    is $project->living, [], 'a second observation sees the cleanup';
+    is \@signals,        [], 'the observer issued no process signal';
+    $project->discard;
+};
+
 done_testing;
