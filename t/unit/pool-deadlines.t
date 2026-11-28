@@ -262,9 +262,9 @@ subtest 'the pool reads a pipe that a process outside the group holds for a seco
     no warnings 'redefine';
     local *Test::Mutation::Pool::Linux::adopt = sub { return 0 };
     my $code = <<'PERL';
-if ( !fork ) {
+my $writer = fork // die "fork pipe writer: $!";
+if (!$writer) {
     alarm 30;
-    setpgrp 0, 0;
     open my $out, '>', "$0.child";
     print {$out} $$;
     close $out;
@@ -272,6 +272,7 @@ if ( !fork ) {
     print "# late\n" if -e "$0.gate";
     exit 0;
 }
+setpgrp $writer, $writer or die "set pipe writer group: $!";
 select undef, undef, undef, 0.01 until -s "$0.child";
 print "1..1\nok 1\n";
 PERL
@@ -310,7 +311,14 @@ subtest 'the end of a test whose pipes another process holds wakes the pool at o
     no warnings 'redefine';
     local *Test::Mutation::Pool::Linux::adopt = sub { return 0 };
     my $code = <<'PERL';
-if ( !fork ) { alarm 30; setpgrp 0, 0; select undef, undef, undef, 0.01 until -e "$0.late"; print "1..1\nok 1\n"; exit 0 }
+my $writer = fork // die "fork pipe writer: $!";
+if (!$writer) {
+    alarm 30;
+    select undef, undef, undef, 0.01 while -e $0 && !-e "$0.late";
+    print "1..1\nok 1\n" if -e "$0.late";
+    exit 0;
+}
+setpgrp $writer, $writer or die "set pipe writer group: $!";
 PERL
     my $path  = gated( 'held-end.t', $code . $NOTED, "exit 0;\n" );
     my $clock = ManualClock->new(
