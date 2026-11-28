@@ -1,6 +1,7 @@
 package Test::Mutation::Pool;
 use v5.36;
 use Digest::SHA            ();
+use Errno                  ();
 use Fcntl                  ();
 use IO::Select             ();
 use List::Util             ();
@@ -250,6 +251,10 @@ sub _take ( $pool, $handle ) {
     my ( $slot, $name ) = _owner( $pool, $handle );
     my $count = sysread( $handle, my $chunk, $CHUNK_BYTES );
     return if !$slot;
+    if ( !defined $count ) {
+        return if $! == Errno::EINTR();
+        return Test::Mutation::Error::raise( 'process-output-read-failed', reason => "$!" );
+    }
     if ($count) {
         _consume( $slot, $name, $chunk );
         return;
@@ -353,7 +358,15 @@ sub _reaped ( $slot, $now ) {
 
 sub _waited ( $slot, $flags ) {
     my $pid = PosixChildPid->assert_return( $slot->{pid} );
-    return waitpid( $pid, $flags ) == $pid;
+    my $waited;
+    do {
+        $waited = waitpid( $pid, $flags );
+    } while ( $waited == -1 && $! == Errno::EINTR() );
+    if ( $waited == -1 ) {
+        $slot->{wait_failed} = 1;
+        return Test::Mutation::Error::raise( 'process-wait-failed', reason => "$!" );
+    }
+    return $waited == $pid;
 }
 
 # A process that left the group may hold a pipe after the test ended, so the pool reads for a while and then stops.
@@ -384,12 +397,14 @@ sub _end_all ($pool) {
         _close_streams( $pool, $_ ) for @slots;
         return;
     }
+    @slots = grep { !$_->{wait_failed} } @slots;
     my @escaped = _descendants( $pool, map { $_->{pid} } @slots );
     _signal_group( $_, 'TERM' ) for @slots;
     my $clock   = $pool->{clock};
     my $until   = $clock->now + $GRACE_SECONDS;
     my $signals = IO::Select->new( $pool->{wake} );
     my @running = grep { !defined $_->{status} } @slots;
+
     while ( @running = grep { !_waited( $_, POSIX::WNOHANG ) } @running ) {
         my $now = $clock->now;
         last if $now >= $until;

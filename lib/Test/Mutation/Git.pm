@@ -1,13 +1,13 @@
 package Test::Mutation::Git;
 use v5.36;
-use Errno           ();
-use IO::Select      ();
-use POSIX           ();
+use Cwd             ();
+use Scalar::Util    ();
 use Types::Standard qw(ArrayRef HashRef Int Str Tuple);
 use Type::Params    qw(signature_for);
 use Test::Mutation::Diff;
 use Test::Mutation::Error;
-use Test::Mutation::Message;
+use Test::Mutation::Pool;
+use Test::Mutation::Try;
 
 our $VERSION = '0.001';
 
@@ -30,57 +30,28 @@ sub changed ( $root, $revision ) {
     return $changed;
 }
 
-sub _start ( $root, @arguments ) {
-    pipe my $output, my $writer or Test::Mutation::Error::raise( 'pipe-unopenable', reason => "$!" );
-    pipe my $errors, my $logger or Test::Mutation::Error::raise( 'pipe-unopenable', reason => "$!" );
-    my $pid = fork;
-    Test::Mutation::Error::raise( 'git-unstartable', reason => "$!" ) if !defined $pid;
-    if ( !$pid ) {
-        POSIX::dup2( fileno $writer, 1 );
-        POSIX::dup2( fileno $logger, 2 );
-        no warnings 'exec';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
-        exec {'git'} 'git', '--no-optional-locks', '-C', $root, @arguments
-          or syswrite $logger, Test::Mutation::Message::text_of( 'git-unstartable', reason => "$!" ) . "\n";
-        POSIX::_exit(127);
-    }
-    return ( $pid, $output, $errors );
-}
-
-sub _receive ( $streams, $bytes, $stream ) {
-    my $count = sysread $stream, my $chunk, 65_536;
-    if ( !defined $count ) {
-        return if $! == Errno::EINTR();
-        $bytes->{error} = "$!";
-    }
-    if ($count) {
-        $bytes->{$stream} .= $chunk;
-    }
-    else {
-        $streams->remove($stream);
-    }
-    return;
-}
-
-# The child owns the write ends of both pipes after startup, and the parent drains them until EOF.
 sub _git ( $root, $revision, @arguments ) {
-    my ( $pid, $output, $errors ) = _start( $root, @arguments );
-    my $streams = IO::Select->new( $output, $errors );
-    my %bytes   = ( $output => q{}, $errors => q{} );
-    while ( $streams->count ) {
-        _receive( $streams, \%bytes, $_ ) for $streams->can_read;
+    my @command = ( 'git', '--no-optional-locks', '-C', $root, @arguments );
+    my $attempt =
+      Test::Mutation::Try::attempt( sub { return Test::Mutation::Pool::capture( \@command, Cwd::getcwd() ) } );
+    if ( exists $attempt->{error} ) {
+        my $error = $attempt->{error};
+        if ( Scalar::Util::blessed($error) && $error->isa('Test::Mutation::Error') ) {
+            Test::Mutation::Error::raise( 'git-unstartable', reason => $error->message )
+              if $error->id eq 'process-unstartable';
+            Test::Mutation::Error::raise( 'git-failed', command => $arguments[0], reason => $error->message )
+              if $error->id eq 'process-wait-failed' || $error->id eq 'process-output-read-failed';
+        }
+        die $error;    ## no critic (ErrorHandling::RequireCarping)
     }
-    while ( waitpid( $pid, 0 ) == -1 ) {
-        Test::Mutation::Error::raise( 'git-failed', command => $arguments[0], reason => "$!" ) if $! != Errno::EINTR();
-    }
-    my $status = $?;
-    Test::Mutation::Error::raise( 'git-failed', command => $arguments[0], reason => $bytes{error} )
-      if exists $bytes{error};
-    return $bytes{$output} if !$status;
+    my $result = $attempt->{value};
+    return $result->{output} unless $result->{exit} || $result->{signal};
     Test::Mutation::Error::raise( 'revision-unknown', revision => $revision )
-      if defined $revision && $status == 256;
+      if defined $revision && !$result->{signal} && $result->{exit} == 1;
     my $command  = $arguments[0];
-    my ($reason) = split /\n/, $bytes{$errors};
+    my ($reason) = split /\n/, $result->{errors};
     Test::Mutation::Error::raise( 'git-silent', command => $command ) if !defined $reason;
+    $reason =~ s/\Amutation: (?=cannot start git: )//                 if $result->{exit} == 127;
     return Test::Mutation::Error::raise( 'git-failed', command => $command, reason => $reason );
 }
 

@@ -371,6 +371,14 @@ my @ROWS = (
         'cannot start a process: {reason}', 'The system refuses a new process for a test.'
     ],
     [
+        'process-output-read-failed',           'environment',
+        'cannot read process output: {reason}', 'The operating system cannot read a process stream.'
+    ],
+    [
+        'process-wait-failed',                 'environment',
+        'cannot wait for a process: {reason}', 'The operating system cannot supply the process status.'
+    ],
+    [
         'pipe-unopenable',              'environment',
         'cannot open a pipe: {reason}', 'The system refuses the pipe that carries the output of a test.'
     ],

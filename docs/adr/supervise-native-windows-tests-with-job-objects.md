@@ -20,7 +20,7 @@ Microsoft documents both attributes in [UpdateProcThreadAttribute](https://learn
 
 Compile the Windows adapter with the driver.
 Name the XS input for its target OS.
-Share scheduling, test output parsing, and verdicts across platforms.
+Share process supervision for tests and Git.
 Let the target interpreter load its own core modules.
 
 ## Alternatives

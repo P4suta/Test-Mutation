@@ -1,10 +1,11 @@
 use v5.36;
 use Test2::V0;
+use Config         ();
 use Cwd            ();
 use Errno          ();
 use File::Basename ();
+use File::Spec     ();
 use File::Temp     ();
-use IO::Select     ();
 use POSIX          ();
 use Symbol         ();
 our $faults;    ## no critic (Variables::ProhibitPackageVars)
@@ -25,7 +26,7 @@ sub _open : prototype(*;$@) {    ## no critic (Subroutines::RequireArgUnpacking)
 
 sub _sysread : prototype(*\$;$) {    ## no critic (Subroutines::RequireArgUnpacking)
                                      # The prototype passes the destination buffer by reference.
-    my $fd = $faults && caller eq 'Test::Mutation::Git' ? fileno $_[0] : undef;
+    my $fd = $faults && caller eq 'Test::Mutation::Pool' && $faults->{pipe} ? fileno $_[0] : undef;
     die "Git did not finish reading its pipes\n" if defined $fd && ++$faults->{reads} > 1000;
     my $error = defined $fd ? shift $faults->{read_errors}->@* : undef;
     my $count;
@@ -35,29 +36,24 @@ sub _sysread : prototype(*\$;$) {    ## no critic (Subroutines::RequireArgUnpack
     else {
         $count = @_ == 4 ? CORE::sysread( $_[0], ${ $_[1] }, $_[2], $_[3] ) : CORE::sysread( $_[0], ${ $_[1] }, $_[2] );
     }
-    if ( defined $fd ) {
-        $faults->{finished}{$fd} = 1              if defined $count ? !$count : $! != Errno::EINTR();
-        $!                       = Errno::EINTR() if defined $count && $faults->{stale_errno};          ## no critic (Variables::RequireLocalizedPunctuationVars)
-    }
+    $! = Errno::EINTR() if defined $fd && defined $count && $faults->{stale_errno};    ## no critic (Variables::RequireLocalizedPunctuationVars)
     return $count;
 }
 
 sub _waitpid : prototype($$) ( $pid, $flags ) {
-    if ( $faults && caller eq 'Test::Mutation::Git' ) {
-        die "Git did not finish both pipes before waiting\n" unless keys $faults->{finished}->%* == 2;
-        die "Git waited after reaping its child\n" if ++$faults->{waits} > 10;
+    if ( $faults && caller eq 'Test::Mutation::Pool' ) {
+        die "Git waited after reaping its child\n" if ++$faults->{waits} > 200;
         if ( my $error = shift $faults->{wait_errors}->@* ) {
-            CORE::waitpid( $pid, $flags ) if $error == Errno::ECHILD();
+            CORE::waitpid( $pid, 0 ) if $error == Errno::ECHILD();
             $! = $error;    ## no critic (Variables::RequireLocalizedPunctuationVars)
             return -1;
         }
     }
     my $waited = CORE::waitpid( $pid, $flags );
-    if ( $faults && caller eq 'Test::Mutation::Git' && $waited == $pid ) {
+    if ( $faults && caller eq 'Test::Mutation::Pool' && $waited == $pid ) {
         $faults->{reaped}++;
-        $faults->{finished} = {};
     }
-    $! = Errno::EINTR() if $faults && $faults->{stale_errno} && caller eq 'Test::Mutation::Git';    ## no critic (Variables::RequireLocalizedPunctuationVars)
+    $! = Errno::EINTR() if $faults && $faults->{stale_errno} && caller eq 'Test::Mutation::Pool';    ## no critic (Variables::RequireLocalizedPunctuationVars)
     return $waited;
 }
 
@@ -236,6 +232,7 @@ subtest 'output validation belongs to measurement and merging' => sub {
 };
 
 subtest 'Git keeps both streams separate and retries interrupted reads and waits' => sub {
+    plan skip_all => 'the Unix pipe faults use POSIX process calls' if $^O eq 'MSWin32';
     my $git = write_file( "$project/tools/git", "#!$^X\n" . <<'PROGRAM' );
 use strict;
 use warnings;
@@ -246,30 +243,20 @@ if ($command eq 'diff') { print "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 
 if ($command eq 'ls-files') { print 'lib/', ('nested/' x 60), "file-$_\0" for 1 .. 200 }
 PROGRAM
     chmod 0700, $git or die $!;
-    local $ENV{PATH} = "$project/tools";
+    local $ENV{PATH} = join $Config::Config{path_sep}, "$project/tools", File::Spec->path;
     my $run = sub (%fault) {
-        local $faults = { read_errors => [], wait_errors => [], finished => {}, %fault };
+        local $faults = { read_errors => [], wait_errors => [], %fault };
         local $SIG{ALRM} = sub { die "Git did not finish its fixture commands\n" };
-        my $ready = \&IO::Select::can_read;
-        my $count = \&IO::Select::count;
-        my ( $reads, $checks ) = ( 0, 0 );
+        my $owner = \&Test::Mutation::Pool::_owner;    ## no critic (Variables::ProtectPrivateVars)
         no warnings 'redefine';
-        local *IO::Select::count = sub (@args) {
-            die "Git left the same pipe open without a read\n" if ++$checks > 1000;
-            return $count->(@args);
-        };
-        local *IO::Select::can_read = sub (@args) {
-            my @pipes    = $args[0]->handles;
-            my $finished = $faults->{finished};
-            die "Git left no open pipe to wait for\n" if !@pipes;
-            die "Git left an unfinished pipe outside its wait set\n"
-              if @pipes + keys(%$finished) != 2 || grep { $finished->{ fileno $_ } } @pipes;
-            die "Git left its ready streams undrained\n" if ++$reads > 1000;
-            return $ready->(@args);
+        local *Test::Mutation::Pool::_owner = sub (@args) {    ## no critic (Variables::ProtectPrivateVars)
+            my @owner = $owner->(@args);
+            $faults->{pipe} = @owner ? 1 : 0;
+            return @owner;
         };
 
         # A writer that stays open after the child exits can prevent EOF.
-        alarm 120;
+        alarm 20;
         my $observed = eval { Test::Mutation::Git::changed( $project, 'HEAD' ) };
         my $error    = $@;
         alarm 0;
