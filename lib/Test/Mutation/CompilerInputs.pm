@@ -80,12 +80,13 @@ sub _write_record {
     if ( $^O eq 'MSWin32' ) {
 
         # Older Windows Perls cannot match an open handle to its name after a failed close.
-        require File::Temp;
-        local $@ = q{};
-        my ( $out, $temporary ) = eval { File::Temp::tempfile( "$record.XXXXXXXX", UNLINK => 1 ) };
-        return unless $out && _write_bytes( $out, $bytes );
-        require Win32API::File;
-        Win32API::File::MoveFile( $temporary, $record );
+        my $temporary = "$record.$$";
+        sysopen my $out, $temporary, O_WRONLY | O_CREAT | O_EXCL, 0600 or return;
+        if ( _write_bytes( $out, $bytes ) ) {
+            require Win32API::File;
+            return if Win32API::File::MoveFile( $temporary, $record );
+        }
+        unlink $temporary;
         return;
     }
     sysopen my $out, $record, O_WRONLY | O_CREAT | O_EXCL, 0600 or return;
