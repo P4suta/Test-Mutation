@@ -46,24 +46,21 @@ sub files ( $root, $include, $exclude ) {
         my $directory = _static_directory($pattern);
         my $start     = length $directory ? "$root/$directory" : $root;
         next if !-d $start;
-        File::Find::find(
-            {
-                no_chdir => 1,
-                wanted   => sub {
-                    if ( -d $File::Find::name ) {
-                        my ($name) = $File::Find::name =~ m{([^/]+)\z};
-                        my $hidden = $File::Find::name ne $start && $name =~ /\A[.]/;
-                        my $vendor = $File::Find::dir eq $root   && $SKIPPED_AT_ROOT{$name};
-                        $File::Find::prune = 1 if $hidden || $vendor;
-                        return;
-                    }
-                    my $relative = substr $File::Find::name, length($root) + 1;
-                    return if $relative !~ $regex;
-                    return if grep { $relative =~ $_ } @excluded;
-                    $found{$relative} = 1;
-                },
-            },
+        Test::Mutation::Tree::find_entries(
             $start,
+            sub {
+                if ( -d $File::Find::name ) {
+                    my ($name) = $File::Find::name =~ m{([^/]+)\z};
+                    my $hidden = $File::Find::name ne $start && $name =~ /\A[.]/;
+                    my $vendor = $File::Find::dir eq $root   && $SKIPPED_AT_ROOT{$name};
+                    $File::Find::prune = 1 if $hidden || $vendor;
+                    return;
+                }
+                my $relative = substr $File::Find::name, length($root) + 1;
+                return if $relative !~ $regex;
+                return if grep { $relative =~ $_ } @excluded;
+                $found{$relative} = 1;
+            },
         );
     }
     return [ sort keys %found ];

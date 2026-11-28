@@ -8,7 +8,7 @@ use File::Find      ();
 use File::Spec      ();
 use List::Util      ();
 use Time::HiRes     ();
-use Types::Standard qw(ArrayRef Bool HashRef Int Maybe Optional Slurpy Str);
+use Types::Standard qw(ArrayRef Bool CodeRef HashRef Int Maybe Optional Slurpy Str Undef);
 use Type::Params    qw(signature_for);
 use Test::Mutation::Error;
 use Test::Mutation::Signals;
@@ -99,6 +99,27 @@ sub find_root ($root) {
     return Test::Mutation::Windows::Path::native( Test::Mutation::Windows::Path::forward_slashes($root) );
 }
 
+signature_for find_entries => ( positional => [ Str, CodeRef ], returns => Undef );
+
+sub find_entries ( $root, $wanted ) {
+    if ( $^O ne 'MSWin32' || index( $root, "\\" ) < 0 ) {
+        File::Find::find( { no_chdir => 1, wanted => $wanted }, $root );
+        return;
+    }
+
+    # File::Find rewrites every backslash byte in its Windows starting directory.
+    my @pending = ( [ $root, $root ] );
+    while ( my $entry = pop @pending ) {
+        local ( $File::Find::name, $File::Find::dir ) = @$entry;
+        local $File::Find::prune = 0;
+        local $_                 = $File::Find::name;
+        $wanted->();
+        next if $File::Find::prune || !_is_directory($File::Find::name);
+        push @pending, map { [ "$File::Find::name/$_", $File::Find::name ] } _names($File::Find::name);
+    }
+    return;
+}
+
 signature_for snapshot => (
     named   => [ root => Str, skip => ArrayRef [Str] ],
     returns => HashRef [Str],
@@ -109,21 +130,18 @@ sub snapshot ($arg) {
     my $recent = Time::HiRes::time() - $RECENT_SECONDS;
     my %skip   = map { $_ => 1 } $arg->skip->@*;
     my %state;
-    File::Find::find(
-        {
-            no_chdir => 1,
-            wanted   => sub {
-                return if $File::Find::name eq $root;
-                my $path = substr $File::Find::name, 1 + length $root;
-                if ( $skip{$path} ) {
-                    $File::Find::prune = 1;
-                    return;
-                }
-                $state{$path} = _signature( $File::Find::name, $recent );
-                return;
-            },
-        },
+    find_entries(
         $root,
+        sub {
+            return if $File::Find::name eq $root;
+            my $path = substr $File::Find::name, 1 + length $root;
+            if ( $skip{$path} ) {
+                $File::Find::prune = 1;
+                return;
+            }
+            $state{$path} = _signature( $File::Find::name, $recent );
+            return;
+        },
     );
     return \%state;
 }
@@ -189,31 +207,28 @@ sub copy ($arg) {
     my ( $count, %directory ) = (0);
     my $state  = $arg->state;
     my $recent = Time::HiRes::time() - $RECENT_SECONDS;
-    File::Find::find(
-        {
-            no_chdir => 1,
-            wanted   => sub {
-                return if $File::Find::name eq $from;
-
-                # The copy of a large tree takes its time, so a signal ends the work between two paths.
-                Test::Mutation::Signals::check();
-                my $path = substr $File::Find::name, 1 + length $from;
-                if ( $skip{$path} || $link{$path} ) {
-                    $File::Find::prune = 1;
-                    return if $skip{$path};
-                    symlink $File::Find::name, "$to/$path"
-                      or Test::Mutation::Error::raise( 'file-unlinkable', path => "$to/$path", reason => "$!" );
-                    $state->{$path} = _signature( "$to/$path", $recent ) if $state;
-                    return;
-                }
-                my $kind = _copy_node( $File::Find::name, "$to/$path" );
-                $count++ if length $kind;
-                $directory{$path} = 1                                if $kind eq q{directory};
-                $state->{$path} = _signature( "$to/$path", $recent ) if $state && length $kind && $kind ne q{directory};
-                return;
-            },
-        },
+    find_entries(
         $from,
+        sub {
+            return if $File::Find::name eq $from;
+
+            # The copy of a large tree takes its time, so a signal ends the work between two paths.
+            Test::Mutation::Signals::check();
+            my $path = substr $File::Find::name, 1 + length $from;
+            if ( $skip{$path} || $link{$path} ) {
+                $File::Find::prune = 1;
+                return if $skip{$path};
+                symlink $File::Find::name, "$to/$path"
+                  or Test::Mutation::Error::raise( 'file-unlinkable', path => "$to/$path", reason => "$!" );
+                $state->{$path} = _signature( "$to/$path", $recent ) if $state;
+                return;
+            }
+            my $kind = _copy_node( $File::Find::name, "$to/$path" );
+            $count++ if length $kind;
+            $directory{$path} = 1                                  if $kind eq q{directory};
+            $state->{$path}   = _signature( "$to/$path", $recent ) if $state && length $kind && $kind ne q{directory};
+            return;
+        },
     );
 
     # A directory may forbid new entries, so each one gets its mode after its content.
@@ -375,6 +390,11 @@ Returns the relative path using the forward slashes of the source inventory.
 =head2 find_root
 
 Returns the root with the directory separators that L<File::Find> supplies to its callbacks.
+
+=head2 find_entries
+
+Visits entries below a normalized root without changing the working directory or following directory links.
+The callback receives the path and parent through L<File::Find> and can prune a directory.
 
 =head2 contains
 
