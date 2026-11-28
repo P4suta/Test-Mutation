@@ -51,6 +51,11 @@ is ending("\$! = 0;\ndie qq{stop\\n};\n"), 'module-end status=255; exit=255 sign
 is ending("use POSIX ();\nPOSIX::_exit(5);\n"), 'exit=5 signal=0', 'POSIX::_exit runs no END block';
 is ending("exec \$^X, '-e', 'syswrite STDOUT, qq{replaced\\n}';\n"), 'replaced; exit=0 signal=0',
   'a process that replaced its program runs no END block';
-is ending("kill 'TERM', \$\$;\nsleep 5;\n"), 'exit=0 signal=15', 'a process that a signal ended runs no END block';
+if ( $^O eq 'MSWin32' ) {
+    is ending("use POSIX ();\nPOSIX::_exit(21);\n"), 'exit=21 signal=0', 'a native abrupt exit writes no END record';
+}
+else {
+    is ending("kill 'TERM', \$\$;\nsleep 5;\n"), 'exit=0 signal=15', 'a process that a signal ended runs no END block';
+}
 
 done_testing;

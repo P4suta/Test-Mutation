@@ -48,8 +48,15 @@ PERL
       'a probe gets no setting of the interpreter from the environment';
 }
 
-write_file( "$root/signal.pl", "kill 'KILL', \$\$;\nsleep 5;\n" );
-is run_bare( root => $root, args => ['signal.pl'] )->{signal}, 9, 'the signal that ended a probe is kept';
+if ( $^O eq 'MSWin32' ) {
+    write_file( "$root/abrupt.pl", "use POSIX ();\nPOSIX::_exit(21);\n" );
+    my $abrupt = run_bare( root => $root, args => ['abrupt.pl'] );
+    is_deeply [ @$abrupt{qw(status signal)} ], [ 21, 0 ], 'the native abrupt exit retains its process status';
+}
+else {
+    write_file( "$root/signal.pl", "kill 'KILL', \$\$;\nsleep 5;\n" );
+    is run_bare( root => $root, args => ['signal.pl'] )->{signal}, 9, 'the signal that ended a probe is kept';
+}
 
 mkdir "$root/elsewhere" or die "mkdir: $!";
 write_file( "$root/where.pl", "use Cwd ();\nprint Cwd::getcwd();\n" );
