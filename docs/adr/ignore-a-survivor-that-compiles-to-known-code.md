@@ -10,7 +10,7 @@ Perl folds `10 > 5` and `10 >= 5` into one constant, so no test can detect that 
 
 ## Decision
 
-For a mutant that no test detected, the test interpreter compiles the original file and the mutant with `-MO=Deparse`, and the run compares the two digests.
+For an undetected mutant, compare the digests of the original and mutant from the selected interpreter's [deparser](record-compiler-inputs-before-loading-the-deparser.md).
 An equal digest marks the mutant `Ignored`.
 A mutant with the digest of an earlier one in the same file is `Ignored` too.
 The compiles use a fixed hash seed, and an original with failed or unstable output turns the step off with a warning.
