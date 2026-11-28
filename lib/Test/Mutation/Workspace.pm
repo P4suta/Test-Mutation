@@ -14,7 +14,7 @@ our $VERSION = '0.001';
 
 with 'Test::Mutation::Value';
 
-my $MARKER = "Test::Mutation workspace\n";
+my $MAX_MARKER_BYTES = 128;
 has directory => ( is => 'ro', isa => Str,        required => 1 );
 has _lock     => ( is => 'ro', isa => FileHandle, required => 1 );
 has _pid      => ( is => 'ro', isa => Int,        default  => sub { $$ } );
@@ -32,14 +32,16 @@ sub acquire ($project) {
               or Test::Mutation::Error::raise( 'file-unwritable', path => $path, reason => "$!" );
             flock $lock, LOCK_EX
               or Test::Mutation::Error::raise( 'file-unwritable', path => $path, reason => "$!" );
-            my $written = syswrite $lock, $MARKER;
-            Test::Mutation::Error::raise( 'file-unwritable', path => $path, reason => "$!" )
-              if !defined $written || $written != length $MARKER;
             Test::Mutation::Tree::make( map { "$directory/$_" } qw(tree slot work) );
             my $lease = "$directory/processes";
             sysopen my $file, $lease, O_WRONLY | O_CREAT | O_EXCL, oct '600'
               or Test::Mutation::Error::raise( 'file-unwritable', path => $lease, reason => "$!" );
+            my $marker = Test::Mutation::Workspace::Processes::marker($file);
+            Test::Mutation::Error::raise( 'file-unreadable', path => $lease, reason => "$!" ) unless defined $marker;
             close $file or Test::Mutation::Error::raise( 'file-unclosable', path => $lease, reason => "$!" );
+            my $written = syswrite $lock, $marker;
+            Test::Mutation::Error::raise( 'file-unwritable', path => $path, reason => "$!" )
+              if !defined $written || $written != length $marker;
             return __PACKAGE__->new( directory => $directory, _lock => $lock );
         },
         'interruption'
@@ -106,15 +108,25 @@ sub _reclaim_directory ($directory) {
     return unless -f $lock;
     return unless -o $lock;
     return unless flock $lock, LOCK_EX | LOCK_NB;
-    my $read = sysread $lock, my $marker, 1 + length $MARKER;
-    return unless defined $read && $marker eq $MARKER;
+    return unless _finish_lease( $directory, $lock );
     my @current = lstat $path;
     my @locked  = stat $lock;
     return unless @current && join( q{:}, @current[ 0, 1 ] ) eq join( q{:}, @locked[ 0, 1 ] );
-    my $lease = "$directory/processes";
-    return if -e $lease && !Test::Mutation::Workspace::Processes::finish($lease);
     Test::Mutation::Tree::remove($directory);
     return;
+}
+
+sub _finish_lease ( $directory, $lock ) {
+    return 0 unless defined sysseek $lock, 0, 0;
+    my $read = sysread( $lock, my $marker, $MAX_MARKER_BYTES );
+    return 0 unless $read;
+    return Test::Mutation::Workspace::Processes::finish( "$directory/processes", $marker );
+}
+
+signature_for finish_lease => ( method => InstanceOf [__PACKAGE__], positional => [], returns => Bool );
+
+sub finish_lease ($self) {
+    return _finish_lease( $self->directory, $self->_lock );
 }
 
 signature_for release => ( method => InstanceOf [__PACKAGE__], positional => [Bool], returns => Bool );
@@ -130,7 +142,7 @@ sub release ( $self, $keep ) {
                 rename "$directory/owner", "$directory/kept"
                   or Test::Mutation::Error::raise( 'file-unrenamable', path => "$directory/owner", reason => "$!" );
             }
-            return 0 unless Test::Mutation::Workspace::Processes::finish("$directory/processes");
+            return 0                                 unless $self->finish_lease;
             Test::Mutation::Tree::remove($directory) unless $keep;
             return 1;
         }
@@ -168,6 +180,10 @@ Creates a workspace outside the project and reclaims previously abandoned worksp
 =head2 directory
 
 Returns the absolute path containing C<tree>, C<slot>, and C<work>.
+
+=head2 finish_lease
+
+Checks whether the workspace's recorded process lease has been released.
 
 =head2 release
 
