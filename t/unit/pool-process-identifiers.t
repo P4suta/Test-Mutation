@@ -5,7 +5,6 @@ use Fcntl      qw(:flock);
 use File::Temp ();
 use POSIX      ();
 use lib 't/lib';
-use FixtureProcess ();
 
 my @requests;
 
@@ -20,6 +19,7 @@ BEGIN {
         return $pid;
     };
 }
+use FixtureProcess ();
 use Test::Mutation::Pool;
 use Test::Mutation::Signals;
 use Test::Mutation::Workspace::Processes;
@@ -141,6 +141,29 @@ subtest 'a detached fixture releases only its own script after recording its chi
     FixtureProcess::release_script($script);
     ok !-e $script && -e $other, 'only the started fixture sees its script disappear';
     is \@requests, [], 'releasing a fixture sends no operating system signal';
+};
+
+subtest 'fixture interruption targets its registered handler or its own specific process' => sub {
+    @requests = ();
+    {
+        local $^O = 'linux';
+        for my $pid ( -1, 0, 1 ) {
+            local $PROCESS_ID = $pid;
+            ok dies { FixtureProcess::deliver_signal('TERM') }, 'a reserved process is rejected';
+        }
+        is \@requests, [], 'no reserved target received a signal';
+        local $PROCESS_ID = 42;
+        FixtureProcess::deliver_signal('TERM');
+        is \@requests, [ [ signal => 'TERM', 42 ] ], 'the POSIX fixture targets its specific process';
+    }
+    {
+        local $^O = 'MSWin32';
+        my @received;
+        local $SIG{TERM} = sub { push @received, @_ };
+        FixtureProcess::deliver_signal('TERM');
+        is \@received, ['TERM'], 'the registered handler receives its signal name';
+        is scalar @requests, 1, 'the fixture issues no Windows process signal';
+    }
 };
 
 done_testing;
