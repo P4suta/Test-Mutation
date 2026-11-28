@@ -3,6 +3,7 @@ use Test2::V0;
 use POSIX ();
 
 my @requests;
+
 BEGIN {
     no warnings 'once';
     *CORE::GLOBAL::kill = sub {
@@ -19,6 +20,7 @@ use Test::Mutation::Pool;
 my $group  = Test::Mutation::Pool->can('_signal_group');
 my $family = Test::Mutation::Pool->can('_end_escaped');
 my $reap   = Test::Mutation::Pool->can('_reaped');
+my $wait   = Test::Mutation::Pool->can('_waited');
 
 subtest 'specific child processes pass through the operating system boundary' => sub {
     $group->( { pid => 42 }, 'TERM' );
@@ -33,8 +35,9 @@ subtest 'reserved and out-of-range process identifiers never reach the operating
     for my $pid ( undef, -1, 0, 1, 1.5, 'anything', 4_294_967_295 ) {
         @requests = ();
         ok dies { $group->( { pid => $pid }, 'TERM' ) }, 'an invalid group cannot be signaled';
-        ok dies { $family->( 42, $pid ) }, 'a list with an invalid identifier is rejected as a unit';
-        ok dies { $reap->( { pid => $pid }, 10 ) }, 'an invalid child cannot be reaped';
+        ok dies { $family->( 42, $pid ) },               'a list with an invalid identifier is rejected as a unit';
+        ok dies { $reap->( { pid => $pid }, 10 ) },      'an invalid child cannot be reaped';
+        ok dies { $wait->( { pid => $pid }, 0 ) },       'cleanup cannot wait on an invalid child';
         is \@requests, [], 'neither a signal nor a wait crossed the boundary';
     }
 };

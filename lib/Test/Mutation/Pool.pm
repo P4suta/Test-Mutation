@@ -5,8 +5,9 @@ use Fcntl                  ();
 use IO::Select             ();
 use List::Util             ();
 use POSIX                  ();
+use Scalar::Util           ();
 use Types::Standard        qw(ArrayRef Bool CodeRef Defined Dict HasMethods HashRef Int Maybe Optional Str);
-use Types::Common::Numeric qw(PositiveInt PositiveNum);
+use Types::Common::Numeric qw(IntRange PositiveInt PositiveNum);
 use Type::Params           qw(signature_for);
 use Test::Mutation::Clock;
 use Test::Mutation::Error;
@@ -25,6 +26,7 @@ my $CHUNK_BYTES      = 65_536;
 my $DRAIN_SECONDS    = 1;
 my $GRACE_SECONDS    = 0.5;
 my $CHECKPOINT_RETRY = 0.05;
+my $CHILD_PID        = IntRange [ 2, POSIX::INT_MAX() ];
 
 # Perl runs the handler of a signal after the system call that the signal met.
 # A signal between the last look of a turn and its wait therefore waits with it, and this bound ends such a wait.
@@ -102,7 +104,7 @@ sub run ($arg) {
             my $now = _turn( $pool, @$checkpoints ? $CHECKPOINT_RETRY : $LONGEST_WAIT );
             for my $slot ( grep { _finished( $_, $now ) } values $pool->{slots}->%* ) {
                 _close_streams( $pool, $slot );
-                delete $pool->{slots}{ $slot->{pid} };
+                delete $pool->{slots}{ Scalar::Util::refaddr($slot) };
                 $completed++;
                 $exhausted = 0 if $arg->retry_after_done;
                 my $follow_up = $arg->done->( $slot->{task}, _result($slot) );
@@ -150,20 +152,19 @@ sub _start ( $pool, $task ) {
     my $now  = $pool->{clock}->now;
     my $slot = $pool->{windows} ? _start_windows( $pool, $task, $now ) : _spawn( $task, $now );
     $pool->{work}{spawns}++;
-    $pool->{slots}{ $slot->{pid} } = $slot;
+    $pool->{slots}{ Scalar::Util::refaddr($slot) } = $slot;
     $pool->{select}->add( values $slot->{handles}->%* ) unless $pool->{windows};
     return;
 }
 
 sub _start_windows ( $pool, $task, $now ) {
-    my ( $process, $pid ) = $pool->{windows}->spawn($task)->@*;
+    my ( $process, $code ) = $pool->{windows}->spawn($task)->@*;
+    my $slot = _slot( $task, $now );
     if ($process) {
-        my $slot = _slot( $task, $pid, $now );
         $pool->{windows}{streams} += $slot->{open};
         $slot->{job} = $process;
         return $slot;
     }
-    my $slot = _slot( $task, --$pool->{unstarted}, $now );
     $slot->{status} = 127 << 8;
     $slot->{ended}  = $now;
     $slot->{open}   = 0;
@@ -171,7 +172,7 @@ sub _start_windows ( $pool, $task, $now ) {
         Test::Mutation::Message::text_of(
             'command-unstartable',
             command => $task->{command}[0],
-            reason  => "Windows error $pid"
+            reason  => "Windows error $code"
         )
     );
     return $slot;
@@ -311,12 +312,17 @@ sub _reaped ( $slot, $now ) {
         $slot->{job}->end_job;
         return 1;
     }
-    return 0 if waitpid( $slot->{pid}, POSIX::WNOHANG ) != $slot->{pid};
+    return 0 unless _waited( $slot, POSIX::WNOHANG );
     $slot->{status} = $?;
     $slot->{ended}  = $now;
     _signal_group( $slot, 'KILL' );
     _end_escaped( $slot->{escaped}->@* ) if $slot->{escaped};
     return 1;
+}
+
+sub _waited ( $slot, $flags ) {
+    my $pid = $CHILD_PID->assert_return( $slot->{pid} );
+    return waitpid( $pid, $flags ) == $pid;
 }
 
 # A process that left the group may hold a pipe after the test ended, so the pool reads for a while and then stops.
@@ -353,14 +359,14 @@ sub _end_all ($pool) {
     my $until   = $clock->now + $GRACE_SECONDS;
     my $signals = IO::Select->new( $pool->{wake} );
     my @running = grep { !defined $_->{status} } @slots;
-    while ( @running = grep { waitpid( $_->{pid}, POSIX::WNOHANG ) != $_->{pid} } @running ) {
+    while ( @running = grep { !_waited( $_, POSIX::WNOHANG ) } @running ) {
         my $now = $clock->now;
         last if $now >= $until;
         _take( $pool, $_ ) for $clock->wait_for( $signals, $until - $now )->@*;
     }
     for my $slot (@running) {
         _signal_group( $slot, 'KILL' );
-        waitpid $slot->{pid}, 0;
+        _waited( $slot, 0 );
     }
     _signal_group( $_, 'KILL' ) for @slots;
     _end_escaped(@escaped);
@@ -388,15 +394,15 @@ sub _started ( $task, $pid, $now, $pipe ) {
     for my $name (@STREAMS) {
         close $pipe->{$name}[1] or Test::Mutation::Error::raise( 'pipe-unclosable', reason => "$!" );
     }
-    my $slot = _slot( $task, $pid, $now );
+    my $slot = _slot( $task, $now );
+    $slot->{pid}     = $pid;
     $slot->{handles} = { map { $_ => $pipe->{$_}[0] } @STREAMS };
     return $slot;
 }
 
-sub _slot ( $task, $pid, $now ) {
+sub _slot ( $task, $now ) {
     return {
         task     => $task,
-        pid      => $pid,
         open     => scalar @STREAMS,
         output   => q{},
         errors   => q{},
@@ -451,8 +457,7 @@ sub _take_standard_descriptors (@handles) {
 }
 
 sub _signal_group ( $slot, $signal ) {
-    kill $signal, -$slot->{pid};
-    kill $signal, $slot->{pid};
+    _signal_processes( $signal, $slot->{pid} );
     return;
 }
 
@@ -474,7 +479,13 @@ sub _below ( $children, @parents ) {
 }
 
 sub _end_escaped (@pids) {
-    kill 'KILL', map { ( -$_, $_ ) } @pids;
+    _signal_processes( 'KILL', @pids );
+    return;
+}
+
+sub _signal_processes ( $signal, @pids ) {
+    my @children = map { $CHILD_PID->assert_return($_) } @pids;
+    kill $signal, map { ( -$_, $_ ) } @children if @children;
     return;
 }
 
