@@ -97,6 +97,20 @@ subtest 'the source check follows the supervisor and its direct child' => sub {
       'an inherited handler must signal the checked recipient';
 };
 
+subtest 'the POSIX handler reaches its checked recipient before relaying the signal' => sub {
+    for my $case (
+        [ 'sub _recipient () {', q!die 'recipient unavailable' unless $^O eq 'MSWin32';! ],
+        [ q!if ( decide( $watch, $$ ) eq 'default' ) {!, 'return;' ],
+      )
+    {
+        my ( $before, $exit ) = @$case;
+        my %variant = %source;
+        $variant{Signals} =~ s/\Q$before\E/$before $exit/ or die "missing signal branch: $before";
+        like dies { ProofRules::lean( \%variant ) }, qr/inherited signal target/,
+          'the source cannot exit before reaching the POSIX signal relay';
+    }
+};
+
 subtest 'new process operations in the driver must have a source-bound rule' => sub {
     for my $operation (
         q{kill 'TERM', $received},
