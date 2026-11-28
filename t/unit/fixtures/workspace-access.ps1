@@ -2,11 +2,16 @@ param([string]$Mode, [string]$Path)
 $ErrorActionPreference = 'Stop'
 $PSModuleAutoLoadingPreference = 'None'
 $marker = [System.Security.Principal.SecurityIdentifier]::new('S-1-5-21-101-202-303-4242')
-$acl = Get-Acl -LiteralPath $Path
+$entry = if ([System.IO.Directory]::Exists($Path)) {
+    [System.IO.DirectoryInfo]::new($Path)
+} else {
+    [System.IO.FileInfo]::new($Path)
+}
+$acl = $entry.GetAccessControl()
 if ($Mode -eq 'prepare') {
     $rule = [System.Security.AccessControl.FileSystemAccessRule]::new($marker, 'ReadAndExecute', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
     $acl.AddAccessRule($rule)
-    Set-Acl -LiteralPath $Path -AclObject $acl
+    $entry.SetAccessControl($acl)
     exit 0
 }
 $rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
