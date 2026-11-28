@@ -93,6 +93,18 @@ subtest 'the host cannot enter the signal path through a private helper' => sub 
     }
 };
 
+subtest 'validated identifiers reach their operating-system call unchanged' => sub {
+    for my $case (
+        [ 'Signals',    'kill $signal, $pid;', q{$pid = $watch->{owner}; kill $signal, $pid;} ],
+        [ 'Pool/Posix', 'my $waited;',         q{$pid = $supervisor->{pid}; my $waited;} ],
+    ) {
+        my ( $name, $before, $after ) = @$case;
+        my %changed = %source;
+        $changed{$name} =~ s/\Q$before\E/$after/ or die "missing validated identifier in $name";
+        ok dies { ProofRules::lean( \%changed ) }, 'an assignment cannot replace the validated identifier';
+    }
+};
+
 Gate::checked( 'production modules linked to the proof', scalar keys %source, at_least => 7 );
 
 my $tasks = TOML::Tiny::from_toml( Test::Mutation::Source::read_bytes('mise.toml') )->{tasks};
