@@ -2,13 +2,16 @@ package Test::Mutation::Types;
 use v5.36;
 use Type::Library -base,
   -declare =>
-  qw(Analysis Assessment Directive Dropped Entry Facts Heredoc Names Observations PathSelection ReportSelection Reason Refusal Rejected StatusName Suppression TaskRecord TestObservation);
-use Type::Utils     qw(as declare where);
-use Types::Standard qw(ArrayRef Bool Dict Enum HashRef InstanceOf Int Maybe Num Optional Str StrMatch Tuple);
+  qw(Analysis Assessment Directive Dropped Entry Facts Heredoc Names Observations PathSelection PosixChildPid ReportSelection Reason Refusal Rejected StatusName Suppression TaskRecord TestObservation);
+use POSIX                  ();
+use Type::Utils            qw(as declare where);
+use Types::Common::Numeric qw(IntRange);
+use Types::Standard        qw(ArrayRef Bool Dict Enum HashRef InstanceOf Int Maybe Num Optional Str StrMatch Tuple);
 use Test::Mutation::Status;
 
 our $VERSION = '0.001';
 
+declare PosixChildPid, as IntRange [ 2, POSIX::INT_MAX() ];
 declare PathSelection, as HashRef [ ArrayRef [ Tuple [ Int, Int ] ] ];
 
 declare ReportSelection,
@@ -210,5 +213,7 @@ The verdict, the result, the reports, and the cache share these types, so a stat
 C<PathSelection> maps each selected source path to its inclusive line ranges.
 An empty list of ranges selects the whole file.
 C<ReportSelection> records the path ranges, Git revision and mutant identifiers requested for a measurement.
+
+C<PosixChildPid> identifies a specific child whose process and process group can both be addressed by PID.
 
 =cut
