@@ -1,6 +1,7 @@
 use v5.36;
 use Test2::V0;
 use Archive::Tar           ();
+use Carton::Snapshot       ();
 use IO::Uncompress::Gunzip ();
 use Config                 qw(%Config);
 use Cwd                    ();
@@ -26,6 +27,18 @@ subtest 'the gate rejects an archive that holds build output' => sub {
     is build_output( 'P-1', 'P-1/lib/A.pm', 'P-1/local/lib/perl5/B.pm', 'P-1/build.log', 'P-1/.git/HEAD', 'P-1/blib' ),
       [ 'P-1/.git/HEAD', 'P-1/blib', 'P-1/build.log', 'P-1/local/lib/perl5/B.pm' ],
       'installed dependencies, build output, repository data, and logs are named';
+};
+
+subtest 'the native process tests can install their dependency from the lock' => sub {
+    for my $platform (qw(MSWin32 linux)) {
+        my $spec = do { local $^O = $platform; Module::CPANfile->load('cpanfile')->prereq_specs };
+        is exists $spec->{test}{requires}{'Win32::Process'} ? 1 : 0, $platform eq 'MSWin32' ? 1 : 0,
+          "only Windows tests request the process module on $platform";
+        ok !exists $spec->{runtime}{requires}{'Win32::Process'}, "the $platform driver has no test-only dependency";
+    }
+    my $snapshot = Carton::Snapshot->new( path => 'cpanfile.snapshot' );
+    $snapshot->load;
+    ok $snapshot->find('Win32::Process'), 'the native test dependency has a locked distribution';
 };
 
 my $root    = Cwd::getcwd();
