@@ -590,7 +590,7 @@ subtest 'run and exec report the workspace retained after an unverified lease' =
     my $project = directory( 'lib/Small.pm' => $module, 't/small.t' => $test );
     my $exec_id = Test::Mutation::mutants( { root => $project } )->[0]->id;
     my $finish  = \&Test::Mutation::Workspace::Processes::finish;
-    for my $command (qw(run exec)) {
+    for my $command (qw(library run exec)) {
         my $temporary = directory();
         local @ENV{qw(TMPDIR TMP TEMP)} = ($temporary) x 3;
         my @checked;
@@ -598,7 +598,7 @@ subtest 'run and exec report the workspace retained after an unverified lease' =
         local *Test::Mutation::Workspace::Processes::finish = sub ( $path, $marker ) {
             push @checked, $path;
             return $finish->( $path, $marker ) if @checked > 1;
-            if ( $command eq 'run' && $^O ne 'MSWin32' ) {
+            if ( $command eq 'library' && $^O ne 'MSWin32' ) {
                 open my $holder, '<:raw', $path or die "open the original lease: $!";
                 flock $holder, Fcntl::LOCK_SH() | Fcntl::LOCK_NB() or die "hold the original lease: $!";
                 return $finish->( $path, $marker );
@@ -608,22 +608,26 @@ subtest 'run and exec report the workspace retained after an unverified lease' =
             rename "$path.saved", $path or die "restore the original lease: $!";
             return $clear;
         };
-        my $error;
-        if ( $command eq 'run' ) {
-            $error = Raised::error( sub { Test::Mutation::run( { root => $project, jobs => 1, cache => 0 } ) } );
+        my $diagnostic;
+        if ( $command eq 'library' ) {
+            my $error = Raised::error( sub { Test::Mutation::run( { root => $project, jobs => 1, cache => 0 } ) } );
             like $error, [ 'environment', 'workspace-lease-unverified', D() ], 'a run raises a typed environment error';
+            $diagnostic = $error->[2] if ref $error eq 'ARRAY';
         }
         else {
-            my $result =
-              World::observe( [ 'exec', $exec_id, '--keep-work', '--', $^X, '-e', 'exit 0' ], cwd => $project );
-            is $result->{exit}, 125, 'exec reports a tool failure after a successful command';
-            $error = [ undef, undef, $result->{stderr} ];
+            my ( $arguments, $exit ) =
+              $command eq 'run'
+              ? ( [ 'run', '--no-cache', '--jobs', '1' ], 5 )
+              : ( [ 'exec', $exec_id, '--keep-work', '--', $^X, '-e', 'exit 0' ], 125 );
+            my $result = World::observe( $arguments, cwd => $project );
+            is $result->{exit}, $exit, "$command returns its status for a tool failure";
+            $diagnostic = $result->{stderr};
         }
         my ($retained) = glob "$temporary/mutation-*";
         ok defined $retained, "$command preserves the workspace";
         next if !defined $retained;
         is \@checked, ["$retained/processes"], 'the release decision uses the original lease check once';
-        like $error && $error->[2], qr/\Q$retained\E/, "$command identifies the retained directory";
+        like $diagnostic, qr/\Q$retained\E/, "$command identifies the retained directory";
         my $marker = $command eq 'exec' ? 'kept' : 'owner';
         ok -f "$retained/$marker", "$command preserves the requested retention policy";
     }
