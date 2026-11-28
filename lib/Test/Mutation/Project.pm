@@ -5,6 +5,7 @@ use Types::Standard        qw(ArrayRef Bool RegexpRef Str);
 use Types::Common::Numeric qw(PositiveInt);
 use Type::Params           qw(signature_for);
 use Test::Mutation::Error;
+use Test::Mutation::Tree;
 
 our $VERSION = '0.001';
 
@@ -37,6 +38,7 @@ signature_for files => (
 );
 
 sub files ( $root, $include, $exclude ) {
+    $root = Test::Mutation::Tree::find_root($root);
     my @excluded = map { pattern_regex($_) } $exclude->@*;
     my %found;
     for my $pattern ( $include->@* ) {

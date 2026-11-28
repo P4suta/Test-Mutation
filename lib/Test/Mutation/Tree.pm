@@ -85,7 +85,9 @@ sub temporary ( $parent, $prefix ) {
     return $made;
 }
 
-sub _find_root ($root) {
+signature_for find_root => ( positional => [Str], returns => Str );
+
+sub find_root ($root) {
     $root =~ tr{\\}{/} if $^O eq 'MSWin32';
     return $root;
 }
@@ -96,7 +98,7 @@ signature_for snapshot => (
 );
 
 sub snapshot ($arg) {
-    my $root   = _find_root( $arg->root );
+    my $root   = find_root( $arg->root );
     my $recent = Time::HiRes::time() - $RECENT_SECONDS;
     my %skip   = map { $_ => 1 } $arg->skip->@*;
     my %state;
@@ -172,7 +174,7 @@ signature_for copy => (
 );
 
 sub copy ($arg) {
-    my ( $from, $to ) = ( _find_root( $arg->from ), $arg->to );
+    my ( $from, $to ) = ( find_root( $arg->from ), $arg->to );
     Test::Mutation::Error::raise( 'directory-missing', path => $from ) if !-d $from;
     my %skip = map { $_ => 1 } $arg->skip->@*;
     my %link = map { $_ => 1 } $arg->link->@*;
@@ -361,6 +363,10 @@ Resolves a filesystem path through symbolic links and returns C<undef> when the 
 =head2 relative
 
 Returns the relative path using the forward slashes of the source inventory.
+
+=head2 find_root
+
+Returns the root with the directory separators that L<File::Find> supplies to its callbacks.
 
 =head2 contains
 
