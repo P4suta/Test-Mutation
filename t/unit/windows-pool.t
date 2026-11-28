@@ -1,6 +1,7 @@
 use v5.36;
 use Test2::V0;
 use Digest::SHA ();
+use Encode      ();
 use File::Copy  ();
 use File::Temp  ();
 
@@ -90,6 +91,33 @@ subtest 'wide arguments and environment reach a Unicode process' => sub {
         env     => { TM_WIDE => "\x{672C}" }
     );
     is run_one($task)->{output}, '26085|26412', 'the command line and the environment use UTF-16';
+};
+
+subtest 'native path bytes survive alongside Unicode arguments' => sub {
+    require Win32;
+    plan skip_all => 'the fixture uses UTF-8 process bytes' unless Win32::GetACP() == 65001;
+    my $bytes = Encode::encode_utf8("\x{65E5}");
+    my $cwd   = "$dir/$bytes";
+    mkdir $cwd or die "create native working directory: $!";
+    my $ps = "$dir/characters.ps1";
+    open my $file, '>', $ps or die $!;
+    print {$file} <<'POWERSHELL';
+param([string]$bytes, [string]$characters)
+$cwd = [IO.Path]::GetFileName([Environment]::CurrentDirectory)
+[Console]::Write(([int]$bytes[0]).ToString() + '|' + ([int]$characters[0]).ToString() + '|' + ([int]$env:TM_BYTES[0]).ToString() + '|' + ([int]$cwd[0]).ToString())
+POWERSHELL
+    close $file or die $!;
+    my $shell = "$ENV{SYSTEMROOT}/System32/WindowsPowerShell/v1.0/powershell.exe";
+    my $task  = task(
+        q{}, [],
+        command =>
+          [ $shell, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $ps, $bytes, "\x{672C}" ],
+        env => { TM_BYTES => $bytes },
+        cwd => $cwd
+    );
+    my $result = run_one($task);
+    is $result->{output}, '26085|26412|26085|26085', 'raw arguments, explicit characters, environment and cwd agree'
+      or diag $result->{errors};
 };
 
 subtest 'output and TAP stop a running task' => sub {
