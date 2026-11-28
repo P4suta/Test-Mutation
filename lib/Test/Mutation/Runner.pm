@@ -114,7 +114,7 @@ sub run ( $config, $notify, $options = {} ) {
     };
     my $started = Time::HiRes::time();
     Test::Mutation::Event::phase( $listener, 'resolve' );
-    my $project  = Cwd::abs_path( $config->root );
+    my $project  = Test::Mutation::Tree::physical( $config->root );
     my %options  = $options->%*;
     my $hints    = delete $options{detector_hints};
     my @filters  = ( $config->since, $config->shard, $config->mutant->@*, @options{qw(paths selection)} );
@@ -974,7 +974,7 @@ signature_for run_command => (
 );
 
 sub run_command ( $config, $source, $mutant, $command ) {
-    my $root = Cwd::abs_path( $config->root );
+    my $root = Test::Mutation::Tree::physical( $config->root );
     my $run  = { config => $config, project => $root, root => $root, listener => sub { return } };
     my $work = sub {
         $run->{workspace} = Test::Mutation::Workspace::acquire($root);
