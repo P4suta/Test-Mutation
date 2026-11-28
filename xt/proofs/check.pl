@@ -33,7 +33,8 @@ sub rules ($variant) {
 rules('Rules');
 checked('Measurement');
 my $axioms   = checked('Contracts');
-my %expected = map { $_ => 1 } qw(shardPosition sameVerdicts preparedBound twoConfirmations specificProcessTargets);
+my %expected = map { $_ => 1 }
+  qw(shardPosition sameVerdicts preparedBound twoConfirmations specificProcessTargets passiveProcessTargets ownedGroupTarget unreapedCommandTarget);
 my %allowed  = map { $_ => 1 } qw(propext Classical.choice Quot.sound);
 for my $line ( split /\n/, $axioms ) {
     my ( $name, $uses ) =

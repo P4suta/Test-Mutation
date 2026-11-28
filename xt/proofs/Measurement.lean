@@ -66,4 +66,71 @@ theorem specificProcessTargets (pid limit : Int) (valid : child pid limit) :
   simp only [waitTarget, groupTarget]
   omega
 
+inductive ProcessState where
+  | controller (received : Int)
+  | supervisor (pid session group : Int) (unreaped : Option Int)
+  | collected (former : Int)
+  | leaseObserver (listed : Int)
+
+inductive SignalRequest where
+  | group
+  | command
+
+def signalTarget (state : ProcessState) (request : SignalRequest) (limit : Int) : Option Int :=
+  match state with
+  | .controller received => callerTarget received
+  | .collected former => collectedTarget former
+  | .leaseObserver listed => leaseTarget listed
+  | .supervisor pid session group unreaped =>
+    match request with
+    | .group => ownGroup pid session group limit
+    | .command => directCommand unreaped limit
+
+theorem passiveProcessTargets (pid limit : Int) (request : SignalRequest) :
+    signalTarget (.controller pid) request limit = none ∧
+    signalTarget (.collected pid) request limit = none ∧
+    signalTarget (.leaseObserver pid) request limit = none := by
+  exact ⟨rfl, rfl, rfl⟩
+
+theorem ownedGroupTarget (pid session group limit target : Int) (pending : Option Int) :
+    signalTarget (.supervisor pid session group pending) .group limit = some target ↔
+      child pid limit ∧ session = pid ∧ group = pid ∧ target = -pid := by
+  simp only [signalTarget, ownGroup, groupTarget, child]
+  split
+  · rename_i valid
+    constructor
+    · intro sent
+      exact ⟨⟨valid.1, valid.2.1⟩, valid.2.2.1, valid.2.2.2, (Option.some.inj sent).symm⟩
+    · rintro ⟨_, _, _, rfl⟩
+      rfl
+  · rename_i invalid
+    constructor
+    · intro sent
+      cases sent
+    · rintro ⟨⟨lo, hi⟩, leader, groupLeader, _⟩
+      exact False.elim (invalid ⟨lo, hi, leader, groupLeader⟩)
+
+theorem unreapedCommandTarget (pid session group limit target : Int) (pending : Option Int) :
+    signalTarget (.supervisor pid session group pending) .command limit = some target ↔
+      pending = some target ∧ child target limit := by
+  cases pending with
+  | none => simp [signalTarget, directCommand]
+  | some command =>
+    simp only [signalTarget, directCommand, Option.bind, child]
+    split
+    · rename_i valid
+      constructor
+      · intro sent
+        cases sent
+        exact ⟨rfl, valid⟩
+      · intro eligible
+        exact eligible.1
+    · rename_i invalid
+      constructor
+      · intro sent
+        cases sent
+      · rintro ⟨same, valid⟩
+        cases same
+        exact False.elim (invalid valid)
+
 end Measurement
