@@ -3,11 +3,18 @@ use Test2::V0;
 use Cwd         ();
 use Digest::SHA ();
 use File::Temp  ();
-use lib 't/e2e/lib';
+use lib 't/lib', 't/e2e/lib';
+use Capability;
 use Fixture qw(write_file);
 use Test::Mutation::Report::Publication;
 use Test::Mutation::Store::Key;
 use Test::Mutation::Tree;
+
+Capability::need(
+    'directory-symlinks',
+    Capability::directory_symlinks(),
+    'the linked measurement fixtures require directory symbolic links'
+);
 
 my $base    = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
 my $project = "$base/project";
