@@ -29,6 +29,15 @@ PERL
     is TypeContractGate::violations($code), [], 'no violation';
 };
 
+subtest 'the core-only compiler backend exposes the callback required by Perl' => sub {
+    my $backend = "sub compile { return sub {} }\nsub other { return 1 }\n";
+    is TypeContractGate::violations( $backend, 'compile' ), ['other has no signature_for declaration'],
+      'the backend exception applies to the Perl callback alone';
+    is TypeContractGate::violations($backend),
+      [ 'compile has no signature_for declaration', 'other has no signature_for declaration' ],
+      'ordinary driver modules declare a contract for both functions';
+};
+
 subtest 'the gate rejects a type without a shape' => sub {
     is TypeContractGate::loose_types("has facts => ( is => 'ro', isa => HashRef, default => sub { {} } );\n"),
       ['1 bare HashRef'], 'a hash that names no type for its values';
