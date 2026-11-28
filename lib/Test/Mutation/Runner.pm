@@ -990,6 +990,7 @@ sub run_command ( $config, $source, $mutant, $command ) {
         )->{env};
         delete $environment->@{qw(HARNESS_ACTIVE HARNESS_VERSION)};
         local %ENV = ( %ENV, $environment->%* );
+        return Test::Mutation::Pool::Windows::run_command( $command, $where ) if $^O eq 'MSWin32';
         my $lease = Test::Mutation::Workspace::Processes::inherit( $run->{workspace}->directory . '/processes' );
 
         # A command that cannot start ends exec with one line of the tool, and the warning of Perl would add another.

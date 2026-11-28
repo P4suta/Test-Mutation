@@ -121,8 +121,25 @@ tm_release(tm_process *process)
 }
 
 static DWORD
+tm_standard(size_t index, HANDLE *copy, SECURITY_ATTRIBUTES *inherit)
+{
+    static const DWORD identifiers[] = {STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE};
+    HANDLE source = GetStdHandle(identifiers[index]);
+    if (source && source != INVALID_HANDLE_VALUE) {
+        if (!DuplicateHandle(GetCurrentProcess(), source, GetCurrentProcess(), copy, 0, TRUE, DUPLICATE_SAME_ACCESS))
+            return GetLastError();
+    } else {
+        *copy = CreateFileW(L"NUL", index == 0 ? GENERIC_READ : GENERIC_WRITE,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE, inherit, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (*copy == INVALID_HANDLE_VALUE)
+            return GetLastError();
+    }
+    return ERROR_SUCCESS;
+}
+
+static DWORD
 tm_spawn(tm_process *process, HANDLE port, WCHAR *command, WCHAR *environment, WCHAR *cwd,
-         HANDLE witness, BOOL *command_failed)
+         HANDLE witness, BOOL relay, BOOL *command_failed)
 {
     STARTUPINFOEXW startup = {0};
     PROCESS_INFORMATION child = {0};
@@ -143,14 +160,22 @@ tm_spawn(tm_process *process, HANDLE port, WCHAR *command, WCHAR *environment, W
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     if (!SetInformationJobObject(process->job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
         return GetLastError();
-    handles[0] = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
-                             OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (handles[0] == INVALID_HANDLE_VALUE)
-        return GetLastError();
-    for (i = 0; i < 2; ++i) {
-        error = tm_pipe(process, &process->streams[i], &handles[i + 1], &inherit);
-        if (error)
-            goto done;
+    if (relay) {
+        for (i = 0; i < 3; ++i) {
+            error = tm_standard(i, &handles[i], &inherit);
+            if (error)
+                goto done;
+        }
+    } else {
+        handles[0] = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
+                                 OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (handles[0] == INVALID_HANDLE_VALUE)
+            return GetLastError();
+        for (i = 0; i < 2; ++i) {
+            error = tm_pipe(process, &process->streams[i], &handles[i + 1], &inherit);
+            if (error)
+                goto done;
+        }
     }
     InitializeProcThreadAttributeList(NULL, 2, 0, &attribute_size);
     startup.lpAttributeList = HeapAlloc(GetProcessHeap(), 0, attribute_size);
@@ -176,7 +201,7 @@ tm_spawn(tm_process *process, HANDLE port, WCHAR *command, WCHAR *environment, W
     startup.StartupInfo.hStdOutput = handles[1];
     startup.StartupInfo.hStdError = handles[2];
     if (!CreateProcessW(NULL, command, NULL, NULL, TRUE,
-                        EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_NEW_PROCESS_GROUP,
+                        EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | (relay ? 0 : CREATE_NEW_PROCESS_GROUP),
                         environment, cwd, &startup.StartupInfo, &child)) {
         error = GetLastError();
         *command_failed = TRUE;

@@ -4,10 +4,11 @@ use parent 'IO::Select';
 use Encode                 ();
 use POSIX                  ();
 use XSLoader               ();
-use Types::Standard        qw(ArrayRef Defined HashRef InstanceOf Int Maybe Str Tuple Undef);
+use Types::Standard        qw(ArrayRef Bool Defined HashRef InstanceOf Int Maybe Str Tuple Undef);
 use Types::Common::Numeric qw(PositiveOrZeroNum);
 use Type::Params           qw(signature_for);
 use Test::Mutation::Witness;
+use Test::Mutation::Signals;
 
 our $VERSION = '0.001';
 
@@ -38,6 +39,25 @@ signature_for spawn => (
 );
 
 sub spawn ( $self, $task ) {
+    return _launch_task( $self, $task, 0 );
+}
+
+signature_for run_command => ( positional => [ ArrayRef [Str], Str ], returns => Tuple [ Int, Bool, Str ] );
+
+sub run_command ( $command, $cwd ) {
+    my $selector = selector();
+    my ( $process, $code ) = _launch_task( $selector, { command => $command, cwd => $cwd, env => {} }, 1 )->@*;
+    return [ -1, $code == 2 || $code == 3 ? 1 : 0, "Windows error $code" ] unless $process;
+    my $exit;
+    while ( !defined( $exit = $process->exit_code ) ) {
+        $selector->can_read(1);
+        Test::Mutation::Signals::check();
+    }
+    $process->end_job;
+    return [ $exit << 8, 0, q{} ];
+}
+
+sub _launch_task ( $self, $task, $relay ) {
     my %env = map { uc($_) => $ENV{$_} } keys %ENV;
     for my $key ( keys $task->{env}->%* ) {
         if ( defined $task->{env}{$key} ) { $env{ uc $key } = $task->{env}{$key} }
@@ -48,10 +68,9 @@ sub spawn ( $self, $task ) {
       $task->{observation} ? Test::Mutation::Witness::native_handle( $task->{observation}{directory} ) : ( undef, 0 );
     return [
         _launch(
-            $self->{port},
-            _wide( command_line( $task->{command} ) ),
-            _wide( $block . "\0" ),
-            _wide( $task->{cwd} ), $witness
+            $self->{port},          _wide( command_line( $task->{command} ) ),
+            _wide( $block . "\0" ), _wide( $task->{cwd} ),
+            $witness,               $relay
         )
     ];
 }

@@ -14,9 +14,9 @@ my $dir  = File::Temp::tempdir( CLEANUP => 1 );
 
 sub command ( $input, @command ) {
     my $error = Symbol::gensym();
-    my $pid = IPC::Open3::open3( my $in, my $out, $error, @command );
+    my $pid   = IPC::Open3::open3( my $in, my $out, $error, @command );
     print {$in} $input or die "write command input: $!";
-    close $in or die "close command input: $!";
+    close $in          or die "close command input: $!";
     local $/ = undef;
     my $output = readline $out;
     my $errors = readline $error;
@@ -26,7 +26,7 @@ sub command ( $input, @command ) {
 
 my @driver = ( $^X, '-Mblib', 'bin/mutation', '-C', $root );
 my $listed = command( q{}, @driver, 'list' );
-my ($id) = $listed->{output} =~ /^([0-9a-f]{12})/m;
+my ($id)   = $listed->{output} =~ /^([0-9a-f]{12})/m;
 ok $id, 'the public command listed the fixture mutants' or diag $listed->{errors};
 
 my $child = write_file( "$dir/descendant.pl", <<'PERL' );

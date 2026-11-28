@@ -68,12 +68,13 @@ _wait(port, milliseconds)
         }
 
 void
-_launch(port, command, environment, cwd, witness)
+_launch(port, command, environment, cwd, witness, relay = 0)
         SV *port
         SV *command
         SV *environment
         SV *cwd
         UV witness
+        int relay
     PREINIT:
         tm_process *process;
         HANDLE handle;
@@ -86,7 +87,7 @@ _launch(port, command, environment, cwd, witness)
             tm_error("HeapAlloc", ERROR_NOT_ENOUGH_MEMORY);
         error = tm_spawn(process, handle, (WCHAR *)SvPVbyte_nolen(command),
                          (WCHAR *)SvPVbyte_nolen(environment), (WCHAR *)SvPVbyte_nolen(cwd),
-                         INT2PTR(HANDLE, witness), &command_failed);
+                         INT2PTR(HANDLE, witness), relay, &command_failed);
         if (error) {
             tm_release(process);
             if (!command_failed)
