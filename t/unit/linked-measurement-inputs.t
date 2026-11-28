@@ -44,6 +44,29 @@ is Test::Mutation::Store::Key::project( $project, [], [] )->{digest}, Test::Muta
 symlink $project, "$base/checkout" or die "alias the project root: $!";
 is Test::Mutation::Store::Key::published_outputs( "$base/checkout", [], [] ), [],
   'the linked directory keeps its reports when the project root also has an alias';
+my $physical = Test::Mutation::Tree->can('physical');
+for my $unavailable ( $project, "$project/inputs" ) {
+    no warnings 'redefine';
+    local *Test::Mutation::Tree::physical = sub ($path) {
+        return undef if $path eq $unavailable;
+        return $physical->($path);
+    };
+    is warnings {
+        is Test::Mutation::Store::Key::published_outputs( $project, [], [] ), [],
+          'a readable link whose final name cannot be verified keeps possible report inputs in the copy';
+    }, [], 'unavailable native names produce no path comparison warnings';
+}
+unlink "$project/inputs" or die "remove the report alias: $!";
+symlink "$base/other", "$project/inputs" or die "point the alias at external data: $!";
+{
+    no warnings 'redefine';
+    local *Test::Mutation::Tree::physical = sub ($path) {
+        return '/history' if $path eq "$project/inputs";
+        return $physical->($path);
+    };
+    is [ sort @{ Test::Mutation::Store::Key::published_outputs( $project, [], [] ) } ], [ sort @$published ],
+      'an external volume path does not preserve a same-named project output';
+}
 
 my $outside = "$base/other";
 symlink $outside, "$project/external" or die "link the external data: $!";

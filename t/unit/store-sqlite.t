@@ -4,6 +4,8 @@ use DBI;
 use Cwd        ();
 use Errno      qw(EACCES EBUSY EPERM);
 use File::Temp ();
+use IPC::Open2 ();
+use JSON::PP   ();
 use POSIX      ();
 use lib 't/lib';
 use Capability;
@@ -11,6 +13,17 @@ use ManualClock;
 use Test::Mutation::Settings;
 use Test::Mutation::Source;
 use Test::Mutation::Store;
+
+if ( @ARGV && $ARGV[0] eq 'writer' ) {
+    my ( undef, $path, $number ) = @ARGV;
+    binmode STDOUT, ':raw' or die "set the ready signal to raw bytes: $!";
+    STDOUT->autoflush(1);
+    print "ready\n" or die "announce the cache writer: $!";
+    my $input = readline *STDIN;
+    die "the parent closed the start gate" unless defined $input;
+    Test::Mutation::Store::save( $path, { $number => JSON::PP->new->decode($input) } );
+    POSIX::_exit(0);
+}
 
 my $directory = File::Temp::tempdir( CLEANUP => 1 );
 my $database  = "$directory/measurement.sqlite";
@@ -254,25 +267,26 @@ subtest 'each request reads the file acquired by its first connection' => sub {
 
 subtest 'concurrent writers publish only committed observations' => sub {
     my $path = "$directory/concurrent/measurement.sqlite";
-    pipe my $start, my $signal or die "pipe: $!";
-    my @children;
+    my @writers;
     for my $number ( 1 .. 2 ) {
-        my $child = fork;
-        die "fork: $!" unless defined $child;
-        if ( !$child ) {
-            close $signal                        or die "close: $!";
-            sysread( $start, my $ready, 1 ) == 1 or die "start gate: $!";
-            Test::Mutation::Store::save( $path, { $number => $record } );
-            POSIX::_exit(0);
-        }
-        push @children, $child;
+        my $pid =
+          IPC::Open2::open2( my $ready, my $start, $^X, '-Ilib', '-Iblib/arch', __FILE__, 'writer', $path, $number );
+        push @writers, [ $pid, $ready, $start ];
     }
-    close $start                   or die "close: $!";
-    syswrite( $signal, 'xx' ) == 2 or die "release: $!";
-    close $signal                  or die "close: $!";
-    for my $child (@children) {
-        waitpid $child, 0;
-        is $?, 0, 'a writer commits successfully';
+    for my $writer (@writers) {
+        my $ready = $writer->[1];
+        is scalar <$ready>, "ready\n", 'an independent database writer reached the common start gate';
+    }
+    my $input = JSON::PP->new->encode($record);
+    for my $writer (@writers) {
+        my $start = $writer->[2];
+        print {$start} "$input\n" or die "release the cache writer: $!";
+        close $start              or die "close the start gate: $!";
+    }
+    for my $writer (@writers) {
+        is waitpid( $writer->[0], 0 ), $writer->[0], 'the parent waits for its own cache writer';
+        is $?,                         0,            'a writer commits successfully';
+        close $writer->[1] or die "close the child reply: $!";
     }
     my $both = { 1 => $record, 2 => $record };
     is Test::Mutation::Store::load($path), $both, 'both writers survive concurrent database creation';
