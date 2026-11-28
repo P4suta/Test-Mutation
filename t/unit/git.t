@@ -4,19 +4,7 @@ use Cwd            ();
 use File::Basename ();
 use File::Path     ();
 use File::Temp     ();
-use POSIX          ();
-
-# A system that refuses a new process is rare, so the override fails the fork of the library while a case asks for it.
-our $fork_fails;    ## no critic (Variables::ProhibitPackageVars)
-
-BEGIN {
-    no warnings 'once';
-    *CORE::GLOBAL::fork = sub {
-        return CORE::fork() if !$fork_fails;
-        $! = POSIX::EAGAIN();    ## no critic (Variables::RequireLocalizedPunctuationVars)
-        return;
-    };
-}
+use File::Spec     ();
 
 use lib 't/lib';
 use Bounded;
@@ -24,19 +12,26 @@ use Capability;
 use Raised;
 use Test::Mutation::Diff;
 use Test::Mutation::Git;
+use Test::Mutation::Pool;
 
-Capability::need( 'git', length qx{git --version 2>/dev/null}, 'the test needs the git command' );
+my $null = File::Spec->devnull;
+Capability::need( 'git', length qx{git --version 2>"$null"}, 'the test needs the git command' );
 
 my $root = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
 
 sub git (@arguments) {
-    my @command = (
-        'git', '-C', $root, '-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Test',
-        '-c',  'user.email=test@example.invalid',
-        '-c',  'commit.gpgsign=false', @arguments,
-    );
+    my @command = ( 'git', '-C', $root, @arguments );
     system(@command) == 0 or die "git @arguments failed";
     return;
+}
+
+sub git_value (@arguments) {
+    open my $pipe, q{-|}, 'git', '-C', $root, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+      @arguments
+      or die "start git @arguments: $!";
+    chomp( my $value = readline $pipe );
+    close $pipe or die "git @arguments failed";
+    return $value;
 }
 
 sub write_lines ( $path, @lines ) {
@@ -56,9 +51,9 @@ sub changed ( $directory, $revision ) {
 
 my @lines = map { "line $_" } 1 .. 80;
 write_lines( 'lib/Kept.pm', @lines );
-git( 'init',   '-q' );
-git( 'add',    q{.} );
-git( 'commit', '-q', '-m', 'initial' );
+git( 'init',       '-q' );
+git( 'add',        q{.} );
+git( 'update-ref', 'HEAD', git_value( 'commit-tree', git_value('write-tree'), '-m', 'initial' ) );
 
 is changed( $root, 'HEAD' ), {}, 'an unchanged tree has no changed line';
 
@@ -85,20 +80,17 @@ my $plain = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
       'a directory outside a repository gives the reason of git';
 }
 
-subtest 'a failed exec exits the Git child before it can return to the caller' => sub {
-    local $ENV{PATH} = $plain;
-    my $parent = $$;
-    my ( $pid, $output, $errors ) = Test::Mutation::Git::_start( $root, 'rev-parse', 'HEAD' );    ## no critic (Subroutines::ProtectPrivateSubs)
-    POSIX::_exit(99) if $$ != $parent;
-    my $reaped = waitpid $pid, 0;
-    my $status = $?;
-    is $reaped, $pid, 'the parent reaps its own Git child';
-    ok POSIX::WIFEXITED($status), 'the failed launch exits normally';
-    is POSIX::WEXITSTATUS($status), 127,   'the launch failure exits in the child';
-    is scalar readline $output,     undef, 'the failure writes no Git output';
-    like scalar readline $errors, qr/\Acannot start git: \S/, 'the failure reaches the diagnostic pipe';
-    close $output or die "close Git output: $!";
-    close $errors or die "close Git diagnostic: $!";
+subtest 'all Git queries use the shared process supervisor' => sub {
+    my @commands;
+    no warnings 'redefine';
+    local *Test::Mutation::Pool::capture = sub ( $command, $cwd ) {
+        push @commands, $command;
+        my %output = ( 'rev-parse' => "commit\n", diff => q{}, 'ls-files' => "fresh.pm\0" );
+        return { exit => 0, signal => 0, output => $output{ $command->[4] }, errors => q{} };
+    };
+    my $fresh = changed( $root, 'HEAD' );
+    is [ map { $_->[4] } @commands ], [qw(rev-parse diff ls-files)], 'the supervisor reads each query';
+    is [ sort keys %$fresh ],         ['fresh.pm'],                  'Git discovery consumes the supervisor output';
 };
 
 {
@@ -109,7 +101,10 @@ subtest 'a failed exec exits the Git child before it can return to the caller' =
 }
 
 {
-    local $fork_fails = 1;
+    no warnings 'redefine';
+    local *Test::Mutation::Pool::capture = sub (@) {
+        Test::Mutation::Error::raise( 'process-unstartable', reason => 'temporary failure' );
+    };
     like Raised::error( sub { changed( $root, 'HEAD' ) } ),
       [ 'environment', 'git-unstartable', qr/\Acannot start git: \S[^\n]*\z/ ],
       'a system that refuses a process gives its reason at once';
