@@ -161,17 +161,23 @@ sub trace_package ($work) {
 signature_for reserve => ( positional => [Str], returns => FileHandle );
 
 sub reserve ($path) {
-    sysopen my $file, $path, Fcntl::O_RDONLY()
-      or Test::Mutation::Error::raise( 'file-unreadable', path => $path, reason => "$!" );
+    my $number = POSIX::open( $path, Fcntl::O_RDONLY() );
+    defined $number or Test::Mutation::Error::raise( 'file-unreadable', path => $path, reason => "$!" );
     my @streams;
-    while ( fileno($file) <= 2 ) {
-        push @streams, $file;
-        open my $slot, '<&', $file
-          or Test::Mutation::Error::raise( 'file-unreadable', path => $path, reason => "$!" );
-        $file = $slot;
+    while ( defined $number && $number <= 2 ) {
+        push @streams, $number;
+        $number = POSIX::dup($number);
     }
+    my $duplicate_error = defined $number ? undef : "$!";
     for my $stream (@streams) {
-        close $stream or Test::Mutation::Error::raise( 'file-unclosable', path => $path, reason => "$!" );
+        POSIX::close($stream);
+    }
+    Test::Mutation::Error::raise( 'file-unreadable', path => $path, reason => $duplicate_error ) if defined $duplicate_error;
+    my $file;
+    unless ( open $file, '<&=', $number ) {
+        my $reason = "$!";
+        POSIX::close($number);
+        Test::Mutation::Error::raise( 'file-unreadable', path => $path, reason => $reason );
     }
     return $file;
 }
