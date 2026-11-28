@@ -1,12 +1,11 @@
 package Test::Mutation::Report::Publication;
 use v5.36;
-use Cwd             ();
 use Digest::SHA     ();
 use Fcntl           qw(LOCK_EX LOCK_NB O_CREAT O_EXCL O_NOFOLLOW O_NONBLOCK O_RDONLY O_RDWR SEEK_SET S_ISREG);
-use File::Spec      ();
 use Types::Standard qw(ArrayRef Dict GlobRef HashRef Int Maybe Optional Str StrMatch Undef);
 use Type::Params    qw(signature_for);
 use Test::Mutation::Error;
+use Test::Mutation::Tree;
 
 our $VERSION = '0.001';
 
@@ -86,13 +85,13 @@ sub _outputs ( $input, $relative ) {
 signature_for record => ( positional => [ Str, Str, $RECORD ], returns => Undef );
 
 sub record ( $root, $directory, $digests ) {
-    my $relative = File::Spec->abs2rel( Cwd::abs_path($directory), Cwd::abs_path($root) );
-    my @parts    = File::Spec->splitdir($relative);
-    return if File::Spec->file_name_is_absolute($relative) || @parts && $parts[0] eq File::Spec->updir;
-    $relative = join q{/}, @parts;
-    my $path = "$directory/$NAME";
-    my $old  = {};
-    my $file = _marker( $path, O_RDWR | O_CREAT );
+    my $project = Test::Mutation::Tree::physical($root)      or return;
+    my $place   = Test::Mutation::Tree::physical($directory) or return;
+    return unless Test::Mutation::Tree::contains( $project, $place );
+    my $relative = Test::Mutation::Tree::relative( $project, $place );
+    my $path     = "$place/$NAME";
+    my $old      = {};
+    my $file     = _marker( $path, O_RDWR | O_CREAT );
     if ( !$file ) {
         $file = _marker( $path, O_RDWR ) or return;
         $old  = _outputs( $file, $relative );
