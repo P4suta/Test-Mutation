@@ -61,6 +61,44 @@ subtest 'an unresolved root or parent prevents placing new bytes' => sub {
         is Test::Mutation::Source::read_bytes($inside), 'original', 'unresolved placement leaves the input intact';
     }
 };
+subtest 'placement stays in the inspected directory when a link changes' => sub {
+    my $alias    = "$slot/route";
+    my $physical = "$slot/validated";
+    my $input    = write_file( "$physical/input.pm", 'original' );
+    chmod oct '444', $input or die "protect the linked input: $!";
+    return
+      unless Capability::has(
+        'directory-symlinks',
+        symlink( $physical, $alias ),
+        'the account cannot create directory symbolic links'
+      );
+    my $resolve = \&Test::Mutation::Tree::physical;
+    my $create  = \&File::Temp::new;
+    my $where   = $resolve->($physical);
+    my @temporary;
+    {
+        no warnings 'redefine';
+        local *Test::Mutation::Tree::physical = sub ($path) {
+            my $result = $resolve->($path);
+            if ( $path eq $alias ) {
+                unlink $alias or die "remove the inspected link: $!";
+                symlink "$base/neighbor", $alias or die "redirect the fixture link: $!";
+            }
+            return $result;
+        };
+        local *File::Temp::new = sub ( $class, %options ) {
+            push @temporary, $options{DIR};
+            die "unverified temporary directory\n" if $options{DIR} ne $where;
+            return $create->( $class, %options );
+        };
+        is eval { Test::Mutation::Workspace::Slot::install( $slot, 'route/input.pm', 'placed', {} ) },
+          ['route/input.pm'], 'the inspected file is replaced after the link moves'
+          or diag $@;
+    }
+    is \@temporary,                                [$where], 'the replacement is prepared beside the inspected file';
+    is Test::Mutation::Source::read_bytes($input), 'placed', 'the inspected directory receives the new bytes';
+    ok !-e "$base/neighbor/input.pm", 'the redirected link receives no file';
+};
 
 if ( $^O eq 'MSWin32' ) {
     open my $reader, '<:raw', $source or die "hold source: $!";
