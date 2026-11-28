@@ -78,10 +78,11 @@ sub _replace ( $root, $relative, $bytes ) {
         path   => $path,
         reason => 'target directory is outside the job copy'
     ) unless defined $real_root && defined $real && Test::Mutation::Tree::contains( $real_root, $real );
-    my @stat = stat $path;
+    my $target = "$real/" . File::Basename::basename($path);
+    my @stat   = stat $target;
     Test::Mutation::Error::raise( 'file-unreadable', path => $path, reason => "$!" ) unless @stat;
     my $made =
-      Test::Mutation::Try::attempt( sub { File::Temp->new( TEMPLATE => '.mutation-XXXXXX', DIR => $parent ) } );
+      Test::Mutation::Try::attempt( sub { File::Temp->new( TEMPLATE => '.mutation-XXXXXX', DIR => $real ) } );
     Test::Mutation::Error::raise( 'file-unwritable', path => $path, reason => "$made->{error}" )
       if exists $made->{error};
     my $output = $made->{value};
@@ -91,14 +92,14 @@ sub _replace ( $root, $relative, $bytes ) {
     chmod $mode, $output->filename
       or Test::Mutation::Error::raise( 'file-mode-unsettable', path => $path, reason => "$!" );
     close $output or Test::Mutation::Error::raise( 'file-unclosable', path => $path, reason => "$!" );
-    return if rename $output->filename, $path;
+    return if rename $output->filename, $target;
     my $reason = "$!";
 
-    if ( $^O eq 'MSWin32' && !( $mode & oct '200' ) && !-l $path ) {
+    if ( $^O eq 'MSWin32' && !( $mode & oct '200' ) && !-l $target ) {
         require Test::Mutation::Windows::Path;
         require XSLoader;
         XSLoader::load( 'Test::Mutation', $VERSION ) unless __PACKAGE__->can('_replace_readonly');
-        my $error = _replace_readonly( map { Test::Mutation::Windows::Path::wide($_) } $output->filename, $path );
+        my $error = _replace_readonly( map { Test::Mutation::Windows::Path::wide($_) } $output->filename, $target );
         return unless $error;
         $reason = "Windows error $error";
     }
