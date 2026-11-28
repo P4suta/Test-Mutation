@@ -22,6 +22,34 @@ sub stamp ( $path, $seconds ) {
 
 sub mtime ($path) { return ( Time::HiRes::stat($path) )[9] }
 
+subtest 'a platform-specific XS input requires a build only on its platform' => sub {
+    my $root = directory();
+    write_file( "$root/Makefile.PL", '1;' );
+    my @platforms = qw(linux MSWin32);
+    write_file( "$root/native/Value.xs.$_", 'native input' ) for @platforms;
+    for my $platform (@platforms) {
+        local $^O = $platform;
+        my $source = "native/Value.xs.$platform";
+        my $native = Test::Mutation::Build::native($root);
+        is $native->{sources}, [$source], "$platform selects its own XS input";
+        my $named = "blib/arch/Value/Value.$Config{dlext}";
+        my $other = "blib/arch/Other/Other.$Config{dlext}";
+        write_file( "$root/$_", q{} ) for $named, $other;
+        stamp( "$root/$named",  1000 );
+        stamp( "$root/$source", 2000 );
+        stamp( "$root/$other",  3000 );
+        my $error = Raised::error(
+            sub {
+                Test::Mutation::Build::prepare(
+                    root     => $root, perl => $^X, native => Test::Mutation::Build::native($root),
+                    in_place => 1, libraries => [], targets => [], run => sub { die 'unexpected build' },
+                );
+            }
+        );
+        is $error && $error->[1], 'build-product-stale', "$platform checks the matching product";
+    }
+};
+
 subtest 'a project with only an installed native extension selects its build recipe' => sub {
     my $root   = directory();
     my $object = "blib/arch/auto/Native/Native.$Config{dlext}";
