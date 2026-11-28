@@ -4,6 +4,8 @@ use Cwd         ();
 use Digest::SHA ();
 use File::Path  ();
 use File::Temp  ();
+use lib 't/lib';
+use Capability;
 use Test::Mutation::Report::Publication;
 use Test::Mutation::Store::Key;
 
@@ -35,6 +37,17 @@ is Test::Mutation::Report::Publication::outputs( $dir, 'artifacts/reports' ),
   { $name => $digest, $html => $digest, $marker => undef }, 'a later publication retains both digests';
 Test::Mutation::Report::Publication::record( $root, "$other/elsewhere", { $name => $digest } );
 ok !-e "$other/elsewhere/$marker", 'an external destination receives no metadata';
+
+subtest 'metadata follows the physical project boundary' => sub {
+    my $alias = "$root/relocated-reports";
+    Capability::has(
+        'directory-symlinks',
+        symlink( "$other/elsewhere", $alias ),
+        'the account cannot create a report link'
+    ) or return;
+    Test::Mutation::Report::Publication::record( $root, $alias, { $name => $digest } );
+    ok !-e "$other/elsewhere/$marker", 'a link to an external destination receives no metadata';
+};
 
 my $original = contents("$dir/$marker");
 link "$dir/$marker", "$root/ordinary" or die "link the metadata: $!";
