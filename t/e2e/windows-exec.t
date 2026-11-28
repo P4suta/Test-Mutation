@@ -106,6 +106,18 @@ subtest 'the command and API measure a project with a non-ASCII name' => sub {
       'both detections reach the published report';
     my $api = Test::Mutation::run( root => $project, jobs => 1, cache => 0 );
     is [ map { $_->{status} } $api->entries->@* ], [ 'Killed', 'Killed' ], 'the API reports the same two detections';
+    subtest 'baseline and exec copy the project behind a directory link' => sub {
+        my $alias = "$dir/linked-project";
+        Capability::has( 'directory-symlinks', symlink( $project, $alias ), 'the account cannot create a project link' )
+          or return;
+        my @linked   = ( $^X, '-Mblib', 'bin/mutation', '-C', $alias );
+        my $baseline = command( q{}, undef, @linked, 'baseline', '--no-cache' );
+        is $baseline->{exit}, 0, 'the baseline runs the test in the physical project copy' or diag $baseline->{errors};
+        my $id  = $document->{files}{'lib/Arithmetic.pm'}{mutants}[0]{id};
+        my $one = command( q{}, undef, @linked, 'exec', $id, '--', $^X, '-Ilib', '-MArithmetic', '-e',
+            'print Arithmetic::answer() == 7 ? "original" : "changed"' );
+        is $one, { exit => 0, output => 'changed', errors => q{} }, 'exec runs with the selected source changed';
+    };
 };
 
 done_testing;
