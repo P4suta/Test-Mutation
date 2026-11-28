@@ -2,7 +2,10 @@ package Capability;
 use v5.36;
 use Test2::API qw(context);
 
-my %KNOWN = map { $_ => 1 } qw(git class second-perl processor-count unprivileged toolchain);
+my %KNOWN = map { $_ => 1 } qw(
+  git class second-perl processor-count unprivileged toolchain
+  windows-native posix-processes perl-threads utf8-code-page directory-symlinks
+);
 
 sub decision ( $name, $present, $required ) {
     die "no capability is named $name\n" if !$KNOWN{$name};
