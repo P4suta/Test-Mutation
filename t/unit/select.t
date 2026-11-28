@@ -25,6 +25,23 @@ sub selection (@operands) {
     return Test::Mutation::Select::paths( $root, \@operands, \@files );
 }
 
+subtest 'directory and file links select source paths under their physical project' => sub {
+    my $directory = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $project   = "$directory/project";
+    write_file( "$project/lib/Linked.pm", "package Linked;\nsub value { 7 }\n1;\n" );
+    symlink $project, "$directory/alias" or die "link project: $!";
+    symlink 'lib/Linked.pm', "$project/picked" or die "link source: $!";
+    my $config = Test::Mutation::Settings::of_call( { root => "$directory/alias" } );
+    my $wanted = { 'lib/Linked.pm' => [ [ 2, 2 ] ] };
+    is Test::Mutation::Select::paths( "$directory/alias", ['picked:2'], ['lib/Linked.pm'] ), $wanted,
+      'path selection resolves the root and the source';
+    is Test::Mutation::Select::operand_paths( $config, ['picked:2'] ), $wanted,
+      'the command can select an operand before acquiring a workspace';
+    my $selected = Test::Mutation::Select::resolve( config => $config, operands => ['picked:2'] );
+    is $selected->project, $project, 'the public selection identifies the physical project';
+    is $selected->selection->{paths}, $wanted, 'the resolved selection retains the requested source line';
+};
+
 is selection(), {}, 'no operands';
 is selection( 'lib/A.pm:1-2,4', './lib/A.pm:7' ),
   { 'lib/A.pm' => [ [ 1, 2 ], [ 4, 4 ], [ 7, 7 ] ] }, 'repeated file operands combine ranges';
