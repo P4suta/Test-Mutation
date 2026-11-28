@@ -6,6 +6,7 @@ use Types::Standard qw(ArrayRef Bool CodeRef Dict Str);
 use Type::Params    qw(signature_for);
 use Test::Mutation::Error;
 use Test::Mutation::Project;
+use Test::Mutation::Windows::FileTime;
 
 our $VERSION = '0.001';
 
@@ -53,7 +54,7 @@ sub prepare ($arg) {
         my $made  = ( stat "$root/Makefile" )[9];
         if ( $made <= $input && !-l "$root/$recipe" ) {
             my $older = $made - 1;
-            Time::HiRes::utime( $older, $older, "$root/$recipe" )
+            utime( $older, $older, "$root/$recipe" )
               or Test::Mutation::Error::raise( 'file-unwritable', path => $recipe, reason => "$!" );
         }
     }
@@ -61,22 +62,32 @@ sub prepare ($arg) {
     return \@command;
 }
 
+sub _is_current ( $product, $source ) {
+    if ( $Config{osname} eq 'MSWin32' ) {
+        my $current = Test::Mutation::Windows::FileTime::snapshot($product);
+        my $input   = Test::Mutation::Windows::FileTime::snapshot($source);
+        return defined $current && defined $input
+          && Test::Mutation::Windows::FileTime::modified($current) ge Test::Mutation::Windows::FileTime::modified($input);
+    }
+    my $current = ( Time::HiRes::stat($product) )[9];
+    my $input   = ( Time::HiRes::stat($source) )[9];
+    return defined $current && defined $input && $current >= $input;
+}
+
 sub _check_products ( $arg, $command ) {
     my $root     = $arg->root;
     my @products = $arg->native->{objects}->@*;
     for my $xs ( $arg->native->{sources}->@* ) {
-        my $time       = ( Time::HiRes::stat("$root/$xs") )[9];
         my ($stem)     = $xs =~ m{([^/]+)[.]xs(?:[.]\Q$^O\E)?\z};
         my @named      = grep { m{(?:\A|/)\Q$stem.$Config{dlext}\E\z} } @products;
         my @candidates = @named ? @named : @products;
-        my $current    = grep { ( Time::HiRes::stat("$root/$_") )[9] >= $time } @candidates;
+        my $current    = grep { _is_current( "$root/$_", "$root/$xs" ) } @candidates;
         _stale( $xs, $command ) if !$current;
     }
     for my $source ( $arg->targets->@* ) {
         my $copy = "blib/$source";
         next unless $source =~ m{\Alib/} && -f "$root/$copy";
-        _stale( $copy, $command )
-          if ( Time::HiRes::stat("$root/$copy") )[9] < ( Time::HiRes::stat("$root/$source") )[9];
+        _stale( $copy, $command ) unless _is_current( "$root/$copy", "$root/$source" );
     }
     return [];
 }

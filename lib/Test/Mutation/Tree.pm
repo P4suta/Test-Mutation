@@ -11,6 +11,7 @@ use Types::Standard qw(ArrayRef Bool HashRef Int Optional Slurpy Str);
 use Type::Params    qw(signature_for);
 use Test::Mutation::Error;
 use Test::Mutation::Signals;
+use Test::Mutation::Windows::FileTime;
 
 our $VERSION = '0.001';
 
@@ -185,11 +186,21 @@ sub _copy_node ( $source, $target ) {
         return q{directory};
     }
     return q{} if !-f _;
+    my $stamp;
+    if ( $^O eq 'MSWin32' ) {
+        $stamp = Test::Mutation::Windows::FileTime::snapshot($source)
+          // Test::Mutation::Error::raise( 'file-unreadable', path => $source, reason => "$^E" );
+    }
     File::Copy::copy( $source, $target )
       or Test::Mutation::Error::raise( 'file-uncopyable', source => $source, target => $target, reason => "$!" );
     _copy_mode( $source, $target );
-    Time::HiRes::utime( $status[8], $status[9], $target )
-      or Test::Mutation::Error::raise( 'file-time-unsettable', path => $target, reason => "$!" );
+    if ( defined $stamp ) {
+        Test::Mutation::Windows::FileTime::apply( $target, $stamp );
+    }
+    else {
+        Time::HiRes::utime( $status[8], $status[9], $target )
+          or Test::Mutation::Error::raise( 'file-time-unsettable', path => $target, reason => "$!" );
+    }
     return q{file};
 }
 
