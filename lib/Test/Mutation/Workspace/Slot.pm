@@ -95,12 +95,12 @@ sub _replace ( $root, $relative, $bytes ) {
     my $reason = "$!";
 
     if ( $^O eq 'MSWin32' && !( $mode & oct '200' ) && !-l $path ) {
-        chmod $mode | oct '200', $path
-          or Test::Mutation::Error::raise( 'file-mode-unsettable', path => $path, reason => "$!" );
-        return if rename $output->filename, $path;
-        $reason = "$!";
-        chmod $mode, $path
-          or Test::Mutation::Error::raise( 'file-mode-unsettable', path => $path, reason => "$!" );
+        require Test::Mutation::Windows::Path;
+        require XSLoader;
+        XSLoader::load( 'Test::Mutation', $VERSION ) unless __PACKAGE__->can('_replace_readonly');
+        my $error = _replace_readonly( map { Test::Mutation::Windows::Path::wide($_) } $output->filename, $path );
+        return unless $error;
+        $reason = "Windows error $error";
     }
     return Test::Mutation::Error::raise( 'file-unrenamable', path => $path, reason => $reason );
 }
@@ -131,6 +131,8 @@ Installs the new bytes in the source and the matching products listed by C<produ
 
 Replaces the source and matching built copies with the supplied bytes and returns their relative paths.
 The replacement preserves executable and read-only modes.
+On Windows, a read-only destination requires support for C<FileRenameInfoEx> with C<FILE_RENAME_FLAG_IGNORE_READONLY_ATTRIBUTE>.
+If Windows refuses the rename, the original file retains its contents and attributes.
 A built script can retain its installed interpreter line.
 
 =cut

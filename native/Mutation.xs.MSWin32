@@ -9,7 +9,44 @@
 #ifndef PROC_THREAD_ATTRIBUTE_JOB_LIST
 #define PROC_THREAD_ATTRIBUTE_JOB_LIST ProcThreadAttributeValue(13, FALSE, TRUE, FALSE)
 #endif
+#ifndef FILE_RENAME_FLAG_IGNORE_READONLY_ATTRIBUTE
+#define FILE_RENAME_FLAG_IGNORE_READONLY_ATTRIBUTE 0x00000040
+#define FileRenameInfoEx ((FILE_INFO_BY_HANDLE_CLASS)22)
+#endif
 #include "native/job.h"
+
+static DWORD
+tm_replace_readonly(const WCHAR *source, const WCHAR *target)
+{
+    HANDLE file;
+    FILE_RENAME_INFO *rename;
+    DWORD capacity, bytes, length, error;
+
+    capacity = GetFullPathNameW(target, 0, NULL, NULL);
+    if (!capacity)
+        return GetLastError();
+    bytes = FIELD_OFFSET(FILE_RENAME_INFO, FileName) + capacity * sizeof(WCHAR);
+    rename = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, bytes);
+    if (!rename)
+        return ERROR_NOT_ENOUGH_MEMORY;
+    length = GetFullPathNameW(target, capacity, rename->FileName, NULL);
+    if (!length || length >= capacity) {
+        error = length ? ERROR_INSUFFICIENT_BUFFER : GetLastError();
+    } else {
+        rename->Flags = FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_IGNORE_READONLY_ATTRIBUTE;
+        rename->FileNameLength = length * sizeof(WCHAR);
+        file = CreateFileW(source, DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+        if (file == INVALID_HANDLE_VALUE) {
+            error = GetLastError();
+        } else {
+            error = SetFileInformationByHandle(file, FileRenameInfoEx, rename, bytes) ? ERROR_SUCCESS : GetLastError();
+            CloseHandle(file);
+        }
+    }
+    HeapFree(GetProcessHeap(), 0, rename);
+    return error;
+}
 
 static DWORD
 tm_private_directory(const WCHAR *parent, const WCHAR *path)
@@ -326,6 +363,17 @@ _handle_snapshot(handle)
         RETVAL = tm_file_snapshot(INT2PTR(HANDLE, handle));
         if (!RETVAL)
             XSRETURN_UNDEF;
+    OUTPUT:
+        RETVAL
+
+MODULE = Test::Mutation  PACKAGE = Test::Mutation::Workspace::Slot
+
+unsigned long
+_replace_readonly(source, target)
+        SV *source
+        SV *target
+    CODE:
+        RETVAL = tm_replace_readonly((const WCHAR *)SvPVbyte_nolen(source), (const WCHAR *)SvPVbyte_nolen(target));
     OUTPUT:
         RETVAL
 
