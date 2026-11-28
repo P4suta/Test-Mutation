@@ -1,6 +1,7 @@
 use v5.36;
 use Test2::V0;
 use Cwd        ();
+use Encode     ();
 use File::Temp ();
 use lib 't/e2e/lib';
 use Fixture qw(write_file);
@@ -10,7 +11,12 @@ use Test::Mutation::Workspace;
 use Test::Mutation::Witness;
 
 plan skip_all => 'the Windows pool passes native handles' unless $^O eq 'MSWin32';
-my $base = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+require Win32;
+my $page = 'cp' . Win32::GetACP();
+my ($name) = grep { defined } map { eval { Encode::encode( $page, $_, Encode::FB_CROAK() | Encode::LEAVE_SRC() ) } }
+  chr(0x6e2c) . chr(0x5b9a), chr(0xe9), chr(0x3b1);
+my $base = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) ) . q{/} . ( $name // 'test' );
+mkdir $base or die "create measurement directory: $!";
 mkdir "$base/project" or die "create project: $!";
 mkdir "$base/tmp"     or die "create temp: $!";
 local @ENV{qw(TMP TEMP TMPDIR)} = ("$base/tmp") x 3;

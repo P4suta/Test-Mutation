@@ -77,15 +77,15 @@ sub _reclaim ($parent) {
 
 sub _owner_handle ( $path, $create ) {
     if ( $^O eq 'MSWin32' ) {
-        require Encode;
         require IO::File;
         require Win32API::File;
+        require Test::Mutation::Windows::Path;
         my $access = Win32API::File::GENERIC_READ();
         $access |= Win32API::File::GENERIC_WRITE() if $create;
         my $sharing =
           Win32API::File::FILE_SHARE_READ() | Win32API::File::FILE_SHARE_WRITE() | Win32API::File::FILE_SHARE_DELETE();
         my $mode   = $create ? Win32API::File::CREATE_NEW() : Win32API::File::OPEN_EXISTING();
-        my $native = Win32API::File::CreateFileW( Encode::encode( 'UTF-16LE', "$path\0" ),
+        my $native = Win32API::File::CreateFileW( Test::Mutation::Windows::Path::wide($path),
             $access, $sharing, [], $mode, Win32API::File::FILE_FLAG_OPEN_REPARSE_POINT(), [] )
           or return;
         my $handle = IO::File->new;
