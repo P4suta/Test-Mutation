@@ -1,8 +1,9 @@
 use v5.36;
 use Test2::V0;
-use Config  qw(%Config);
-use English qw(-no_match_vars);
-use Errno   ();
+use File::Temp ();
+use Config     qw(%Config);
+use English    qw(-no_match_vars);
+use Errno      ();
 
 my %kernel;
 
@@ -55,7 +56,7 @@ subtest 'adoption requires a known ABI, an observable child table and verified k
           'probe wait support before enabling and verifying adoption';
     }
 
-    for my $configuration ( { archname => 'riscv64-linux' }, { ptrsize => 4 }, { longsize => 4 } ) {
+    for my $configuration ( { archname => 'riscv64-linux' }, { ptrsize => 4 }, { longsize => 4 }, { intsize => 8 } ) {
         ok !with_linux( $configuration, proc_files(q{}), \&Test::Mutation::Pool::Linux::adopt ),
           'reject an unknown or non-LP64 ABI before a system call';
     }
@@ -150,6 +151,75 @@ subtest 'observation refuses invalid identifiers and unsupported ABIs before a k
         isa_ok $error, 'Test::Mutation::Error';
         is $error->id, 'process-wait-failed', 'a different ABI cannot issue either wait system call';
     }
+};
+
+subtest 'adoption falls back only after undoing an unconfirmed change' => sub {
+    for my $case (
+        [ 'wait denied',  ['wait'] ],
+        [ 'set denied',   [qw(wait set)] ],
+        [ 'get denied',   [qw(wait set get clear)] ],
+        [ 'inactive',     [qw(wait set get clear)] ],
+        [ 'clear denied', [qw(wait set get clear)] ],
+      )
+    {
+        my ( $fault, $expected ) = @$case;
+        my @calls;
+        local $kernel{call} = sub {
+            my ( $number, $operation, $value ) = @_;
+            if ( $number == 247 ) {
+                push @calls, 'wait';
+                return $fault eq 'wait denied' ? failure( Errno::EPERM() ) : 0;
+            }
+            if ( $operation == 37 ) {
+                push @calls, 'get';
+                return failure( Errno::EPERM() ) if $fault eq 'get denied';
+                $_[2] = pack 'i', 0;
+                return 0;
+            }
+            push @calls, $value ? 'set' : 'clear';
+            return failure( Errno::EPERM() ) if "$calls[-1] denied" eq $fault;
+            return 0;
+        };
+        if ( $fault eq 'clear denied' ) {
+            my $error = dies { with_linux( {}, proc_files(q{}), \&Test::Mutation::Pool::Linux::adopt ) };
+            isa_ok $error, 'Test::Mutation::Error';
+            is $error->id, 'process-unstartable', 'a supervisor with uncertain ownership cannot start its task';
+        }
+        else {
+            ok !with_linux( {}, proc_files(q{}), \&Test::Mutation::Pool::Linux::adopt ), $fault;
+        }
+        is \@calls, $expected, 'no unverified mode remains active';
+    }
+};
+
+subtest 'a foreign platform cannot interpret a Linux child table' => sub {
+    my $error = dies {
+        with_linux(
+            {},
+            proc_files('42'),
+            sub {
+                local $^O = 'darwin';
+                return Test::Mutation::Pool::Linux::children();
+            }
+        );
+    };
+    isa_ok $error, 'Test::Mutation::Error';
+    is $error->id, 'process-wait-failed', 'the calling operating system must use the Linux PID namespace';
+};
+
+subtest 'procfs distinguishes an empty child table from a read failure' => sub {
+    my $directory = File::Temp->newdir;
+    my $file      = "$directory/children";
+    open my $out, '>:raw', $file or die "open $file: $!";
+    print {$out} "24 61 " or die "write $file: $!";
+    close $out            or die "close $file: $!";
+    my $read = Test::Mutation::Pool::Linux->can('_read_proc');
+    is $read->($file), '24 61 ', 'all child records were read';
+    open $out, '>:raw', $file or die "open $file: $!";
+    close $out or die "close $file: $!";
+    is $read->($file),                 q{},   'zero bytes are a valid snapshot';
+    is $read->( $directory->dirname ), undef, 'a directory cannot provide a child table';
+    is $read->("$file.missing"),       undef, 'a missing table is unavailable';
 };
 
 done_testing;
