@@ -591,7 +591,8 @@ subtest 'run and exec report the workspace retained after an unverified lease' =
     my $exec_id = Test::Mutation::mutants( { root => $project } )->[0]->id;
     my $finish  = \&Test::Mutation::Workspace::Processes::finish;
     for my $command (qw(library run exec)) {
-        my $temporary = directory();
+        my $temporary = directory() . '/retained [work]';
+        mkdir $temporary or die "create temporary directory: $!";
         local @ENV{qw(TMPDIR TMP TEMP)} = ($temporary) x 3;
         my @checked;
         no warnings 'redefine';
