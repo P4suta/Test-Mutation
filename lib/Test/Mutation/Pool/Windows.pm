@@ -68,22 +68,23 @@ sub run_command ( $command, $cwd ) {
 
 sub _launch_task ( $self, $task, $relay ) {
     my $characters = \&Test::Mutation::Windows::Path::characters;
-    my %env;
-    for my $name ( keys %ENV ) {
-        my $value = $ENV{$name};
-        $env{ uc $characters->($name) } = $characters->($value) if defined $value;
+    my %inherited  = %ENV;
+    my %variables;
+    for my $name ( keys %inherited ) {
+        my $value = $inherited{$name};
+        $variables{ uc $characters->($name) } = $characters->($value) if defined $value;
     }
     for my $key ( keys $task->{env}->%* ) {
         my $name = uc $characters->($key);
-        if ( defined $task->{env}{$key} ) { $env{$name} = $characters->( $task->{env}{$key} ) }
-        else                              { delete $env{$name} }
+        if ( defined $task->{env}{$key} ) { $variables{$name} = $characters->( $task->{env}{$key} ) }
+        else                              { delete $variables{$name} }
     }
-    my $block   = join "\0", map { "$_=$env{$_}" } sort keys %env;
+    my $block   = join "\0", map { "$_=$variables{$_}" } sort keys %variables;
     my $cwd     = $characters->( $task->{cwd} );
     my @command = map { $characters->($_) } $task->{command}->@*;
     my $program = $command[0];
     $program = File::Spec::Win32->rel2abs( $program, $cwd ) if $program =~ m{[/:\\]};
-    my $search = defined $env{PATH} ? $env{PATH} : q{};
+    my $search = defined $variables{PATH} ? $variables{PATH} : q{};
     my $path   = join q{;}, map { File::Spec::Win32->rel2abs( $_, $cwd ) } $cwd, split /;/, $search;
     my ( $owner, $witness ) =
       $task->{observation} ? Test::Mutation::Witness::native_handle( $task->{observation}{directory} ) : ( undef, 0 );
