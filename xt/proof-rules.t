@@ -2,6 +2,7 @@ use v5.36;
 use utf8;
 use Test2::V0;
 use CPAN::Meta::YAML ();
+use JSON::PP         ();
 use TOML::Tiny       ();
 use lib 't/lib', 'xt/lib';
 use Gate;
@@ -69,6 +70,22 @@ subtest 'each proof build has a named architecture and fixed image references' =
         like $build, qr/^FROM runtime AS proof-\Q$arch\E\nRUN --mount=from=archive-\Q$arch\E,/m,
           "$arch extracts the pinned archive for its own architecture";
     }
+};
+
+subtest 'Renovate reads the Debian repositories of the proof image' => sub {
+    my $updates = JSON::PP::decode_json( Test::Mutation::Source::read_bytes('.github/renovate.json') );
+    my ($packages) = grep {
+             join( q{,}, @{ $_->{matchFileNames} || [] } ) eq 'xt/proofs/Dockerfile'
+          && join( q{,}, @{ $_->{matchManagers}    || [] } ) eq 'dockerfile'
+          && join( q{,}, @{ $_->{matchDatasources} || [] } ) eq 'deb'
+    } $updates->{packageRules}->@*;
+    is $packages && $packages->{registryUrls},
+      [
+        'https://deb.debian.org/debian?suite=bookworm&components=main&binaryArch=amd64',
+        'https://deb.debian.org/debian?suite=bookworm-updates&components=main&binaryArch=amd64',
+        'https://deb.debian.org/debian-security?suite=bookworm-security&components=main&binaryArch=amd64',
+      ],
+      'only the proof image uses these Debian repositories';
 };
 
 done_testing;
