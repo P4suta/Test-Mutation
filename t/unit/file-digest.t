@@ -76,4 +76,29 @@ for my $replacements ( 1, 2 ) {
       'a later read sees the stable bytes';
 }
 
+subtest 'filesystems without native identifiers retain content checks' => sub {
+    my $folder = File::Temp::tempdir( CLEANUP => 1 );
+    my $input  = "$folder/content";
+    write_file( $input, 'old' );
+    my $later = Time::HiRes::time() + 60;
+    my $reads = 0;
+    local $on_read_close                            = sub { ++$reads; return };
+    local $INC{'Test/Mutation/Windows/FileTime.pm'} = __FILE__;
+    local $^O                                       = 'MSWin32';
+    no warnings qw(once redefine);
+    local *Time::HiRes::time                                  = sub () { return $later };
+    local *Test::Mutation::Windows::FileTime::snapshot        = sub ($name) { return };
+    local *Test::Mutation::Windows::FileTime::snapshot_handle = sub ($handle) { return };
+
+    for my $bytes (qw(old new)) {
+        write_file( $input, $bytes );
+        utime $past, $past, $input or die "preserve input time: $!";
+        my $digest = Digest::SHA::sha256_hex($bytes);
+        is Test::Mutation::Store::Key::file($input), $digest, 'each content digest comes from the file';
+        my $state = Test::Mutation::Tree::snapshot( root => $folder, skip => [] );
+        is( ( split /\0/, $state->{content}, 2 )[1], $digest, 'aged workspace metadata retains the content digest' );
+    }
+    is $reads, 2, 'a coarse or unavailable identity cannot serve a cached digest';
+};
+
 done_testing;
