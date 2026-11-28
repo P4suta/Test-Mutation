@@ -2907,6 +2907,13 @@ DISTRIBUTIONS
       base 0
       lib 0
       perl 5.008
+  Win32-Process-0.18
+    pathname: J/JD/JDB/Win32-Process-0.18.tar.gz
+    provides:
+      Win32::Process 0.18
+    requirements:
+      ExtUtils::MakeMaker 0
+      perl 5.006
   Win32-ShellQuote-0.003001
     pathname: H/HA/HAARG/Win32-ShellQuote-0.003001.tar.gz
     provides:
