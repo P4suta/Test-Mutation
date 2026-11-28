@@ -673,6 +673,29 @@ subtest 'an incomplete cleanup keeps the backup available for recovery' => sub {
     Test::Mutation::Tree::remove( $workspace->directory );
 };
 
+subtest 'a substituted POSIX lease prevents restoration of the original project' => sub {
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'POSIX workspaces identify the inherited file lease' )
+      or return;
+    my $root = File::Temp::tempdir( CLEANUP => 1 );
+    write_file( "$root/file", 'original' );
+    my $workspace = Test::Mutation::Workspace::acquire($root);
+    my $config    = Test::Mutation::Settings::of_call( { root => $root, in_place => 1 } );
+    my $run       = { root => $root, project => $root, config => $config, workspace => $workspace };
+    Test::Mutation::Runner::_prepare_project( $run, Test::Mutation::Select::resolve( config => $config ) );
+    my $backup = $run->{guard}{backup};
+    my $path   = $workspace->directory . '/processes';
+    my $lease  = Test::Mutation::Workspace::Processes::inherit($path);
+    rename $path, "$path.original" or die "move lease: $!";
+    write_file( $path, q{} );
+    write_file( "$root/file", 'changed during the test' );
+    like dies { Test::Mutation::Runner::_release_workspace($run) }, qr/still hold the workspace/,
+      'restoration requires the original lease';
+    is Test::Mutation::Source::read_bytes("$root/file"), 'changed during the test', 'the original project is left alone';
+    ok -f "$backup/file", 'the backup remains available';
+    close $lease or die "release original lease: $!";
+    Test::Mutation::Tree::remove( $workspace->directory ) if -d $workspace->directory;
+};
+
 ## use critic
 
 done_testing;
