@@ -1,5 +1,6 @@
 use v5.36;
 use Test2::V0;
+use Config qw(%Config);
 use Cwd        ();
 use File::Temp ();
 use lib 't/e2e/lib';
@@ -231,7 +232,7 @@ PERL
     is $boundary->(1), [ 'Survived', 0, undef ], 'the changed limit invalidates the old verdict before cache sampling';
     is $boundary->(0), [ 'Survived', 0, undef ], 'fresh tests agree with the cached run';
 
-    local $ENV{PERL5LIB} = join q{:}, "$area/imports", grep { defined } $ENV{PERL5LIB};
+    local $ENV{PERL5LIB} = join $Config{path_sep}, "$area/imports", grep { defined } $ENV{PERL5LIB};
     write_file( "$area/imports/Enter.pm", "package Enter; use Cwd (); $enter; 1;\n" );
     write_file( "$area/imports/Leave.pm", "package Leave; $leave; 1;\n" );
     $source->( 'use Enter ();', 'use Leave ();' );
@@ -244,7 +245,7 @@ subtest 'a detecting test depends on the file read by an imported constant' => s
     my $area = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
     my $root = "$area/project";
     local $ENV{PERL5OPT}          = '-Mstrict';
-    local $ENV{PERL5LIB}          = join q{:}, "$area/modules", grep { defined } $ENV{PERL5LIB};
+    local $ENV{PERL5LIB}          = join $Config{path_sep}, "$area/modules", grep { defined } $ENV{PERL5LIB};
     local $ENV{TEST_IMPORTED_MAX} = write_file( "$area/data/limit", "7\n" );
     write_file( "$area/modules/Threshold.pm", <<'PERL' );
 package Threshold;
