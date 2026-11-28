@@ -32,7 +32,7 @@ sub proc_files ($children) {
 }
 
 sub failure ($error) {
-    $OS_ERROR = $error;    ## no critic (Variables::RequireLocalizedPunctuationVars)
+    $OS_ERROR = $error;                                                                         ## no critic (Variables::RequireLocalizedPunctuationVars)
     return -1;
 }
 
@@ -83,6 +83,72 @@ subtest 'child enumeration accepts only a complete list in the supervisor namesp
         my $error = dies { with_linux( {}, $files, \&Test::Mutation::Pool::Linux::children ) };
         isa_ok $error, 'Test::Mutation::Error';
         is $error->id, 'process-wait-failed', 'a missing or foreign namespace supplies no child';
+    }
+};
+
+subtest 'nonconsuming waits distinguish running, exited and absent children' => sub {
+    my @reports = (
+        [ 1, 42, -Errno::EINTR() ],
+        [ 1, 42, 0 ],
+        [ 1, 42, 42 ],
+        [ 1, 42, 42 ],
+        [ 0, 0,  0 ],
+        [ 0, 0,  42 ],
+        [ 0, 0,  -Errno::ECHILD() ],
+        [ 1, 42, -Errno::ECHILD() ],
+        [ 1, 42, 83 ],
+        [ 0, 0,  -Errno::EPERM() ],
+    );
+    local $kernel{call} = sub {
+        my ( $number, $kind, $pid, $info, $flags, $rusage ) = @_;
+        my $report = shift @reports or die "wait request after the final report\n";
+        is [ $number, $kind, $pid, $flags, $rusage ], [ 247, @$report[ 0, 1 ], 0x01000005, 0 ],
+          'wait only observes exit for the requested scope';
+        is $info, "\0" x 128, 'each wait supplies an empty Linux siginfo_t';
+        if ( $report->[2] < 0 ) {
+            $_[3] = 'x' x 128;
+            return failure( -$report->[2] );
+        }
+        substr $_[3], 16, 4, pack 'l', $report->[2];
+        return 0;
+    };
+    with_linux(
+        {},
+        proc_files(q{}),
+        sub {
+            ok !Test::Mutation::Pool::Linux::exited(42),     'an interrupted poll retries and observes a live child';
+            ok Test::Mutation::Pool::Linux::exited(42),      'the child exited';
+            ok Test::Mutation::Pool::Linux::exited(42),      'observing an exit preserves its wait status';
+            ok Test::Mutation::Pool::Linux::has_children(),  'a running child remains';
+            ok Test::Mutation::Pool::Linux::has_children(),  'an exited child still needs reaping';
+            ok !Test::Mutation::Pool::Linux::has_children(), 'ECHILD establishes that no children remain';
+            for my $query (
+                sub { Test::Mutation::Pool::Linux::exited(42) },
+                sub { Test::Mutation::Pool::Linux::exited(42) },
+                \&Test::Mutation::Pool::Linux::has_children
+              )
+            {
+                my $error = dies { $query->() };
+                isa_ok $error, 'Test::Mutation::Error';
+                is $error->id, 'process-wait-failed',
+                  'an unexpected PID, missing child or failed wait has a typed error';
+            }
+            return;
+        }
+    );
+    is \@reports, [], 'the kernel received every expected query';
+};
+
+subtest 'observation refuses invalid identifiers and unsupported ABIs before a kernel call' => sub {
+    for my $pid ( -1, 0, 1, 4.3, 2_147_483_648 ) {
+        ok dies {
+            with_linux( {}, proc_files(q{}), sub { Test::Mutation::Pool::Linux::exited($pid) } )
+        }, 'a reserved or out-of-range PID has no specific wait';
+    }
+    for my $query ( sub { Test::Mutation::Pool::Linux::exited(42) }, \&Test::Mutation::Pool::Linux::has_children ) {
+        my $error = dies { with_linux( { archname => 's390x-linux' }, proc_files(q{}), $query ) };
+        isa_ok $error, 'Test::Mutation::Error';
+        is $error->id, 'process-wait-failed', 'a different ABI cannot issue either wait system call';
     }
 };
 
