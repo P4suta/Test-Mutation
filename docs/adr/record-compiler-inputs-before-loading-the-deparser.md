@@ -13,7 +13,8 @@ The same modules can also be dependencies of the program.
 ## Decision
 
 Load the compiler input observer under a generation-specific name using [Perl's compiler interface](https://perldoc.perl.org/O).
-At the end of compilation, record the inputs and delegate deparsing to the selected interpreter's `B::Deparse`.
+Capture the inputs before invoking the selected interpreter's `B::Deparse`.
+Publish the bytes after deparsing to exclude modules loaded by the writer.
 Syntax-only tasks use Perl's `-c` switch and the same observer.
 
 ## Alternatives
