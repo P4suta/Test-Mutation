@@ -126,9 +126,15 @@ subtest 'kernel readiness feeds complete stdout and stderr to the common pool' =
 };
 
 subtest 'each failed launch completes independently' => sub {
+    my %failures;
     my $r = exercise(
         sub ($clock) {
-            run_tasks( $clock, sub { }, task(), task() );
+            run_tasks(
+                $clock,
+                sub ( $task, $result ) { $failures{ $task->{command}[0] } = $result->{errors} },
+                task( command => ['absent.exe'] ),
+                task( command => ['denied.exe'] )
+            );
         },
         [ undef, 2 ],
         [ undef, 5 ]
@@ -137,8 +143,8 @@ subtest 'each failed launch completes independently' => sub {
     is $count,                                2, 'two failed starts occupy distinct slots';
     is [ sort map { $_->{exit} } @$results ], [ 127, 127 ], 'both absent processes failed to start';
     is [ map { $_->{duration} } @$results ],  [ 0,   0 ],   'a launch failure did not run a child';
-    is [ sort map { $_->{errors} =~ /Windows error (\d+)/ ? $1 : 'missing' } @$results ], [ 2, 5 ],
-      'each child error remains associated with the corresponding result';
+    is \%failures, { 'absent.exe' => match(qr/Windows error 2\b/), 'denied.exe' => match(qr/Windows error 5\b/) },
+      'the missing and inaccessible programs keep their own native errors';
     is $work, { spawns => 2 }, 'both attempts count';
     is $r->{counts}, [1], 'a failed launch opens no streams';
 };
@@ -205,15 +211,29 @@ subtest 'Windows launches never hold a POSIX process identifier' => sub {
 };
 
 subtest 'a deadline terminates only the active job' => sub {
-    my $p = job( 1, 5, [ [], [undef] ], [ [], [undef] ] );
+    my $p    = job( 1, 5, [ [], [undef] ], [ [], [undef] ] );
+    my $long = job( 0, 6, [ ["1..1\nok 1\n"], [undef] ], [ [undef] ] );
+    my %result;
     my $r = exercise(
         sub ($clock) {
             $clock->{step} = 2;
-            run_tasks( $clock, sub { }, task() );
+            run_tasks(
+                $clock,
+                sub ( $task, $got ) {
+                    my $name = $task->{command}[0];
+                    $result{$name} = $got;
+                    ok !$long->{ended}, 'the second job is still running when the first deadline completes'
+                      if $name eq 'short.exe';
+                },
+                task( command => ['short.exe'] ),
+                task( command => ['long.exe'], timeout => 20 )
+            );
         },
-        [ $p, 11 ]
+        [ $p,    11 ],
+        [ $long, 12 ]
     );
-    is $r->{result}[1][0], hash {
+    is $r->{result}[0], 2, 'both jobs returned a result';
+    is $result{'short.exe'}, hash {
         field timed_out  => 1;
         field overflowed => 0;
         field stopped    => 0;
@@ -223,6 +243,8 @@ subtest 'a deadline terminates only the active job' => sub {
         etc
     }, 'the kernel confirmed termination at the deadline before the last pipe read';
     ok $p->{ended}, 'the native job received the termination request';
+    is $result{'long.exe'}, hash { field passed => 1; field timed_out => 0; field exit => 0; etc },
+      'the job with time remaining finishes its own TAP normally';
 };
 
 subtest 'pending standard output does not delay standard error' => sub {
