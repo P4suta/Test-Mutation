@@ -447,27 +447,32 @@ sub _previous_report ( $directory, $select ) {
     return;
 }
 
-sub _summary_separator ( $path, $used ) {
-    return q{} unless $used;
-    my $previous = IO::File->new( $path, '<:raw' ) or return "\n";
-    my $last     = seek( $previous, -1, SEEK_END ) ? getc $previous : undef;
-    return defined $last && $last =~ /[\r\n]/ ? q{} : "\n";
+sub _summary_separator ( $file, $used, $readable ) {
+    return q{}  unless $used;
+    return "\n" unless $readable && sysseek( $file, -1, SEEK_END );
+    my $read = sysread $file, my $last, 1;
+    return $read && $last =~ /[\r\n]/ ? q{} : "\n";
 }
 
 sub _report_to_github ( $result, $world, $config ) {
     my $path = $world->{env}{GITHUB_STEP_SUMMARY};
     if ( defined $path && length $path ) {
+        require Encode;
         my @reports = map { File::Spec->catfile( $config->report_dir, $FILE_REPORT{$_} ) }
           grep { exists $FILE_REPORT{$_} } $config->format->@*;
-        my $target = File::Spec->rel2abs( $path, $config->root );
-        open my $file, '>>:raw:encoding(UTF-8)', $target
+        if ( $^O eq 'MSWin32' ) {
+            tr{\\}{/} for @reports;
+        }
+        my $target   = File::Spec->rel2abs( $path, $config->root );
+        my $readable = IO::File->new( $target, '+>>:raw' );
+        my $file     = $readable || IO::File->new( $target, '>>:raw' )
           or Test::Mutation::Error::raise( 'file-unwritable', path => $path, reason => "$!" );
         flock $file, LOCK_EX or Test::Mutation::Error::raise( 'file-unwritable', path => $path, reason => "$!" );
         my $used      = -s $file;
-        my $separator = _summary_separator( $target, $used );
+        my $separator = _summary_separator( $file, $used, $readable );
         my $markdown =
           Test::Mutation::Report::GitHub::summary( $result, $result->min_score, \@reports, $used + length $separator );
-        print {$file} ( length $markdown ? $separator . $markdown : q{} )
+        print {$file} Encode::encode( 'UTF-8', length $markdown ? $separator . $markdown : q{} )
           or Test::Mutation::Error::raise( 'file-unwritable', path => $path, reason => "$!" );
         close $file or Test::Mutation::Error::raise( 'file-unclosable', path => $path, reason => "$!" );
     }
