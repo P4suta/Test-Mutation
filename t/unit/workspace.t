@@ -170,4 +170,17 @@ my $outside = Test::Mutation::Workspace::acquire($project);
 unlike $outside->directory, qr{\A\Q$project\E(?:/|\z)}, 'a temporary parent inside the checkout falls back outside';
 $outside->release(0);
 
+subtest 'a temporary directory alias into the checkout is refused' => sub {
+    my $inside = "$project/temporary";
+    mkdir $inside or die "create $inside: $!";
+    my $alias = "$parent/linked-temporary";
+    Capability::has( 'directory-symlinks', symlink( $inside, $alias ), 'the account cannot create a directory link' )
+      or return;
+    local @ENV{qw(TMPDIR TMP TEMP)} = ($alias) x 3;
+    my $workspace = Test::Mutation::Workspace::acquire($project);
+    my $physical  = Test::Mutation::Tree::physical( $workspace->directory );
+    ok !Test::Mutation::Tree::contains( $project, $physical ), 'the run uses a physical directory outside the checkout';
+    ok $workspace->release(0),                                 'the acquired workspace can be released';
+};
+
 done_testing;
