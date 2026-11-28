@@ -4,7 +4,7 @@ use Test2::API qw(context);
 
 my %KNOWN = map { $_ => 1 } qw(
   git class second-perl processor-count unprivileged toolchain
-  windows-native posix-processes linux-subreaper perl-threads utf8-code-page directory-symlinks
+  windows-native darwin posix-processes linux-subreaper perl-threads utf8-code-page directory-symlinks
 );
 
 sub decision ( $name, $present, $required ) {
