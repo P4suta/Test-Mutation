@@ -1,8 +1,10 @@
 use v5.36;
 use Test2::V0;
-use Cwd        ();
-use Encode     ();
-use File::Temp ();
+use Cwd               ();
+use Encode            ();
+use File::Basename    ();
+use File::Spec::Win32 ();
+use File::Temp        ();
 use Test::Mutation::Store::Key;
 use Test::Mutation::Windows::Path;
 
@@ -46,4 +48,43 @@ isnt $key->( $first_root, 'alias/missing/lib' ), $key->( $other_root, 'alias/mis
 my $absent = $key->( $first_root, 'missing/lib' );
 $targets{"$first_root/missing/lib"} = 'D:/first/repo/missing/lib';
 is $key->( $first_root, 'missing/lib' ), $absent, 'a formerly absent project directory has the same key';
+
+for my $root (@projects) {
+    mkdir "$root/opaque" or die "create the inaccessible target: $!";
+}
+isnt $key->( $first_root, 'opaque' ), $key->( $other_root, 'opaque' ),
+  'a directory without an available final name keeps its checkout identity';
+
+{
+    no warnings 'once';
+    my ( $dirname, $basename ) = ( File::Basename->can('dirname'), File::Basename->can('basename') );
+    local *Test::Mutation::Store::Key::Config = { path_sep => q{;} };
+    local *File::Spec::rel2abs                = sub ( $class, $path, $base = 'Q:/work' ) {
+        return File::Spec::Win32->rel2abs( $path, File::Spec::Win32->rel2abs( $base, 'Q:/work' ) );
+    };
+    local *File::Spec::catdir       = sub ( $class, @parts ) { return File::Spec::Win32->catdir(@parts) };
+    local *File::Basename::dirname  = sub ($path) { return $dirname->( $path  =~ tr{\\}{/}r ) };
+    local *File::Basename::basename = sub ($path) { return $basename->( $path =~ tr{\\}{/}r ) };
+    my $relative_root = 'unavailable-checkout';
+    my $absolute_root = "Q:/work/$relative_root";
+    $targets{"$absolute_root/tools"} = "$absolute_root/tools";
+    my $unopened = Test::Mutation::Store::Key::environment( { PERLLIB => 'tools' }, $relative_root );
+    $targets{$relative_root} = $absolute_root;
+    is Test::Mutation::Store::Key::environment( { PERLLIB => 'tools' }, $relative_root ), $unopened,
+      'a relative project root keeps its absolute location while its handle is unavailable';
+    $targets{'Q:/project'}     = 'Q:/project';
+    $targets{'Q:/project/lib'} = 'Q:/project/lib';
+    my $library_key = sub ( $root, $library ) {
+        return Test::Mutation::Store::Key::environment( { PERL5LIB => $library }, $root );
+    };
+    my $portable = $library_key->( 'Q:/project', 'Q:/project/lib' );
+    is $library_key->( 'Q:\\project', 'Q:/project/lib' ), $portable,
+      'a native separator in the project root identifies the same library';
+    is $library_key->( 'Q:/project', 'Q:\\project/lib' ), $portable,
+      'a native separator in the project prefix identifies the same library';
+    my $absent_library = $library_key->( 'Q:/project', 'Q:/project/not/yet' );
+    $targets{'Q:/project/not/yet'} = 'Q:/project/not/yet';
+    is $library_key->( 'Q:/project', 'Q:/project/not/yet' ), $absent_library,
+      'reconstructing missing directories with native separators preserves their key';
+}
 done_testing;
