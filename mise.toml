@@ -99,6 +99,7 @@ run = [
 [tasks.release-gate]
 description = "Verify the complete self measurement, coverage, discovery, and pinned distributions"
 run = [
+  "mise run proofs",
   "mise run check",
   "mise run mutation-gate",
   "mise run release-compatibility",
@@ -106,6 +107,10 @@ run = [
   "make disttest",
   "mise run verify-install",
 ]
+
+[tasks.proofs]
+description = "Check the shard and scheduler proofs and their counterexamples with Lean"
+run = "sh xt/bin/check-measurement-proofs"
 
 [tasks.record-release-check]
 description = "Run the local release gate and record its result on the candidate commit"

@@ -5,8 +5,20 @@ use ProofRules;
 use Test::Mutation::Source;
 
 my %source = map { $_ => Test::Mutation::Source::read_bytes("lib/Test/Mutation/$_.pm") } qw(Select Merge Runner);
-die "usage: measurement-proof-rules OUTPUT\n" unless @ARGV == 1;
-my $rules = ProofRules::lean( \%source );
-open my $output, '>:encoding(UTF-8)', $ARGV[0] or die "create proof rules: $!";
-print {$output} $rules or die "write proof rules: $!";
-close $output          or die "close proof rules: $!";
+die "usage: measurement-proof-rules DIRECTORY\n" unless @ARGV == 1 && -d $ARGV[0];
+
+sub write_rules ( $name, $source ) {
+    my $rules = ProofRules::lean($source);
+    open my $output, '>:encoding(UTF-8)', "$ARGV[0]/$name.lean" or die "create $name: $!";
+    print {$output} $rules or die "write $name: $!";
+    close $output          or die "close $name: $!";
+    return;
+}
+
+write_rules( 'Rules', \%source );
+my %opposite = %source;
+$opposite{Select} =~ s/\$_ % \$parts ==/\$_ % \$parts !=/ or die 'missing shard mutation site';
+write_rules( 'WrongShard', \%opposite );
+my %extra = %source;
+$extra{Runner} =~ s/keys %unfinished >=/keys %unfinished >/ or die 'missing admission mutation site';
+write_rules( 'ExtraJob', \%extra );

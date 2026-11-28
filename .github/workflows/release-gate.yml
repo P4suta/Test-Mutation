@@ -110,6 +110,7 @@ jobs:
           cache: false
       - run: sudo apt-get install --yes --no-install-recommends zlib1g-dev
       - run: mise run setup
+      - run: mise run proofs
       - run: mise run dist
       - name: Record the archive to install
         id: tested

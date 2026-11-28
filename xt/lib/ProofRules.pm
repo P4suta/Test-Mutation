@@ -34,7 +34,7 @@ sub lean ($source) {
     my @runner   = map { compact($_) } statements( $doc{Runner}, '_mutants', 'return' );
     my @merge    = map { compact($_) } statements( $doc{Merge},  'merge',    'return' );
     die 'unknown whole-run verdict rule' unless grep { $_ eq "return$conclude;" } @runner;
-    die 'unknown merged verdict rule'    unless grep { index( $_, "entries=>$conclude," ) >= 0 } @merge;
+    die 'unknown merged verdict rule' unless grep { /\Qentries=>$conclude,\E/ } @merge;
     return join "\n", 'namespace Measurement',
       "def selected (position width part : Nat) : Bool := position % width $shards[0] part - 1",
       "def room (outstanding jobs : Nat) : Prop := ¬ (outstanding $order{$stop} jobs)",
