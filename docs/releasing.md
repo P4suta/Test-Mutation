@@ -36,7 +36,9 @@ If an edit moves a mutant, the gate matches its span, mutator, and replacement w
 The matching text includes up to two lines on each side and must occur once in each version of the same file.
 
 The recording task sets the `release/local` commit status using your GitHub CLI account.
-GitHub verifies that the repository account recorded the status and installs the archive on Linux and macOS.
+GitHub verifies that the repository account recorded the status.
+The release gate builds and installs the distribution on Linux and macOS.
+Windows verifies the Linux archive's SHA-256, installs those bytes, and runs the installed command and Perl API.
 A release proposal with changed content needs a fresh local check.
 Run the hosted checks with the candidate commit and its expected Perl version before merging.
 
