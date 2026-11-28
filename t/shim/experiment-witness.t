@@ -333,11 +333,28 @@ for my $template ( $PLANNED, $AMENDED ) {
     for my $case ( sort keys %broken ) {
         my ( $form, $text, $records ) = @{ $broken{$case} };
         my $root = project();
-        write_file( $form eq 'module' ? "$root/lib/Seen/Module.pm" : "$root/script.pl", $text );
-        write_file( "$root/script.pl",
-            "my \$ok = eval { require Seen::Module; 1 };\nprint \$ok ? 'loaded' : 'failed';\n" )
-          if $form eq 'module';
-        my $run = run_bare( root => $root, env => { $variable => "$root/records" }, args => [ '-Ilib', 'script.pl' ] );
+        my $file = $form eq 'module' ? "$root/lib/Seen/Module.pm" : "$root/script.pl";
+        write_file( "$root/script.pl", <<'PERL' ) if $form eq 'module';
+my $ok = eval { require Seen::Module; 1 };
+print STDERR $@ unless $ok;
+print $ok ? 'loaded' : 'failed';
+PERL
+        my %command = ( root => $root, env => { $variable => "$root/records" }, args => [ '-Ilib', 'script.pl' ] );
+        ( my $plain = $text ) =~ s/\Q$statement\E//;
+        write_file( $file, $plain );
+        my $ordinary = run_bare(%command);
+
+        if ( $form eq 'program' ) {
+            isnt $ordinary->{status}, 0, "the ordinary Perl program rejects $case";
+        }
+        else {
+            is $ordinary->{status}, 0, "the ordinary Perl program catches $case";
+        }
+        like $ordinary->{stderr}, qr/syntax error at \S+ line \d+/, "Perl diagnoses $case";
+        write_file( $file, $text );
+        my $run = run_bare(%command);
+        is_deeply [ @{$run}{qw(status signal stderr)} ], [ @{$ordinary}{qw(status signal stderr)} ],
+          "the $which statement preserves the ordinary compile failure for $case";
         is "exit=$run->{status} output=$run->{stdout} records=" . blind_records("$root/records"),
           ( $form eq 'module' ? 'exit=0 output=failed' : 'exit=255 output=' ) . " records=$records",
           "E9: the $which statement in $case";
