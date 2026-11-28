@@ -159,11 +159,11 @@ subtest 'a cached file digest needs both a stable identity and an old change tim
     my $reads   = 0;
     my $addfile = Digest::SHA->can('addfile');
     no warnings 'redefine';
-    local *Time::HiRes::time = sub () { return $now };
-    local *Time::HiRes::stat = sub {
-        my @metadata = CORE::stat( $_[0] );
+    local *Time::HiRes::time                          = sub () { return $now };
+    local *Test::Mutation::Store::Key::_file_identity = sub ($input) {            ## no critic (Variables::ProtectPrivateVars)
+        my @metadata = CORE::stat($input);
         @metadata[ 9, 10 ] = ( $changed, $changed );
-        return @metadata;
+        return ( join( q{/}, @metadata[ 0, 1, 2, 7, 9, 10 ] ), $changed );
     };
     local *Digest::SHA::addfile = sub ( $sha, $input ) {
         ++$reads;
