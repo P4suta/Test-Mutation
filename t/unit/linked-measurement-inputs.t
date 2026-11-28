@@ -32,6 +32,10 @@ my $reports = "$project/history";
 write_file( "$reports/mutation.json", 'published' );
 Test::Mutation::Report::Publication::record( $project, $reports,
     { 'mutation.json' => Digest::SHA::sha256_hex('published') } );
+my $published = Test::Mutation::Store::Key::published_outputs( $project, [], [] );
+is [ sort @$published ],
+  [qw(history history/.test-mutation-outputs history/mutation.json)],
+  'a directory containing only verified reports is itself a generated output';
 symlink 'history', "$project/inputs" or die "alias the published inputs: $!";
 is Test::Mutation::Store::Key::published_outputs( $project, [], [] ), [],
   'the copy keeps a publication directory reachable through a directory link';
@@ -40,4 +44,29 @@ is Test::Mutation::Store::Key::project( $project, [], [] )->{digest}, Test::Muta
 symlink $project, "$base/checkout" or die "alias the project root: $!";
 is Test::Mutation::Store::Key::published_outputs( "$base/checkout", [], [] ), [],
   'the linked directory keeps its reports when the project root also has an alias';
+
+my $outside = "$base/other";
+symlink $outside, "$project/external" or die "link the external data: $!";
+my $before = Test::Mutation::Store::Key::tree( $project, ['external/Value.pm'] );
+write_file( "$outside/Value.pm", "changed\n" );
+isnt Test::Mutation::Store::Key::tree( $project, ['external/Value.pm'] ), $before,
+  'a directory link exposes the external project data even if the copy omits a matching local name';
+
+my $source = "$base/file-project";
+my $trial  = "$base/file-copy";
+write_file( "$source/input",     'original' );
+write_file( "$base/replacement", 'other' );
+Test::Mutation::Tree::copy( from => $source, to => $trial, skip => [], link => ['input'] );
+my $original = Test::Mutation::Store::Key::workspace( $source, [], ['input'] );
+my $read     = Test::Mutation::Store::Key->can('file');
+{
+    no warnings 'redefine';
+    local *Test::Mutation::Store::Key::file = sub ($path) {
+        unlink "$trial/input" or die "remove the validated link: $!";
+        symlink "$base/replacement", "$trial/input" or die "replace the validated link: $!";
+        return $read->($path);
+    };
+    is Test::Mutation::Store::Key::workspace( $trial, [], ['input'], $source ), $original,
+      'after validating an explicit file link the digest reads the original file';
+}
 done_testing;
