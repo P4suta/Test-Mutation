@@ -269,7 +269,8 @@ PROGRAM
     chmod 0700, $git or die $!;
     local $ENV{PATH} = join $Config{path_sep}, "$project/tools", File::Spec->path;
     my $run = sub (%fault) {
-        local $faults = { read_errors => [], wait_errors => [], %fault };
+        my $events = File::Temp->new( DIR => $project );
+        local $faults = { driver => $$, events => $events, read_errors => [], command_errors => [], supervisor_errors => [], %fault };
         local $SIG{ALRM} = sub { die "Git did not finish its fixture commands\n" };
         my $owner = \&Test::Mutation::Pool::_owner;    ## no critic (Variables::ProtectPrivateVars)
         no warnings 'redefine';
@@ -285,11 +286,21 @@ PROGRAM
         my $error    = $@;
         alarm 0;
         die $error if !ref $error && $error =~ /Git (?:left|did not finish)/;
-        is $faults->{reaped}, 3, 'Git reaps the revision, diff and listing processes after interruption' if $observed;
+        seek $events, 0, 0 or die "read process events: $!";
+        my @events = readline $events;
+        chomp @events;
+        if ($observed) {
+            is [ sort grep { / reaped\z/ } @events ], [ ('command reaped') x 3, ('supervisor reaped') x 3 ],
+              'each Git command and its supervisor were reaped';
+        }
+        for my $target (qw(command supervisor)) {
+            ok scalar grep( { $_ eq "$target fault" } @events ), "the wait fault reached the $target"
+              if exists $fault{"${target}_errors"};
+        }
         return $observed || $error;
     };
-    for my $fault ( {}, { read_errors => [ Errno::EINTR() ] }, { wait_errors => [ Errno::EINTR() ] },
-        { stale_errno => 1 } )
+    for my $fault ( {}, { read_errors => [ Errno::EINTR() ] }, { command_errors => [ Errno::EINTR() ] },
+        { supervisor_errors => [ Errno::EINTR() ] }, { supervisor_errors => [ Errno::ECHILD() ] }, { stale_errno => 1 } )
     {
         my $observed = $run->(%$fault);
         is ref $observed, 'HASH', 'a successful read completes after a signal';
@@ -300,7 +311,7 @@ PROGRAM
         ok exists $observed->{"${prefix}file-1"} && exists $observed->{"${prefix}file-200"},
           'both ends of the listing survived';
     }
-    my $lost = $run->( wait_errors => [ Errno::ECHILD() ] );
+    my $lost = $run->( command_errors => [ Errno::ECHILD() ] );
     is ref $lost, 'Test::Mutation::Error', 'an unavailable child status cannot indicate successful Git output';
     is $lost->id, 'git-failed', 'the diagnostic identifies the failed Git command'
       if ref $lost eq 'Test::Mutation::Error';

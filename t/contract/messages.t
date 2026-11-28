@@ -450,8 +450,10 @@ copied( $from, directory( 'linked'     => 'a file' ), 'linked' );
     like pooled(), qr/\Acannot read process output: \S/, 'an output failure reports the unread stream';
 }
 {
-    local $failing{waitpid} = 1;
-    like pooled(), qr/\Acannot wait for a process: \S/, 'an unavailable process status gives its cause';
+    local $failing{waitpid} = $$;
+    local $! = Errno::ECHILD();
+    my $cause = "$!";
+    like pooled(), qr/\Acannot wait for a process: \Q$cause\E/, 'an unavailable command status gives its system cause';
 }
 {
     local $failing{close} = 1;
