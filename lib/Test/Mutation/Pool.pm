@@ -7,7 +7,7 @@ use List::Util             ();
 use POSIX                  ();
 use Scalar::Util           ();
 use Types::Standard        qw(ArrayRef Bool CodeRef Defined Dict HasMethods HashRef Int Maybe Optional Str);
-use Types::Common::Numeric qw(IntRange PositiveInt PositiveNum);
+use Types::Common::Numeric qw(PositiveInt PositiveNum);
 use Type::Params           qw(signature_for);
 use Test::Mutation::Clock;
 use Test::Mutation::Error;
@@ -15,6 +15,7 @@ use Test::Mutation::Message;
 use Test::Mutation::Signals;
 use Test::Mutation::Tap;
 use Test::Mutation::Try;
+use Test::Mutation::Types qw(PosixChildPid);
 use Test::Mutation::Workspace::Processes;
 use Test::Mutation::Witness;
 use if $^O eq 'MSWin32', 'Test::Mutation::Pool::Windows';
@@ -26,7 +27,6 @@ my $CHUNK_BYTES      = 65_536;
 my $DRAIN_SECONDS    = 1;
 my $GRACE_SECONDS    = 0.5;
 my $CHECKPOINT_RETRY = 0.05;
-my $CHILD_PID        = IntRange [ 2, POSIX::INT_MAX() ];
 
 # Perl runs the handler of a signal after the system call that the signal met.
 # A signal between the last look of a turn and its wait therefore waits with it, and this bound ends such a wait.
@@ -322,7 +322,7 @@ sub _reaped ( $slot, $now ) {
 }
 
 sub _waited ( $slot, $flags ) {
-    my $pid = $CHILD_PID->assert_return( $slot->{pid} );
+    my $pid = PosixChildPid->assert_return( $slot->{pid} );
     return waitpid( $pid, $flags ) == $pid;
 }
 
@@ -485,7 +485,7 @@ sub _end_escaped (@pids) {
 }
 
 sub _signal_processes ( $signal, @pids ) {
-    my @children = map { $CHILD_PID->assert_return($_) } @pids;
+    my @children = map { PosixChildPid->assert_return($_) } @pids;
     kill $signal, map { ( -$_, $_ ) } @children if @children;
     return;
 }

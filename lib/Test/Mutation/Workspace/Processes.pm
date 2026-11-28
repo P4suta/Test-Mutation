@@ -6,6 +6,7 @@ use Time::HiRes     ();
 use Types::Standard qw(Bool FileHandle Str);
 use Type::Params    qw(signature_for);
 use Test::Mutation::Error;
+use Test::Mutation::Types qw(PosixChildPid);
 
 our $VERSION = '0.001';
 
@@ -28,7 +29,8 @@ sub finish ($path) {
     return 1 if flock $file, LOCK_EX | LOCK_NB;
     my @identity = ( stat $file )[ 0, 1 ];
     my @holders  = -d '/proc/self/fd' ? _proc_holders( \@identity ) : _lsof_holders($path);
-    kill 'KILL', @holders if @holders;
+    my @children = map { PosixChildPid->assert_return($_) } @holders;
+    kill 'KILL', @children if @children;
     my $until = Time::HiRes::time() + 1;
 
     while ( Time::HiRes::time() < $until ) {
