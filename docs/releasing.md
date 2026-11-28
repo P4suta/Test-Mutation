@@ -10,6 +10,7 @@ It compares the bytes on the Comprehensive Perl Archive Network (CPAN) with the 
 
 From a clean checkout, run `mise run check-ci`.
 The command runs the fast checks on the pinned Perl and repeats the pull request's driver and shim tests in Linux containers.
+The release also checks the [measurement proofs and test assertions](measurement-proofs.md).
 
 ## Check the candidate before merging
 
