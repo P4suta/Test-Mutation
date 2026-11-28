@@ -1,0 +1,253 @@
+/* Functions in this file run on the Perl thread except for the process-exit notification. */
+typedef struct {
+    HANDLE pipe;
+    OVERLAPPED read;
+    BOOL pending;
+    BOOL ended;
+    char bytes[65536];
+} tm_stream;
+
+typedef struct {
+    HANDLE port;
+    HANDLE job;
+    HANDLE root;
+    HANDLE root_wait;
+    DWORD pid;
+    BOOL stopped;
+    tm_stream streams[2];
+} tm_process;
+
+static VOID CALLBACK
+tm_root_exited(PVOID port, BOOLEAN timed_out)
+{
+    PERL_UNUSED_ARG(timed_out);
+    PostQueuedCompletionStatus((HANDLE)port, 0, 0, NULL);
+}
+
+static void
+tm_close(HANDLE handle)
+{
+    if (handle && handle != INVALID_HANDLE_VALUE)
+        CloseHandle(handle);
+}
+
+static DWORD
+tm_arm(tm_process *process, tm_stream *stream)
+{
+    DWORD size, error;
+    ResetEvent(stream->read.hEvent);
+    if (ReadFile(stream->pipe, stream->bytes, sizeof(stream->bytes), &size, &stream->read)
+        || (error = GetLastError()) == ERROR_IO_PENDING) {
+        stream->pending = TRUE;
+        return ERROR_SUCCESS;
+    }
+    if (error != ERROR_BROKEN_PIPE && error != ERROR_PIPE_NOT_CONNECTED)
+        return error;
+    stream->ended = TRUE;
+    PostQueuedCompletionStatus(process->port, 0, 0, NULL);
+    return ERROR_SUCCESS;
+}
+
+static DWORD
+tm_pipe(tm_process *process, tm_stream *stream, HANDLE *writer, SECURITY_ATTRIBUTES *inherit)
+{
+    static volatile LONG sequence;
+    WCHAR name[96];
+    DWORD error;
+    swprintf(name, sizeof(name) / sizeof(*name), L"\\\\.\\pipe\\Test-Mutation-%lu-%lu",
+             (unsigned long)GetCurrentProcessId(), (unsigned long)InterlockedIncrement(&sequence));
+    stream->pipe = CreateNamedPipeW(name, PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                                    1, 0, sizeof(stream->bytes), 0, NULL);
+    if (stream->pipe == INVALID_HANDLE_VALUE)
+        return GetLastError();
+    *writer = CreateFileW(name, GENERIC_WRITE, 0, inherit, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (*writer == INVALID_HANDLE_VALUE)
+        return GetLastError();
+    if (!CreateIoCompletionPort(stream->pipe, process->port, 0, 0))
+        return GetLastError();
+    stream->read.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!stream->read.hEvent)
+        return GetLastError();
+    error = tm_arm(process, stream);
+    return error;
+}
+
+static DWORD
+tm_stop(tm_process *process)
+{
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION accounting;
+    if (!process->root || process->stopped)
+        return ERROR_SUCCESS;
+    if (!TerminateJobObject(process->job, 1))
+        return GetLastError();
+    if (WaitForSingleObject(process->root, INFINITE) == WAIT_FAILED)
+        return GetLastError();
+    for (;;) {
+        if (!QueryInformationJobObject(process->job, JobObjectBasicAccountingInformation,
+                                       &accounting, sizeof(accounting), NULL))
+            return GetLastError();
+        if (!accounting.ActiveProcesses) {
+            process->stopped = TRUE;
+            return ERROR_SUCCESS;
+        }
+        Sleep(1);
+    }
+}
+
+static void
+tm_release(tm_process *process)
+{
+    size_t i;
+    if (!process)
+        return;
+    tm_stop(process);
+    if (process->root_wait)
+        UnregisterWaitEx(process->root_wait, INVALID_HANDLE_VALUE);
+    for (i = 0; i < 2; ++i) {
+        tm_stream *stream = &process->streams[i];
+        if (stream->pending) {
+            DWORD size;
+            CancelIoEx(stream->pipe, &stream->read);
+            GetOverlappedResult(stream->pipe, &stream->read, &size, TRUE);
+        }
+        tm_close(stream->pipe);
+        tm_close(stream->read.hEvent);
+    }
+    tm_close(process->root);
+    tm_close(process->job);
+    tm_close(process->port);
+    HeapFree(GetProcessHeap(), 0, process);
+}
+
+static DWORD
+tm_standard(size_t index, HANDLE *copy, SECURITY_ATTRIBUTES *inherit)
+{
+    static const DWORD identifiers[] = {STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE};
+    HANDLE source = GetStdHandle(identifiers[index]);
+    if (source && source != INVALID_HANDLE_VALUE) {
+        if (!DuplicateHandle(GetCurrentProcess(), source, GetCurrentProcess(), copy, 0, TRUE, DUPLICATE_SAME_ACCESS))
+            return GetLastError();
+    } else {
+        *copy = CreateFileW(L"NUL", index == 0 ? GENERIC_READ : GENERIC_WRITE,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE, inherit, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (*copy == INVALID_HANDLE_VALUE)
+            return GetLastError();
+    }
+    return ERROR_SUCCESS;
+}
+
+static DWORD
+tm_application(WCHAR *program, WCHAR *search, WCHAR **application)
+{
+    DWORD needed = SearchPathW(search, program, L".exe", 0, NULL, NULL);
+    DWORD size;
+    if (!needed) {
+        DWORD error = GetLastError();
+        DWORD attributes = GetFileAttributesW(program);
+        if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY))
+            return ERROR_ACCESS_DENIED;
+        return error;
+    }
+    *application = HeapAlloc(GetProcessHeap(), 0, needed * sizeof(WCHAR));
+    if (!*application)
+        return ERROR_NOT_ENOUGH_MEMORY;
+    size = SearchPathW(search, program, L".exe", needed, *application, NULL);
+    if (!size)
+        return GetLastError();
+    return size < needed ? ERROR_SUCCESS : ERROR_INSUFFICIENT_BUFFER;
+}
+
+static DWORD
+tm_spawn(tm_process *process, HANDLE port, WCHAR *program, WCHAR *search, WCHAR *command, WCHAR *environment, WCHAR *cwd,
+         HANDLE witness, BOOL relay, BOOL *command_failed)
+{
+    STARTUPINFOEXW startup = {0};
+    PROCESS_INFORMATION child = {0};
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {0};
+    SECURITY_ATTRIBUTES inherit = {sizeof(SECURITY_ATTRIBUTES), NULL, TRUE};
+    HANDLE handles[4] = {NULL, NULL, NULL, witness};
+    SIZE_T attribute_size = 0;
+    BOOL attributes_ready = FALSE;
+    WCHAR *application = NULL;
+    DWORD error = ERROR_SUCCESS;
+    size_t i;
+
+    if (!DuplicateHandle(GetCurrentProcess(), port, GetCurrentProcess(), &process->port, 0, FALSE,
+                         DUPLICATE_SAME_ACCESS))
+        return GetLastError();
+    process->job = CreateJobObjectW(NULL, NULL);
+    if (!process->job)
+        return GetLastError();
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (!SetInformationJobObject(process->job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
+        return GetLastError();
+    if (relay) {
+        for (i = 0; i < 3; ++i) {
+            error = tm_standard(i, &handles[i], &inherit);
+            if (error)
+                goto done;
+        }
+    } else {
+        handles[0] = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
+                                 OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (handles[0] == INVALID_HANDLE_VALUE)
+            return GetLastError();
+        for (i = 0; i < 2; ++i) {
+            error = tm_pipe(process, &process->streams[i], &handles[i + 1], &inherit);
+            if (error)
+                goto done;
+        }
+    }
+    InitializeProcThreadAttributeList(NULL, 2, 0, &attribute_size);
+    startup.lpAttributeList = HeapAlloc(GetProcessHeap(), 0, attribute_size);
+    if (!startup.lpAttributeList) {
+        error = ERROR_NOT_ENOUGH_MEMORY;
+        goto done;
+    }
+    if (!InitializeProcThreadAttributeList(startup.lpAttributeList, 2, 0, &attribute_size)) {
+        error = GetLastError();
+        goto done;
+    }
+    attributes_ready = TRUE;
+    if (!UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                   handles, (witness ? 4 : 3) * sizeof(HANDLE), NULL, NULL)
+        || !UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+                                      &process->job, sizeof(HANDLE), NULL, NULL)) {
+        error = GetLastError();
+        goto done;
+    }
+    startup.StartupInfo.cb = sizeof(startup);
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    startup.StartupInfo.hStdInput = handles[0];
+    startup.StartupInfo.hStdOutput = handles[1];
+    startup.StartupInfo.hStdError = handles[2];
+    error = tm_application(program, search, &application);
+    if (error) {
+        *command_failed = TRUE;
+        goto done;
+    }
+    if (!CreateProcessW(application, command, NULL, NULL, TRUE,
+                        EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | (relay ? 0 : CREATE_NEW_PROCESS_GROUP),
+                        environment, cwd, &startup.StartupInfo, &child)) {
+        error = GetLastError();
+        *command_failed = TRUE;
+        goto done;
+    }
+    process->root = child.hProcess;
+    process->pid = child.dwProcessId;
+    tm_close(child.hThread);
+    if (!RegisterWaitForSingleObject(&process->root_wait, process->root, tm_root_exited, process->port,
+                                     INFINITE, WT_EXECUTEONLYONCE))
+        error = GetLastError();
+done:
+    if (application)
+        HeapFree(GetProcessHeap(), 0, application);
+    if (attributes_ready)
+        DeleteProcThreadAttributeList(startup.lpAttributeList);
+    if (startup.lpAttributeList)
+        HeapFree(GetProcessHeap(), 0, startup.lpAttributeList);
+    for (i = 0; i < 3; ++i)
+        tm_close(handles[i]);
+    return error;
+}

@@ -1,0 +1,68 @@
+use v5.36;
+use Test2::V0;
+use File::Temp ();
+use IPC::Open3 ();
+use Symbol     ();
+use lib 't/e2e/lib';
+use Fixture qw(copy_of write_file);
+
+plan skip_all => 'Windows job objects require native Windows' unless $^O eq 'MSWin32';
+require Win32::Process;
+
+my $root = copy_of('calc');
+my $dir  = File::Temp::tempdir( CLEANUP => 1 );
+
+sub command ( $input, @command ) {
+    my $error = Symbol::gensym();
+    my $pid   = IPC::Open3::open3( my $in, my $out, $error, @command );
+    print {$in} $input or die "write command input: $!";
+    close $in          or die "close command input: $!";
+    local $/ = undef;
+    my $output = readline $out;
+    my $errors = readline $error;
+    waitpid $pid, 0;
+    return { exit => $? >> 8, output => $output // q{}, errors => $errors // q{} };
+}
+
+my @driver = ( $^X, '-Mblib', 'bin/mutation', '-C', $root );
+my $listed = command( q{}, @driver, 'list' );
+my ($id)   = $listed->{output} =~ /^([0-9a-f]{12})/m;
+ok $id, 'the public command listed the fixture mutants' or diag $listed->{errors};
+
+my $child = write_file( "$dir/descendant.pl", <<'PERL' );
+%ENV = ();
+close STDIN;
+close STDOUT;
+close STDERR;
+open my $out, '>', $ARGV[0] or die $!;
+print {$out} $$;
+close $out or die $!;
+sleep 30;
+PERL
+my $script = write_file( "$dir/command.pl", <<'PERL' );
+use Time::HiRes ();
+my ($child, $marker) = @ARGV;
+system(1, $^X, $child, $marker) > 0 or die "spawn: $!";
+Time::HiRes::sleep(0.01) until -s $marker;
+my $input = <STDIN>;
+chomp $input;
+print "standard output: $input";
+print STDERR "standard error";
+exit 37;
+PERL
+my $marker = "$dir/descendant.pid";
+my $result = command( "from stdin\n", @driver, 'exec', $id // 'missing', '--', $^X, $script, $child, $marker );
+is $result, { exit => 37, output => 'standard output: from stdin', errors => 'standard error' },
+  'exec passes all three standard streams and the exit status';
+ok -s $marker, 'the command started its descendant';
+if ( -s $marker ) {
+    open my $file, '<', $marker or die $!;
+    my $pid = readline $file;
+    close $file or die $!;
+    my $process;
+    my $running = Win32::Process::Open( $process, $pid, 0 ) && !$process->Wait(0);
+    ok !$running, 'the environment-clearing descendant exited before exec returned';
+    $process->Kill(1) if $running;
+}
+
+done_testing;
