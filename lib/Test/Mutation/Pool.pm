@@ -292,12 +292,13 @@ sub _supervise ( $pool, $slot, $now ) {
 
 sub _ask_to_end ( $pool, $slot, $now, $cause ) {
     $slot->{$cause} = 1;
-    $slot->{asked} = $now;
     if ( $slot->{job} ) {
         $slot->{job}->end_job;
-        $slot->{killed} = 1;
+        $slot->{status} = $slot->{job}->exit_code << 8;
+        $slot->{ended}  = $pool->{clock}->now;
         return;
     }
+    $slot->{asked}   = $now;
     $slot->{escaped} = [ _descendants( $pool, $slot->{pid} ) ];
     _signal_group( $slot, 'TERM' );
     return;
