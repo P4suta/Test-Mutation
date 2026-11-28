@@ -5,6 +5,7 @@ use POSIX       ();
 use Time::HiRes ();
 use lib 't/lib';
 use ManualClock;
+use FixtureProcess qw(read_pid);
 use Test::Mutation::Pool;
 
 # The clock of the pool stands still until a step of the test moves it, so every deadline falls at a chosen moment.
@@ -32,12 +33,6 @@ sub open_gate ($path) {
     open my $handle, '>', "$path.gate" or die "open $path.gate: $!";
     close $handle or die "close $path.gate: $!";
     return 1;
-}
-
-sub number_in ($path) {
-    open my $handle, '<', $path or die "open $path: $!";
-    my $number = readline $handle;
-    return 0 + $number;
 }
 
 sub task ( $path, %fields ) {
@@ -86,7 +81,7 @@ sub move_by ($seconds) {
 # The signal of that end reaches this process while it waits here, outside the wait of the pool.
 sub ended ($path) {
     for ( 1 .. 500 ) {
-        return 1 if -s "$path.pid" && qx{ps -o stat= -p @{[ number_in("$path.pid") ]} 2>/dev/null} =~ /\A\s*Z/;
+        return 1 if -s "$path.pid" && qx{ps -o stat= -p @{[ read_pid("$path.pid") ]} 2>/dev/null} =~ /\A\s*Z/;
         Time::HiRes::sleep(0.01);
     }
     return 0;
@@ -249,7 +244,7 @@ PERL
     is pooled( $clock, task( $lost, timeout => 20 ) )->{$lost}{output}, "1..1\nok 1\n",
       'at the end of the drain the pool reads no more';
     is $clock->untaken, 0, 'the end of the test woke the pool before its pipes closed';
-    kill 'KILL', number_in("$lost.child");
+    kill 'KILL', read_pid("$lost.child");
 };
 
 # The test prints nothing, and a process outside its group holds its pipes, so only the signal of its end can wake the pool.
@@ -315,7 +310,7 @@ subtest 'a signal ends the wait at once and leaves the tests their grace, then f
     my $signal = sub (@) { kill 'TERM', $$; return 1 };
 
     # The process of a test is a child of this one, so a process that the pool left unreaped is still there to reap.
-    my $reaped = sub ($path) { return waitpid( number_in("$path.pid"), POSIX::WNOHANG() ) == -1 ? 1 : 0 };
+    my $reaped = sub ($path) { return waitpid( read_pid("$path.pid"), POSIX::WNOHANG() ) == -1 ? 1 : 0 };
 
     my $patient = gated( 'interrupted-patient.t', $code, $after );
     my $clock   = ManualClock->new(

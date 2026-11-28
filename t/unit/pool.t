@@ -6,6 +6,7 @@ use POSIX       ();
 use Time::HiRes ();
 use lib 't/lib';
 use ManualClock;
+use FixtureProcess qw(read_pid);
 use Test::Mutation::Pool;
 
 my $dir = File::Temp::tempdir( CLEANUP => 1 );
@@ -297,13 +298,6 @@ sub wait_for (@paths) {
     return 0;
 }
 
-sub number_in ($path) {
-    open my $handle, '<', $path or die "open $path: $!";
-    my $number = readline $handle;
-    chomp $number;
-    return $number;
-}
-
 # A container without an init process never reaps an orphan, so a process that ended can stay in the table.
 sub gone ($pid) {
     for ( 1 .. 60 ) {
@@ -338,7 +332,7 @@ subtest 'a signal ends the polite tasks, the stubborn tasks, and their children'
             1;
         };
         my $error = $@;
-        my $alive = kill 0, number_in("$stubborn.pid");
+        my $alive = kill 0, read_pid("$stubborn.pid");
         print {$write} $ended ? 'completed' : ref $error ? $error->signal : "died: $error", " $alive\n";
         close $write;
         POSIX::_exit(0);
@@ -355,8 +349,8 @@ subtest 'a signal ends the polite tasks, the stubborn tasks, and their children'
     is $report, "TERM 0\n", 'the pool raises the signal after every task is reaped';
     ok -s "$polite.cleaned",               'a task that handles the signal cleans up';
     ok $elapsed < 10,                      'the pool does not wait for the tasks to finish on their own';
-    ok gone( number_in("$family.child") ), 'the child of a task is ended';
-    ok gone( number_in("$loose.child") ),  'and so is a child that left the process group';
+    ok gone( read_pid("$family.child") ), 'the child of a task is ended';
+    ok gone( read_pid("$loose.child") ),  'and so is a child that left the process group';
 };
 
 subtest 'a forced end works and stays quiet without the ps command' => sub {
@@ -387,12 +381,12 @@ PERL
       ManualClock->new( steps => [ ManualClock::after_ready( "$late.child", sub ( $clock, @ ) { $clock->move(1) } ) ] );
     is run_one( $late, timeout => 1, clock => $clock )->{timed_out}, 1, 'the test runs into its time limit';
     ok wait_for("$late.child"),          'its child started';
-    ok gone( number_in("$late.child") ), 'the time limit ends the child';
+    ok gone( read_pid("$late.child") ), 'the time limit ends the child';
 
     my $failed = script( 'escape-failed.t', $code );
     is run_one( $failed, stop_on_failure => 1 )->{stopped}, 1, 'the test stops at its first failure';
     ok wait_for("$failed.child"),          'its child started';
-    ok gone( number_in("$failed.child") ), 'the early stop ends the child';
+    ok gone( read_pid("$failed.child") ), 'the early stop ends the child';
 };
 
 subtest 'a finished test leaves no child behind and holds no output open' => sub {
@@ -404,7 +398,7 @@ print "1..1\nok 1\n";
 PERL
     my $result = run_one($path);
     is $result->{passed}, 1, 'the test passes';
-    ok gone( number_in("$path.child") ), 'its child is ended';
+    ok gone( read_pid("$path.child") ), 'its child is ended';
 
     my $detached = script( 'detached.t', <<'PERL' );
 $| = 1;
@@ -417,7 +411,7 @@ PERL
     my $elapsed = Time::HiRes::time() - $started;
     is $escaped->{passed}, 1, 'a test with a detached child passes';
     ok $elapsed < 4, "the pool stops reading after the test ends ($elapsed s)";
-    kill 'KILL', number_in("$detached.child");
+    kill 'KILL', read_pid("$detached.child");
 };
 
 subtest 'a test that exits cleanly after its time limit does not pass' => sub {

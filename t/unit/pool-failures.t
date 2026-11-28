@@ -2,6 +2,8 @@ use v5.36;
 use Test2::V0;
 use File::Temp  ();
 use Time::HiRes ();
+use lib 't/lib';
+use FixtureProcess qw(read_pid);
 
 # A process that cannot start and a handle that cannot close are rare, so two overrides provoke them.
 # The close override closes the handle and then reports a failure to the subroutine that the pattern names.
@@ -45,12 +47,6 @@ sub pool_error (%task) {
     return dies {
         Test::Mutation::Pool::run( jobs => 1, next => sub { shift @queue }, done => sub { return } )
     };
-}
-
-sub text_of ($path) {
-    open my $handle, '<', $path or return;
-    local $/ = undef;
-    return scalar readline $handle;
 }
 
 subtest 'a process that cannot start stops the pool' => sub {
@@ -104,7 +100,7 @@ PERL
         pool_error( command => [ $^X, $path ], timeout => 2 );
     };
     is $error, undef, 'the pool ends the test at its time limit';
-    my $grandchild = text_of("$path.grandchild");
+    my $grandchild = read_pid("$path.grandchild");
     ok kill( 0, $grandchild ), 'a process outside the group stays, because the listing is not trusted';
     kill 'KILL', $grandchild;
 };

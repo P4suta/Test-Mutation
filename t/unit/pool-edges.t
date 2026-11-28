@@ -3,6 +3,8 @@ use Test2::V0;
 use File::Temp  ();
 use POSIX       ();
 use Time::HiRes ();
+use lib 't/lib';
+use FixtureProcess qw(read_pid);
 use Test::Mutation::Pool;
 
 my $dir = File::Temp::tempdir( CLEANUP => 1 );
@@ -38,12 +40,6 @@ sub run_all ( $jobs, @tasks ) {
         done => sub ( $task, $got ) { $result{ $task->{command}[-1] } = $got; return },
     );
     return \%result;
-}
-
-sub text_of ($path) {
-    open my $handle, '<', $path or return;
-    local $/ = undef;
-    return scalar readline $handle;
 }
 
 sub wait_for (@paths) {
@@ -82,7 +78,7 @@ subtest 'an error of a callback ends the tests that still run' => sub {
             done => sub ( $task, $result ) { wait_for("$sleeper.pid"); die "the callback broke\n" },
         )
     }, qr/\Athe callback broke\n\z/, 'the error passes through';
-    ok gone( text_of("$sleeper.pid") ), 'and no test is left behind';
+    ok gone( read_pid("$sleeper.pid") ), 'and no test is left behind';
 };
 
 subtest 'a test gets no descriptor beyond the standard three' => sub {
@@ -123,7 +119,7 @@ PERL
     my $result = run_all( 2, task($detached), task($slow) );
     is $result->{$slow}, hash { field passed => 1; field output => "1..2\nok 1\nok 2\n"; etc },
       'the slower test is read to its end';
-    kill 'KILL', text_of("$detached.child");
+    kill 'KILL', read_pid("$detached.child");
 };
 
 subtest 'standard input of a test is empty' => sub {
@@ -210,7 +206,7 @@ print "1..1\n";
 sleep 30;
 PERL
     is run_all( 1, task( $path, timeout => 2 ) )->{$path}{timed_out}, 1, 'the test runs into its time limit';
-    ok gone( text_of("$path.grandchild") ), 'the grandchild is ended';
+    ok gone( read_pid("$path.grandchild") ), 'the grandchild is ended';
 };
 
 sub interrupted (%setup) {
@@ -274,13 +270,13 @@ sleep 30;
 PERL
     my $with = script( 'deaf-child.t', $code );
     interrupted( tasks => [$with], started => ["$with.child"] );
-    ok gone( text_of("$with.child") ), 'the child is ended';
+    ok gone( read_pid("$with.child") ), 'the child is ended';
 
     my $empty = "$dir/empty";
     mkdir $empty or die "mkdir: $!";
     my $without = script( 'deaf-child-no-ps.t', $code );
     interrupted( tasks => [$without], started => ["$without.child"], path => $empty );
-    ok gone( text_of("$without.child") ), 'the child in the group of its test is ended without ps too';
+    ok gone( read_pid("$without.child") ), 'the child in the group of its test is ended without ps too';
 };
 
 done_testing;
