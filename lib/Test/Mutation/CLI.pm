@@ -461,7 +461,8 @@ sub _report_to_github ( $result, $world, $config ) {
         my @reports = map { File::Spec->catfile( $config->report_dir, $FILE_REPORT{$_} ) }
           grep { exists $FILE_REPORT{$_} } $config->format->@*;
         if ( $^O eq 'MSWin32' ) {
-            tr{\\}{/} for @reports;
+            require Test::Mutation::Windows::Path;
+            @reports = map { Test::Mutation::Windows::Path::forward_slashes($_) } @reports;
         }
         my $target   = File::Spec->rel2abs( $path, $config->root );
         my $readable = IO::File->new( $target, '+>>:raw' );
