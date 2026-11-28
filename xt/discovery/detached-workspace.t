@@ -12,6 +12,7 @@ use Socket           ();
 use lib 't/lib', 't/e2e/lib';
 use Capability;
 use Fixture qw(write_file);
+use Gate;
 use Test::Mutation::Pool;
 use Test::Mutation::Types qw(PosixChildPid);
 use Test::Mutation::Workspace;
@@ -78,6 +79,7 @@ sub reply ( $peer, $seconds = 5 ) {
 
 my $library = Cwd::abs_path('lib');
 my $command = Cwd::abs_path('bin/mutation');
+my %checked;
 for my $shape (qw(group daemon)) {
     subtest "the workspace of a detached $shape is retained until its lease closes" => sub {
         my $base = Cwd::abs_path( File::Temp::tempdir( 'detached-XXXXXX', DIR => '/tmp', CLEANUP => 1 ) );
@@ -137,10 +139,11 @@ for my $shape (qw(group daemon)) {
         my $next = Test::Mutation::Workspace::acquire($project);
         ok !-e $retained[0],  'the next acquisition reclaims the original workspace' if @retained;
         ok $next->release(0), 'the following workspace also closes';
+        $checked{$shape} = 1;
     };
 }
 
-subtest 'a process that predates acquisition can hold the same lease independently' => sub {
+subtest 'workspace cleanup rejects reclamation while a preexisting process holds the original lease' => sub {
     my $temporary = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
     my $project   = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
     local $ENV{TMPDIR} = $temporary;
@@ -183,5 +186,7 @@ subtest 'a process that predates acquisition can hold the same lease independent
     my $next = Test::Mutation::Workspace::acquire($project);
     ok !-e $held,         'the next acquisition reclaims the independently held workspace';
     ok $next->release(0), 'the replacement workspace closes';
+    $checked{independent} = 1;
 };
+Gate::checked( 'distinct workspace lease cases', scalar keys %checked, at_least => 3 );
 done_testing;
