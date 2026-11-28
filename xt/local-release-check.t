@@ -135,15 +135,7 @@ printf '%s\n' "$@" >> "$CHECK_LOG"
 case "$1" in
     build) printf 'sha256:%064d\n' 1 ;;
     run)
-        for option do
-            case "$option" in
-                type=bind,source=*,target=/output)
-                    output=${option#type=bind,source=}
-                    output=${output%,target=/output}
-                    if [ -z "${MISSING_REPORT:-}" ]; then printf '%s\n' '{}' > "$output/mutation.json"; fi
-                    ;;
-            esac
-        done
+        if [ -z "${MISSING_REPORT:-}" ]; then printf '%s\n' '{}'; fi
         exit "${MEASURE_EXIT:-0}" ;;
     *) exit 2 ;;
 esac
@@ -170,6 +162,7 @@ SH
     like $arguments, qr/^type=bind,source=.*candidate[.]bundle,target=\/candidate[.]bundle,readonly$/m,
       'the candidate bundle is read-only';
     like $arguments, qr/^type=bind,source=\Q$directory\E,target=\/hints,readonly$/m, 'detector hints are read-only';
+    unlike $arguments, qr/target=\/output/, 'self-measurement cannot write to a host mount';
     is Test::Mutation::Source::read_bytes("$project/mutation-report/mutation.json"), "{}\n",
       'the release reads the new report from the container';
 
