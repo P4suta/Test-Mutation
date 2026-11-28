@@ -5,14 +5,21 @@ use Encode                 ();
 use File::Spec::Win32      ();
 use POSIX                  ();
 use XSLoader               ();
-use Types::Standard        qw(ArrayRef Bool Defined HashRef InstanceOf Int Maybe Str Tuple Undef);
-use Types::Common::Numeric qw(PositiveOrZeroNum);
+use Types::Standard        qw(ArrayRef Bool Dict HashRef InstanceOf Int Maybe Optional Str Tuple Undef);
+use Types::Common::Numeric qw(PositiveInt PositiveOrZeroNum);
 use Type::Params           qw(signature_for);
 use Test::Mutation::Witness;
 use Test::Mutation::Signals;
 use Test::Mutation::Windows::Path;
 
 our $VERSION = '0.001';
+
+my $LAUNCH = Dict [
+    command     => ArrayRef [Str],
+    cwd         => Str,
+    env         => HashRef [ Maybe [Str] ],
+    observation => Optional [ Dict [ directory => Str, descriptor => PositiveInt ] ],
+];
 
 signature_for selector => ( positional => [], returns => InstanceOf [__PACKAGE__] );
 
@@ -36,7 +43,7 @@ sub count ($self) {
 
 signature_for spawn => (
     method     => 1,
-    positional => [ HashRef [Defined] ],
+    positional => [$LAUNCH],
     returns    => Tuple [ Maybe [ InstanceOf ['Test::Mutation::Pool::Windows::Process'] ], Int ],
 );
 

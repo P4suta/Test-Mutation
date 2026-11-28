@@ -184,7 +184,9 @@ sub _start ( $pool, $task ) {
 }
 
 sub _start_windows ( $pool, $task, $now ) {
-    my ( $process, $code ) = $pool->{windows}->spawn($task)->@*;
+    my %launch = $task->%{qw(command cwd env)};
+    $launch{observation} = $task->{observation} if exists $task->{observation};
+    my ( $process, $code ) = $pool->{windows}->spawn( \%launch )->@*;
     my $slot = _slot( $task, $now );
     if ($process) {
         $pool->{windows}{streams} += $slot->{open};
