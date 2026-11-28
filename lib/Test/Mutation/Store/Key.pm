@@ -289,11 +289,15 @@ sub _interpreter ($program) {
     }
     else {
         delete local $ENV{PERL5OPT};
-        open my $child, q{-|}, $path, '-MConfig', '-e', 'print $^X, "\0", Config::config_sh()'
-          or Test::Mutation::Error::raise( 'interpreter-invalid', program => $program );
-        my $data = do { local $/ = undef; readline $child };
-        close $child or Test::Mutation::Error::raise( 'interpreter-invalid', program => $program );
-        ( $actual, $configuration ) = split /\0/, $data, 2 if defined $data;
+        require Test::Mutation::Pool;
+        require Test::Mutation::Try;
+        my $command = [ $path, '-MConfig', '-e', 'print $^X, "\0", Config::config_sh()' ];
+        my $attempt =
+          Test::Mutation::Try::attempt( sub { return Test::Mutation::Pool::capture( $command, Cwd::getcwd() ) } );
+        my $result = $attempt->{value};
+        Test::Mutation::Error::raise( 'interpreter-invalid', program => $program )
+          if !$result || $result->{exit} || $result->{signal};
+        ( $actual, $configuration ) = split /\0/, $result->{output}, 2;
         Test::Mutation::Error::raise( 'interpreter-invalid', program => $program )
           unless length($configuration) && -f $actual;
     }
