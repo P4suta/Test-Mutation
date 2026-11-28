@@ -3,10 +3,14 @@ use Test2::V0;
 use Fcntl ();
 use File::Temp ();
 use IO::File ();
+use POSIX ();
 use lib 't/e2e/lib';
 use Fixture qw(write_file);
 use Test::Mutation::Witness;
 use Test::Mutation::Shim ();
+use Test::Mutation::Runner;
+use Test::Mutation::Settings;
+use Test::Mutation::Workspace;
 
 my $work = File::Temp::tempdir( CLEANUP => 1 );
 my $task = "$work/tmp/first";
@@ -57,6 +61,26 @@ exit 0;
 PERL
 my $status = system {$^X} $^X, '-Ilib', $child;
 is $status, 0, 'reserving an identity leaves all three initially closed standard streams closed';
+
+subtest 'the driver releases its own lease before deleting the workspace' => sub {
+    my $workspace = Test::Mutation::Workspace::acquire($work);
+    my $lease     = $workspace->directory . '/processes';
+    my $run = {
+        workspace => $workspace, config => Test::Mutation::Settings::of_call( { root => $work } ),
+        task_descriptor => Test::Mutation::Witness::reserve($lease),
+    };
+    my $number = fileno $run->{task_descriptor};
+    my $release = \&Test::Mutation::Workspace::release;
+    no warnings 'redefine';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+    local *Test::Mutation::Workspace::release = sub ( $owner, $keep ) {
+        my $duplicate = POSIX::dup($number);
+        ok !defined $duplicate, 'the recorded stream is closed before cleanup starts';
+        POSIX::close($duplicate) if defined $duplicate;
+        return $release->( $owner, $keep );
+    };
+    Test::Mutation::Runner::_release_workspace($run);    ## no critic (Subroutines::ProtectPrivateSubs)
+    ok !-e $workspace->directory, 'the filesystem can remove the lease and its directory';
+};
 
 subtest 'the resolver checks the identity of every inherited disk handle' => sub {
     plan skip_all => 'the native suite checks inherited Windows directory handles' if $^O eq 'MSWin32';
