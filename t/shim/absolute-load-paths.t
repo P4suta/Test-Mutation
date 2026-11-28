@@ -35,4 +35,19 @@ my @includes = map { pack 'H*', $_ } @lines;
 close $list or die "close includes: $!";
 ok scalar( grep { -d $_ && Cwd::abs_path($_) eq Cwd::abs_path($library) } @includes ),
   'a native absolute include directory still locates the library';
+
+subtest 'Windows path normalization preserves the bytes of a multibyte file name' => sub {
+    require Test::Mutation::Shim;
+    my $disk_path = Test::Mutation::Shim->can('_disk_path');
+    my $native    = pack( 'H*', '835c' );
+    no warnings qw(once redefine);
+    local $^O = 'MSWin32';
+    local $INC{'Win32.pm'} = 'fixture';
+    local *Win32::GetACP = sub { return 932 };
+    is $disk_path->( "C:\\lib\\$native.pm" ), "C:/lib/$native.pm", 'only native directory separators change';
+    is $disk_path->( "C:\\lib\\\x{30bd}.pm" ), "C:/lib/\x{30bd}.pm", 'a character path stays a character path';
+    is $disk_path->('C:\\lib\\plain.pm'), 'C:/lib/plain.pm', 'ASCII paths use forward slashes';
+    done_testing;
+};
+
 done_testing;

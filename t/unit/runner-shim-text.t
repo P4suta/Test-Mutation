@@ -46,6 +46,33 @@ subtest 'the shim of the distribution is renamed for its generation' => sub {
     unlike $text, qr/^package Test::Mutation::Shim;$/m,     'the original package line is gone';
 };
 
+subtest 'the Windows driver supplies a code page to an older target' => sub {
+    my $text;
+    {
+        no warnings qw(once redefine);
+        local $^O = 'MSWin32';
+        local $INC{'Win32.pm'} = 'fixture';
+        local *Win32::GetACP = sub { return 932 };
+        $text = Test::Mutation::Runner::shim_text(732);
+    }
+    like $text, qr/^my \$WINDOWS_CODE_PAGE = 932;$/m, 'the generated shim carries the driver code page';
+    my $directory = File::Temp::tempdir( CLEANUP => 1 );
+    my $path      = "$directory/older-target.pm";
+    open my $file, '>:raw', $path or die "write the generated shim: $!";
+    print {$file} $text or die "write the generated shim: $!";
+    close $file or die "close the generated shim: $!";
+    {
+        no warnings qw(once redefine);
+        local $^O = 'MSWin32';
+        local $INC{'Win32.pm'} = 'fixture';
+        local *Win32::GetACP = sub { return };
+        require $path;
+        my $normalize = Test::Mutation::Shim::G732->can('_disk_path');
+        my $native = pack( 'H*', '835c' );
+        is $normalize->( "C:\\lib\\$native.pm" ), "C:/lib/$native.pm", 'the older target uses the supplied code page';
+    }
+};
+
 subtest 'a traced distribution shim supplies the next generation' => sub {
     my $path = 'lib/Test/Mutation/Shim.pm';
     my $source =
