@@ -4,7 +4,7 @@ use File::Temp  ();
 use POSIX       ();
 use Time::HiRes ();
 use lib 't/lib';
-use FixtureProcess qw(read_pid);
+use FixtureProcess qw(read_pid release_script);
 use Test::Mutation::Pool;
 
 my $dir = File::Temp::tempdir( CLEANUP => 1 );
@@ -111,7 +111,15 @@ PERL
 subtest 'a test that leaves a child behind does not hide the output of another test' => sub {
     my $detached = script( 'leaves.t', <<'PERL' );
 $| = 1;
-if ( !fork ) { setpgrp 0, 0; open my $out, '>', "$0.child"; print {$out} $$; close $out; sleep 8; exit 0 }
+if ( !fork ) {
+    setpgrp 0, 0;
+    open my $out, '>', "$0.child" or die $!;
+    print {$out} $$;
+    close $out or die $!;
+    alarm 30;
+    select undef, undef, undef, 0.01 while -e $0;
+    exit 0;
+}
 sleep 1 while !-s "$0.child";
 print "1..1\nok 1\n";
 PERL
@@ -119,7 +127,7 @@ PERL
     my $result = run_all( 2, task($detached), task($slow) );
     is $result->{$slow}, hash { field passed => 1; field output => "1..2\nok 1\nok 2\n"; etc },
       'the slower test is read to its end';
-    kill 'KILL', read_pid("$detached.child");
+    release_script($detached);
 };
 
 subtest 'standard input of a test is empty' => sub {

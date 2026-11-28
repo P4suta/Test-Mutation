@@ -5,7 +5,7 @@ use POSIX       ();
 use Time::HiRes ();
 use lib 't/lib';
 use ManualClock;
-use FixtureProcess qw(read_pid);
+use FixtureProcess qw(read_pid release_script);
 use Test::Mutation::Pool;
 
 # The clock of the pool stands still until a step of the test moves it, so every deadline falls at a chosen moment.
@@ -215,8 +215,8 @@ if ( !fork ) {
     open my $out, '>', "$0.child";
     print {$out} $$;
     close $out;
-    select undef, undef, undef, 0.01 until -e "$0.gate";
-    print "# late\n";
+    select undef, undef, undef, 0.01 while -e $0 && !-e "$0.gate";
+    print "# late\n" if -e "$0.gate";
     exit 0;
 }
 select undef, undef, undef, 0.01 until -s "$0.child";
@@ -244,7 +244,7 @@ PERL
     is pooled( $clock, task( $lost, timeout => 20 ) )->{$lost}{output}, "1..1\nok 1\n",
       'at the end of the drain the pool reads no more';
     is $clock->untaken, 0, 'the end of the test woke the pool before its pipes closed';
-    kill 'KILL', read_pid("$lost.child");
+    release_script($lost);
 };
 
 # The test prints nothing, and a process outside its group holds its pipes, so only the signal of its end can wake the pool.

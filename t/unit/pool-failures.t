@@ -3,7 +3,7 @@ use Test2::V0;
 use File::Temp  ();
 use Time::HiRes ();
 use lib 't/lib';
-use FixtureProcess qw(read_pid);
+use FixtureProcess qw(release_script);
 
 # A process that cannot start and a handle that cannot close are rare, so two overrides provoke them.
 # The close override closes the handle and then reports a failure to the subroutine that the pattern names.
@@ -87,7 +87,17 @@ subtest 'a process listing that does not close names no process to end' => sub {
     my $path = script( 'grand.t', <<'PERL' );
 $| = 1;
 if ( !fork ) {
-    if ( !fork ) { setpgrp 0, 0; open my $out, '>', "$0.grandchild"; print {$out} $$; close $out; sleep 30; exit 0 }
+    if ( !fork ) {
+        setpgrp 0, 0;
+        open my $out, '>', "$0.grandchild" or die $!;
+        print {$out} $$;
+        close $out or die $!;
+        alarm 30;
+        select undef, undef, undef, 0.01 while -e $0;
+        open my $done, '>', "$0.released" or die $!;
+        close $done or die $!;
+        exit 0;
+    }
     sleep 30;
     exit 0;
 }
@@ -100,9 +110,12 @@ PERL
         pool_error( command => [ $^X, $path ], timeout => 2 );
     };
     is $error, undef, 'the pool ends the test at its time limit';
-    my $grandchild = read_pid("$path.grandchild");
-    ok kill( 0, $grandchild ), 'a process outside the group stays, because the listing is not trusted';
-    kill 'KILL', $grandchild;
+    release_script( $path, 'grandchild' );
+    for ( 1 .. 200 ) {
+        last if -e "$path.released";
+        Time::HiRes::sleep(0.01);
+    }
+    ok -e "$path.released", 'the unlisted grandchild acknowledged its release after the pool ended';
 };
 
 done_testing;

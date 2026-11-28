@@ -6,7 +6,7 @@ use POSIX       ();
 use Time::HiRes ();
 use lib 't/lib';
 use ManualClock;
-use FixtureProcess qw(read_pid);
+use FixtureProcess qw(read_pid release_script);
 use Test::Mutation::Pool;
 
 my $dir = File::Temp::tempdir( CLEANUP => 1 );
@@ -347,8 +347,8 @@ subtest 'a signal ends the polite tasks, the stubborn tasks, and their children'
     waitpid $runner, 0;
 
     is $report, "TERM 0\n", 'the pool raises the signal after every task is reaped';
-    ok -s "$polite.cleaned",               'a task that handles the signal cleans up';
-    ok $elapsed < 10,                      'the pool does not wait for the tasks to finish on their own';
+    ok -s "$polite.cleaned",              'a task that handles the signal cleans up';
+    ok $elapsed < 10,                     'the pool does not wait for the tasks to finish on their own';
     ok gone( read_pid("$family.child") ), 'the child of a task is ended';
     ok gone( read_pid("$loose.child") ),  'and so is a child that left the process group';
 };
@@ -380,12 +380,12 @@ PERL
     my $clock =
       ManualClock->new( steps => [ ManualClock::after_ready( "$late.child", sub ( $clock, @ ) { $clock->move(1) } ) ] );
     is run_one( $late, timeout => 1, clock => $clock )->{timed_out}, 1, 'the test runs into its time limit';
-    ok wait_for("$late.child"),          'its child started';
+    ok wait_for("$late.child"),         'its child started';
     ok gone( read_pid("$late.child") ), 'the time limit ends the child';
 
     my $failed = script( 'escape-failed.t', $code );
     is run_one( $failed, stop_on_failure => 1 )->{stopped}, 1, 'the test stops at its first failure';
-    ok wait_for("$failed.child"),          'its child started';
+    ok wait_for("$failed.child"),         'its child started';
     ok gone( read_pid("$failed.child") ), 'the early stop ends the child';
 };
 
@@ -402,7 +402,15 @@ PERL
 
     my $detached = script( 'detached.t', <<'PERL' );
 $| = 1;
-if ( !fork ) { setpgrp 0, 0; open my $out, '>', "$0.child"; print {$out} $$; close $out; sleep 5; exit 0 }
+if ( !fork ) {
+    setpgrp 0, 0;
+    open my $out, '>', "$0.child" or die $!;
+    print {$out} $$;
+    close $out or die $!;
+    alarm 30;
+    select undef, undef, undef, 0.01 while -e $0;
+    exit 0;
+}
 sleep 1 while !-s "$0.child";
 print "1..1\nok 1\n";
 PERL
@@ -411,7 +419,7 @@ PERL
     my $elapsed = Time::HiRes::time() - $started;
     is $escaped->{passed}, 1, 'a test with a detached child passes';
     ok $elapsed < 4, "the pool stops reading after the test ends ($elapsed s)";
-    kill 'KILL', read_pid("$detached.child");
+    release_script($detached);
 };
 
 subtest 'a test that exits cleanly after its time limit does not pass' => sub {

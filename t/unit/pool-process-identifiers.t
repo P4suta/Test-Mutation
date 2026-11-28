@@ -5,6 +5,7 @@ use Fcntl      qw(:flock);
 use File::Temp ();
 use POSIX      ();
 use lib 't/lib';
+use FixtureProcess ();
 
 my @requests;
 
@@ -105,22 +106,21 @@ subtest 'an inherited signal handler only addresses a specific process' => sub {
 };
 
 subtest 'only complete child PID records reach fixture process probes' => sub {
-    require FixtureProcess;
-    my $dir  = File::Temp::tempdir( CLEANUP => 1 );
-    my $path = "$dir/child.pid";
+    my $dir   = File::Temp::tempdir( CLEANUP => 1 );
+    my $path  = "$dir/child.pid";
     my $probe = sub { return kill 0, FixtureProcess::read_pid($path) };
     @requests = ();
     ok dies { $probe->() }, 'a missing record is rejected';
     for my $record ( q{}, '0', '1', '-1', '2.5', 'no PID', "41\n42", '4294967295' ) {
         open my $out, '>:raw', $path or die "open $path: $!";
         print {$out} $record or die "write $path: $!";
-        close $out or die "close $path: $!";
+        close $out           or die "close $path: $!";
         ok dies { $probe->() }, 'an incomplete or invalid fixture record is rejected';
     }
     is \@requests, [], 'no rejected record reaches the operating system';
     open my $out, '>:raw', $path or die "open $path: $!";
     print {$out} "42\n" or die "write $path: $!";
-    close $out or die "close $path: $!";
+    close $out          or die "close $path: $!";
     ok $probe->(), 'a complete fixture record can be probed';
     is \@requests, [ [ signal => 0, 42 ] ], 'only the recorded process was probed';
 };
@@ -134,10 +134,10 @@ subtest 'a detached fixture releases only its own script after recording its chi
     }
     @requests = ();
     ok dies { FixtureProcess::release_script($script) }, 'an unstarted child cannot be released';
-    ok -e $script, 'the script stays while the child is unconfirmed';
+    ok -e $script,                                       'the script stays while the child is unconfirmed';
     open my $pid, '>', "$script.child" or die "open: $!";
     print {$pid} '42' or die "write: $!";
-    close $pid or die "close: $!";
+    close $pid        or die "close: $!";
     FixtureProcess::release_script($script);
     ok !-e $script && -e $other, 'only the started fixture sees its script disappear';
     is \@requests, [], 'releasing a fixture sends no operating system signal';
