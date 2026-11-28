@@ -2,6 +2,7 @@ package Test::Mutation::Pool::Windows;
 use v5.36;
 use parent 'IO::Select';
 use Encode                 ();
+use File::Spec::Win32      ();
 use POSIX                  ();
 use XSLoader               ();
 use Types::Standard        qw(ArrayRef Bool Defined HashRef InstanceOf Int Maybe Str Tuple Undef);
@@ -63,14 +64,21 @@ sub _launch_task ( $self, $task, $relay ) {
         if ( defined $task->{env}{$key} ) { $env{ uc $key } = $task->{env}{$key} }
         else                              { delete $env{ uc $key } }
     }
-    my $block = join "\0", map { "$_=$env{$_}" } sort keys %env;
+    my $block   = join "\0", map { "$_=$env{$_}" } sort keys %env;
+    my $cwd     = $task->{cwd};
+    my $program = $task->{command}[0];
+    $program = File::Spec::Win32->rel2abs( $program, $cwd ) if $program =~ m{[/:\\]};
+    my $search = defined $env{PATH} ? $env{PATH} : q{};
+    my $path   = join q{;}, map { File::Spec::Win32->rel2abs( $_, $cwd ) } $cwd, split /;/, $search;
     my ( $owner, $witness ) =
       $task->{observation} ? Test::Mutation::Witness::native_handle( $task->{observation}{directory} ) : ( undef, 0 );
     return [
         _launch(
-            $self->{port},          _wide( command_line( $task->{command} ) ),
-            _wide( $block . "\0" ), _wide( $task->{cwd} ),
-            $witness,               $relay
+            $self->{port}, _wide($program), _wide($path),
+            _wide( command_line( $task->{command} ) ),
+            _wide( $block . "\0" ),
+            _wide( $task->{cwd} ),
+            $witness, $relay
         )
     ];
 }

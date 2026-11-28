@@ -69,7 +69,7 @@ subtest 'an unavailable executable reports a failed test and permits the next ta
 };
 
 subtest 'relative programs and PATH use the task working directory' => sub {
-    mkdir "$dir/tools" or die $!;
+    mkdir "$dir/tools"                                               or die $!;
     File::Copy::copy( $ENV{COMSPEC}, "$dir/tools/pool-command.exe" ) or die $!;
     for my $program ( 'tools/pool-command.exe', 'pool-command' ) {
         my $task = task( q{}, [], command => [ $program, '/d', '/c', 'exit', '23' ], env => { PATH => 'tools' } );
@@ -84,8 +84,11 @@ subtest 'wide arguments and environment reach a Unicode process' => sub {
       '[Console]::Write(([int]$value[0]).ToString() + "|" + ([int]$env:TM_WIDE[0]).ToString())';
     close $file or die $!;
     my $shell = "$ENV{SYSTEMROOT}/System32/WindowsPowerShell/v1.0/powershell.exe";
-    my $task  = task( q{}, [], command => [ $shell, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $ps, "\x{65E5}" ],
-        env => { TM_WIDE => "\x{672C}" } );
+    my $task  = task(
+        q{}, [],
+        command => [ $shell, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $ps, "\x{65E5}" ],
+        env     => { TM_WIDE => "\x{672C}" }
+    );
     is run_one($task)->{output}, '26085|26412', 'the command line and the environment use UTF-16';
 };
 

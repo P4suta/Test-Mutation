@@ -138,7 +138,28 @@ tm_standard(size_t index, HANDLE *copy, SECURITY_ATTRIBUTES *inherit)
 }
 
 static DWORD
-tm_spawn(tm_process *process, HANDLE port, WCHAR *command, WCHAR *environment, WCHAR *cwd,
+tm_application(WCHAR *program, WCHAR *search, WCHAR **application)
+{
+    DWORD needed = SearchPathW(search, program, L".exe", 0, NULL, NULL);
+    DWORD size;
+    if (!needed) {
+        DWORD error = GetLastError();
+        DWORD attributes = GetFileAttributesW(program);
+        if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY))
+            return ERROR_ACCESS_DENIED;
+        return error;
+    }
+    *application = HeapAlloc(GetProcessHeap(), 0, needed * sizeof(WCHAR));
+    if (!*application)
+        return ERROR_NOT_ENOUGH_MEMORY;
+    size = SearchPathW(search, program, L".exe", needed, *application, NULL);
+    if (!size)
+        return GetLastError();
+    return size < needed ? ERROR_SUCCESS : ERROR_INSUFFICIENT_BUFFER;
+}
+
+static DWORD
+tm_spawn(tm_process *process, HANDLE port, WCHAR *program, WCHAR *search, WCHAR *command, WCHAR *environment, WCHAR *cwd,
          HANDLE witness, BOOL relay, BOOL *command_failed)
 {
     STARTUPINFOEXW startup = {0};
@@ -148,6 +169,7 @@ tm_spawn(tm_process *process, HANDLE port, WCHAR *command, WCHAR *environment, W
     HANDLE handles[4] = {NULL, NULL, NULL, witness};
     SIZE_T attribute_size = 0;
     BOOL attributes_ready = FALSE;
+    WCHAR *application = NULL;
     DWORD error = ERROR_SUCCESS;
     size_t i;
 
@@ -200,7 +222,12 @@ tm_spawn(tm_process *process, HANDLE port, WCHAR *command, WCHAR *environment, W
     startup.StartupInfo.hStdInput = handles[0];
     startup.StartupInfo.hStdOutput = handles[1];
     startup.StartupInfo.hStdError = handles[2];
-    if (!CreateProcessW(NULL, command, NULL, NULL, TRUE,
+    error = tm_application(program, search, &application);
+    if (error) {
+        *command_failed = TRUE;
+        goto done;
+    }
+    if (!CreateProcessW(application, command, NULL, NULL, TRUE,
                         EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | (relay ? 0 : CREATE_NEW_PROCESS_GROUP),
                         environment, cwd, &startup.StartupInfo, &child)) {
         error = GetLastError();
@@ -214,6 +241,8 @@ tm_spawn(tm_process *process, HANDLE port, WCHAR *command, WCHAR *environment, W
                                      INFINITE, WT_EXECUTEONLYONCE))
         error = GetLastError();
 done:
+    if (application)
+        HeapFree(GetProcessHeap(), 0, application);
     if (attributes_ready)
         DeleteProcThreadAttributeList(startup.lpAttributeList);
     if (startup.lpAttributeList)

@@ -68,8 +68,10 @@ _wait(port, milliseconds)
         }
 
 void
-_launch(port, command, environment, cwd, witness, relay = 0)
+_launch(port, program, search, command, environment, cwd, witness, relay = 0)
         SV *port
+        SV *program
+        SV *search
         SV *command
         SV *environment
         SV *cwd
@@ -85,7 +87,8 @@ _launch(port, command, environment, cwd, witness, relay = 0)
         process = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*process));
         if (!process)
             tm_error("HeapAlloc", ERROR_NOT_ENOUGH_MEMORY);
-        error = tm_spawn(process, handle, (WCHAR *)SvPVbyte_nolen(command),
+        error = tm_spawn(process, handle, (WCHAR *)SvPVbyte_nolen(program), (WCHAR *)SvPVbyte_nolen(search),
+                         (WCHAR *)SvPVbyte_nolen(command),
                          (WCHAR *)SvPVbyte_nolen(environment), (WCHAR *)SvPVbyte_nolen(cwd),
                          INT2PTR(HANDLE, witness), relay, &command_failed);
         if (error) {
