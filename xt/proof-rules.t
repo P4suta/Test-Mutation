@@ -11,7 +11,7 @@ use Test::Mutation::Source;
 my %source =
   map { $_ => Test::Mutation::Source::read_bytes("lib/Test/Mutation/$_.pm") }
   qw(Select Merge Runner Pool Types Workspace/Processes);
-my $rules  = ProofRules::lean( \%source );
+my $rules = ProofRules::lean( \%source );
 like $rules, qr/position % width == part - 1/, 'the one-based shard filter determines the lane';
 like $rules, qr/¬ \(outstanding ≥ jobs\)/,     'the returned capacity guard prevents one more admission at the limit';
 

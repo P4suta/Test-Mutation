@@ -13,22 +13,35 @@ sub statements ( $document, $name, $first ) {
     return @{ $sub->find( sub { $_[1]->isa('PPI::Statement') && $_[1]->schild(0)->content eq $first } ) || [] };
 }
 
-sub process_rules ($pool) {
-    my ($minimum) = compact($pool) =~ /my\$CHILD_PID=IntRange\[([0-9]+),POSIX::INT_MAX\(\)\];/;
+sub process_rules ( $types, $pool, $workspace ) {
+    my ($minimum) = compact($types) =~ /declarePosixChildPid,asIntRange\[([0-9]+),POSIX::INT_MAX\(\)\];/;
     die 'unknown child identifier range' unless defined $minimum;
-    my @wait = map { compact($_) } statements( $pool, '_waited', 'my' ), statements( $pool, '_waited', 'return' );
-    die 'unknown process wait target'
-      unless join( q{}, @wait ) eq 'my$pid=$CHILD_PID->assert_return($slot->{pid});returnwaitpid($pid,$flags)==$pid;';
+    for my $consumer ( $pool, $workspace ) {
+        die 'missing shared child identifier type'
+          unless compact($consumer) =~ /useTest::Mutation::Typesqw\(PosixChildPid\);/;
+    }
+    my @wait = map { compact($_) } statements( $pool, '_waited', 'my' );
+    push @wait, grep { /\A\$waited=(?!=)/ } map { compact($_) } statements( $pool, '_waited', '$waited' );
+    my @pid_writes = grep { /\A\$pid=(?!=)/ } map { compact($_) } statements( $pool, '_waited', '$pid' );
+    die "unknown process wait target: @wait"
+      unless join( q{}, @wait ) eq
+      'my$pid=PosixChildPid->assert_return($slot->{pid});my$waited;$waited=waitpid($pid,$flags);'
+      && !@pid_writes;
     my @signal =
       map { compact($_) } statements( $pool, '_signal_processes', 'my' ),
       statements( $pool, '_signal_processes', 'kill' );
     die 'unknown process targets'
       unless join( q{}, @signal ) eq
-      'my@children=map{$CHILD_PID->assert_return($_)}@pids;kill$signal,map{(-$_,$_)}@childrenif@children;';
+      'my@children=map{PosixChildPid->assert_return($_)}@pids;kill$signal,map{(-$_,$_)}@childrenif@children;';
+    my @workspace_checks = map { compact($_) } statements( $workspace, 'finish', 'my' );
+    my @workspace_calls  = map { compact($_) } statements( $workspace, 'finish', 'kill' );
+    die 'unknown workspace process targets'
+      unless ( grep { $_ eq 'my@children=map{PosixChildPid->assert_return($_)}@holders;' } @workspace_checks )
+      && "@workspace_calls" eq q{kill'KILL',@childrenif@children;};
     my @calls =
       sort map { $_->content }
-      grep { $_->isa('PPI::Token::Word') && $_->content =~ /\A(?:kill|waitpid)\z/ } $pool->tokens;
-    die 'unverified process call' unless "@calls" eq 'kill waitpid';
+      grep { $_->isa('PPI::Token::Word') && $_->content =~ /\A(?:kill|waitpid)\z/ } $pool->tokens, $workspace->tokens;
+    die 'unverified process call' unless "@calls" eq 'kill kill waitpid';
     return (
         "def child (pid limit : Int) : Prop := $minimum ≤ pid ∧ pid ≤ limit",
         'def waitTarget (pid : Int) : Int := pid',
@@ -68,7 +81,7 @@ sub lean ($source) {
     return join "\n", 'namespace Measurement',
       "def selected (position width part : Nat) : Bool := position % width $shards[0] part - 1",
       "def room (outstanding jobs : Nat) : Prop := ¬ (outstanding $order{$stop} jobs)",
-      process_rules( $doc{Pool} ),
+      process_rules( @doc{qw(Types Pool Workspace/Processes)} ),
       'end Measurement', q{};
 }
 

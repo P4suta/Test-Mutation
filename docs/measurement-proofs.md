@@ -26,8 +26,8 @@ Native tests measure process lifetime, the behavior of the filesystem, and recov
 
 ## Process targets
 
-The pool validates a POSIX child identifier against the integer range from 2 to the platform's C integer limit.
-The source check reads the bounds and verifies the calls to `waitpid` and `kill`.
+The pool and workspace cleanup validate POSIX identifiers with the same `PosixChildPid` type.
+The source check reads its bounds from 2 to the platform's C integer limit and verifies the calls to `waitpid` and `kill`.
 The theorem establishes that the validated identifier and its negated group identifier stay within their respective ranges.
 The reserved targets `0` and `-1` can reach processes beyond the requested child.
 [Linux kill(2)](https://man7.org/linux/man-pages/man2/kill.2.html)

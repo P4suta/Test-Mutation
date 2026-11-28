@@ -4,7 +4,9 @@ use lib 'lib', 'xt/lib';
 use ProofRules;
 use Test::Mutation::Source;
 
-my %source = map { $_ => Test::Mutation::Source::read_bytes("lib/Test/Mutation/$_.pm") } qw(Select Merge Runner Pool);
+my %source =
+  map { $_ => Test::Mutation::Source::read_bytes("lib/Test/Mutation/$_.pm") }
+  qw(Select Merge Runner Pool Types Workspace/Processes);
 die "usage: measurement-proof-rules DIRECTORY\n" unless @ARGV == 1 && -d $ARGV[0];
 
 sub write_rules ( $name, $source ) {
@@ -23,5 +25,5 @@ my %extra = %source;
 $extra{Runner} =~ s/keys %unfinished >=/keys %unfinished >/ or die 'missing admission mutation site';
 write_rules( 'ExtraJob', \%extra );
 my %reserved = %source;
-$reserved{Pool} =~ s/IntRange \[ 2,/IntRange [ 1,/ or die 'missing child identifier mutation site';
+$reserved{Types} =~ s/IntRange \[ 2,/IntRange [ 1,/ or die 'missing child identifier mutation site';
 write_rules( 'ReservedPid', \%reserved );
