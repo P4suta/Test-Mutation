@@ -66,6 +66,10 @@ like dies { Test::Mutation::Store::Key::tree( $directory, [] ) }, qr/\Acannot cl
   'a directory that failed to close cannot supply a project key';
 $fail_directory_close = 0;
 
+like dies {
+    failing_in( qr/::Key::_directory_files\z/, sub { Test::Mutation::Store::Key::project( $directory, [], [] ) } )
+}, qr/\Acannot close \Q$directory\E: /, 'a failed release of the publication lock prevents a project fingerprint';
+
 my $command = write_file( 'tool', "#!perl\n1;\n" );
 like dies {
     failing_in( qr/::Project::perl_script\z/, sub { Test::Mutation::Project::perl_script($command) } )

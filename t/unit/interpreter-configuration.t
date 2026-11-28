@@ -34,6 +34,12 @@ is $key,
     $actual, Test::Mutation::Store::Key::file($actual), $config ),
   'the executable and complete configuration both contribute to the key';
 is $ENV{PERL5OPT}, '-MMissing::CallerOption', 'the original startup environment is restored';
+is Test::Mutation::Store::Key::interpreter_build($selected),
+  Test::Mutation::Store::Key::digest( Test::Mutation::Store::Key::file($selected),
+    Test::Mutation::Store::Key::file($actual), $config ),
+  'relocatable build metadata identifies the two binaries and the compiled configuration';
+isa_ok dies { Test::Mutation::Store::Key::interpreter_build( $selected, 'extra' ) }, ['Error::TypeTiny'],
+  'the build metadata query requires exactly one interpreter';
 
 for my $failure (
     { exit   => 1 },

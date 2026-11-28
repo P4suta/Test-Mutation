@@ -13,6 +13,8 @@ my $base    = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
 my $project = "$base/project";
 my $copy    = "$base/copy";
 my $library = 'vendor';
+isa_ok dies { Test::Mutation::Store::Key::project( $project, [], [], 'extra' ) }, ['Error::TypeTiny'],
+  'a project fingerprint requires a root and two path lists';
 write_file( "$project/$library/Value.pm", "1;\n" );
 write_file( "$base/other/Value.pm",       "1;\n" );
 Test::Mutation::Tree::copy( from => $project, to => $copy, skip => [], link => [$library] );
