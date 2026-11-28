@@ -96,6 +96,52 @@ subtest 'a forked child cannot release its parent workspace' => sub {
     waitpid PosixChildPid->assert_return($pid), 0;
     is $? >> 8, 0, 'a forked child receives a refusal when releasing its parent workspace';
 };
+
+subtest 'workspace cleanup requires the lease file created with its owner marker' => sub {
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'POSIX workspaces identify the inherited file lease' )
+      or return;
+    my $outside = File::Temp->new( DIR => $parent );
+    for my $entry (qw(missing regular link dangling)) {
+        my $workspace = Test::Mutation::Workspace::acquire($project);
+        my $directory = $workspace->directory;
+        my $path      = "$directory/processes";
+        my $lease     = Test::Mutation::Workspace::Processes::inherit($path);
+        rename $path, "$directory/original" or die "move the lease: $!";
+        if ( $entry eq 'regular' ) {
+            open my $replacement, '>', $path or die "make the replacement: $!";
+            close $replacement or die "close the replacement: $!";
+        }
+        symlink $outside->filename, $path or die "link the replacement: $!" if $entry eq 'link';
+        symlink "$directory/absent", $path or die "link the absent target: $!" if $entry eq 'dangling';
+        ok !$workspace->release(0), "the live workspace rejects a $entry lease entry";
+        undef $workspace;
+        my $peer = Test::Mutation::Workspace::acquire($project);
+        ok -f "$directory/owner", "the next measurement preserves a $entry lease entry";
+        close $lease or die "release original lease: $!";
+        ok $peer->release(0), 'the peer releases its own workspace';
+        next unless -d $directory;
+        unlink $path or die "remove the substitute: $!" if $entry ne 'missing';
+        rename "$directory/original", $path or die "restore the lease: $!";
+        my $after = Test::Mutation::Workspace::acquire($project);
+        ok !-e $directory,     'restoring the original unlocked lease permits reclamation';
+        ok $after->release(0), 'the last measurement completes';
+    }
+    ok -f $outside->filename, 'the external symlink target remains intact';
+};
+
+subtest 'a POSIX owner marker without a lease identity keeps its workspace' => sub {
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'POSIX workspaces identify the inherited file lease' )
+      or return;
+    my $workspace = Test::Mutation::Workspace::acquire($project);
+    my $directory = $workspace->directory;
+    undef $workspace;
+    open my $marker, '>', "$directory/owner" or die "open marker: $!";
+    print {$marker} "Test::Mutation workspace\n" or die "write old marker: $!";
+    close $marker or die "close marker: $!";
+    my $peer = Test::Mutation::Workspace::acquire($project);
+    ok -f "$directory/owner", 'the original marker format supplies no proof of lease identity';
+    ok $peer->release(0),     'the peer completes';
+};
 ok -d $held,           'a child cannot release the workspace of its parent';
 ok $first->release(0), 'the acquiring process releases its workspace';
 ok !-e $held,          'success removes the directory';
