@@ -797,7 +797,7 @@ sub _prepare_work ($run) {
 signature_for shim_text => ( positional => [Str], returns => Str );
 
 sub shim_text ($generation) {
-    my $text = _generation_text( $SHIM_FILE, $generation );
+    my $text   = _generation_text( $SHIM_FILE, $generation );
     my $driver = $^X;
     utf8::encode($driver) if utf8::is_utf8($driver);
     my $hex = unpack 'H*', $driver;

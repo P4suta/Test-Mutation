@@ -156,7 +156,7 @@ subtest 'an enumerated environment name without a value is absent in the child' 
     );
     my $block = $r->{launched}[0][3];
     unlike $block, qr/REMOVED=/, 'a missing value does not create an environment entry';
-    like $block, qr/EMPTY=\0/, 'a defined empty value survives';
+    like $block,   qr/EMPTY=\0/, 'a defined empty value survives';
 };
 
 subtest 'native bytes are decoded before paths and environment blocks are joined' => sub {

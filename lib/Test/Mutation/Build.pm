@@ -66,8 +66,11 @@ sub _is_current ( $product, $source ) {
     if ( $Config{osname} eq 'MSWin32' ) {
         my $current = Test::Mutation::Windows::FileTime::snapshot($product);
         my $input   = Test::Mutation::Windows::FileTime::snapshot($source);
-        return defined $current && defined $input
-          && Test::Mutation::Windows::FileTime::modified($current) ge Test::Mutation::Windows::FileTime::modified($input);
+        return
+             defined $current
+          && defined $input
+          && Test::Mutation::Windows::FileTime::modified($current)
+          ge Test::Mutation::Windows::FileTime::modified($input);
     }
     my $current = ( Time::HiRes::stat($product) )[9];
     my $input   = ( Time::HiRes::stat($source) )[9];
@@ -86,7 +89,7 @@ sub _check_products ( $arg, $command ) {
     }
     for my $source ( $arg->targets->@* ) {
         my $copy = "blib/$source";
-        next unless $source =~ m{\Alib/} && -f "$root/$copy";
+        next                      unless $source =~ m{\Alib/} && -f "$root/$copy";
         _stale( $copy, $command ) unless _is_current( "$root/$copy", "$root/$source" );
     }
     return [];

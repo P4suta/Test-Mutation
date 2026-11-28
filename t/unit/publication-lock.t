@@ -51,7 +51,7 @@ is [ sort readdir $dir ], [qw(. ..)], 'locking leaves no file in the measured di
 closedir $dir or die "close the directory: $!";
 
 subtest 'a second Perl interpreter retains no Windows report handle' => sub {
-    plan skip_all => 'Windows native handles' unless $^O eq 'MSWin32';
+    plan skip_all => 'Windows native handles'                   unless $^O eq 'MSWin32';
     plan skip_all => 'Perl interpreter threads are unavailable' unless $Config{useithreads};
     require threads;
     require Scalar::Util;

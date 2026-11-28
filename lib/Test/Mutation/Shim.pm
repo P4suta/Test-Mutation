@@ -237,9 +237,9 @@ sub _target_at {
     my $text = _slurp($path);
     return unless defined $text;
     my @equal = grep {
-        my @current = _identity( $_->{original} );
+        my @current    = _identity( $_->{original} );
         my $registered = @current && defined $_->{inode} && $current[0] == $_->{device} && $current[1] eq $_->{inode};
-        my $original = $registered ? _slurp( $_->{original} ) : undef;
+        my $original   = $registered ? _slurp( $_->{original} ) : undef;
         defined $original && $text eq $original;
     } @{$candidates};
     my ($named) = grep { substr( "/$_->{original}", -length("/$file") ) eq "/$file" } @equal;

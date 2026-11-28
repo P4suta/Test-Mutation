@@ -181,7 +181,8 @@ sub inherit ( $directory, $descriptor ) {
     return $bound;
 }
 
-signature_for native_handle => ( positional => [Str], returns => FileHandle, returns_list => Tuple [ FileHandle, PositiveInt ] );
+signature_for native_handle =>
+  ( positional => [Str], returns => FileHandle, returns_list => Tuple [ FileHandle, PositiveInt ] );
 
 sub native_handle ($directory) {
     require IO::File;

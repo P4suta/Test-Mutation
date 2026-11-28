@@ -1,12 +1,11 @@
 use v5.36;
 use Test2::V0;
-use Config         ();
+use Config         qw(%Config);
 use Cwd            ();
 use Errno          ();
 use File::Basename ();
 use File::Spec     ();
 use File::Temp     ();
-use POSIX          ();
 our $faults;    ## no critic (Variables::ProhibitPackageVars)
 
 sub _sysread : prototype(*\$;$) {    ## no critic (Subroutines::RequireArgUnpacking)
@@ -232,7 +231,7 @@ if ($command eq 'diff') { print "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 
 if ($command eq 'ls-files') { print 'lib/', ('nested/' x 60), "file-$_\0" for 1 .. 200 }
 PROGRAM
     chmod 0700, $git or die $!;
-    local $ENV{PATH} = join $Config::Config{path_sep}, "$project/tools", File::Spec->path;
+    local $ENV{PATH} = join $Config{path_sep}, "$project/tools", File::Spec->path;
     my $run = sub (%fault) {
         local $faults = { read_errors => [], wait_errors => [], %fault };
         local $SIG{ALRM} = sub { die "Git did not finish its fixture commands\n" };
