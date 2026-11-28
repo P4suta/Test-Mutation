@@ -22,6 +22,8 @@ for my $case ( [ 932, $japanese ], [ 1252, $accented ], [ 65001, $emoji ] ) {
     no warnings 'redefine';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
     local *Win32::GetACP = sub { die 'the Unicode name already contains characters' };
     is Test::Mutation::Windows::Path::characters($emoji), $emoji, 'an already decoded argument keeps its value';
+    my $ascii = join q{}, map { chr } 0 .. 127;
+    is Test::Mutation::Windows::Path::characters($ascii), $ascii, 'ASCII arguments need no native code-page lookup';
     is Test::Mutation::Windows::Path::wide($emoji), Encode::encode( 'UTF-16LE', "$emoji\0" ),
       'a Unicode scalar retains its supplementary character and receives one terminator';
 }
