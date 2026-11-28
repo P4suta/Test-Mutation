@@ -1,5 +1,6 @@
 use v5.36;
 use Test2::V0;
+use Config      qw(%Config);
 use Digest::SHA ();
 use Encode      ();
 use File::Copy  ();
@@ -125,6 +126,26 @@ subtest 'output and TAP stop a running task' => sub {
     is $overflow->{overflowed}, 1, 'standard error counts toward the shared output limit';
     my $failed = run_one( task( '$|=1; print "1..2\nnot ok 1\n"; sleep 15', [], stop_on_failure => 1 ) );
     is [ $failed->@{qw(stopped early timed_out)} ], [ 1, 1, 0 ], 'a failed TAP assertion ends the job';
+};
+
+subtest 'Perl interpreter threads do not share native process ownership' => sub {
+    plan skip_all => 'Perl interpreter threads are unavailable' unless $Config{useithreads};
+    require threads;
+    require Scalar::Util;
+    my $selector     = Test::Mutation::Pool::Windows::selector();
+    my ($process)    = $selector->spawn( task( 'sleep 5', [] ) )->@*;
+    my $owns_handles = !grep { !$_->can('CLONE_SKIP') || !$_->CLONE_SKIP } ref( $selector->{port} ), ref($process);
+    ok $owns_handles, 'the two native resource classes keep handles in the creating interpreter';
+
+    if ($owns_handles) {
+        my $copied = threads->create(
+            sub {
+                return [ map { Scalar::Util::blessed($_) } $selector->{port}, $process ];
+            }
+        )->join;
+        is $copied, [ undef, undef ], 'a second interpreter receives neither native resource';
+    }
+    $process->end_job;
 };
 
 my $spawn_child = <<'PERL';

@@ -105,6 +105,18 @@ _launch(port, program, search, command, environment, cwd, witness, relay = 0)
 
 MODULE = Test::Mutation  PACKAGE = Test::Mutation::Pool::Windows::Process
 
+int
+CLONE_SKIP(class)
+        SV *class
+    ALIAS:
+        Test::Mutation::Pool::Windows::Port::CLONE_SKIP = 1
+    CODE:
+        PERL_UNUSED_ARG(class);
+        PERL_UNUSED_VAR(ix);
+        RETVAL = 1;
+    OUTPUT:
+        RETVAL
+
 void
 read_stream(object, index)
         SV *object
