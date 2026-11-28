@@ -1,11 +1,19 @@
 package Capability;
 use v5.36;
+use File::Temp ();
 use Test2::API qw(context);
 
 my %KNOWN = map { $_ => 1 } qw(
   git class second-perl processor-count unprivileged toolchain
   windows-native darwin posix-processes linux-subreaper perl-threads utf8-code-page directory-symlinks
 );
+
+sub directory_symlinks () {
+    my $scratch = File::Temp->newdir;
+    my $target  = "$scratch/directory";
+    mkdir $target or die "create link probe target: $!";
+    return eval { symlink $target, "$scratch/alias" } ? 1 : 0;
+}
 
 sub decision ( $name, $present, $required ) {
     die "no capability is named $name\n" if !$KNOWN{$name};
