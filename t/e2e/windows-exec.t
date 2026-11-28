@@ -1,7 +1,9 @@
 use v5.36;
 use Test2::V0;
+use Encode ();
 use File::Temp ();
 use IPC::Open3 ();
+use JSON::PP ();
 use Symbol     ();
 use lib 't/e2e/lib';
 use Fixture qw(copy_of write_file);
@@ -64,5 +66,28 @@ if ( -s $marker ) {
     ok !$running, 'the environment-clearing descendant exited before exec returned';
     $process->Kill(1) if $running;
 }
+
+subtest 'the command and API measure a project with a non-ASCII name' => sub {
+    require Win32;
+    require Test::Mutation;
+    my $page = 'cp' . Win32::GetACP();
+    my ($name) = grep { defined } map { eval { Encode::encode( $page, $_, Encode::FB_CROAK() | Encode::LEAVE_SRC() ) } }
+      chr(0x6e2c) . chr(0x5b9a), chr(0xe9), chr(0x3b1), chr(0x416), chr(0x5d0), chr(0x627), chr(0xe01);
+    ok defined $name, "a non-ASCII project name is available in $page" or return;
+    my $project = "$dir/$name project";
+    write_file( "$project/lib/Arithmetic.pm", "package Arithmetic;\nsub answer {\n    return 7;\n}\n1;\n" );
+    write_file( "$project/t/answer.t", "use lib 'lib';\nuse Test::More tests => 1;\nuse Arithmetic;\nis Arithmetic::answer(), 7;\n" );
+    my $report = "$dir/report";
+    my $cli = command( q{}, $^X, '-Mblib', 'bin/mutation', '-C', $project, 'run', '--jobs', '1', '--no-cache',
+        '--format=json', '--report-dir', $report );
+    is $cli->{exit}, 0, 'the public command completes the measurement' or diag $cli->{errors};
+    open my $json, '<:raw', "$report/mutation.json" or die "open report: $!";
+    my $document = JSON::PP->new->utf8->decode( do { local $/ = undef; readline $json } );
+    close $json or die "close report: $!";
+    is [ map { $_->{status} } $document->{files}{'lib/Arithmetic.pm'}{mutants}->@* ], [ 'Killed', 'Killed' ],
+      'both detections reach the published report';
+    my $api = Test::Mutation::run( root => $project, jobs => 1, cache => 0 );
+    is [ map { $_->{status} } $api->entries->@* ], [ 'Killed', 'Killed' ], 'the API reports the same two detections';
+};
 
 done_testing;
