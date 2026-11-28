@@ -1,22 +1,20 @@
 use strict;
 use warnings;
 use Test::More;
-use File::Temp ();
+use lib 't/shim/lib';
+use ShimHarness qw(project run_bare write_file);
 
 # The run ignores an undetected mutant whose B::Deparse output equals the output of the original.
 # The interpreter that runs the tests writes that output, so the rule must hold on every supported Perl.
 
-my $dir   = File::Temp::tempdir( CLEANUP => 1 );
+my $dir   = project();
 my $count = 0;
 
 sub deparsed {
     my ($code) = @_;
-    my $path   = sprintf '%s/%d.pm', $dir, ++$count;
-    open my $handle, '>', $path or die "write $path: $!";
-    print {$handle} $code or die "write $path: $!";
-    close $handle         or die "close $path: $!";
-    my $output = qx{"$^X" -MO=Deparse "$path" 2>/dev/null};
-    return $? == 0 && length $output ? $output : undef;
+    my $path   = write_file( sprintf( '%s/case %d.pm', $dir, ++$count ), $code );
+    my $run    = run_bare( root => $dir, args => [ '-MO=Deparse', $path ] );
+    return $run->{status} == 0 && !$run->{signal} && length $run->{stdout} ? $run->{stdout} : undef;
 }
 
 sub distinct {
