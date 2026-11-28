@@ -198,10 +198,10 @@ subtest 'a deadline terminates only the active job' => sub {
         field overflowed => 0;
         field stopped    => 0;
         field passed     => 0;
-        field duration   => 4;
+        field duration   => 2;
         field exit       => 1;
         etc
-    }, 'the shared verdict retains the first cause';
+    }, 'the kernel confirmed termination at the deadline before the last pipe read';
     ok $p->{ended}, 'the native job received the termination request';
 };
 
@@ -260,9 +260,11 @@ subtest 'the drain deadline releases native handles before starting another task
 subtest 'a callback failure releases every remaining native job' => sub {
     my $ready = job( 0, 0, [ [undef] ], [ [undef] ] );
     my $busy  = job( 1, 8, [ [] ],      [ [] ] );
+    my $observed;
     like dies {
         exercise(
             sub ($clock) {
+                $observed = $clock;
                 run_tasks( $clock, sub { die "callback failed\n" }, task(), task() );
             },
             [ $ready, 10 ],
@@ -270,6 +272,7 @@ subtest 'a callback failure releases every remaining native job' => sub {
         )
     }, qr/callback failed/, 'the callback exception reaches the caller';
     is $busy->{ended}, 1, 'the other job ended';
+    is $observed->{selector}->count, 1, 'the retained selector has released every stream';
 };
 
 subtest 'direct commands preserve status and wait for the root' => sub {
