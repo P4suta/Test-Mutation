@@ -100,6 +100,13 @@ like $_, qr{\A\Q$prefix/\E}, 'the temporary installation supplies the module' fo
 is run_in_project( $^X, $consumer, $prefix ), 0, 'the installed command and API find and confirm a repaired test gap'
   or diag read_text("$scratch/command.log");
 
+subtest 'the installation probe rejects a prefix without the driver' => sub {
+    my $empty = "$scratch/empty";
+    File::Path::make_path($empty);
+    isnt run_in_project( $^X, $consumer, $empty ), 0, 'a driver from another directory cannot pass the probe';
+    like read_text("$scratch/command.log"), qr/unexpected driver/, 'the probe reports the mismatched driver path';
+};
+
 Gate::checked(
     'modules loaded from the installation',
     scalar grep( { index( $_, "$prefix/" ) == 0 } @origins ),
