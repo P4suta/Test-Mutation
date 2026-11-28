@@ -79,6 +79,14 @@ sub run_tasks ( $clock, $done, @tasks ) {
     return [ $count, \@got, \%work ];
 }
 
+subtest 'raw Windows commands need only native launch inputs' => sub {
+    my $p = job( 23, 0, [ ["a\0b"], [undef] ], [ ['diagnostic'], [undef] ] );
+    my $r = exercise( sub ($clock) { Test::Mutation::Pool::capture( ['bin/tool.exe'], 'C:\\work' ) }, [ $p, 21 ], );
+    is $r->{result}, { exit => 23, signal => 0, output => "a\0b", errors => 'diagnostic' },
+      'a command with no test deadlines returns its complete result';
+    is $p->{ended}, 1, 'the raw command uses the same job ownership';
+};
+
 subtest 'kernel readiness feeds complete stdout and stderr to the common pool' => sub {
     my $p = job( 0, 1, [ ['1..'], ["1\nok 1\n"], [undef] ], [ [], ['error'], [undef] ] );
     my $r = exercise(
@@ -365,8 +373,10 @@ subtest 'invalid Windows command arguments raise typed API errors before launch'
                 my $err = dies { $invalid->() };
                 isa_ok $err, ['Error::TypeTiny'], 'the caller gets a typed exception';
             }
-            like dies { $s->spawn( { command => undef } ) }, qr/type constraint "HashRef\[Defined\]" [(]in \$_\[1\][)]/,
-              'spawn identifies its invalid task argument';
+            like dies { $s->spawn( { command => undef, cwd => 'C:\\work', env => {} } ) },
+              qr/type constraint "Dict\[command=>ArrayRef\[Str\]/, 'spawn validates the native launch inputs';
+            like dies { $s->spawn( { command => ['tool'], cwd => 'C:\\work', env => {}, timeout => 2 } ) },
+              qr/does not allow key "timeout"/, 'the scheduler keeps its deadlines out of the native launch record';
             like dies { Test::Mutation::Pool::Windows::run_command( [], [] ) },
               qr/type constraint "Str" [(]in \$_\[1\][)]/,
               'run_command identifies its invalid working directory argument';
