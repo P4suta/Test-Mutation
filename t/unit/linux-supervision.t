@@ -4,11 +4,14 @@ use Config     qw(%Config);
 use Fcntl      qw(F_SETFD FD_CLOEXEC);
 use File::Temp ();
 use IO::Select ();
+use POSIX      ();
 use Socket     ();
 use lib 't/lib';
 use Capability;
 use FixtureProcess qw(deliver_signal);
 use Test::Mutation::Pool;
+use Test::Mutation::Pool::Posix ();
+use Test::Mutation::Signals     ();
 
 Capability::need(
     'linux-subreaper',
@@ -64,6 +67,26 @@ sub ended ( $socket, $seconds ) {
 }
 
 my $directory = File::Temp::tempdir( CLEANUP => 1 );
+subtest 'a pending parent interruption leaves the supervisor able to report the command status' => sub {
+    my ( $reply, $failure );
+    my $interrupted = dies {
+        Test::Mutation::Signals::watch(
+            sub {
+                $SIG{TERM}->('TERM');
+                my $process = Test::Mutation::Pool::Posix::start( sub { POSIX::_exit(7) }, [] );
+                $failure = dies { $reply = Test::Mutation::Pool::Posix::finish($process) };
+                Test::Mutation::Signals::check();
+                return 1;
+            }
+        );
+    };
+    is $failure, undef, 'the supervisor sent its reply after collecting the command' or diag "$failure";
+    is $reply, { status => 7 << 8, requested => 0 }, 'the real command retained its exit status';
+    isa_ok $interrupted, ['Test::Mutation::Interrupted'], 'the parent still received the pending interruption';
+    is $interrupted->signal, 'TERM', 'the parent delivered its original signal'
+      if ref $interrupted eq 'Test::Mutation::Interrupted';
+};
+
 for my $shape (qw(group daemon)) {
     for my $finish (qw(exit interruption)) {
         subtest "$shape cleanup on $finish" => sub {
