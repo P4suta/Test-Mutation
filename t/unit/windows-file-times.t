@@ -5,16 +5,17 @@ use File::Temp ();
 use XSLoader   ();
 use Test::Mutation::Windows::FileTime;
 
-my $epoch    = pack 'V2', 0xd53e8000,  0x019db1de;
-my $older    = pack 'V2', 0xffff_ffff, 1;
-my $later    = pack 'V2', 0,           2;
-my $id       = pack 'V6', 4 .. 9;
-my $details  = $id . pack( 'V3', 13, 0, 32 );
-my $stamp    = $older . $later . $epoch . $details;
-my $expected = Encode::encode( 'UTF-16LE', "C:/sample\0" );
+my $epoch     = pack 'V2', 0xd53e8000,  0x019db1de;
+my $older     = pack 'V2', 0xffff_ffff, 1;
+my $later     = pack 'V2', 0,           2;
+my $id        = pack 'V6', 4 .. 9;
+my $details   = $id . pack( 'V3', 13, 0, 32 );
+my $stamp     = $older . $later . $epoch . $details;
+my $expected  = Encode::encode( 'UTF-16LE', "C:/sample\0" );
+my $directory = File::Temp->newdir;
 
 subtest 'each Windows file operation can load the native adapter on first use' => sub {
-    my $file       = File::Temp->new;
+    my $file       = File::Temp->new( DIR => "$directory" );
     my @operations = (
         [ sub { Test::Mutation::Windows::FileTime::snapshot('C:/sample') },        $stamp ],
         [ sub { Test::Mutation::Windows::FileTime::snapshot_handle($file) },       $stamp ],
@@ -53,7 +54,7 @@ my @requests;
     ok Test::Mutation::Windows::FileTime::apply( 'C:/sample', $stamp ),
       'the original FILETIME bytes reach the operating system';
     is \@requests, [ [ $expected, undef ], [ $expected, $stamp ] ], 'read and write use the same wide filename';
-    my $file = File::Temp->new;
+    my $file = File::Temp->new( DIR => "$directory" );
     local $INC{'Win32API/File.pm'}                             = __FILE__;
     local *Win32API::File::GetOsFHandle                        = sub ($fh) { return fileno $fh };
     local *Test::Mutation::Windows::FileTime::_handle_snapshot = sub ($handle) {                    ## no critic (Variables::ProtectPrivateVars)

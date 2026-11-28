@@ -96,7 +96,8 @@ subtest 'a pending interruption releases a waiting directory' => sub {
 };
 
 subtest 'marker access retains the opened file and rejects unknown objects' => sub {
-    my $fixture = File::Temp->new;
+    my $directory = File::Temp->newdir;
+    my $fixture   = File::Temp->new( DIR => "$directory" );
     my ( $raw, $convert ) = ( 17, 1 );
     my $before = $loads;
     my ( @markers, @modes );

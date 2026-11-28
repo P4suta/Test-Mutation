@@ -78,7 +78,8 @@ subtest 'the cleanup ends before a signal ends the run' => sub {
 };
 
 subtest 'a process that the code started runs no cleanup of its parent' => sub {
-    my $marker = File::Temp->new;
+    my $directory = File::Temp->newdir;
+    my $marker    = File::Temp->new( DIR => "$directory" );
     my $pid;
     my $lived = eval {
         Test::Mutation::Try::with_cleanup(
