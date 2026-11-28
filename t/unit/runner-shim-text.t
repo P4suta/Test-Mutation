@@ -21,7 +21,7 @@ sub handle_of ($text) {
 sub directory_with ($text) {
     my $directory = File::Temp::tempdir( CLEANUP => 1 );
     File::Path::make_path("$directory/Test/Mutation");
-    open my $handle, '>', "$directory/Test/Mutation/Shim.pm" or die "write: $!";
+    open my $handle, '>:raw', "$directory/Test/Mutation/Shim.pm" or die "write: $!";
     print {$handle} $text or die "write: $!";
     close $handle         or die "close: $!";
     return $directory;
@@ -70,6 +70,19 @@ subtest 'a traced distribution shim supplies the next generation' => sub {
 
 subtest 'a directory supplies the text, and the text gets the generation' => sub {
     is shim_through( directory_with($SHIM), @INC ), $THIRD, 'the package and the generation carry the number';
+};
+
+subtest 'generation declarations preserve the source line endings' => sub {
+    my $fixture = $SHIM =~ s/1;\n/my \$IDENTITY_PERL;\n1;\n/r;
+    my $driver = $^X;
+    utf8::encode($driver) if utf8::is_utf8($driver);
+    my $hex = unpack 'H*', $driver;
+    my $expected = $THIRD =~ s/1;\n/my \$IDENTITY_PERL = pack 'H*', '$hex';\n1;\n/r;
+    for my $ending ( "\n", "\r\n" ) {
+        my $bytes = $fixture =~ s/\n/$ending/gr;
+        is shim_through( directory_with($bytes), @INC ), $expected =~ s/\n/$ending/gr,
+          'the directory supplies the driver identity and all original line endings';
+    }
 };
 
 subtest 'entries without the file are passed over' => sub {
