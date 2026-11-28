@@ -34,7 +34,7 @@ rules('Rules');
 checked('Measurement');
 my $axioms   = checked('Contracts');
 my %expected = map { $_ => 1 }
-  qw(shardPosition sameVerdicts preparedBound twoConfirmations specificProcessTargets passiveProcessTargets ownedGroupTarget unreapedCommandTarget);
+  qw(shardPosition sameVerdicts preparedBound twoConfirmations specificProcessTargets passiveProcessTargets ownedGroupTarget unreapedCommandTarget reservedCommandGroup liveCommandFallback confirmedAdoptedChild exhaustedChildWait);
 my %allowed = map { $_ => 1 } qw(propext Classical.choice Quot.sound);
 for my $line ( split /\n/, $axioms ) {
     my ( $name, $uses ) =
@@ -54,13 +54,16 @@ while ( readline $model ) {
 }
 close $model or die "close model: $!";
 for my $case (
-    [ WrongShard     => 'sameVerdicts' ],
-    [ ExtraJob       => 'preparedBound' ],
-    [ ReservedPid    => 'specificProcessTargets' ],
-    [ CallerPid      => 'passiveProcessTargets' ],
-    [ CollectedPid   => 'passiveProcessTargets' ],
-    [ ForeignSession => 'ownedGroupTarget' ],
-    [ ForeignGroup   => 'ownedGroupTarget' ],
+    [ WrongShard      => 'sameVerdicts' ],
+    [ ExtraJob        => 'preparedBound' ],
+    [ ReservedPid     => 'specificProcessTargets' ],
+    [ CallerPid       => 'passiveProcessTargets' ],
+    [ CollectedPid    => 'passiveProcessTargets' ],
+    [ ForeignSession  => 'ownedGroupTarget' ],
+    [ ForeignGroup    => 'ownedGroupTarget' ],
+    [ DifferentChild  => 'reservedCommandGroup' ],
+    [ FailedChildWait => 'confirmedAdoptedChild' ],
+    [ FailedDrain     => 'exhaustedChildWait' ],
   )
 {
     my ( $variant, $obligation ) = @$case;

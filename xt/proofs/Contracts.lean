@@ -38,6 +38,25 @@ example (pid session group limit target : Int) (pending : Option Int) :
       pending = some target ∧ child target limit :=
   unreapedCommandTarget pid session group limit target pending
 
+example (pid limit reported target : Int) (ok term : Bool) :
+    linuxGroup pid limit reported ok term = some target ↔
+      (child pid limit ∧ ok = true ∧ (reported = 0 ∨ reported = pid ∧ term = false)) ∧ target = -pid :=
+  reservedCommandGroup pid limit reported target ok term
+
+example (pid limit reported group target : Int) (ok : Bool) :
+    linuxDirect pid limit reported group ok = some target ↔
+      (child pid limit ∧ ok = true ∧ reported = 0 ∧ group ≠ pid) ∧ target = pid :=
+  liveCommandFallback pid limit reported group target ok
+
+example (pid limit waited target : Int) :
+    adoptedTarget pid limit waited = some target ↔
+      (child pid limit ∧ waited = 0) ∧ target = pid :=
+  confirmedAdoptedChild pid limit waited target
+
+example (error noChild : Int) (nonzero : noChild ≠ 0) (listing : List Int) :
+    linuxDrained error noChild listing ↔ error = noChild :=
+  exhaustedChildWait error noChild nonzero listing
+
 #print axioms Measurement.sameVerdicts
 #print axioms Measurement.shardPosition
 #print axioms Measurement.preparedBound
@@ -46,3 +65,7 @@ example (pid session group limit target : Int) (pending : Option Int) :
 #print axioms Measurement.passiveProcessTargets
 #print axioms Measurement.ownedGroupTarget
 #print axioms Measurement.unreapedCommandTarget
+#print axioms Measurement.reservedCommandGroup
+#print axioms Measurement.liveCommandFallback
+#print axioms Measurement.confirmedAdoptedChild
+#print axioms Measurement.exhaustedChildWait
