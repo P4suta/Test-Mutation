@@ -27,6 +27,28 @@ sub ended ($code) {
     return ref $error ? $error->signal : $error;
 }
 
+subtest 'checking for a pending interruption leaves delivery to the checkpoint' => sub {
+    my $pending = Test::Mutation::Signals->can('pending');
+    ok $pending, 'the wait can inspect the current watch' or return;
+    isa_ok dies { $pending->(1) }, ['Error::TypeTiny'], 'the global watch query takes no arguments';
+    is $pending->(), 0, 'an unwatched operation may block';
+    my @observed;
+    my $reason = ended(
+        sub {
+            Test::Mutation::Signals::watch(
+                sub {
+                    $SIG{TERM}->('TERM');
+                    push @observed, $pending->(), $pending->();
+                    Test::Mutation::Signals::check();
+                    return 1;
+                }
+            );
+        }
+    );
+    is \@observed, [ 1, 1 ], 'repeated inspection does not consume the signal';
+    is $reason,    'TERM',   'the checkpoint delivers the recorded signal';
+};
+
 subtest 'a signal is noted by the owner and ends every other process' => sub {
     is Test::Mutation::Signals::decide( state_with(), 100 ), 'record', 'the owner of the watch notes the signal';
     is Test::Mutation::Signals::decide( state_with(), 101 ), 'default',
