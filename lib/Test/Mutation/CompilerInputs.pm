@@ -75,14 +75,30 @@ sub _record {
 
 sub _write_record {
     my ($bytes) = @_;
+    if ( $^O eq 'MSWin32' ) {
+
+        # Older Windows Perls cannot match an open handle to its name after a failed close.
+        require File::Temp;
+        local $@ = q{};
+        my ( $out, $temporary ) = eval { File::Temp::tempfile( "$record.XXXXXXXX", UNLINK => 1 ) };
+        return unless $out && _write_bytes( $out, $bytes );
+        require Win32API::File;
+        Win32API::File::MoveFile( $temporary, $record );
+        return;
+    }
     sysopen my $out, $record, O_WRONLY | O_CREAT | O_EXCL, 0600 or return;
     my ( $device, $inode ) = stat $out;
-    my $written = syswrite $out, $bytes;
-    my $closed  = close $out;
-    return if $closed && defined $written && $written == length $bytes;
+    return if _write_bytes( $out, $bytes );
     my ( $named_device, $named_inode ) = lstat $record;
     unlink $record if defined $inode && defined $named_inode && $device == $named_device && $inode == $named_inode;
     return;
+}
+
+sub _write_bytes {
+    my ( $out, $bytes ) = @_;
+    my $written = syswrite $out, $bytes;
+    my $closed  = close $out;
+    return $closed && defined $written && $written == length $bytes;
 }
 
 sub compile {
