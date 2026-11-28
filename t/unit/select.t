@@ -40,6 +40,17 @@ subtest 'directory and file links select source paths under their physical proje
     my $selected = Test::Mutation::Select::resolve( config => $config, operands => ['picked:2'] );
     is $selected->project,            $project, 'the public selection identifies the physical project';
     is $selected->selection->{paths}, $wanted,  'the resolved selection retains the requested source line';
+
+    write_file( "$project/shared/Real.pm", "package Real;\nsub value { 7 }\n1;\n" );
+    symlink '../shared/Real.pm', "$project/lib/Alias.pm" or die "link discovered source: $!";
+    symlink "$project/shared",   "$project/mounted"      or die "link source directory: $!";
+    my $linked = { 'lib/Alias.pm' => [ [ 2, 2 ] ] };
+    is Test::Mutation::Select::paths( $project, ['mounted/Real.pm:2'], ['shared/Real.pm'] ),
+      { 'shared/Real.pm' => [ [ 2, 2 ] ] }, 'a path through an undiscovered directory link selects its resolved source';
+    is Test::Mutation::Select::paths( $project, ['lib/Alias.pm:2'], [qw(lib/Alias.pm shared/Real.pm)] ), $linked,
+      'the discovered link name takes precedence when both names appear';
+    is Test::Mutation::Select::operand_paths( $config, ['lib/Alias.pm:2'] ), $linked,
+      'a discovered file link can be selected when its target is outside the source globs';
 };
 
 is selection(), {}, 'no operands';
