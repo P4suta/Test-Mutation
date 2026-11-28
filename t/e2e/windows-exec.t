@@ -71,7 +71,7 @@ my $running = sub {
     my $until = Time::HiRes::time() + 10;
     Time::HiRes::sleep(0.01) while !-e "$marker.ready" && Time::HiRes::time() < $until;
     $wait = eval { observe_exit($marker) };
-    ok $wait && !$wait->(0), 'the descendant is running before the command exits' or diag $@;
+    ok( $wait && !$wait->(0), 'the descendant is running before the command exits' ) or diag $@;
     write_file( "$marker.observed", q{} );
     return;
 };
