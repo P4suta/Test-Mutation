@@ -175,6 +175,58 @@ subtest 'a deadline terminates only the active job' => sub {
     ok $p->{ended}, 'the native job received the termination request';
 };
 
+subtest 'pending standard output does not delay standard error' => sub {
+    my $p = job( 0, 3, [ [], [], [undef] ], [ ['large'], [undef] ] );
+    my $r = exercise(
+        sub ($clock) {
+            run_tasks( $clock, sub { }, task( output_limit => 3 ) );
+        },
+        [ $p, 11 ]
+    );
+    is $r->{result}[1][0]{errors},     'large',     'the ready diagnostic reached the result';
+    is $r->{result}[1][0]{overflowed}, 1,           'the diagnostic ended the job before normal exit';
+    is $r->{counts},                   [ 3, 3, 2 ], 'the closed error stream leaves the wait set before output closes';
+};
+
+subtest 'an already exited root keeps its status when the deadline also arrives' => sub {
+    my $p = job( 0, 0, [ ["1..1\nok 1\n"], [undef] ], [ [undef] ] );
+    my $r = exercise(
+        sub ($clock) {
+            $clock->{step} = 2;
+            run_tasks( $clock, sub { }, task() );
+        },
+        [ $p, 11 ]
+    );
+    is $r->{result}[1][0], hash { field passed => 1; field timed_out => 0; field exit => 0; etc },
+      'a completed process takes precedence over elapsed time';
+};
+
+subtest 'the drain deadline releases native handles before starting another task' => sub {
+    my $weak;
+    my $next_job = sub {
+        my $p = job( 0, 0, [ ["1..1\nok 1\n"] ], [ [] ] );
+        $weak = $p;
+        Scalar::Util::weaken($weak);
+        return ( $p, 12 );
+    };
+    my $r = exercise(
+        sub ($clock) {
+            $clock->{step} = 1;
+            my @queue = ( task(), task() );
+            return Test::Mutation::Pool::run(
+                jobs  => 1,
+                clock => $clock,
+                next  => sub { shift @queue },
+                done  => sub (@) { ok !defined $weak, 'the completed job was released before its callback'; return }
+            );
+        },
+        $next_job,
+        [ job( 0, 0, [ [undef] ], [ [undef] ] ), 13 ]
+    );
+    is $r->{result}, 2,           'both tasks completed';
+    is $r->{counts}, [ 3, 3, 3 ], 'undrained streams leave the set before the second task starts';
+};
+
 subtest 'a callback failure releases every remaining native job' => sub {
     my $ready = job( 0, 0, [ [undef] ], [ [undef] ] );
     my $busy  = job( 1, 8, [ [] ],      [ [] ] );
