@@ -14,6 +14,7 @@ A file listing includes processes that opened a lease without locking it.
 Start each POSIX task under a supervisor that leads a dedicated session.
 The supervisor receives requests through a private socket and signals its own group.
 Keep workspaces until their original leases can be locked exclusively.
+Report a failed measurement if cleanup cannot verify the lease.
 [Superseded descendant lookup](own-every-temporary-file-in-one-workspace-outside-the-project.md)
 
 ## Alternatives
