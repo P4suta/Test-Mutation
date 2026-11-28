@@ -2,11 +2,11 @@ use v5.36;
 use Test2::V0;
 use lib 't/lib';
 use Capability;
-use Config      qw(%Config);
-use Cwd         ();
-use Encode      ();
-use File::Temp  ();
-use POSIX       ();
+use Config     qw(%Config);
+use Cwd        ();
+use Encode     ();
+use File::Temp ();
+use POSIX      ();
 use Test::Mutation::Pool;
 use Test::Mutation::Tree;
 use Test::Mutation::Types qw(PosixChildPid);
@@ -45,9 +45,10 @@ subtest 'POSIX defers workspace reclamation until an escaped child releases its 
     my $directory = $workspace->directory;
     my $lease     = Test::Mutation::Workspace::Processes::inherit("$directory/processes");
     pipe my $ready, my $started or die "pipe: $!";
-    pipe my $until, my $finish or die "pipe: $!";
+    pipe my $until, my $finish  or die "pipe: $!";
     my $worker = fork;
     die "fork: $!" unless defined $worker;
+
     if ( !$worker ) {
         close $ready  or POSIX::_exit(1);
         close $finish or POSIX::_exit(1);
@@ -58,7 +59,8 @@ subtest 'POSIX defers workspace reclamation until an escaped child releases its 
 alarm 30;
 syswrite STDOUT, 'R' or exit 1;
 my $count = sysread STDIN, my $message, 1;
-exit defined $count && $count == 0 ? 0 : 1;
+exit 1 if !defined $count || $count != 0;
+exit 0;
 PERL
         exec {$^X} $^X, '-e', $command or POSIX::_exit(1);
     }

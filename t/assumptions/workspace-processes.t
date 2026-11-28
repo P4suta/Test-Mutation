@@ -47,7 +47,7 @@ subtest 'the lease survives exec and blocks an exclusive cleanup lock' => sub {
 
 subtest 'a process reading the lease stays independent of workspace cleanup' => sub {
     pipe my $ready, my $started or die "pipe: $!";
-    pipe my $until, my $finish or die "pipe: $!";
+    pipe my $until, my $finish  or die "pipe: $!";
     my $reader = fork;
     die "fork: $!" unless defined $reader;
     if ( !$reader ) {
@@ -69,7 +69,7 @@ subtest 'a process reading the lease stays independent of workspace cleanup' => 
     ok Test::Mutation::Workspace::Processes::finish($lease), 'an ordinary open does not hold the lease';
     close $finish or die "release reader: $!";
     is waitpid( $reader, 0 ), $reader, 'the reader exits on request';
-    is $?,                   0,       'the reader completes normally';
+    is $?,                    0,       'the reader completes normally';
 };
 
 subtest 'cleanup waits for the lock and observes its deadline' => sub {
