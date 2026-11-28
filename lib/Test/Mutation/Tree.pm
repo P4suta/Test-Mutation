@@ -4,9 +4,10 @@ use Digest::SHA     ();
 use File::Basename  ();
 use File::Copy      ();
 use File::Find      ();
+use File::Spec      ();
 use List::Util      ();
 use Time::HiRes     ();
-use Types::Standard qw(ArrayRef HashRef Int Optional Slurpy Str);
+use Types::Standard qw(ArrayRef Bool HashRef Int Optional Slurpy Str);
 use Type::Params    qw(signature_for);
 use Test::Mutation::Error;
 use Test::Mutation::Signals;
@@ -17,6 +18,14 @@ my @LETTERS        = ( 'a' .. 'z', 'A' .. 'Z', 0 .. 9 );
 my $NAME_LENGTH    = 6;
 my $NAME_TRIES     = 20;
 my $RECENT_SECONDS = 2;
+
+signature_for contains => ( positional => [ Str, Str ], returns => Bool );
+
+sub contains ( $root, $path ) {
+    my $relative = File::Spec->abs2rel( $path, $root );
+    my ($first) = File::Spec->splitdir($relative);
+    return !File::Spec->file_name_is_absolute($relative) && $first ne File::Spec->updir;
+}
 
 signature_for make => ( positional => [ Slurpy [ ArrayRef [Str] ] ], returns => Int );
 
@@ -289,6 +298,11 @@ The tests run in copies of the project, and a changed copy returns to the state 
 Every function dies with a L<Test::Mutation::Error> of the kind C<environment> when the system refuses a step.
 
 =head1 FUNCTIONS
+
+=head2 contains
+
+Checks whether an absolute path names the root or an entry below the root on the same volume.
+Callers resolve symbolic links before checking their destinations.
 
 =head2 make
 
