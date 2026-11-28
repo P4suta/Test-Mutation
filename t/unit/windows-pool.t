@@ -70,6 +70,37 @@ subtest 'an unavailable executable reports a failed test and permits the next ta
     like $failed->{errors}, qr/absent[.]exe/, 'the error identifies the executable';
 };
 
+subtest 'concurrent tasks retain independent byte tails and complete digests' => sub {
+    my $code = <<'PERL';
+binmode STDOUT;
+binmode STDERR;
+my ($name) = @ARGV;
+for (1 .. 40) {
+    print STDOUT "# $name\n" x 2000;
+    print STDERR "error $name\n" x 2000;
+}
+print "1..1\nok 1 - $name\n";
+PERL
+    my @results = run_tasks( sub { }, map { task( $code, [$_] ) } qw(alpha beta) );
+    is scalar @results, 2, 'both concurrent processes completed';
+    my @tags;
+    for my $got (@results) {
+        my ($name) = $got->{output} =~ /ok 1 - (alpha|beta)\n\z/;
+        ok defined $name, 'the final TAP line identifies the process';
+        next unless defined $name;
+        push @tags, $name;
+        my $out = ( "# $name\n" x 80_000 ) . "1..1\nok 1 - $name\n";
+        my $err = "error $name\n" x 80_000;
+        is $got->{passed}, 1,                             'the long output remained valid TAP';
+        is $got->{digest}, Digest::SHA::sha256_hex($out), 'the digest includes every stdout byte';
+        is Digest::SHA::sha256_hex( $got->{output} ), Digest::SHA::sha256_hex( substr $out, -262_144 ),
+          'stdout retains its bounded suffix';
+        is Digest::SHA::sha256_hex( $got->{errors} ), Digest::SHA::sha256_hex( substr $err, -262_144 ),
+          'stderr retains its own bounded suffix';
+    }
+    is [ sort @tags ], [qw(alpha beta)], 'each job produced one result';
+};
+
 subtest 'relative programs and PATH use the task working directory' => sub {
     mkdir "$dir/tools"                                               or die $!;
     File::Copy::copy( $ENV{COMSPEC}, "$dir/tools/pool-command.exe" ) or die $!;
