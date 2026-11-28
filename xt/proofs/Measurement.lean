@@ -133,4 +133,31 @@ theorem unreapedCommandTarget (pid session group limit target : Int) (pending : 
         cases same
         exact False.elim (invalid valid)
 
+private theorem conditionalTarget (condition : Prop) [Decidable condition] (value target : Int) :
+    (if condition then some value else none) = some target ↔ condition ∧ target = value := by
+  by_cases holds : condition <;> simp [holds, eq_comm]
+
+theorem reservedCommandGroup (pid limit reported target : Int) (ok term : Bool) :
+    linuxGroup pid limit reported ok term = some target ↔
+      (child pid limit ∧ ok = true ∧ (reported = 0 ∨ reported = pid ∧ term = false)) ∧ target = -pid :=
+  conditionalTarget _ _ _
+
+theorem liveCommandFallback (pid limit reported group target : Int) (ok : Bool) :
+    linuxDirect pid limit reported group ok = some target ↔
+      (child pid limit ∧ ok = true ∧ reported = 0 ∧ group ≠ pid) ∧ target = pid :=
+  conditionalTarget _ _ _
+
+theorem confirmedAdoptedChild (pid limit waited target : Int) :
+    adoptedTarget pid limit waited = some target ↔
+      (child pid limit ∧ waited = 0) ∧ target = pid :=
+  conditionalTarget _ _ _
+
+theorem exhaustedChildWait (error noChild : Int) (nonzero : noChild ≠ 0) (listing : List Int) :
+    linuxDrained error noChild listing ↔ error = noChild := by
+  constructor
+  · intro h
+    exact h.2
+  · rintro rfl
+    exact ⟨nonzero, rfl⟩
+
 end Measurement
