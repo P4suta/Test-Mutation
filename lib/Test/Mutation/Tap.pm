@@ -34,7 +34,7 @@ my $DESCRIPTION = q{[^\x5C#]*(?:\x5C.[^\x5C#]*)*};
 my $TODO        = $DESCRIPTION . q{[#]\s*(?i:TODO)\b};
 my $TEST        = "$RESULT($TODO)?";
 my $COMMENT     = q{\A[#]};
-my $TEST_NOTE   = qr/\A(?:not[ ])?ok[ ](?:\d+[ ]|-[ ])$DESCRIPTION(?:[#]\s*(?i:SKIP|TODO)\W.*)?\z/u;
+my $TEST_NOTE   = join q{}, q{\A(?:not[ ])?ok[ ](?:\d+[ ]|-[ ])}, $DESCRIPTION, q{(?:[#]\s*(?i:SKIP|TODO)\W.*)?\z};
 
 # Version 12 takes any text after a plan of no tests, and a list of unfinished tests after another plan.
 # Each of the three forms gives the count and the list, and the first form that matches is the plan.
@@ -48,6 +48,8 @@ my $BAIL_OUT     = q{\A\s*Bail[ ]out!};
 my $BLOCK_START  = q{\A(\s+)(---.*)\z};
 my $PRAGMA       = q{\Apragma\s+([-+]\w+\s*(?:,\s*[-+]\w+\s*)*)\z};
 my $ANY_LINE     = q{\A};
+my $STRUCTURED   = join q{|}, $COMMENT, q{\A(?:not[ ])?ok\b}, q{\A1[.][.]}, q{\A(?i:TAP\s+version)},
+  q{\Apragma\s}, $BAIL_OUT, q{\A\s+---};
 
 sub _process_line ( $bytes, $block ) {
     return Encode::decode_utf8($bytes) unless $^O eq 'MSWin32';
@@ -55,12 +57,12 @@ sub _process_line ( $bytes, $block ) {
     return $prefix unless length $bytes;
     return if $block;
 
-    if ( $prefix =~ /\A[#]/u || $prefix =~ $TEST_NOTE ) {
+    if ( $prefix =~ /$COMMENT/u || $prefix =~ /$TEST_NOTE/u ) {
         return $prefix if $bytes =~ /\A[\xFE\xFF]/;
         return         if length($bytes) < 2 || length($bytes) > 3;
         return length Encode::decode( 'UTF-8', $bytes, Encode::STOP_AT_PARTIAL ) ? undef : $prefix;
     }
-    return if $prefix =~ /\A(?:[#]|(?:not[ ])?ok\b|1[.][.]|(?i:TAP\s+version)|pragma\s|\s*Bail[ ]out!|\s+---)/u;
+    return if $prefix =~ /$STRUCTURED/u;
     return $prefix;
 }
 
