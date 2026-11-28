@@ -2,6 +2,7 @@ use v5.36;
 use Test2::V0;
 use Cwd                   ();
 use Errno                 ();
+use Fcntl                 ();
 use File::Path            ();
 use File::Temp            ();
 use Test::Mutation::Types qw(PosixChildPid);
@@ -587,7 +588,7 @@ measured(
 
 subtest 'run and exec report the workspace retained after an unverified lease' => sub {
     my $project = directory( 'lib/Small.pm' => $module, 't/small.t' => $test );
-    my $mutant  = Test::Mutation::mutants( { root => $project } )->[0];
+    my $exec_id = Test::Mutation::mutants( { root => $project } )->[0]->id;
     my $finish  = \&Test::Mutation::Workspace::Processes::finish;
     for my $command (qw(run exec)) {
         my $temporary = directory();
@@ -597,6 +598,11 @@ subtest 'run and exec report the workspace retained after an unverified lease' =
         local *Test::Mutation::Workspace::Processes::finish = sub ( $path, $marker ) {
             push @checked, $path;
             return $finish->( $path, $marker ) if @checked > 1;
+            if ( $command eq 'run' && $^O ne 'MSWin32' ) {
+                open my $holder, '<:raw', $path or die "open the original lease: $!";
+                flock $holder, Fcntl::LOCK_SH() | Fcntl::LOCK_NB() or die "hold the original lease: $!";
+                return $finish->( $path, $marker );
+            }
             rename $path, "$path.saved" or die "set aside the original lease: $!";
             my $clear = $finish->( $path, $marker );
             rename "$path.saved", $path or die "restore the original lease: $!";
@@ -609,7 +615,7 @@ subtest 'run and exec report the workspace retained after an unverified lease' =
         }
         else {
             my $result =
-              World::observe( [ 'exec', $mutant->id, '--keep-work', '--', $^X, '-e', 'exit 0' ], cwd => $project );
+              World::observe( [ 'exec', $exec_id, '--keep-work', '--', $^X, '-e', 'exit 0' ], cwd => $project );
             is $result->{exit}, 125, 'exec reports a tool failure after a successful command';
             $error = [ undef, undef, $result->{stderr} ];
         }
