@@ -119,7 +119,7 @@ subtest 'the pre-push gate checks the same clean commit on every interpreter' =>
 my $dirty = record();
 isnt $dirty->[0], 0,   'a dirty checkout is refused before testing';
 is $dirty->[1],   q{}, 'a dirty checkout starts no gate and changes no status';
-subtest 'the local release tasks run a cold measurement with optional reports' => sub {
+subtest 'the local release tasks run a cold measurement in a bounded container' => sub {
     my $config = TOML::Tiny::from_toml( Test::Mutation::Source::read_bytes('mise.toml') );
     my $tasks  = $config->{tasks};
     is $tasks->{'record-release-check'}{run}, 'sh xt/bin/record-release-check',
@@ -127,23 +127,60 @@ subtest 'the local release tasks run a cold measurement with optional reports' =
     my @steps = $tasks->{'mutation-gate'}{run}->@*;
     is [ @steps[ 1, 2 ] ], [ 'prove -l xt/release', 'mise run discover-mutants' ],
       'the local gate verifies the completed inventory and the installed corpus';
-    tool( 'perl', <<'SH' );
-test -z "${TEST_MUTATION_DETECTOR_DIR+x}"
-printf '%s\n' "$@" > "$CHECK_LOG"
+    is $steps[0], 'sh xt/bin/measure-self-in-container', 'self-measurement runs through the container launcher';
+    tool( 'docker', <<'SH' );
+printf '%s\n' "$@" >> "$CHECK_LOG"
+case "$1" in
+    build) printf 'sha256:%064d\n' 1 ;;
+    run)
+        for option do
+            case "$option" in
+                type=bind,source=*,target=/output)
+                    output=${option#type=bind,source=}
+                    output=${output%,target=/output}
+                    if [ -z "${MISSING_REPORT:-}" ]; then printf '%s\n' '{}' > "$output/mutation.json"; fi
+                    ;;
+            esac
+        done
+        exit "${MEASURE_EXIT:-0}" ;;
+    *) exit 2 ;;
+esac
 SH
     my $directory = "$scratch/prior reports";
     write_file( "$directory/one.json",      q{} );
     write_file( "$directory/two days.json", q{} );
-    local $ENV{PATH}                       = "$scratch/bin:$ENV{PATH}";
-    local $ENV{CHECK_LOG}                  = $log;
     local $ENV{TEST_MUTATION_DETECTOR_DIR} = $directory;
-    is system( 'sh', '-ec', $steps[0] ), 0, 'the scheduling input stays outside the measured environment';
-    is Test::Mutation::Source::read_bytes($log),
-      "xt/bin/confirm-self-measurement\n$directory/one.json\n$directory/two days.json\n",
-      'the measurement receives both filenames as separate arguments';
-    delete $ENV{TEST_MUTATION_DETECTOR_DIR};
-    is system( 'sh', '-ec', $steps[0] ), 0, 'the full measurement can run on a fresh machine';
-    is Test::Mutation::Source::read_bytes($log), "xt/bin/confirm-self-measurement\n",
-      'a fresh machine supplies no reports';
+    write_file( "$project/source", "tracked\n" );
+    my $script = Cwd::abs_path('xt/bin') . '/measure-self-in-container';
+    my ( $exit, $arguments ) = run_in_project( 'sh', $script )->@*;
+    is $exit, 0, 'the container supplies a report';
+
+    for my $setting (
+        '--pid=',                           '--network=none',
+        '--read-only',                      '--cap-drop=ALL',
+        '--security-opt=no-new-privileges', '--user=1000:1000',
+        '--cpus=3',                         '--memory=4g',
+        '--pids-limit=1024'
+      )
+    {
+        like $arguments, qr/^\Q$setting\E$/m, "self-measurement passes $setting to Docker";
+    }
+    like $arguments, qr/^type=bind,source=.*candidate[.]bundle,target=\/candidate[.]bundle,readonly$/m,
+      'the candidate bundle is read-only';
+    like $arguments, qr/^type=bind,source=\Q$directory\E,target=\/hints,readonly$/m, 'detector hints are read-only';
+    is Test::Mutation::Source::read_bytes("$project/mutation-report/mutation.json"), "{}\n",
+      'the release reads the new report from the container';
+
+    local $ENV{TEST_MUTATION_DETECTOR_DIR};
+    my $fresh = run_in_project( 'sh', $script );
+    is $fresh->[0], 0, 'the full measurement can run without earlier reports';
+    unlike $fresh->[1], qr/target=\/hints/, 'a fresh run mounts no detector hints';
+
+    {
+        local $ENV{MISSING_REPORT} = 1;
+        isnt run_in_project( 'sh', $script )->[0], 0, 'a missing report rejects the run despite an earlier report';
+    }
+    local $ENV{MEASURE_EXIT} = 19;
+    is run_in_project( 'sh', $script )->[0], 19, 'the gate rejects the container failure';
 };
 done_testing;
