@@ -58,14 +58,18 @@ sub temporary ( $parent, $prefix ) {
     return $made;
 }
 
+sub _find_root ($root) {
+    $root =~ tr{\\}{/} if $^O eq 'MSWin32';
+    return $root;
+}
+
 signature_for snapshot => (
     named   => [ root => Str, skip => ArrayRef [Str] ],
     returns => HashRef [Str],
 );
 
 sub snapshot ($arg) {
-    my $root = $arg->root;
-    $root =~ tr{\\}{/} if $^O eq 'MSWin32';
+    my $root   = _find_root( $arg->root );
     my $recent = Time::HiRes::time() - $RECENT_SECONDS;
     my %skip   = map { $_ => 1 } $arg->skip->@*;
     my %state;
@@ -141,7 +145,7 @@ signature_for copy => (
 );
 
 sub copy ($arg) {
-    my ( $from, $to ) = ( $arg->from, $arg->to );
+    my ( $from, $to ) = ( _find_root( $arg->from ), $arg->to );
     Test::Mutation::Error::raise( 'directory-missing', path => $from ) if !-d $from;
     my %skip = map { $_ => 1 } $arg->skip->@*;
     my %link = map { $_ => 1 } $arg->link->@*;
