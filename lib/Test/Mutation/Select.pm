@@ -47,13 +47,18 @@ sub _ranges ( $operand, $lines ) {
 signature_for paths => ( positional => [ Str, ArrayRef [Str], ArrayRef [Str] ], returns => PathSelection );
 
 sub paths ( $root, $operands, $sources ) {
+    return {} unless $operands->@*;
+    return _paths( _project_root($root), $operands, $sources );
+}
+
+sub _paths ( $root, $operands, $sources ) {
     my %selected;
     for my $operand ( $operands->@* ) {
         my ( $path, $lines ) = ($operand);
         ( $path, $lines ) = ( $1, $2 ) if !-e File::Spec->rel2abs( $path, $root ) && $operand =~ /\A(.+):([^:]*)\z/;
         my $absolute = File::Spec->rel2abs( $path, $root );
         _refuse( $operand, 'the path does not exist' ) if !length $path || !-e $absolute;
-        my $physical = Cwd::abs_path($absolute);
+        my $physical = Test::Mutation::Tree::physical($absolute);
         _refuse( $operand, 'the path does not exist' ) unless defined $physical;
         my $relative  = Test::Mutation::Tree::relative( $root, $physical );
         my $directory = -d $absolute;
@@ -100,7 +105,8 @@ signature_for operand_paths => (
 );
 
 sub operand_paths ( $config, $operands ) {
-    return paths( $config->root, $operands, _files( $config, $config->root, 'source', {} ) );
+    my $root = _project_root( $config->root );
+    return _paths( $root, $operands, _files( $config, $root, 'source', {} ) );
 }
 
 sub _rules_digest ( $config, $version, $mutators ) {
@@ -129,15 +135,19 @@ sub measurement_rules ( $config, $selection ) {
     return Test::Mutation::Store::Key::digest( $rules, $selection->catalog_digest );
 }
 
-sub resolve ($arg) {
-    my $config = $arg->config;
-    my $root   = $config->root;
+sub _project_root ($requested) {
+    my $root = Test::Mutation::Tree::physical($requested);
     Test::Mutation::Error::raise(
         'directory-closed',
-        directory => $root,
+        directory => $requested,
         reason    => 'expected an accessible directory'
-    ) if !-d $root || !-x $root;
-    $root = Cwd::abs_path($root);
+    ) if !defined $root || !-d $root || !-x $root;
+    return $root;
+}
+
+sub resolve ($arg) {
+    my $config   = $arg->config;
+    my $root     = _project_root( $config->root );
     my $mutators = Test::Mutation::Mutator::Catalog::choose(
         profile => $config->profile,
         enable  => $config->enable,
@@ -150,7 +160,7 @@ sub resolve ($arg) {
     my $tests   = _files( $config, $root, 'test',   \%matches );
     my $changed = $arg->changed
       // ( defined $config->since ? Test::Mutation::Git::changed( $root, $config->since ) : undef );
-    my $paths    = $arg->operands->@* ? paths( $root, $arg->operands, $files ) : $arg->paths;
+    my $paths    = $arg->operands->@* ? _paths( $root, $arg->operands, $files ) : $arg->paths;
     my $prefixes = $arg->identifiers || $config->mutant;
     my @pending;
     my $analysis = _analysis(

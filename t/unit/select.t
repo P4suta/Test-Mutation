@@ -29,8 +29,8 @@ subtest 'directory and file links select source paths under their physical proje
     my $directory = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
     my $project   = "$directory/project";
     write_file( "$project/lib/Linked.pm", "package Linked;\nsub value { 7 }\n1;\n" );
-    symlink $project, "$directory/alias" or die "link project: $!";
-    symlink 'lib/Linked.pm', "$project/picked" or die "link source: $!";
+    symlink $project,        "$directory/alias" or die "link project: $!";
+    symlink 'lib/Linked.pm', "$project/picked"  or die "link source: $!";
     my $config = Test::Mutation::Settings::of_call( { root => "$directory/alias" } );
     my $wanted = { 'lib/Linked.pm' => [ [ 2, 2 ] ] };
     is Test::Mutation::Select::paths( "$directory/alias", ['picked:2'], ['lib/Linked.pm'] ), $wanted,
@@ -38,8 +38,8 @@ subtest 'directory and file links select source paths under their physical proje
     is Test::Mutation::Select::operand_paths( $config, ['picked:2'] ), $wanted,
       'the command can select an operand before acquiring a workspace';
     my $selected = Test::Mutation::Select::resolve( config => $config, operands => ['picked:2'] );
-    is $selected->project, $project, 'the public selection identifies the physical project';
-    is $selected->selection->{paths}, $wanted, 'the resolved selection retains the requested source line';
+    is $selected->project,            $project, 'the public selection identifies the physical project';
+    is $selected->selection->{paths}, $wanted,  'the resolved selection retains the requested source line';
 };
 
 is selection(), {}, 'no operands';
@@ -191,7 +191,8 @@ subtest 'the Windows executable suffix is resolved in search path order' => sub 
     local $ENV{PATH} = join $Config{path_sep}, 'first', 'second';
     local $^O        = 'MSWin32';
     no warnings 'redefine';
-    local *Test::Mutation::Pool::capture = sub ( $command, $cwd ) {
+    local *Test::Mutation::Tree::physical = sub ($path) { return Cwd::abs_path($path) };
+    local *Test::Mutation::Pool::capture  = sub ( $command, $cwd ) {
         is $command->[0], File::Spec->rel2abs( 'first/task-perl.exe', $project ),
           'the first directory that supplies the executable wins';
         return { exit => 0, signal => 0, errors => q{}, output => '5.010001' };
