@@ -87,12 +87,21 @@ sub _replace ( $root, $relative, $bytes ) {
     my $output = $made->{value};
     binmode $output;
     print {$output} $bytes or Test::Mutation::Error::raise( 'file-unwritable', path => $path, reason => "$!" );
-    chmod $stat[2] & oct '7777', $output->filename
+    my $mode = $stat[2] & oct '7777';
+    chmod $mode, $output->filename
       or Test::Mutation::Error::raise( 'file-mode-unsettable', path => $path, reason => "$!" );
     close $output or Test::Mutation::Error::raise( 'file-unclosable', path => $path, reason => "$!" );
-    rename $output->filename, $path
-      or Test::Mutation::Error::raise( 'file-unrenamable', path => $path, reason => "$!" );
-    return;
+    return if rename $output->filename, $path;
+    my $reason = "$!";
+    if ( $^O eq 'MSWin32' && !( $mode & oct '200' ) && !-l $path ) {
+        chmod $mode | oct '200', $path
+          or Test::Mutation::Error::raise( 'file-mode-unsettable', path => $path, reason => "$!" );
+        return if rename $output->filename, $path;
+        $reason = "$!";
+        chmod $mode, $path
+          or Test::Mutation::Error::raise( 'file-mode-unsettable', path => $path, reason => "$!" );
+    }
+    return Test::Mutation::Error::raise( 'file-unrenamable', path => $path, reason => $reason );
 }
 
 1;
