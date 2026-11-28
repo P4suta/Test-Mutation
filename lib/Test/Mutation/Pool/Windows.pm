@@ -10,6 +10,7 @@ use Types::Common::Numeric qw(PositiveOrZeroNum);
 use Type::Params           qw(signature_for);
 use Test::Mutation::Witness;
 use Test::Mutation::Signals;
+use Test::Mutation::Windows::Path;
 
 our $VERSION = '0.001';
 
@@ -59,14 +60,17 @@ sub run_command ( $command, $cwd ) {
 }
 
 sub _launch_task ( $self, $task, $relay ) {
-    my %env = map { uc($_) => $ENV{$_} } keys %ENV;
+    my $characters = \&Test::Mutation::Windows::Path::characters;
+    my %env        = map { uc( $characters->($_) ) => $characters->( $ENV{$_} ) } keys %ENV;
     for my $key ( keys $task->{env}->%* ) {
-        if ( defined $task->{env}{$key} ) { $env{ uc $key } = $task->{env}{$key} }
-        else                              { delete $env{ uc $key } }
+        my $name = uc $characters->($key);
+        if ( defined $task->{env}{$key} ) { $env{$name} = $characters->( $task->{env}{$key} ) }
+        else                              { delete $env{$name} }
     }
     my $block   = join "\0", map { "$_=$env{$_}" } sort keys %env;
-    my $cwd     = $task->{cwd};
-    my $program = $task->{command}[0];
+    my $cwd     = $characters->( $task->{cwd} );
+    my @command = map { $characters->($_) } $task->{command}->@*;
+    my $program = $command[0];
     $program = File::Spec::Win32->rel2abs( $program, $cwd ) if $program =~ m{[/:\\]};
     my $search = defined $env{PATH} ? $env{PATH} : q{};
     my $path   = join q{;}, map { File::Spec::Win32->rel2abs( $_, $cwd ) } $cwd, split /;/, $search;
@@ -75,10 +79,9 @@ sub _launch_task ( $self, $task, $relay ) {
     return [
         _launch(
             $self->{port}, _wide($program), _wide($path),
-            _wide( command_line( $task->{command} ) ),
+            _wide( command_line( \@command ) ),
             _wide( $block . "\0" ),
-            _wide( $task->{cwd} ),
-            $witness, $relay
+            _wide($cwd), $witness, $relay
         )
     ];
 }

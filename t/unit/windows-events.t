@@ -128,12 +128,42 @@ subtest 'each failed launch completes independently' => sub {
         [ undef, 5 ]
     );
     my ( $count, $results, $work ) = $r->{result}->@*;
-    is $count, 2, 'two failed starts occupy distinct slots';
+    is $count,                                2, 'two failed starts occupy distinct slots';
     is [ sort map { $_->{exit} } @$results ], [ 127, 127 ], 'both absent processes failed to start';
+    is [ map { $_->{duration} } @$results ],  [ 0,   0 ],   'a launch failure did not run a child';
     is [ sort map { $_->{errors} =~ /Windows error (\d+)/ ? $1 : 'missing' } @$results ], [ 2, 5 ],
       'each child error remains associated with the corresponding result';
     is $work, { spawns => 2 }, 'both attempts count';
     is $r->{counts}, [1], 'a failed launch opens no streams';
+};
+
+subtest 'native bytes are decoded before paths and environment blocks are joined' => sub {
+    no warnings qw(once redefine);
+    local $INC{'Win32.pm'} = __FILE__;
+    local *Win32::GetACP = sub { return 65001 };
+    my $day = "\x{65e5}";
+    my $raw = Encode::encode_utf8($day);
+    my $r   = exercise(
+        sub ($clock) {
+            local $ENV{"RAW_$raw"} = $raw;
+            run_tasks(
+                $clock,
+                sub { },
+                task(
+                    command => [ "tools/$raw.exe", $raw, "\x{672c}" ],
+                    env     => { "ADD_$raw" => $raw },
+                    cwd     => "C:\\$raw"
+                )
+            );
+        },
+        [ undef, 2 ]
+    );
+    my ( $program, $path, $line, $environment, $cwd ) = $r->{launched}[0]->@*;
+    is $program, "C:\\$day\\tools\\$day.exe\0",    'the executable path joins decoded components';
+    is $cwd,     "C:\\$day\0",                     'the directory keeps its native spelling';
+    is $line,    "tools/$day.exe $day \x{672c}\0", 'native and character arguments coexist';
+    like $environment, qr/ADD_$day=$day\0/, 'task environment names and values retain their native spelling';
+    like $environment, qr/RAW_$day=$day\0/, 'inherited environment names and values retain their native spelling';
 };
 
 subtest 'Windows launches never hold a POSIX process identifier' => sub {
