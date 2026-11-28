@@ -127,7 +127,7 @@ subtest 'the hosted gate builds and installs the selected distribution' => sub {
     for my $job (qw(release macos)) {
         is $jobs->{$job}{needs}, 'candidate', "$job waits for the local checks";
         my @commands = map { $_->{run} } grep { ( $_->{run} || q{} ) =~ /\bmise\s/ } $jobs->{$job}{steps}->@*;
-        my @proofs = $job eq 'release' ? ('mise run proofs') : ();
+        my @proofs   = $job eq 'release' ? ('mise run proofs') : ();
         is \@commands, [ 'mise run setup', @proofs, 'mise run dist', 'mise run verify-install' ],
           "$job builds and installs the archive";
         my ($install) = grep { ( $_->{run} || q{} ) eq 'mise run verify-install' } $jobs->{$job}{steps}->@*;
@@ -141,13 +141,14 @@ subtest 'the hosted gate builds and installs the selected distribution' => sub {
 
 subtest 'Windows installs the Linux archive by artifact ID and digest' => sub {
     my $windows = $jobs->{windows} || {};
-    is $windows->{'runs-on'}, 'windows-2025', 'native Windows installs the candidate';
-    is $windows->{needs}, '[candidate, release]', 'the install waits for the Linux build';
+    is $windows->{'runs-on'}, 'windows-2025',         'native Windows installs the candidate';
+    is $windows->{needs},     '[candidate, release]', 'the install waits for the Linux build';
     my ($download) = grep { ( $_->{uses} || q{} ) =~ m{\Aactions/download-artifact@} } ( $windows->{steps} || [] )->@*;
-    is $download->{with}{'artifact-ids'}, q{${{ needs.release.outputs.artifact_id }}}, 'Windows reads the Linux artifact';
+    is $download->{with}{'artifact-ids'}, q{${{ needs.release.outputs.artifact_id }}},
+      'Windows reads the Linux artifact';
     is $download->{with}{'digest-mismatch'}, 'error', 'a transport digest mismatch stops the install';
     my ($install) = grep { ( $_->{run} || q{} ) =~ /check-installed-driver/ } ( $windows->{steps} || [] )->@*;
-    is $install->{env}{SHA256}, q{${{ needs.release.outputs.archive_sha256 }}}, 'the expected digest comes from Linux';
+    is $install->{env}{SHA256},  q{${{ needs.release.outputs.archive_sha256 }}}, 'the expected digest comes from Linux';
     is $install->{env}{VERSION}, q{${{ needs.candidate.outputs.version }}}, 'the version selects the candidate archive';
     like $install->{run}, qr/Get-FileHash.*?throw.*?cpanm.*?check-installed-driver/s,
       'the archive digest gates installation and the user example';

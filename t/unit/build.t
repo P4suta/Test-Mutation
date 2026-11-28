@@ -41,8 +41,13 @@ subtest 'a platform-specific XS input requires a build only on its platform' => 
         my $error = Raised::error(
             sub {
                 Test::Mutation::Build::prepare(
-                    root     => $root, perl => $^X, native => Test::Mutation::Build::native($root),
-                    in_place => 1, libraries => [], targets => [], run => sub { die 'unexpected build' },
+                    root      => $root,
+                    perl      => $^X,
+                    native    => Test::Mutation::Build::native($root),
+                    in_place  => 1,
+                    libraries => [],
+                    targets   => [],
+                    run       => sub { die 'unexpected build' },
                 );
             }
         );

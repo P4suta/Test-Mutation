@@ -93,6 +93,7 @@ sub _replace ( $root, $relative, $bytes ) {
     close $output or Test::Mutation::Error::raise( 'file-unclosable', path => $path, reason => "$!" );
     return if rename $output->filename, $path;
     my $reason = "$!";
+
     if ( $^O eq 'MSWin32' && !( $mode & oct '200' ) && !-l $path ) {
         chmod $mode | oct '200', $path
           or Test::Mutation::Error::raise( 'file-mode-unsettable', path => $path, reason => "$!" );
