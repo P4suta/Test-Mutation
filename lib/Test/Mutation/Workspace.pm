@@ -1,7 +1,6 @@
 package Test::Mutation::Workspace;
 use v5.36;
 use Moo;
-use Cwd             ();
 use Fcntl           qw(:DEFAULT :flock);
 use File::Spec      ();
 use Types::Standard qw(Bool FileHandle InstanceOf Int Str);
@@ -51,12 +50,13 @@ sub acquire ($project) {
 }
 
 sub _temporary_parent ($project) {
-    my $root     = Cwd::abs_path($project);
+    my $root = Test::Mutation::Tree::physical($project);
+    Test::Mutation::Error::raise( 'directory-missing', path => $project ) if !defined $root;
     my $selected = File::Spec->tmpdir;
     local %ENV = %ENV;
     delete @ENV{qw(TMPDIR TMP TEMP)};
     for my $candidate ( $selected, File::Spec->tmpdir ) {
-        my $path = Cwd::abs_path($candidate) or next;
+        my $path = Test::Mutation::Tree::physical($candidate) or next;
         return $path unless Test::Mutation::Tree::contains( $root, $path );
     }
     return Test::Mutation::Error::raise(
