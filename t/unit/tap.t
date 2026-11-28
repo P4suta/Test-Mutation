@@ -239,8 +239,8 @@ my @decoded        = (
     [ 'TODO and a letter beyond ASCII, version 12', "1..1\nnot ok 1 # TODO\xC3\xA9\n",                          1, 0 ],
     [ 'bytes of no character in a comment',         "${V13}# \xFF\xFE\n1..1\nok 1\n",                           1, 0 ],
     [ 'a line that ends inside a character', "${V13}1..1\nok 1 - caf\xC3\n", 1 - $native_rejects, $native_rejects ],
-    [ 'a byte of no character inside a description', "${V13}1..1\nok 1 - \xFFa\n",                         1, 0 ],
-    [ 'a pragma with a letter beyond ASCII',         "${V13}pragma +strict\xC3\xA9\n1..1\nok 1\nno TAP\n", 1, 0 ],
+    [ 'the replacement character in a description', "${V13}1..1\nok 1 - \xEF\xBF\xBD\n",                  1, 0 ],
+    [ 'a pragma with a letter beyond ASCII',        "${V13}pragma +strict\xC3\xA9\n1..1\nok 1\nno TAP\n", 1, 0 ],
 );
 for my $case (@decoded) {
     my ( $name, $text, $passed, $early ) = $case->@*;
@@ -256,12 +256,23 @@ for my $case (@decoded) {
     is [ sort keys %differs ], [], "$name: passed is $passed and failed already is $early, however the stream is cut";
 }
 
-subtest 'the Windows process grammar decides which malformed UTF-8 rows it can read' => sub {
+subtest 'malformed Windows output preserves the TAP fields that determine the verdict' => sub {
     local $^O = 'MSWin32';
-    for my $case ( [ "ok\xE9", 0 ], [ "ok 1 - caf\xC3", 0 ], [ "ok 1 - \xFFa", 1 ], [ "ok 1\n# \xFF", 1 ] ) {
-        my $state = fed( "${V13}1..1\n", "$case->[0]\n" );
-        is Test::Mutation::Tap::passed( $state, 0 ),    $case->[1],     'the verdict follows the native PerlIO stream';
-        is Test::Mutation::Tap::failed_already($state), 1 - $case->[1], 'the current line establishes the failure';
+    for my $case (
+        [ 'unfinished test keyword',               "ok\xE9",                           0 ],
+        [ 'unfinished character in a description', "ok 1 - caf\xC3",                   0 ],
+        [ 'binary description',                    "ok 1 - \xFFa",                     1 ],
+        [ 'binary comment',                        "ok 1\n# \xFF",                     1 ],
+        [ 'binary byte next to the number',        "ok 1\xFFa",                        0 ],
+        [ 'directive after a binary byte',         "not ok 1 - \xFFa # TODO later",    0 ],
+        [ 'binary reason for an existing TODO',    "not ok 1 # TODO \xFFa",            1 ],
+        [ 'binary YAML value',                     "ok 1\n  ---\n  key: \xFFa\n  ...", 0 ],
+      )
+    {
+        my ( $name, $rows, $passed ) = $case->@*;
+        my $state = fed( "${V13}1..1\n", "$rows\n" );
+        is [ Test::Mutation::Tap::passed( $state, 0 ), Test::Mutation::Tap::failed_already($state) ],
+          [ $passed, 1 - $passed ], $name;
     }
 };
 
