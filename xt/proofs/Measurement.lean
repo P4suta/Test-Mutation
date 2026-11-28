@@ -26,4 +26,36 @@ theorem sameVerdicts (xs : List α) (width : Nat) (positive : 0 < width)
   apply congrArg conclude
   simpa [interleave, shard, Nat.mod_lt _ positive, Nat.mod_add_div] using readAll xs
 
+structure Work where
+  single : Nat
+  confirming : Nat
+
+inductive Step (jobs : Nat) : Work → Work → Prop where
+  | admit (s c : Nat) (room : s + c < jobs) : Step jobs ⟨s, c⟩ ⟨s + 1, c⟩
+  | confirm (s c : Nat) : Step jobs ⟨s + 1, c⟩ ⟨s, c + 1⟩
+  | reset (s c : Nat) : Step jobs ⟨s, c + 1⟩ ⟨s + 1, c⟩
+  | keep (state : Work) : Step jobs state state
+  | publishSingle (s c : Nat) : Step jobs ⟨s + 1, c⟩ ⟨s, c⟩
+  | publishRepeat (s c : Nat) : Step jobs ⟨s, c + 1⟩ ⟨s, c⟩
+  | interrupt (state : Work) : Step jobs state ⟨0, 0⟩
+
+inductive Reachable (jobs : Nat) : Work → Prop where
+  | empty : Reachable jobs ⟨0, 0⟩
+  | next {before after : Work} :
+      Reachable jobs before → Step jobs before after → Reachable jobs after
+
+theorem preparedBound (jobs : Nat) (state : Work) (history : Reachable jobs state) :
+    state.single + state.confirming ≤ jobs ∧ state.single + 2 * state.confirming ≤ 2 * jobs := by
+  induction history with
+  | empty => simp
+  | next _ transition ih =>
+    cases transition <;> simp_all <;> omega
+
+theorem twoConfirmations : Reachable 2 ⟨0, 2⟩ :=
+  Reachable.empty
+    |>.next (.admit 0 0 (by decide))
+    |>.next (.admit 1 0 (by decide))
+    |>.next (.confirm 1 0)
+    |>.next (.confirm 0 1)
+
 end Measurement
