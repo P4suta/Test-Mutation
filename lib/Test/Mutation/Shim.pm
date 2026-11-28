@@ -65,13 +65,13 @@ sub activate {
     my $index = 0;
     for my $target ( @{ $spec->{targets} } ) {
         $target->{index} = $index++;
-        my @stat = stat $target->{original};
+        my @stat = _identity( $target->{original} );
         $target->{device} = $stat[0];
         $target->{inode}  = $stat[1];
         my $base = _basename( $target->{original} );
         push @{ $disk_files{$base} }, [ _disk_path( $target->{original} ), @stat[ 0, 1 ] ] if @stat;
         if ( defined $target->{outside} ) {
-            my @outside = stat $target->{outside};
+            my @outside = _identity( $target->{outside} );
             $target->{outside_device} = $outside[0];
             $target->{outside_inode}  = $outside[1];
             push @{ $disk_files{$base} }, [ _disk_path( $target->{outside} ), @outside[ 0, 1 ] ] if @outside;
@@ -93,9 +93,9 @@ sub activate {
         record_dir  => scalar _untainted($record_dir),
     );
 
-    my @directory = stat q{.};
+    my @directory = _identity(q{.});
     $STATE{directory} = [ @directory[ 0, 1 ] ] if @directory;
-    my @program = stat $0;
+    my @program = _identity($0);
     $STATE{program} = [ _basename($0), @program[ 0, 1 ] ] if @program;
     if ( $spec->{includes} ) {
         require Cwd;
@@ -116,14 +116,14 @@ sub activate {
 sub _trace_main {
     my ($spec)     = @_;
     my $candidates = $STATE{by_base}{ _basename($0) } or return;
-    my @main       = stat $0                          or return;
+    my @main       = _identity($0)                    or return;
     my $target;
     for my $candidate ( @{$candidates} ) {
         my $path = $candidate->{original};
         next if $spec->{extract}{$path};
         for my $file ( $path, @{ $spec->{commands}{$path} || [] } ) {
-            my @stat = stat $file or next;
-            $target = $candidate if $main[0] == $stat[0] && $main[1] == $stat[1];
+            my @stat = _identity($file) or next;
+            $target = $candidate if $main[0] == $stat[0] && $main[1] eq $stat[1];
         }
         last if $target;
     }
@@ -147,6 +147,15 @@ sub _disk_path {
     my ($path) = @_;
     $path =~ tr{\\}{/} if $^O eq 'MSWin32';
     return $path;
+}
+
+sub _identity {
+    my ($path) = @_;
+    my @stat = stat $path or return;
+    return @stat[ 0, 1 ] if $stat[1];
+    require Cwd;
+    my $absolute = Cwd::abs_path($path) or return;
+    return ( $stat[0], _disk_path($absolute) );
 }
 
 sub _basename {
@@ -214,9 +223,9 @@ sub _resolve {
 # Among several targets with the text of a copy, the one whose path ends in the required name wins.
 sub _target_at {
     my ( $path, $file, $candidates ) = @_;
-    my @stat = stat $path or return;
+    my @stat = _identity($path) or return;
     for my $target ( @{$candidates} ) {
-        return $target if defined $target->{inode} && $stat[1] == $target->{inode} && $stat[0] == $target->{device};
+        return $target if defined $target->{inode} && $stat[1] eq $target->{inode} && $stat[0] == $target->{device};
     }
     my $text = _slurp($path);
     return unless defined $text;
@@ -244,11 +253,11 @@ sub _serve {
 
     my $candidates = $STATE{by_base}{ _basename($file) } or return;
     my $path       = _resolve($file)                     or return;
-    my @actual     = stat $path;
+    my @actual     = _identity($path);
     for my $target ( @{$candidates} ) {
         if (   defined $target->{outside_inode}
             && @actual
-            && $actual[1] == $target->{outside_inode}
+            && $actual[1] eq $target->{outside_inode}
             && $actual[0] == $target->{outside_device} )
         {
             _record( 'outside', $target->{original} );
@@ -436,11 +445,11 @@ sub _breakable_lines {
 sub _relative_disk_match {
     my ( $path, $name, $device, $inode ) = @_;
     my $initial   = $STATE{directory} or return 0;
-    my @directory = stat q{.};
-    return 0 if !@directory || $directory[0] != $initial->[0] || $directory[1] != $initial->[1];
+    my @directory = _identity(q{.});
+    return 0 if !@directory || $directory[0] != $initial->[0] || $directory[1] ne $initial->[1];
     my $suffix = q{/} . join q{/}, grep { length && $_ ne q{.} } split m{/}, $path;
     my $peers  = $STATE{disk_files}{$name} || [];
-    return !grep { ( q{/} . $_->[0] ) =~ /\Q$suffix\E\z/ && ( $_->[1] != $device || $_->[2] != $inode ) } @{$peers};
+    return !grep { ( q{/} . $_->[0] ) =~ /\Q$suffix\E\z/ && ( $_->[1] != $device || $_->[2] ne $inode ) } @{$peers};
 }
 
 sub _loaded_from_disk {
@@ -448,13 +457,13 @@ sub _loaded_from_disk {
     return 0 if !defined $inode;
     my $name    = _basename( $target->{original} );
     my $program = $STATE{program};
-    return 1 if $program && $program->[0] eq $name && $program->[1] == $device && $program->[2] == $inode;
+    return 1 if $program && $program->[0] eq $name && $program->[1] == $device && $program->[2] eq $inode;
     for my $path ( map { _disk_path($_) } grep { defined && !ref } values %INC ) {
         next if _basename($path) ne $name;
         my $absolute = $^O eq 'MSWin32' ? $path =~ m{\A(?:[A-Za-z]:/|//)} : $path =~ m{\A/};
         next if !$absolute && !_relative_disk_match( $path, $name, $device, $inode );
-        my @stat = stat $path or next;
-        return 1 if $stat[1] == $inode && $stat[0] == $device;
+        my @stat = _identity($path) or next;
+        return 1 if $stat[1] eq $inode && $stat[0] == $device;
     }
     return 0;
 }
