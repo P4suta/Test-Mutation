@@ -1,9 +1,10 @@
 use v5.36;
 use Test2::V0;
-use Cwd        ();
-use Errno      ();
-use File::Path ();
-use File::Temp ();
+use Cwd                   ();
+use Errno                 ();
+use File::Path            ();
+use File::Temp            ();
+use Test::Mutation::Types qw(PosixChildPid);
 
 # A system that refuses a step is rare, so each override fails one builtin while a case asks for it.
 our %failing;    ## no critic (Variables::ProhibitPackageVars)
@@ -37,10 +38,9 @@ BEGIN {
           : CORE::sysread( $stream, $$buffer, $length );
     };
     *CORE::GLOBAL::waitpid = sub : prototype($$) ( $pid, $flags ) {
-        if ( $failing{waitpid} && caller eq 'Test::Mutation::Pool' ) {
-            CORE::waitpid( $pid, 0 );
-            $! = Errno::ECHILD();
-            return -1;
+        if ( $failing{waitpid} && $$ != $failing{waitpid} && caller eq 'Test::Mutation::Pool::Posix' ) {
+            $pid = PosixChildPid->assert_return($pid);
+            CORE::waitpid( $pid, 0 ) == $pid or die "reap the fixture command: $!";
         }
         return CORE::waitpid( $pid, $flags );
     };
@@ -451,8 +451,7 @@ copied( $from, directory( 'linked'     => 'a file' ), 'linked' );
 }
 {
     local $failing{waitpid} = $$;
-    local $! = Errno::ECHILD();
-    my $cause = "$!";
+    my $cause = do { local $! = Errno::ECHILD(); "$!" };
     like pooled(), qr/\Acannot wait for a process: \Q$cause\E/, 'an unavailable command status gives its system cause';
 }
 {
