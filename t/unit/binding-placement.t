@@ -159,8 +159,10 @@ subtest 'a native witness can find its task when the direct environment record i
         $compiled = Test::Mutation::Witness::insert( '1;', 0, 9, 3, $task_records, 8 );
         $checked  = Test::Mutation::Witness::binding( $name, 9, $path, $task_records, 8 );
     }
-    my $script = write_file( "$project/observed.pl", $checked . $compiled );
-    is system( {$^X} $^X, $script ), 0, 'both compiled probes execute without a preloaded shim';
+    my $compile_script = write_file( "$project/compiled.pl", $compiled );
+    my $binding_script = write_file( "$project/binding.pl",  $checked . '1;' );
+    is system( {$^X} $^X, $compile_script ), 0, 'the compile probe executes without a preloaded shim';
+    is system( {$^X} $^X, $binding_script ), 0, 'the binding probe executes without a preloaded shim';
     my @loaded = bsd_glob("$task_records/blind-*.rec");
     is [ map { Test::Mutation::Source::read_bytes($_) } @loaded ], ["blind\t3\n"],
       'the compile witness reaches the task selected by the native resolver';
