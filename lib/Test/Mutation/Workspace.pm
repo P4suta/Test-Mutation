@@ -29,7 +29,7 @@ sub acquire ($project) {
     my $prepared  = Test::Mutation::Try::attempt(
         sub {
             my $path = "$directory/owner";
-            sysopen my $lock, $path, O_RDWR | O_CREAT | O_EXCL, oct '600'
+            my $lock = _owner_handle( $path, 1 )
               or Test::Mutation::Error::raise( 'file-unwritable', path => $path, reason => "$!" );
             flock $lock, LOCK_EX
               or Test::Mutation::Error::raise( 'file-unwritable', path => $path, reason => "$!" );
@@ -58,7 +58,8 @@ sub _temporary_parent ($project) {
     for my $candidate ( $selected, File::Spec->tmpdir ) {
         my $path     = Cwd::abs_path($candidate) or next;
         my $relative = File::Spec->abs2rel( $path, $root );
-        return $path if $relative =~ m{\A\.\.(?:/|\z)};
+        my ($first)  = File::Spec->splitdir($relative);
+        return $path if File::Spec->file_name_is_absolute($relative) || $first eq File::Spec->updir;
     }
     return Test::Mutation::Error::raise(
         'directory-uncreatable',
@@ -76,11 +77,34 @@ sub _reclaim ($parent) {
     return;
 }
 
+sub _owner_handle ( $path, $create ) {
+    if ( $^O eq 'MSWin32' ) {
+        require Encode;
+        require IO::File;
+        require Win32API::File;
+        my $access = Win32API::File::GENERIC_READ();
+        $access |= Win32API::File::GENERIC_WRITE() if $create;
+        my $sharing =
+          Win32API::File::FILE_SHARE_READ() | Win32API::File::FILE_SHARE_WRITE() | Win32API::File::FILE_SHARE_DELETE();
+        my $mode   = $create ? Win32API::File::CREATE_NEW() : Win32API::File::OPEN_EXISTING();
+        my $native = Win32API::File::CreateFileW( Encode::encode( 'UTF-16LE', "$path\0" ),
+            $access, $sharing, [], $mode, Win32API::File::FILE_FLAG_OPEN_REPARSE_POINT(), [] )
+          or return;
+        my $handle = IO::File->new;
+        return $handle if Win32API::File::OsFHandleOpen( $handle, $native, $create ? 'rwb' : 'rb' );
+        Win32API::File::CloseHandle($native);
+        return;
+    }
+    my $mode = $create ? O_RDWR | O_CREAT | O_EXCL : O_RDONLY | O_NOFOLLOW | O_NONBLOCK;
+    sysopen my $handle, $path, $mode, oct '600' or return;
+    return $handle;
+}
+
 sub _reclaim_directory ($directory) {
     return unless -o $directory;
     return if -l $directory;
     my $path = "$directory/owner";
-    return unless sysopen my $lock, $path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK;
+    my $lock = _owner_handle( $path, 0 ) or return;
     return unless -f $lock;
     return unless -o $lock;
     return unless flock $lock, LOCK_EX | LOCK_NB;
