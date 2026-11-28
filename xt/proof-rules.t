@@ -10,7 +10,7 @@ use Test::Mutation::Source;
 
 my %source =
   map { $_ => Test::Mutation::Source::read_bytes("lib/Test/Mutation/$_.pm") }
-  qw(Select Merge Runner Pool Types Workspace/Processes);
+  qw(Select Merge Runner Pool Types Workspace/Processes Signals);
 my $rules = ProofRules::lean( \%source );
 like $rules, qr/position % width == part - 1/, 'the one-based shard filter determines the lane';
 like $rules, qr/¬ \(outstanding ≥ jobs\)/,     'the returned capacity guard prevents one more admission at the limit';
@@ -47,9 +47,13 @@ subtest 'the source check rejects changes that bypass process validation' => sub
       or die 'missing workspace signal targets';
     like dies { ProofRules::lean( \%changed ) }, qr/workspace process targets/,
       'a discovered holder must pass the shared validation before cleanup signals it';
+    $changed{'Workspace/Processes'} = $source{'Workspace/Processes'};
+    $changed{Signals} =~ s/kill \$signal, \$pid/kill \$signal, \$\$/ or die 'missing signal recipient';
+    like dies { ProofRules::lean( \%changed ) }, qr/inherited signal target/,
+      'an inherited handler must signal the checked recipient';
 };
 
-Gate::checked( 'production modules linked to the proof', scalar keys %source, at_least => 6 );
+Gate::checked( 'production modules linked to the proof', scalar keys %source, at_least => 7 );
 
 my $tasks = TOML::Tiny::from_toml( Test::Mutation::Source::read_bytes('mise.toml') )->{tasks};
 is $tasks->{proofs}{run}, 'sh xt/bin/check-measurement-proofs', 'one command runs the pinned proof checker';
