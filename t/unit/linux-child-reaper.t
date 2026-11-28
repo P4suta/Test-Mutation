@@ -1,6 +1,6 @@
 use v5.36;
 use Test2::V0;
-use Config  ();
+use Config  qw(%Config);
 use English qw(-no_match_vars);
 use Errno   ();
 
@@ -16,12 +16,14 @@ BEGIN {
 
 use Test::Mutation::Pool::Linux;
 
+local $PROCESS_ID = 3141;
+
 sub with_linux ( $configuration, $files, $code ) {
     local $^O = 'linux';
     no warnings qw(once redefine);
-    local *Config::Config =
-      { %Config::Config, ptrsize => 8, longsize => 8, archname => 'x86_64-linux', %$configuration };
-    local *Test::Mutation::Pool::Linux::_read_proc = sub ($path) { return $files->{$path} };
+    local *Test::Mutation::Pool::Linux::Config =
+      { %Config, ptrsize => 8, longsize => 8, archname => 'x86_64-linux', %$configuration };
+    local *Test::Mutation::Pool::Linux::_read_proc = sub ($path) { return $files->{$path} };    ## no critic (Variables::ProtectPrivateVars)
     return $code->();
 }
 
