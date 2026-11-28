@@ -19,6 +19,14 @@ subtest 'the checked rules reject changes to the production decisions' => sub {
     like ProofRules::lean( \%changed ), qr/¬ \(outstanding > jobs\)/, 'an inclusive admission changes the proof input';
     $changed{Select} =~ s/\$_ % \$parts ==/\$_ % \$parts !=/ or die 'missing shard filter';
     like ProofRules::lean( \%changed ), qr/position % width != part - 1/, 'the opposite shard assignment reaches Lean';
+    $changed{Merge} =~ s/return \@parts if/return reverse \@parts if/ or die 'missing ordered parts';
+    like dies { ProofRules::lean( \%changed ) }, qr/shard order/,
+      'reversing completed lanes invalidates the proof input';
+    $changed{Merge} = $source{Merge};
+    $changed{Merge} =~ s/map \{ \$_->\{result\} \} \@parts/map { \$_->{result} } reverse \@parts/
+      or die 'missing ordered results';
+    like dies { ProofRules::lean( \%changed ) }, qr/shard order/, 'interleaving reversed results needs a new proof';
+    $changed{Merge} = $source{Merge};
     $changed{Merge} =~ s/defined \} mesh_longest/defined } mesh_shortest/ or die 'missing interleave';
     like dies { ProofRules::lean( \%changed ) }, qr/interleave/, 'a join that drops ragged rows needs a new proof';
 };
