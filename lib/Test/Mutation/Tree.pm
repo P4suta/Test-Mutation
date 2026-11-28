@@ -69,8 +69,19 @@ sub temporary ( $parent, $prefix ) {
       } 1 .. $NAME_TRIES;
 
     # A name that another process took a moment ago is no failure, so the next candidate has its turn.
-    my $made = List::Util::first { mkdir $_, oct '700' } @candidates;
-    Test::Mutation::Error::raise( 'directory-uncreatable', path => $candidates[-1], reason => "$!" ) if !defined $made;
+    my $made = List::Util::first {
+        if ( $^O eq 'MSWin32' ) {
+            require Test::Mutation::Windows::Path;
+            return Test::Mutation::Windows::Path::make_private( $parent, $_ );
+        }
+        return mkdir $_, oct '700';
+    }
+    @candidates;
+    Test::Mutation::Error::raise(
+        'directory-uncreatable',
+        path   => $candidates[-1],
+        reason => $^O eq 'MSWin32' ? "$^E" : "$!"
+    ) if !defined $made;
     return $made;
 }
 

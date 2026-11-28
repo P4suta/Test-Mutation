@@ -11,6 +11,53 @@
 #endif
 #include "native/job.h"
 
+static DWORD
+tm_private_directory(const WCHAR *parent, const WCHAR *path)
+{
+    HANDLE directory, token;
+    DWORD flags, length, error;
+    union { TOKEN_USER user; BYTE bytes[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]; } account;
+    union { ACL acl; BYTE bytes[sizeof(ACL) + sizeof(ACCESS_ALLOWED_ACE) + SECURITY_MAX_SID_SIZE]; } access;
+    SECURITY_DESCRIPTOR descriptor;
+    SECURITY_ATTRIBUTES attributes = { sizeof(SECURITY_ATTRIBUTES), &descriptor, FALSE };
+
+    directory = CreateFileW(parent, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (directory == INVALID_HANDLE_VALUE)
+        return GetLastError();
+    error = GetVolumeInformationByHandleW(directory, NULL, 0, NULL, NULL, &flags, NULL, 0) ?
+            ERROR_SUCCESS : GetLastError();
+    CloseHandle(directory);
+    if (error)
+        return error;
+    if (!(flags & FILE_PERSISTENT_ACLS))
+        return ERROR_NOT_SUPPORTED;
+
+    if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token)) {
+        error = GetLastError();
+        if (error != ERROR_NO_TOKEN)
+            return error;
+        if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+            return GetLastError();
+    }
+    error = GetTokenInformation(token, TokenUser, &account, sizeof(account), &length) ?
+            ERROR_SUCCESS : GetLastError();
+    CloseHandle(token);
+    if (error)
+        return error;
+
+    if (!InitializeAcl(&access.acl, sizeof(access), ACL_REVISION)
+        || !AddAccessAllowedAceEx(&access.acl, ACL_REVISION, CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE,
+                                  FILE_ALL_ACCESS, account.user.User.Sid)
+        || !InitializeSecurityDescriptor(&descriptor, SECURITY_DESCRIPTOR_REVISION)
+        || !SetSecurityDescriptorOwner(&descriptor, account.user.User.Sid, FALSE)
+        || !SetSecurityDescriptorDacl(&descriptor, TRUE, &access.acl, FALSE)
+        || !SetSecurityDescriptorControl(&descriptor, SE_DACL_PROTECTED, SE_DACL_PROTECTED)
+        || !CreateDirectoryW(path, &attributes))
+        return GetLastError();
+    return ERROR_SUCCESS;
+}
+
 static void *
 tm_pointer(SV *object, const char *type)
 {
@@ -283,6 +330,20 @@ _handle_snapshot(handle)
         RETVAL
 
 MODULE = Test::Mutation  PACKAGE = Test::Mutation::Windows::Path
+
+int
+_make_private_directory(parent, path)
+        SV *parent
+        SV *path
+    PREINIT:
+        DWORD error;
+    CODE:
+        error = tm_private_directory((const WCHAR *)SvPVbyte_nolen(parent), (const WCHAR *)SvPVbyte_nolen(path));
+        RETVAL = error == ERROR_SUCCESS;
+        if (error)
+            SetLastError(error);
+    OUTPUT:
+        RETVAL
 
 SV *
 _final_path(path)

@@ -1,7 +1,7 @@
 package Test::Mutation::Windows::Path;
 use v5.36;
 use Encode          ();
-use Types::Standard qw(Maybe Str);
+use Types::Standard qw(Bool Maybe Str);
 use Type::Params    qw(signature_for);
 
 our $VERSION = '0.001';
@@ -18,6 +18,14 @@ signature_for wide => ( positional => [Str], returns => Str );
 
 sub wide ($value) {
     return Encode::encode( 'UTF-16LE', characters($value) . "\0" );
+}
+
+signature_for make_private => ( positional => [ Str, Str ], returns => Bool );
+
+sub make_private ( $parent, $path ) {
+    require XSLoader;
+    XSLoader::load( 'Test::Mutation', $VERSION ) unless __PACKAGE__->can('_make_private_directory');
+    return _make_private_directory( wide($parent), wide($path) );
 }
 
 signature_for resolved => ( positional => [Str], returns => Maybe [Str] );
@@ -56,5 +64,10 @@ Returns a null-terminated UTF-16LE string for a wide Windows API.
 
 Returns the final DOS or UNC path of an existing file or directory, with forward slashes.
 Returns C<undef> when Windows cannot resolve the name through an open handle.
+
+=head2 make_private
+
+Creates a directory with an inheritable grant for the calling user.
+Returns false with the Windows system error when the volume cannot protect the directory or creation fails.
 
 =cut
