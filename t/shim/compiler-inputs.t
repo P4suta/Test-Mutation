@@ -267,12 +267,15 @@ for my $target (@targets) {
         like $close_run->{stderr}, qr/record descriptor closed/, 'the compiler closed its record after writing';
         ok !-e $closed, 'a record with a failed close is discarded even if all bytes reached the file';
 
-        my @kinds = ('file');
-        push @kinds, 'symlink' if $Config{d_symlink};
-        for my $kind (@kinds) {
+        for my $kind (qw(file symlink)) {
             my $replacement = "$root/$name-$kind-replacement";
             if ( $kind eq 'symlink' ) {
-                symlink $literal, $replacement or die "symlink replacement: $!";
+                next
+                  unless ShimHarness::has(
+                    'file-symlinks',
+                    eval { symlink $literal, $replacement },
+                    'the test account cannot create file symbolic links', 3
+                  );
             }
             else {
                 write_file( $replacement, "literal\n" );

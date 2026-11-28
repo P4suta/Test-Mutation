@@ -8,10 +8,10 @@ use File::Temp ();
 use Exporter 'import';
 
 our @EXPORT_OK =
-  qw(project write_file write_spec run_perl run_bare run_command need records all_records lib_dir record_files);
+  qw(project write_file write_spec run_perl run_bare run_command need has records all_records lib_dir record_files);
 
 # t/lib/Capability.pm lists the same names for the tests of the driver.
-my %CAPABILITY = map { $_ => 1 } qw(toolchain);
+my %CAPABILITY = map { $_ => 1 } qw(toolchain file-symlinks);
 
 sub lib_dir { return Cwd::abs_path('lib') }
 
@@ -22,14 +22,28 @@ sub capabilities {
 
 # A test that needs a tool of the platform leaves the run where the tool is missing.
 # A job that lists the capability in TEST_MUTATION_REQUIRE gets a failure instead, so no test goes missing unnoticed.
-sub need {
+sub _present {
     my ( $name, $present, $reason ) = @_;
     die "no capability is named $name\n" if !$CAPABILITY{$name};
     return 1                             if $present;
     my $required = defined $ENV{TEST_MUTATION_REQUIRE} ? $ENV{TEST_MUTATION_REQUIRE} : q{};
     die "TEST_MUTATION_REQUIRE lists $name, and $reason\n" if grep { /\A\s*\Q$name\E\s*\z/ } split /,/, $required;
+    return 0;
+}
+
+sub need {
+    my ( $name, $present, $reason ) = @_;
+    return 1 if _present( $name, $present, $reason );
     require Test::More;
     Test::More::plan( skip_all => $reason );
+    return 0;
+}
+
+sub has {
+    my ( $name, $present, $reason, $assertions ) = @_;
+    return 1 if _present( $name, $present, $reason );
+    require Test::More;
+    Test::More->builder->skip($reason) for 1 .. $assertions;
     return 0;
 }
 
