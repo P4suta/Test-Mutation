@@ -29,6 +29,13 @@ subtest 'a requirement must be a known capability' => sub {
     like dies { Capability::decision( 'gti', 1, q{} ) }, qr/\Ano capability is named gti/, 'a misspelt need is refused';
 };
 
+subtest 'a job can require its process and filesystem features' => sub {
+    for my $name (qw(windows-native posix-processes perl-threads utf8-code-page directory-symlinks)) {
+        is Capability::decision( $name, 1, $name ), 'run',  "$name runs when available";
+        is Capability::decision( $name, 0, $name ), 'fail', "a job requiring $name rejects an absent feature";
+    }
+};
+
 subtest 'the helper of the shim tests names known capabilities alone' => sub {
     require './t/shim/lib/ShimHarness.pm';    ## no critic (Modules::RequireBarewordIncludes)
     my @named = ShimHarness::capabilities();
