@@ -20,4 +20,9 @@ open my $file, '>', "$workspace/nested/data" or die "open: $!";
 close $file or die "close: $!";
 is system( @check, 'file', "$workspace/nested/data" ), 0, 'a file inherits only the workspace user grant';
 
+open my $source, '>', "$parent/control/input" or die "open: $!";
+close $source or die "close: $!";
+Test::Mutation::Tree::copy( from => "$parent/control", to => "$workspace/reference", skip => [], link => [] );
+is system( @check, 'file', "$workspace/reference/input" ), 0, 'a project copy inherits the private workspace grant';
+
 done_testing;
