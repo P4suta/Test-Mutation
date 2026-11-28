@@ -75,6 +75,12 @@ sub TIEHANDLE ( $class, $directory ) {
     return bless [$directory], $class;
 }
 
+signature_for CLONE_SKIP => ( positional => [ClassName], returns => Bool );
+
+sub CLONE_SKIP ($class) {
+    return 1;
+}
+
 signature_for CLOSE => ( method => InstanceOf [__PACKAGE__], positional => [], returns => Bool );
 
 sub CLOSE ($self) {
