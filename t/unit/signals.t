@@ -31,6 +31,8 @@ subtest 'checking for a pending interruption leaves delivery to the checkpoint' 
     my $pending = Test::Mutation::Signals->can('pending');
     ok $pending, 'the wait can inspect the current watch' or return;
     isa_ok dies { $pending->(1) }, ['Error::TypeTiny'], 'the global watch query takes no arguments';
+    isa_ok dies { Test::Mutation::Signals::check(1) }, ['Error::TypeTiny'],
+      'the delivery checkpoint takes no arguments';
     is $pending->(), 0, 'an unwatched operation may block';
     my @observed;
     my $reason = ended(
