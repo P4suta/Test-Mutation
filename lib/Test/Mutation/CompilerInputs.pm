@@ -3,9 +3,9 @@ use 5.010;
 package Test::Mutation::CompilerInputs;
 use strict;
 use warnings;
-use Config qw(%Config);
-use Cwd    ();
-use Fcntl  qw(O_CREAT O_EXCL O_WRONLY);
+use Config     qw(%Config);
+use Fcntl      qw(O_CREAT O_EXCL O_WRONLY);
+use File::Spec ();
 
 our $VERSION = '0.001';
 
@@ -15,12 +15,14 @@ if ( length($record) && lstat $record ) {
 }
 my %initial       = map { _absolute($_) => 1 } grep { !ref } @INC;
 my $operands      = $ENV{TEST_MUTATION_COMPILER_READS} || q{};
-my @core          = @Config{qw(privlibexp archlibexp)};
+my @core          = map { _absolute($_) } @Config{qw(privlibexp archlibexp)};
 my $initial_reads = _opened( \%ENV );
 
 sub _absolute {
     my ($path) = @_;
-    return $path =~ m{\A/} ? $path : Cwd::getcwd() . ( $path eq q{.} ? q{} : "/$path" );
+    my $absolute = File::Spec->rel2abs($path);
+    $absolute =~ tr{\\}{/} if File::Spec->isa('File::Spec::Win32');
+    return $absolute;
 }
 
 sub _opened {
