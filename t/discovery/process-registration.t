@@ -25,6 +25,28 @@ subtest 'a stale PID record cannot identify a running fixture or receive cleanup
     $project->discard;
 };
 
+subtest 'discard waits for a registration whose release already timed out' => sub {
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'the fixture holds a lock on an unlinked Unix file' )
+      or return;
+    require Discovery::Registration;
+    my $project = Discovery::Project->new;
+    my $root    = $project->root;
+    my $lease   = Discovery::Registration::create( $project->registry, 'the paused fixture' );
+    my $now     = 0;
+    no warnings 'redefine';
+    local *Time::HiRes::time = sub { return $now += 10 };
+
+    like dies { $project->reap }, qr/fixtures did not release.*the paused fixture/, 'release reports the held lock';
+    is( ( stat $lease )[3], 0, 'the original registration was unlinked' );
+    is $project->living, ['the paused fixture'], 'the observer still sees the unlinked holder';
+    like dies { $project->discard }, qr/fixtures did not release.*the paused fixture/, 'discard rechecks the lock';
+    ok -d $root, 'the project remains until its last holder releases';
+
+    close $lease or die "close registration: $!";
+    $project->discard;
+    ok !-e $root, 'discard removes the project after release';
+};
+
 subtest 'a fixture owns its liveness until cleanup requests release' => sub {
     Capability::has( 'posix-processes', $^O ne 'MSWin32', 'the fixture inherits a shared file lock across fork' )
       or return;
