@@ -1,6 +1,7 @@
 package Test::Mutation::Git;
 use v5.36;
 use Cwd             ();
+use File::Spec      ();
 use Scalar::Util    ();
 use Types::Standard qw(ArrayRef HashRef Int Str Tuple);
 use Type::Params    qw(signature_for);
@@ -32,8 +33,9 @@ sub changed ( $root, $revision ) {
 
 sub _git ( $root, $revision, @arguments ) {
     my @command = ( 'git', '--no-optional-locks', '-C', $root, @arguments );
-    my $attempt =
-      Test::Mutation::Try::attempt( sub { return Test::Mutation::Pool::capture( \@command, Cwd::getcwd() ) } );
+    my $cwd = Cwd::getcwd();
+    $cwd = File::Spec->file_name_is_absolute($root) ? $root : q{.} if !defined $cwd;
+    my $attempt = Test::Mutation::Try::attempt( sub { return Test::Mutation::Pool::capture( \@command, $cwd ) } );
     if ( exists $attempt->{error} ) {
         my $error = $attempt->{error};
         if ( Scalar::Util::blessed($error) && $error->isa('Test::Mutation::Error') ) {
