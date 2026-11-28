@@ -155,7 +155,7 @@ subtest 'read_directory reads every record file' => sub {
         [ 'note.txt', 'served' ]
       )
     {
-        open my $handle, '>', "$directory/$file->[0]" or die "open: $!";
+        open my $handle, '>:raw', "$directory/$file->[0]" or die "open: $!";
         print {$handle} $file->[1] or die "print: $!";
         close $handle              or die "close: $!";
     }
@@ -192,7 +192,8 @@ like dies { Test::Mutation::Record::read_directory( [] ) }, qr/Str/, 'the record
 
 subtest 'the record directory is a literal path' => sub {
     my $base = File::Temp::tempdir( CLEANUP => 1 );
-    my $path = "$base/records [a]*?";
+    my $path = "$base/records [a]";
+    $path .= '*?' unless $^O eq 'MSWin32';
     mkdir $path or die "mkdir: $!";
     open my $handle, '>:raw', "$path/child.rec" or die "open: $!";
     print {$handle} "begin\t1\noutside\t/p/A.pm\nend\t24\n" or die "write: $!";
