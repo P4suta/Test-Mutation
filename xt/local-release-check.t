@@ -128,6 +128,8 @@ subtest 'the local release tasks run a cold measurement in a bounded container' 
     is [ @steps[ 1, 2 ] ], [ 'prove -l xt/release', 'mise run discover-mutants' ],
       'the local gate verifies the completed inventory and the installed corpus';
     is $steps[0], 'sh xt/bin/measure-self-in-container', 'self-measurement runs through the container launcher';
+    is $tasks->{mutation}{run},           $steps[0],                       'the developer task uses the same isolation';
+    is $tasks->{'discover-mutants'}{run}, "$steps[0] prove -l xt/mutants", 'the corpus also runs in isolation';
     tool( 'docker', <<'SH' );
 printf '%s\n' "$@" >> "$CHECK_LOG"
 case "$1" in
@@ -179,7 +181,14 @@ SH
     {
         local $ENV{MISSING_REPORT} = 1;
         isnt run_in_project( 'sh', $script )->[0], 0, 'a missing report rejects the run despite an earlier report';
+        my $corpus = run_in_project( 'sh', $script, qw(prove -l xt/mutants) );
+        is $corpus->[0], 0, 'the corpus requires its own test exit and no self-measurement report';
+        unlike $corpus->[1], qr/target=\/output/,              'the corpus has no writable host mount';
+        like $corpus->[1],   qr/^prove\n-l\nxt\/mutants\n\z/m, 'the test command reaches the isolated runtime';
     }
+    my $unknown = run_in_project( 'sh', $script, 'unsupported' );
+    isnt $unknown->[0], 0,   'the launcher rejects an unsupported check';
+    is $unknown->[1],   q{}, 'the invalid check starts no container';
     local $ENV{MEASURE_EXIT} = 19;
     is run_in_project( 'sh', $script )->[0], 19, 'the gate rejects the container failure';
 };
