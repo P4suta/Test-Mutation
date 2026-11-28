@@ -744,8 +744,11 @@ sub _release_workspace ($run) {
             die $restored->{error};    ## no critic (ErrorHandling::RequireCarping)
         }
     }
+    my $status = $workspace->release_status( $run->{config}->keep_work );
+    Test::Mutation::Error::raise( 'workspace-lease-unverified', path => $workspace->directory )
+      if $status eq 'lease-unverified';
     _warn( $run, Test::Mutation::Message::warning( 'work-directory-stays', path => $workspace->directory ) )
-      unless $workspace->release( $run->{config}->keep_work );
+      if $status eq 'incomplete';
     return;
 }
 

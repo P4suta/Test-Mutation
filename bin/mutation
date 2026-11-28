@@ -1034,6 +1034,11 @@ A copied file or directory cannot take the mode of its original.
 C<cannot read {path}: no such directory>
 The directory to copy is absent.
 
+=item C<workspace-lease-unverified>
+
+C<cannot confirm release of the original process lease, so the workspace remains at {path}>
+The driver could not confirm that test processes released the original workspace lease.
+
 =item C<directory-uncreatable>
 
 C<cannot create {path}: {reason}>
