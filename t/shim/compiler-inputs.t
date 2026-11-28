@@ -292,4 +292,53 @@ for my $target (@targets) {
     };
 }
 
+write_file( "$root/publish.pl", <<'PERL' );
+use File::Temp ();
+BEGIN {
+    my $count = 0;
+    *CORE::GLOBAL::close = sub (;*) {
+        my ($out) = @_;
+        if (caller eq 'Test::Mutation::CompilerInputs') {
+            die "unfinished record visible" if ++$count == 1 && -f $ENV{TEST_MUTATION_COMPILER_INPUTS};
+            CORE::close($out) if $ENV{FAIL_RECORD_CLOSE};
+        }
+        return CORE::close($out);
+    };
+}
+use Test::Mutation::CompilerInputs ();
+if ($^O ne 'MSWin32') {
+    $INC{'Win32API/File.pm'} = __FILE__;
+    *Win32API::File::MoveFile = sub { return link($_[0], $_[1]) && unlink($_[0]); };
+}
+{
+    local $^O = 'MSWin32';
+    Test::Mutation::CompilerInputs::_write_record("first\n.\n");
+    Test::Mutation::CompilerInputs::_write_record("second\n.\n");
+}
+PERL
+my $published   = "$root/records/published";
+my $unconfirmed = "$root/records/unconfirmed";
+for my $destination ( $published, $unconfirmed, "$root/missing/published" ) {
+    my $published_run = run_perl(
+        root => $root,
+        env  => {
+            TEST_MUTATION_COMPILER_INPUTS => $destination,
+            TEST_MUTATION_COMPILER_READS  => q{?},
+            FAIL_RECORD_CLOSE             => $destination eq $unconfirmed,
+        },
+        args => [ '-I' . lib_dir(), 'publish.pl' ],
+    );
+    is $published_run->{status}, 0, 'a record publication failure preserves the target exit'
+      or diag $published_run->{stderr};
+}
+ok !-e $unconfirmed, 'bytes from a failed close never appear at the published path';
+open my $first, '<:raw', $published or die "open published record: $!";
+my $first_bytes = do { local $/ = undef; scalar <$first> };
+is $first_bytes, "first\n.\n", 'a completed record survives a competing publication';
+close $first or die "close published record: $!";
+opendir my $records, "$root/records" or die "open record directory: $!";
+is_deeply [ grep { /^(?:published|unconfirmed)[.]/ } readdir $records ], [],
+  'the compiler removes its unpublished temporary files';
+closedir $records or die "close record directory: $!";
+
 done_testing;
