@@ -72,7 +72,7 @@ sub run_tasks ( $clock, $done, @tasks ) {
         work  => \%work,
         clock => $clock,
         next  => sub { return shift @tasks },
-        done  => sub ( $task, $result ) { push @got, $result; $done->($result); return },
+        done  => sub ( $task, $result ) { push @got, $result; $done->( $task, $result ); return },
     );
     return [ $count, \@got, \%work ];
 }
@@ -337,7 +337,7 @@ subtest 'an interruption polls for completed jobs before ending the turn' => sub
                 return $wait->( $timer, $select, $seconds );
             };
             my $error = dies {
-                run_tasks( $clock, sub ($result) { push @order, $result->{exit} }, task() )
+                run_tasks( $clock, sub ( $task, $result ) { push @order, $result->{exit} }, task() )
             };
             isa_ok $error, ['Test::Mutation::Interrupted'];
             push @order, $error->signal if ref $error;
