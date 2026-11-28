@@ -22,6 +22,8 @@ local *Test::Mutation::Windows::Path::wide = sub ($path) { return Encode::encode
 }
 
 my ( @opens, @closes, @locks, @waits );
+my ( $ready, $loads ) = ( $adapter->can('_native'), 0 );
+local *Test::Mutation::Report::Windows::_native = sub { ++$loads; return $ready->() };    ## no critic (Variables::ProtectPrivateVars)
 my ( $directory, $id, $close_error ) = ( 12, "\x0f\x80", 0 );
 my @tokens;
 local *Win32API::File::FILE_SHARE_READ            = sub () { return 1 };
@@ -37,6 +39,7 @@ local *Time::HiRes::sleep                             = sub ($time) { push @wait
 subtest 'a directory lock holds the directory and its object until close' => sub {
     @tokens = ( 0, 19 );
     my $writer = Test::Mutation::Report::Windows::directory_lock( 'base', LOCK_EX, 'shown' );
+    is $loads, 1, 'the first directory lock prepares the native extension';
     is \@opens, [ [ Encode::encode( 'UTF-16LE', "base\0" ), 0, 3, [], 3, 0x02000000, [] ] ],
       'directory access preserves paths and allows concurrent readers and writers';
     is \@locks, [ ( [ 'Global\\Test-Mutation-Report-0f80', LOCK_EX ] ) x 2 ],
@@ -50,6 +53,9 @@ subtest 'a directory lock holds the directory and its object until close' => sub
     undef $writer;
     is \@closes, [ 19, 12 ], 'scope exit cannot close a reused handle';
     $close_error = 0;
+    @tokens      = (21);
+    my $reader = Test::Mutation::Report::Windows::directory_lock( 'base', LOCK_SH, 'shown' );
+    ok close($reader), 'a successful release closes both handles';
 };
 
 subtest 'directory errors retain the operation and release each acquired handle' => sub {
@@ -92,6 +98,7 @@ subtest 'a pending interruption releases a waiting directory' => sub {
 subtest 'marker access retains the opened file and rejects unknown objects' => sub {
     my $fixture = File::Temp->new;
     my ( $raw, $convert ) = ( 17, 1 );
+    my $before = $loads;
     my ( @markers, @modes );
     local *Test::Mutation::Report::Windows::_open_marker = sub (@args) { push @markers, \@args; return $raw };    ## no critic (Variables::ProtectPrivateVars)
     local *Win32API::File::OsFHandleOpen                 = sub ( $file, $handle, $mode ) {
@@ -103,6 +110,7 @@ subtest 'marker access retains the opened file and rejects unknown objects' => s
         my $file = Test::Mutation::Report::Windows::marker( 'record', @$mode );
         ok close($file), 'the converted handle can be closed by the caller';
     }
+    is $loads, $before + 3, 'marker reads and writes prepare the native extension';
     is \@modes, [ [ 17, 'rb' ], [ 17, 'rwb' ], [ 17, 'rwb' ] ], 'the native file is opened in binary mode';
     is \@markers, [ map { [ Encode::encode( 'UTF-16LE', "record\0" ), @$_ ] } [ 0, 0 ], [ 1, 1 ], [ 1, 0 ] ],
       'the adapter distinguishes new records, updates, and reads';
@@ -120,7 +128,14 @@ subtest 'marker access retains the opened file and rejects unknown objects' => s
         is $error->id, $write ? 'file-unwritable' : 'file-unreadable', 'conversion preserves the operation';
     }
     is \@closes, [ 18, 18 ], 'failed conversions close their native handles';
-    isa_ok dies { Test::Mutation::Report::Windows::marker( [], 1, 1 ) }, ['Error::TypeTiny'];
+    isa_ok dies { Test::Mutation::Report::Windows::marker( 'record', 1, 1, 'extra' ) }, ['Error::TypeTiny'];
+};
+
+subtest 'tie and interpreter hooks reject callers without their handle type' => sub {
+    isa_ok dies { $adapter->TIEHANDLE('invalid') },                    ['Error::TypeTiny'];
+    isa_ok dies { Test::Mutation::Report::Windows::CLONE_SKIP( [] ) }, ['Error::TypeTiny'];
+    isa_ok dies { Test::Mutation::Report::Windows::CLOSE( [] ) },      ['Error::TypeTiny'];
+    isa_ok dies { Test::Mutation::Report::Windows::DESTROY( [] ) },    ['Error::TypeTiny'];
 };
 
 done_testing;
