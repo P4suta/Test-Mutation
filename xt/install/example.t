@@ -27,6 +27,7 @@ unless ( defined $archive ) {
 bail_out("build the distribution archive $archive with mise run dist") unless -f $archive;
 $archive = Cwd::abs_path($archive);
 my $consumer    = Cwd::abs_path('xt/bin/check-installed-driver');
+my $origins     = Cwd::abs_path('xt/install/module-paths.pl');
 my $windows     = $^O eq 'MSWin32';
 my $name        = $windows ? 'cpanm.bat' : 'cpanm';
 my ($installer) = grep { -f } map { File::Spec->catfile( $_, $name ) } File::Spec->path;
@@ -84,14 +85,7 @@ if ($installed) {
     }
     bail_out("the clean installation exited with $installed");
 }
-my $origins = <<'PERL';
-use Test::Mutation;
-use Cpanel::JSON::XS;
-use DBI;
-use DBD::SQLite;
-print "$INC{$_}\n" for qw(Test/Mutation.pm Cpanel/JSON/XS.pm DBI.pm DBD/SQLite.pm);
-PERL
-is run_in_project( $^X, '-e', $origins ), 0, 'the installed driver loads its JSON and database modules'
+is run_in_project( $^X, $origins ), 0, 'the installed driver loads its JSON and database modules'
   or diag read_text("$scratch/command.log");
 my @origins = map { Cwd::abs_path($_) } split /\r?\n/, read_text("$scratch/command.log");
 is scalar @origins, 4, 'each required module reports its path';
