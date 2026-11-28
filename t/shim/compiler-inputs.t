@@ -341,6 +341,16 @@ is_deeply [ grep { /^(?:published|unconfirmed)[.]/ } readdir $records ], [],
   'the compiler removes its unpublished temporary files';
 closedir $records or die "close record directory: $!";
 
+my $blocked     = write_file( "$root/blocked-record", "unchanged\n" );
+my $unavailable = run_perl(
+    root => $root,
+    env  => { TEST_MUTATION_COMPILER_INPUTS => "$blocked/inputs", TEST_MUTATION_COMPILER_READS => q{} },
+    args => [ '-I' . lib_dir(), '-c', 'closing.pl' ],
+);
+is $unavailable->{status}, 0, 'an unavailable record directory preserves compiler success'
+  or diag $unavailable->{stderr};
+ok !-e "$blocked/inputs", 'unavailable staging leaves no visible record';
+
 write_file( "$root/backend/B/RecordInputs.pm", <<'PERL' );
 package B::RecordInputs;
 use Test::Mutation::CompilerInputs ();
