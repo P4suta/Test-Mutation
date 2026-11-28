@@ -281,3 +281,30 @@ _handle_snapshot(handle)
             XSRETURN_UNDEF;
     OUTPUT:
         RETVAL
+
+MODULE = Test::Mutation  PACKAGE = Test::Mutation::Windows::Path
+
+SV *
+_final_path(path)
+        SV *path
+    PREINIT:
+        HANDLE file;
+        WCHAR *buffer;
+        DWORD capacity, length;
+    CODE:
+        file = CreateFileW((const WCHAR *)SvPVbyte_nolen(path), 0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+            OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+        if (file == INVALID_HANDLE_VALUE)
+            XSRETURN_UNDEF;
+        capacity = GetFinalPathNameByHandleW(file, NULL, 0, VOLUME_NAME_DOS);
+        buffer = capacity ? HeapAlloc(GetProcessHeap(), 0, (SIZE_T)capacity * sizeof(WCHAR)) : NULL;
+        length = buffer ? GetFinalPathNameByHandleW(file, buffer, capacity, VOLUME_NAME_DOS) : 0;
+        CloseHandle(file);
+        RETVAL = length && length < capacity ? newSVpvn((const char *)buffer, length * sizeof(WCHAR)) : NULL;
+        if (buffer)
+            HeapFree(GetProcessHeap(), 0, buffer);
+        if (!RETVAL)
+            XSRETURN_UNDEF;
+    OUTPUT:
+        RETVAL

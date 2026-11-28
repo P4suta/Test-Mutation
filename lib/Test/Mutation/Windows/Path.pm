@@ -1,7 +1,7 @@
 package Test::Mutation::Windows::Path;
 use v5.36;
 use Encode          ();
-use Types::Standard qw(Str);
+use Types::Standard qw(Maybe Str);
 use Type::Params    qw(signature_for);
 
 our $VERSION = '0.001';
@@ -18,6 +18,20 @@ signature_for wide => ( positional => [Str], returns => Str );
 
 sub wide ($value) {
     return Encode::encode( 'UTF-16LE', characters($value) . "\0" );
+}
+
+signature_for resolved => ( positional => [Str], returns => Maybe [Str] );
+
+sub resolved ($path) {
+    require XSLoader;
+    XSLoader::load( 'Test::Mutation', $VERSION ) unless __PACKAGE__->can('_final_path');
+    my $bytes = _final_path( wide($path) );
+    return unless defined $bytes;
+    my $name = Encode::decode( 'UTF-16LE', $bytes );
+    $name =~ tr{\\}{/};
+    $name =~ s{\A//[?]/UNC/}{//}i;
+    $name =~ s{\A//[?]/(?=[A-Za-z]:/)}{};
+    return $name;
 }
 
 1;
@@ -37,5 +51,10 @@ Decodes native byte strings with the system ANSI code page and preserves Perl ch
 =head2 wide
 
 Returns a null-terminated UTF-16LE string for a wide Windows API.
+
+=head2 resolved
+
+Returns the final DOS or UNC path of an existing file or directory, with forward slashes.
+Returns C<undef> when Windows cannot resolve the name through an open handle.
 
 =cut

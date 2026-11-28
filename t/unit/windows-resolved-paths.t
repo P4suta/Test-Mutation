@@ -13,7 +13,7 @@ ok $resolve, 'the driver can resolve a native search directory' or bail_out('mis
 {
     my ( $requested, $answer );
     no warnings qw(once redefine);
-    local *Test::Mutation::Windows::Path::_final_path = sub ($wide) { $requested = $wide; return $answer };
+    local *Test::Mutation::Windows::Path::_final_path = sub ($wide) { $requested = $wide; return $answer };    ## no critic (Variables::ProtectPrivateVars)
     for my $pair ( [ "\\\\?\\C:\\測定\\module", "C:/測定/module" ],
         [ "\\\\?\\UNC\\server\\share\\dir", '//server/share/dir' ] )
     {
