@@ -92,6 +92,32 @@ sub check_shard_order ($document) {
     return;
 }
 
+sub check_job_slots ( $document, $guard ) {
+    my $execute   = subroutine( $document, '_execute_jobs' );
+    my $publish   = subroutine( $document, '_publish_finished' );
+    my $arguments = '$run,$cache,_finish($run,$job),$entries,\%unfinished';
+    my $finish =
+        'my$finish=sub($job){_release($run,$job);my$publish=_publish_finished('
+      . $arguments
+      . ');if($cache){push@checkpoints,$publish}else{$publish->(1)}return;};';
+    my $follow = 'my$follow=_scheduled_result($run,$baseline,$schedule,$task,$result);'
+      . 'if($follow){push$schedule->{ready}->@*,$follow}else{$finish->($task->{payload}{job})}return;';
+    my $stored = '{my$id=$entry->{mutant}->id;returnsub($may_wait){return1if$entries->{$id};'
+      . 'return0if$cache&&!_save_observation($run,$cache,$entry,$may_wait);$entries->{$id}=$entry;delete$unfinished->{$id};';
+    die 'unknown unfinished job lifetime'
+      unless uses_match(
+        $execute, '%unfinished', undef, '%unfinished,@checkpoints', $arguments, $guard,
+        '$unfinished{$job->{mutant}->id}=$job;',
+        '$next_job,$entries,values%unfinished'
+      )
+      && uses_match( $execute, '$finish', undef, $finish, '$finish->($job)', '$finish->($task->{payload}{job})' )
+      && in_order( compact( $execute->block ),
+        'if($task){push$schedule->{ready}->@*,$task}else{$finish->($job)}', $follow )
+      && uses_match( $publish, '$unfinished', undef, 'delete$unfinished->{$id};' )
+      && index( compact( $publish->block ), $stored ) == 0;
+    return;
+}
+
 sub check_supervisor_callers ($document) {
     my %callers = (
         _serve                                      => { start         => 1 },
@@ -362,6 +388,7 @@ sub lean ($source) {
     my %order = ( '>=' => '≥', '<=' => '≤', '>' => '>', '<' => '<', '==' => '=', '!=' => '≠' );
     die 'unknown work admission rule'
       unless defined $stop && compact( $guards[0]->snext_sibling ) eq 'my$job=$next_job->()orreturn;';
+    check_job_slots( $doc{Runner}, compact( $guards[0] ) );
 
     check_shard_order( $doc{Merge} );
     my $conclude = 'Test::Mutation::Verdict::conclude_inventory(\@entries)';
