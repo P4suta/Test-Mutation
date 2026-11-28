@@ -50,9 +50,9 @@ subtest 'the Windows driver supplies a code page to an older target' => sub {
     my $text;
     {
         no warnings qw(once redefine);
-        local $^O = 'MSWin32';
+        local $^O              = 'MSWin32';
         local $INC{'Win32.pm'} = 'fixture';
-        local *Win32::GetACP = sub { return 932 };
+        local *Win32::GetACP   = sub { return 932 };
         $text = Test::Mutation::Runner::shim_text(732);
     }
     like $text, qr/^my \$WINDOWS_CODE_PAGE = 932;$/m, 'the generated shim carries the driver code page';
@@ -60,16 +60,16 @@ subtest 'the Windows driver supplies a code page to an older target' => sub {
     my $path      = "$directory/older-target.pm";
     open my $file, '>:raw', $path or die "write the generated shim: $!";
     print {$file} $text or die "write the generated shim: $!";
-    close $file or die "close the generated shim: $!";
+    close $file         or die "close the generated shim: $!";
     {
         no warnings qw(once redefine);
-        local $^O = 'MSWin32';
+        local $^O              = 'MSWin32';
         local $INC{'Win32.pm'} = 'fixture';
-        local *Win32::GetACP = sub { return };
+        local *Win32::GetACP   = sub { return };
         require $path;
         my $normalize = Test::Mutation::Shim::G732->can('_disk_path');
-        my $native = pack( 'H*', '835c' );
-        is $normalize->( "C:\\lib\\$native.pm" ), "C:/lib/$native.pm", 'the older target uses the supplied code page';
+        my $native    = pack( 'H*', '835c' );
+        is $normalize->("C:\\lib\\$native.pm"), "C:/lib/$native.pm", 'the older target uses the supplied code page';
     }
 };
 

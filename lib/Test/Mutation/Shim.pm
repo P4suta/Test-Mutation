@@ -6,6 +6,8 @@ use warnings;
 our $VERSION = '0.001';
 
 my $IDENTITY_PERL;
+my $WINDOWS_CODE_PAGE;
+my $WINDOWS_ENCODING;
 
 # The driver copies this file under a generation-specific package name and rewrites the next line.
 my $GENERATION = 0;
@@ -146,10 +148,32 @@ sub _trace_main {
     return;
 }
 
+sub _windows_encoding {
+    return $WINDOWS_ENCODING if defined $WINDOWS_ENCODING;
+    my $page = eval {
+        require Win32;
+        my $read = Win32->can('GetACP');
+        $read ? $read->() : 0;
+    } || $WINDOWS_CODE_PAGE;
+    $WINDOWS_ENCODING = !$page ? q{} : $page == 65001 ? 'UTF-8' : "cp$page";
+    return $WINDOWS_ENCODING;
+}
+
 sub _disk_path {
     my ($path) = @_;
-    $path =~ tr{\\}{/} if $^O eq 'MSWin32';
-    return $path;
+    return $path if $^O ne 'MSWin32' || $path !~ /\\/;
+    if ( utf8::is_utf8($path) || $path !~ /[^\x00-\x7f]/ ) {
+        $path =~ tr{\\}{/};
+        return $path;
+    }
+    my $encoding = _windows_encoding() or return $path;
+    require Encode;
+    my $native = $path;
+    my $text   = eval { Encode::decode( $encoding, $native, Encode::FB_CROAK() ) };
+    return $path unless defined $text;
+    $text =~ tr{\\}{/};
+    my $bytes = eval { Encode::encode( $encoding, $text, Encode::FB_CROAK() ) };
+    return defined $bytes ? $bytes : $path;
 }
 
 sub _identity {

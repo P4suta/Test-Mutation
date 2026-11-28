@@ -806,6 +806,11 @@ sub shim_text ($generation) {
     utf8::encode($driver) if utf8::is_utf8($driver);
     my $hex = unpack 'H*', $driver;
     $text =~ s/^my \$IDENTITY_PERL;(?=\r?$)/my \$IDENTITY_PERL = pack 'H*', '$hex';/m;
+    if ( $^O eq 'MSWin32' ) {
+        require Win32;
+        my $page = 0 + Win32::GetACP();
+        $text =~ s/^my \$WINDOWS_CODE_PAGE;(?=\r?$)/my \$WINDOWS_CODE_PAGE = $page;/m;
+    }
     $text =~ s/^my \$GENERATION = 0;(?=\r?$)/my \$GENERATION = $generation;/m
       or die Test::Mutation::Message::text_of( 'shim-unprepared', generation => $generation ) . "\n";
     return $text;
