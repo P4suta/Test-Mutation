@@ -3,7 +3,6 @@ use 5.010;
 package Test::Mutation::CompilerInputs;
 use strict;
 use warnings;
-use Config     qw(%Config);
 use Fcntl      qw(O_CREAT O_EXCL O_WRONLY);
 use File::Spec ();
 
@@ -15,7 +14,6 @@ if ( length($record) && lstat $record ) {
 }
 my %initial       = map { _absolute($_) => 1 } grep { !ref } @INC;
 my $operands      = $ENV{TEST_MUTATION_COMPILER_READS} || q{};
-my @core          = map { _absolute($_) } @Config{qw(privlibexp archlibexp)};
 my $initial_reads = _opened( \%ENV );
 
 sub _absolute {
@@ -53,13 +51,17 @@ sub _record {
         next unless defined $loaded;
         return if ref $loaded;
         my $file = _absolute($loaded);
-        $modules{$file} = 1
-          if $name ne $observer && !grep { index( $file, "$_/" ) == 0 } @core;
+        $modules{$file} = 1 if $name ne $observer;
         next if grep { index( $file, "$_/" ) == 0 } @libraries;
         return unless -f $file;
         $paths{$file} = 1;
     }
-    my @lines = map { 'm' . unpack( 'H*', $_ ) } sort keys %modules;
+    require Config;
+    my @core = map { _absolute($_) } @Config::Config{qw(privlibexp archlibexp)};    ## no critic (Variables::ProhibitPackageVars)
+    my @lines;
+    for my $file ( sort keys %modules ) {
+        push @lines, 'm' . unpack( 'H*', $file ) unless grep { index( $file, "$_/" ) == 0 } @core;
+    }
     push @lines, map { unpack( 'H*', $_ ) } sort keys %paths;
     _write_record( join "\n", @lines, q{.}, q{} );
     return;
