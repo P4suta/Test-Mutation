@@ -29,10 +29,12 @@ my $STATE = Dict [
 
 # Each pattern stands as a text, and each grammar compiles it under the rules of the characters it reads.
 # A directive stands behind the first hash that no backslash escapes, and TODO alone changes a verdict.
-my $RESULT  = q{\A(not[ ])?ok\b\s*(\d+)?\s*};
-my $TODO    = q{[^\x5C#]*(?:\x5C.[^\x5C#]*)*[#]\s*(?i:TODO)\b};
-my $TEST    = "$RESULT($TODO)?";
-my $COMMENT = q{\A[#]};
+my $RESULT      = q{\A(not[ ])?ok\b\s*(\d+)?\s*};
+my $DESCRIPTION = q{[^\x5C#]*(?:\x5C.[^\x5C#]*)*};
+my $TODO        = $DESCRIPTION . q{[#]\s*(?i:TODO)\b};
+my $TEST        = "$RESULT($TODO)?";
+my $COMMENT     = q{\A[#]};
+my $TEST_NOTE   = qr/\A(?:not[ ])?ok[ ](?:\d+[ ]|-[ ])$DESCRIPTION(?:[#]\s*(?i:SKIP|TODO)\W.*)?\z/u;
 
 # Version 12 takes any text after a plan of no tests, and a list of unfinished tests after another plan.
 # Each of the three forms gives the count and the list, and the first form that matches is the plan.
@@ -53,9 +55,10 @@ sub _process_line ( $bytes, $block ) {
     return $prefix unless length $bytes;
     return if $block;
 
-    # A binary suffix in a comment or test description can add no directive.
-    if ( $bytes =~ /\A[\xFE\xFF]/ && $prefix =~ /\A(?:[#]|(?:not[ ])?ok[ ](?:\d+[ ]|-[ ]))/u ) {
-        return $prefix;
+    if ( $prefix =~ /\A[#]/u || $prefix =~ $TEST_NOTE ) {
+        return $prefix if $bytes =~ /\A[\xFE\xFF]/;
+        return         if length($bytes) < 2 || length($bytes) > 3;
+        return length Encode::decode( 'UTF-8', $bytes, Encode::STOP_AT_PARTIAL ) ? undef : $prefix;
     }
     return if $prefix =~ /\A(?:[#]|(?:not[ ])?ok\b|1[.][.]|(?i:TAP\s+version)|pragma\s|\s*Bail[ ]out!|\s+---)/u;
     return $prefix;
