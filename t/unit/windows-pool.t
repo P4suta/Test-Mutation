@@ -1,6 +1,7 @@
 use v5.36;
 use Test2::V0;
 use Digest::SHA ();
+use File::Copy  ();
 use File::Temp  ();
 
 plan skip_all => 'Windows job objects require native Windows' unless $^O eq 'MSWin32';
@@ -65,6 +66,27 @@ subtest 'an unavailable executable reports a failed test and permits the next ta
     is [ sort { $a <=> $b } map { $_->{exit} } @got ], [ 0, 127 ], 'both tasks return an exit code';
     my ($failed) = grep { $_->{exit} } @got;
     like $failed->{errors}, qr/absent[.]exe/, 'the error identifies the executable';
+};
+
+subtest 'relative programs and PATH use the task working directory' => sub {
+    mkdir "$dir/tools" or die $!;
+    File::Copy::copy( $ENV{COMSPEC}, "$dir/tools/pool-command.exe" ) or die $!;
+    for my $program ( 'tools/pool-command.exe', 'pool-command' ) {
+        my $task = task( q{}, [], command => [ $program, '/d', '/c', 'exit', '23' ], env => { PATH => 'tools' } );
+        is run_one($task)->{exit}, 23, "the task finds $program";
+    }
+};
+
+subtest 'wide arguments and environment reach a Unicode process' => sub {
+    my $ps = "$dir/wide.ps1";
+    open my $file, '>', $ps or die $!;
+    print {$file} 'param([string]$value)', "\n",
+      '[Console]::Write(([int]$value[0]).ToString() + "|" + ([int]$env:TM_WIDE[0]).ToString())';
+    close $file or die $!;
+    my $shell = "$ENV{SYSTEMROOT}/System32/WindowsPowerShell/v1.0/powershell.exe";
+    my $task  = task( q{}, [], command => [ $shell, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $ps, "\x{65E5}" ],
+        env => { TM_WIDE => "\x{672C}" } );
+    is run_one($task)->{output}, '26085|26412', 'the command line and the environment use UTF-16';
 };
 
 subtest 'output and TAP stop a running task' => sub {
