@@ -163,12 +163,17 @@ signature_for reserve => ( positional => [Str], returns => FileHandle );
 sub reserve ($path) {
     sysopen my $file, $path, Fcntl::O_RDONLY()
       or Test::Mutation::Error::raise( 'file-unreadable', path => $path, reason => "$!" );
-    return $file if fileno($file) > 2;
-    my $number = fcntl $file, Fcntl::F_DUPFD(), 3;
-    defined $number or Test::Mutation::Error::raise( 'file-unreadable', path => $path, reason => "$!" );
-    open my $slot, '<&=', $number
-      or Test::Mutation::Error::raise( 'file-unreadable', path => $path, reason => "$!" );
-    return $slot;
+    my @streams;
+    while ( fileno($file) <= 2 ) {
+        push @streams, $file;
+        open my $slot, '<&', $file
+          or Test::Mutation::Error::raise( 'file-unreadable', path => $path, reason => "$!" );
+        $file = $slot;
+    }
+    for my $stream (@streams) {
+        close $stream or Test::Mutation::Error::raise( 'file-unclosable', path => $path, reason => "$!" );
+    }
+    return $file;
 }
 
 signature_for inherit => ( positional => [ Str, PositiveInt ], returns => Int );
