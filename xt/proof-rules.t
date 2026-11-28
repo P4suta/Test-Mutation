@@ -8,7 +8,7 @@ use Gate;
 use ProofRules;
 use Test::Mutation::Source;
 
-my %source = map { $_ => Test::Mutation::Source::read_bytes("lib/Test/Mutation/$_.pm") } qw(Select Merge Runner);
+my %source = map { $_ => Test::Mutation::Source::read_bytes("lib/Test/Mutation/$_.pm") } qw(Select Merge Runner Pool);
 my $rules  = ProofRules::lean( \%source );
 like $rules, qr/position % width == part - 1/, 'the one-based shard filter determines the lane';
 like $rules, qr/¬ \(outstanding ≥ jobs\)/,     'the returned capacity guard prevents one more admission at the limit';
@@ -31,7 +31,17 @@ subtest 'the checked rules reject changes to the production decisions' => sub {
     like dies { ProofRules::lean( \%changed ) }, qr/interleave/, 'a join that drops ragged rows needs a new proof';
 };
 
-Gate::checked( 'production modules linked to the proof', scalar keys %source, at_least => 3 );
+subtest 'the source check rejects changes that bypass process validation' => sub {
+    like $rules, qr/2 ≤ pid ∧ pid ≤ limit/, 'the source supplies the lower bound on a child identifier';
+    my %changed = %source;
+    $changed{Pool} =~ s/IntRange \[ 2,/IntRange [ 1,/ or die 'missing child identifier range';
+    like ProofRules::lean( \%changed ), qr/1 ≤ pid ∧ pid ≤ limit/, 'a wider identifier range reaches Lean';
+    $changed{Pool} = $source{Pool};
+    $changed{Pool} =~ s/kill \$signal, map/kill \$signal, 0, map/ or die 'missing signal targets';
+    like dies { ProofRules::lean( \%changed ) }, qr/process targets/, 'an additional raw target invalidates the proof input';
+};
+
+Gate::checked( 'production modules linked to the proof', scalar keys %source, at_least => 4 );
 
 my $tasks = TOML::Tiny::from_toml( Test::Mutation::Source::read_bytes('mise.toml') )->{tasks};
 is $tasks->{proofs}{run}, 'sh xt/bin/check-measurement-proofs', 'one command runs the pinned proof checker';
