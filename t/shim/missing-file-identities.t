@@ -10,8 +10,8 @@ for my $mode (qw(target outside foreign)) {
     my $copy = write_file( "$root/copy/Shared.pm",    "package Shared; sub value { 19 } 1;\n" );
     my $away = write_file( "$root/outside/Shared.pm", "package Shared; sub value { 23 } 1;\n" );
     write_file( "$root/foreign/Shared.pm", "package Shared; sub value { 31 } 1;\n" );
-    write_file( "$root/spec",             "target\t$file\t$copy\t$away\n" );
-    write_file( "$root/load.pl", <<'PERL' );
+    write_file( "$root/spec",              "target\t$file\t$copy\t$away\n" );
+    write_file( "$root/load.pl",           <<'PERL' );
 BEGIN {
     unless ( $^O eq 'MSWin32' && $] < 5.034 ) {
         *CORE::GLOBAL::stat = sub (;$) {
@@ -31,7 +31,7 @@ PERL
         env  => { TEST_MUTATION_SPEC => "$root/spec", TEST_MUTATION_RECORD => "$root/records" },
     );
     my %value = ( target => '19', outside => '23', foreign => '31' );
-    is $ran->{status}, 0, "the $mode load finishes" or diag $ran->{stderr};
+    is $ran->{status}, 0,             "the $mode load finishes" or diag $ran->{stderr};
     is $ran->{stdout}, $value{$mode}, "the $mode source supplies the right code";
     my $records = all_records($root);
     my @outside = grep { $_->[0] eq 'outside' } @$records;
