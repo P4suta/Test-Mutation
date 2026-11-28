@@ -1,5 +1,6 @@
 use v5.36;
 use Test2::V0;
+use Cwd        ();
 use File::Temp ();
 
 # A close that fails means lost data or an unread error, so the library checks every close.
@@ -38,10 +39,10 @@ use Test::Mutation::Record;
 use Test::Mutation::Report::Html;
 use Test::Mutation::Report::Publication;
 
-my $directory = File::Temp::tempdir( CLEANUP => 1 );
+my $directory = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
 
 sub write_file ( $name, $text ) {
-    open my $handle, '>', "$directory/$name" or die "write $name: $!";
+    open my $handle, '>:raw', "$directory/$name" or die "write $name: $!";
     print {$handle} $text or die "write $name: $!";
     CORE::close($handle)  or die "close $name: $!";
     return "$directory/$name";
