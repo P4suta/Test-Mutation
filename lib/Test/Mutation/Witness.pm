@@ -5,7 +5,7 @@ use Encode                 ();
 use Fcntl                  ();
 use File::Basename         ();
 use POSIX                  ();
-use Types::Standard        qw(FileHandle Int Maybe Str StrMatch);
+use Types::Standard        qw(FileHandle Int Maybe Str StrMatch Tuple);
 use Types::Common::Numeric qw(PositiveOrZeroInt PositiveInt);
 use Type::Params           qw(signature_for);
 use Test::Mutation::Error;
@@ -181,7 +181,7 @@ sub inherit ( $directory, $descriptor ) {
     return $bound;
 }
 
-signature_for native_handle => ( positional => [Str] );
+signature_for native_handle => ( positional => [Str], returns => FileHandle, returns_list => Tuple [ FileHandle, PositiveInt ] );
 
 sub native_handle ($directory) {
     require IO::File;
@@ -210,7 +210,7 @@ sub native_handle ($directory) {
     sysopen my $marker, $hint, Fcntl::O_WRONLY() | Fcntl::O_CREAT(), oct '600'
       or Test::Mutation::Error::raise( 'file-unwritable', path => $hint, reason => "$!" );
     close $marker or Test::Mutation::Error::raise( 'file-unclosable', path => $hint, reason => "$!" );
-    return ( $handle, $native );
+    return wantarray ? ( $handle, $native ) : $handle;
 }
 
 1;
@@ -254,5 +254,6 @@ A descendant that clears its environment can still identify its test by the devi
 
 Opens the directory of a Windows test and returns its Perl filehandle and inheritable native handle.
 The pool passes the native handle to the new process and keeps the Perl filehandle until process creation completes.
+A scalar caller receives the Perl filehandle.
 
 =cut

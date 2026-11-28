@@ -5,6 +5,8 @@ use strict;
 use warnings;
 our $VERSION = '0.001';
 
+my $IDENTITY_PERL;
+
 # The driver copies this file under a generation-specific package name and rewrites the next line.
 my $GENERATION = 0;
 
@@ -60,6 +62,7 @@ sub read_spec {
 sub activate {
     my ( $spec, $record_dir ) = @_;
     return if $STATE{active};
+    $STATE{record_dir} = _untainted($record_dir);
 
     my ( %by_base, %disk_files );
     my $index = 0;
@@ -90,7 +93,7 @@ sub activate {
         disk_files  => \%disk_files,
         placed      => $spec->{placed},
         by_path     => {},
-        record_dir  => scalar _untainted($record_dir),
+        record_dir  => $STATE{record_dir},
     );
 
     my @directory = _identity(q{.});
@@ -153,6 +156,10 @@ sub _identity {
     my ($path) = @_;
     my @stat = stat $path or return;
     return @stat[ 0, 1 ] if $stat[1];
+    if ( defined $IDENTITY_PERL ) {
+        my $key = _native_lookup( $STATE{record_dir}, $IDENTITY_PERL, __FILE__, '--file-identity', _untainted($path) );
+        return length($key) ? split( /-/, $key, 2 ) : ();
+    }
     require Cwd;
     my $absolute = Cwd::abs_path($path) or return;
     return ( $stat[0], _disk_path($absolute) );
@@ -230,7 +237,9 @@ sub _target_at {
     my $text = _slurp($path);
     return unless defined $text;
     my @equal = grep {
-        my $original = _slurp( $_->{original} );
+        my @current = _identity( $_->{original} );
+        my $registered = @current && defined $_->{inode} && $current[0] == $_->{device} && $current[1] eq $_->{inode};
+        my $original = $registered ? _slurp( $_->{original} ) : undef;
         defined $original && $text eq $original;
     } @{$candidates};
     my ($named) = grep { substr( "/$_->{original}", -length("/$file") ) eq "/$file" } @equal;
@@ -500,7 +509,14 @@ sub finish {
 
 sub native_record_directory {
     my ( $records, $perl, $script ) = @_;
+    my $key = _native_lookup( $records, $perl, $script, '--native-record-directory', $records );
+    return length $key ? "$records/$key" : q{};
+}
+
+sub _native_lookup {
+    my ( $records, $perl, $script, $operation, $input ) = @_;
     local ( $!, $?, $@ );    ## no critic (Variables::RequireInitializationForLocalVars)
+    return q{} unless defined $records && length $records;
     my $sequence = 0;
     my $reply;
     while (1) {
@@ -511,7 +527,7 @@ sub native_record_directory {
     my $key;
     {
         local %ENV = ();
-        my $status = system {$perl} $perl, '-f', $script, '--native-record-directory', $records, "$reply/key";
+        my $status = system {$perl} $perl, '-f', $script, $operation, $input, "$reply/key";
         if ( $status == 0 && open my $result, '<:raw', "$reply/key" ) {
             my $line = <$result>;
             ($key) = $line =~ /\A(\d+-\d+)\z/ if defined $line;
@@ -520,7 +536,7 @@ sub native_record_directory {
     }
     unlink "$reply/key";
     rmdir $reply;
-    return defined $key ? "$records/$key" : q{};
+    return defined $key ? $key : q{};
 }
 
 sub _write_native_record_directory {
@@ -543,13 +559,22 @@ sub _write_native_record_directory {
     }
     my @keys = keys %directories;
     return unless @keys == 1;
+    return _write_key( $reply, $keys[0] );
+}
+
+sub _write_key {
+    my ( $reply, $key ) = @_;
     open my $result, '>:raw', $reply or return;
-    print {$result} $keys[0] or return;
+    print {$result} $key or return;
     return close $result;
 }
 
 if ( !caller && @ARGV == 3 && $ARGV[0] eq '--native-record-directory' ) {
     exit( _write_native_record_directory( @ARGV[ 1, 2 ] ) ? 0 : 1 );
+}
+if ( !caller && @ARGV == 3 && $ARGV[0] eq '--file-identity' ) {
+    my @stat = stat $ARGV[1];
+    exit( @stat && $stat[1] && _write_key( $ARGV[2], join '-', @stat[ 0, 1 ] ) ? 0 : 1 );
 }
 
 END {

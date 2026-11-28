@@ -798,6 +798,10 @@ signature_for shim_text => ( positional => [Str], returns => Str );
 
 sub shim_text ($generation) {
     my $text = _generation_text( $SHIM_FILE, $generation );
+    my $driver = $^X;
+    utf8::encode($driver) if utf8::is_utf8($driver);
+    my $hex = unpack 'H*', $driver;
+    $text =~ s/^my \$IDENTITY_PERL;$/my \$IDENTITY_PERL = pack 'H*', '$hex';/m;
     $text =~ s/^my \$GENERATION = 0;$/my \$GENERATION = $generation;/m
       or die Test::Mutation::Message::text_of( 'shim-unprepared', generation => $generation ) . "\n";
     return $text;
