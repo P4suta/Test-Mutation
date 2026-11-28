@@ -52,7 +52,30 @@ sub in_order ( $body, @fragments ) {
     return 1;
 }
 
+sub check_supervisor_callers ($document) {
+    my %callers = (
+        _serve        => { start      => 1 },
+        _supervise    => { _serve     => 1 },
+        _drive        => { _supervise => 1 },
+        _force        => { _supervise => 1, _drive => 1 },
+        _signal_group => { _serve     => 1, _drive => 1 },
+        _wait         => { _drive     => 1, _force => 1 },
+    );
+    for my $word ( grep { $_->isa('PPI::Token::Word') } $document->tokens ) {
+        my $name = $word->content =~ s/\ATest::Mutation::Pool::Posix:://r;
+        next unless exists $callers{$name};
+        my $previous = $word->sprevious_sibling;
+        next if $previous && $previous->content eq 'sub';
+        my $scope = $word->parent;
+        $scope = $scope->parent until !$scope || $scope->isa('PPI::Statement::Sub') && $scope->name;
+        my $from = $scope ? $scope->name : 'module load';
+        die "unknown supervisor call path from $from to $name" unless $callers{$name}{$from};
+    }
+    return;
+}
+
 sub process_rules ( $types, $posix, $signals ) {
+    check_supervisor_callers($posix);
     my ($minimum) = compact($types) =~ /declarePosixChildPid,asIntRange\[([0-9]+),POSIX::INT_MAX\(\)\];/;
     die 'unknown child identifier range' unless defined $minimum;
     for my $source ( $posix, $signals ) {
@@ -76,7 +99,8 @@ sub process_rules ( $types, $posix, $signals ) {
         'close$host',   '_serve($worker,$command,'
       );
     my ($session_check) =
-      $serve =~ /my\$session=POSIX::setsid\(\);return_send\([^;]*\)unlessdefined\$session&&\$session(==|!=)\$\$;/;
+      $serve =~
+      /\A\{my\$session=POSIX::setsid\(\);return_send\([^;]*\)unlessdefined\$session&&\$session(==|!=)\$\$;Test::Mutation::Try::with_cleanup\(/;
     die 'unknown dedicated session' unless defined $session_check;
     my ($group_check) =
       $group =~
