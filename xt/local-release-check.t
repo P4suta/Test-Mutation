@@ -124,12 +124,14 @@ subtest 'the local release tasks run a cold measurement in a bounded container' 
     my $tasks  = $config->{tasks};
     is $tasks->{'record-release-check'}{run}, 'sh xt/bin/record-release-check',
       'the recording task executes the checked release script';
+    my @release = $tasks->{'release-gate'}{run}->@*;
+    is $release[-1], 'mise run mutation-gate', 'the full inventory runs after compatibility and installation checks';
     my @steps = $tasks->{'mutation-gate'}{run}->@*;
-    is [ @steps[ 1, 2 ] ], [ 'prove -l xt/release', 'mise run discover-mutants' ],
-      'the local gate verifies the completed inventory and the installed corpus';
-    is $steps[0], 'sh xt/bin/measure-self-in-container', 'self-measurement runs through the container launcher';
-    is $tasks->{mutation}{run},           $steps[0],                       'the developer task uses the same isolation';
-    is $tasks->{'discover-mutants'}{run}, "$steps[0] prove -l xt/mutants", 'the corpus also runs in isolation';
+    is [ @steps[ 0, 2 ] ], [ 'mise run discover-mutants', 'prove -l xt/release' ],
+      'the corpus runs before the full inventory and the resulting report is verified';
+    is $steps[1], 'sh xt/bin/measure-self-in-container', 'self-measurement runs through the container launcher';
+    is $tasks->{mutation}{run},           $steps[1],                       'the developer task uses the same isolation';
+    is $tasks->{'discover-mutants'}{run}, "$steps[1] prove -l xt/mutants", 'the corpus also runs in isolation';
     tool( 'docker', <<'SH' );
 printf '%s\n' "$@" >> "$CHECK_LOG"
 case "$1" in
