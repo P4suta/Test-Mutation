@@ -67,6 +67,12 @@ sub _location ( $root, $path ) {
     return ( 'path',    $path );
 }
 
+sub _report_path ($path) {
+    return $path unless $^O eq 'MSWin32';
+    require Test::Mutation::Windows::Path;
+    return Test::Mutation::Windows::Path::forward_slashes($path);
+}
+
 sub _search_path ( $project, $root, $entry ) {
     my ( $kind, $spelling ) = _location( $project, $entry );
     my $path = File::Spec->rel2abs( $entry, $project );
@@ -155,7 +161,7 @@ sub _project ( $root, $skip, $links, $outputs_only ) {
     my $digest  = _tree( $root, $skip, $reports, $links );
     my @targets = keys $reports->{targets}->%*;
     my @outputs = $reports->{unresolved} ? () : grep {
-        my $path = "$_/";
+        my $path = _report_path($_) . '/';
         !grep { index( "$_/", $path ) == 0 || index( $path, "$_/" ) == 0 } @targets;
     } $reports->{names}->@*;
     $digest = _tree( $root, [ @$skip, @outputs ], undef, $links )
@@ -278,7 +284,7 @@ sub _link_target ( $state, $reports, $absolute ) {
     my ( $kind, $relative ) = _location( $state->{physical_root}, $target );
     return unless $kind eq 'project' && length $relative;
     my $identity = join q{/}, ( stat $absolute )[ 0, 1 ];
-    $reports->{targets}{ substr $relative, 1 } = 1 unless $state->{parents}{$identity};
+    $reports->{targets}{ _report_path( substr $relative, 1 ) } = 1 unless $state->{parents}{$identity};
     return;
 }
 
