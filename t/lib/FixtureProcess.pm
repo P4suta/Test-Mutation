@@ -3,7 +3,7 @@ use v5.36;
 use Exporter 'import';
 use POSIX ();
 
-our @EXPORT_OK = qw(deliver_signal has_exited read_pid release_script);
+our @EXPORT_OK = qw(deliver_signal has_exited observe_exit read_pid release_script);
 
 sub _specific_pid ( $pid, $source ) {
     die "invalid child PID in $source"
@@ -30,12 +30,23 @@ sub release_script ( $script, $record = 'child' ) {
     return;
 }
 
+sub _wait_handle ($pid) {
+    require Win32::Process;
+    return unless Win32::Process::Open( my $process, $pid, 0 );
+    return sub ($millis) { return $process->Wait($millis) };
+}
+
+sub observe_exit ($path) {
+    my $pid  = read_pid($path);
+    my $wait = _wait_handle($pid) or die "open observed process $pid: $^E";
+    return $wait;
+}
+
 sub has_exited ($record) {
     my $pid = _specific_pid( $record, 'the measured fixture' );
     if ( $^O eq 'MSWin32' ) {
-        require Win32::Process;
-        return 1 unless Win32::Process::Open( my $process, $pid, 0 );
-        return $process->Wait(0);
+        my $wait = _wait_handle($pid);
+        return $wait ? $wait->(0) : 1;
     }
     return 1 if !kill 0, $pid;
     return qx{ps -o stat= -p $pid 2>/dev/null} =~ /\A\s*Z/ ? 1 : 0;

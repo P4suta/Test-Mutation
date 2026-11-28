@@ -1,14 +1,15 @@
 use v5.36;
 use Test2::V0;
-use Config      qw(%Config);
-use Digest::SHA ();
-use Encode      ();
-use File::Copy  ();
-use File::Temp  ();
+use lib 't/lib';
+use FixtureProcess qw(has_exited read_pid);
+use Config         qw(%Config);
+use Digest::SHA    ();
+use Encode         ();
+use File::Copy     ();
+use File::Temp     ();
 
 plan skip_all => 'Windows job objects require native Windows' unless $^O eq 'MSWin32';
 require Test::Mutation::Pool;
-require Win32::Process;
 
 my $dir = File::Temp::tempdir( CLEANUP => 1 );
 
@@ -190,11 +191,7 @@ sleep 30 if $hold;
 PERL
 
 sub child_running ($file) {
-    open my $in, '<', $file or die "open $file: $!";
-    my $pid = readline $in;
-    close $in or die $!;
-    return 0 unless Win32::Process::Open( my $child, $pid, 0 );
-    return !$child->Wait(0);
+    return !has_exited( read_pid($file) );
 }
 
 subtest 'the job reaps a grandchild after normal exit and timeout' => sub {

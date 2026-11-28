@@ -1,10 +1,14 @@
 use v5.36;
 use Test2::V0;
+use Cwd         ();
 use File::Temp  ();
 use Time::HiRes ();
+use lib 't/lib';
+use FixtureProcess qw(observe_exit);
 
 plan skip_all => 'Windows job objects require native Windows' unless $^O eq 'MSWin32';
 require Win32::Process;
+require Test::Mutation::Pool::Windows;
 
 my $dir = File::Temp::tempdir( CLEANUP => 1 );
 
@@ -16,20 +20,23 @@ sub script ( $name, $body ) {
     return $file;
 }
 
-my $child = script( 'child', <<'PERL' );
+my $hold = <<'PERL';
+use Time::HiRes ();
+my $until = Time::HiRes::time() + 15;
+Time::HiRes::sleep(0.01) while -e $ARGV[-1] && Time::HiRes::time() < $until;
+PERL
+my $child = script( 'child', <<'PERL' . $hold );
 %ENV = ();
 open my $file, '>', $ARGV[0] or die $!;
 print {$file} "$$\n";
 close $file or die $!;
-sleep 15;
 PERL
-my $root = script( 'root', <<'PERL' );
-my ($child, $child_pid, $root_pid) = @ARGV;
-system(1, $^X, $child, $child_pid) > 0 or die $!;
+my $root = script( 'root', <<'PERL' . $hold );
+my ($child, $child_pid, $root_pid, $lease) = @ARGV;
+system(1, $^X, $child, $child_pid, $lease) > 0 or die $!;
 open my $file, '>', $root_pid or die $!;
 print {$file} "$$\n";
 close $file or die $!;
-sleep 15;
 PERL
 my $driver = script( 'driver', <<'PERL' );
 use v5.36;
@@ -39,34 +46,33 @@ my @tasks = ({ command => [$^X, @ARGV], env => {}, cwd => $cwd, timeout => 15, o
 Test::Mutation::Pool::run(jobs => 1, next => sub { shift @tasks }, done => sub { return });
 PERL
 my @files = ( "$dir/child.pid", "$dir/root.pid" );
-my $pid   = system( 1, $^X, '-Mblib', $driver, $dir, $root, $child, @files );
-ok $pid > 0, 'the test driver started' or bail_out 'driver failed to start';
-my @processes;
-
-sub observed ($id) {
-    Win32::Process::Open( my $p, $id, 0 ) or die "open process $id: $^E";
-    push @processes, $p;
-    return $p;
-}
+my $lease = "$dir/live";
+open my $live, '>', $lease or die "open $lease: $!";
+close $live or die "close $lease: $!";
+my $supervisor;
+my @waiters;
 
 END {
-    for my $p (@processes) {
-        $p->Kill(1) unless $p->Wait(0);
-        $p->Wait(2000);
+    unlink $lease if defined $lease && -e $lease;
+    if ( $supervisor && !$supervisor->Wait(2000) ) {
+        $supervisor->Kill(1);
+        $supervisor->Wait(2000);
     }
+    $_->(2000) for @waiters;
 }
-my $supervisor = observed($pid);
-my $until      = Time::HiRes::time() + 10;
+my $command =
+  Test::Mutation::Pool::Windows::command_line( [ $^X, '-Mblib', $driver, $dir, $root, $child, @files, $lease ] );
+ok Win32::Process::Create( $supervisor, $^X, $command, 0, 0, Cwd::getcwd() ), 'the test driver started'
+  or bail_out "driver failed to start: $^E";
+my $until = Time::HiRes::time() + 10;
 Time::HiRes::sleep(0.01) while ( grep { !-s $_ } @files ) && Time::HiRes::time() < $until;
-my @family;
 for my $file (@files) {
-    open my $in, '<', $file or die "open $file: $!";
-    my $id = readline $in;
-    close $in or die $!;
-    push @family, observed($id);
+    my $wait = observe_exit($file);
+    ok !$wait->(0), 'the observed job member is running before the driver exits';
+    push @waiters, $wait;
 }
 ok $supervisor->Kill(1),    'Windows ended the driver without running Perl cleanup';
 ok $supervisor->Wait(2000), 'the driver exited';
-ok $_->Wait(2000),          'a member of the job exited after its last job handle closed' for @family;
+ok $_->(2000),              'a member of the job exited after its last job handle closed' for @waiters;
 
 done_testing;

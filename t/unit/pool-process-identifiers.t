@@ -183,13 +183,13 @@ subtest 'a Windows PID record yields only a wait operation on its process' => su
     ok dies { FixtureProcess::observe_exit( $path->filename ) }, 'an unconfirmed child cannot be opened';
     is \@opened, [], 'the operating system saw no invalid PID';
     print {$path} '42' or die "write: $!";
-    $path->flush or die "flush: $!";
-    my $wait = FixtureProcess::observe_exit( $path->filename );
-    is ref $wait, 'CODE', 'the observation exposes only a wait operation';
-    is $wait->(0),  0,    'the child is still running';
-    is $wait->(20), 20,   'the bounded wait reached the same handle';
-    is \@opened, [42], 'the child was opened once';
-    is \@waited, [ 0, 20 ], 'both waits used the pinned handle';
+    $path->flush       or die "flush: $!";
+    my $observe = FixtureProcess::observe_exit( $path->filename );
+    is ref $observe,   'CODE',    'the observation exposes only a wait operation';
+    is $observe->(0),  0,         'the child is still running';
+    is $observe->(20), 20,        'the bounded wait reached the same handle';
+    is \@opened,       [42],      'the child was opened once';
+    is \@waited,       [ 0, 20 ], 'both waits used the pinned handle';
 };
 
 done_testing;
