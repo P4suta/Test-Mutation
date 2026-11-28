@@ -143,6 +143,7 @@ subtest 'Windows installs the Linux archive by artifact ID and digest' => sub {
     my $windows = $jobs->{windows} || {};
     is $windows->{'runs-on'}, 'windows-2025',         'native Windows installs the candidate';
     is $windows->{needs},     '[candidate, release]', 'the install waits for the Linux build';
+    cmp_ok $windows->{'timeout-minutes'}, '>=', 45, 'the release allows time to build and test Windows dependencies';
     my ($download) = grep { ( $_->{uses} || q{} ) =~ m{\Aactions/download-artifact@} } ( $windows->{steps} || [] )->@*;
     is $download->{with}{'artifact-ids'}, q{${{ needs.release.outputs.artifact_id }}},
       'Windows reads the Linux artifact';
