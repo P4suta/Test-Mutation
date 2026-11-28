@@ -126,18 +126,19 @@ subtest 'a binding without a reserved descriptor writes only to the directory of
     my $fallback = File::Temp::tempdir( CLEANUP => 1 );
     my $observed = File::Temp::tempdir( CLEANUP => 1 );
     my $probe    = Test::Mutation::Witness::binding( $name, 9, $path, $fallback, undef );
+    my $script   = write_file( "$fallback/check.pl", $probe . '1;' );
     {
         delete local $ENV{TEST_MUTATION_RECORD_G9};
-        is system( $^X, '-e', $probe . '1;' ), 0,  'a program without observation settings compiles normally';
-        is [ glob "$fallback/call-*.rec" ],    [], 'the program never guesses a fallback record destination';
+        is system( {$^X} $^X, $script ),         0,  'a program without observation settings compiles normally';
+        is [ bsd_glob("$fallback/call-*.rec") ], [], 'the program never guesses a fallback record destination';
     }
     {
         local $ENV{TEST_MUTATION_RECORD_G9} = $observed;
-        is system( $^X, '-e', $probe . '1;' ), 0, 'the program runs with a generation-specific record directory';
+        is system( {$^X} $^X, $script ), 0, 'the program runs with a generation-specific record directory';
         my @records = bsd_glob("$observed/call-*.rec");
-        is scalar @records, 1, 'both observations belong to the same process';
-        is Test::Mutation::Source::read_bytes( $records[0] ),
-          "seen\t$path\tunresolved\nseen\t$path\tunresolved-at-exit\n", 'the missing name was checked at both phases';
+        is [ map { Test::Mutation::Source::read_bytes($_) } @records ],
+          ["seen\t$path\tunresolved\nseen\t$path\tunresolved-at-exit\n"],
+          'both observations belong to the same process';
     }
     isa_ok dies { Test::Mutation::Witness::binding( 'not a Perl name', 9, $path, $fallback, undef ) },
       ['Error::TypeTiny'], 'the public binding probe requires a qualified Perl name';
