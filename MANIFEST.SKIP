@@ -14,6 +14,6 @@
 ^release-please-config\.json$
 ^xt/(?:release-please|release-publish)/
 ^xt/(?:ci-interpreters|local-release-check|publication-workflow|release-archive|release-workflow)\.t$
-^xt/bin/(?:check-ci-interpreters|record-release-check|verify-local-release-check|verify-release-archive)$
+^xt/bin/(?:check-ci-interpreters|measure-self-in-container|record-release-check|verify-local-release-check|verify-release-archive)$
 \.log$
 \.tar\.gz$

@@ -16,6 +16,7 @@ The release also checks the [measurement proofs and test assertions](measurement
 
 Use a separate checkout for the release proposal so you can continue working during the local checks.
 The local release gate checks the whole mutation inventory, test coverage, supported interpreters, and real Perl distributions.
+The self-measurement runs in a Linux container with a private PID namespace, no network, and a read-only source bundle.
 The gate builds the archive, runs `make disttest`, and tests a fresh installation.
 
 ```sh

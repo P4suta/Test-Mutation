@@ -1,0 +1,48 @@
+#!/bin/sh
+set -eu
+
+root=$(git rev-parse --show-toplevel)
+cd "${root}"
+test ! -L mutation-report
+mkdir -p mutation-report
+scratch=$(mktemp -d "${root}/mutation-report/.self-measurement.XXXXXXXX")
+trap 'rm -rf -- "${scratch}"' EXIT
+mkdir "${scratch}/output"
+chmod 0777 "${scratch}/output"
+git bundle create "${scratch}/candidate.bundle" HEAD
+chmod 0644 "${scratch}/candidate.bundle"
+
+image=$(docker build --quiet --target measure-self --file xt/realworld/Dockerfile .)
+case "${image}" in
+sha256:*) digest=${image#sha256:} ;;
+*) exit 1 ;;
+esac
+test "${#digest}" -eq 64
+case "${digest}" in
+*[!0123456789abcdef]*) exit 1 ;;
+*) ;;
+esac
+
+set -- docker run --init --rm --pid= --network=none --read-only --cap-drop=ALL \
+	--security-opt=no-new-privileges --user=1000:1000 \
+	--cpus=3 --memory=4g --memory-swap=4g --pids-limit=1024 \
+	--tmpfs /work:exec,size=3g,uid=1000,gid=1000,mode=0755 \
+	--tmpfs /tmp:exec,size=512m,mode=1777 \
+	--mount "type=bind,source=${scratch}/candidate.bundle,target=/candidate.bundle,readonly" \
+	--mount "type=bind,source=${scratch}/output,target=/output"
+if [ -n "${TEST_MUTATION_DETECTOR_DIR:-}" ]; then
+	hints=$(cd "${TEST_MUTATION_DETECTOR_DIR}" && pwd -P)
+	set -- "$@" --mount "type=bind,source=${hints},target=/hints,readonly"
+fi
+
+status=0
+"$@" "${image}" || status=$?
+report=${scratch}/output/mutation.json
+if [ -f "${report}" ] && [ ! -L "${report}" ]; then
+	test ! -d mutation-report/mutation.json
+	mv -f -- "${report}" mutation-report/mutation.json
+else
+	echo 'The isolated self-measurement produced no report.' >&2
+	test "${status}" -ne 0 || status=1
+fi
+exit "${status}"
