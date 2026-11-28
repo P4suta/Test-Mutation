@@ -90,7 +90,7 @@ sub _leave_process ( $project, $temporary, $settings ) {
         exec {$^X} $^X, '-e', $SLEEPER, "$registry/Registration.pm", fileno($lease), $SLEEP_SECONDS
           or POSIX::_exit(127);
     }
-    close $lease                          or die "close fixture registration: $!";
+    close $lease or die "close fixture registration: $!";
     my $waited = waitpid( $pid, 0 );
     die "start sleeper: $?" if $waited != $pid || $? != 0;
     return;

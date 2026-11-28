@@ -5,7 +5,7 @@ use POSIX ();
 
 sub observe ( $pid, $flags ) {
     die "invalid discovery child PID\n"
-      unless defined $pid && $pid =~ /\A[1-9][0-9]*\z/ && $pid > 1 && $pid <= POSIX::INT_MAX();
+      if !defined $pid || $pid !~ /\A[1-9][0-9]*\z/ || $pid < 2 || $pid > POSIX::INT_MAX();
     my $waited;
     do { $waited = waitpid( $pid, $flags ) } while $waited < 0 && $! == Errno::EINTR();
     return ( $waited, $? );
