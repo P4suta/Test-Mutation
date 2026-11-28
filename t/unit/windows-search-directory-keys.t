@@ -86,5 +86,17 @@ isnt $key->( $first_root, 'opaque' ), $key->( $other_root, 'opaque' ),
     $targets{'Q:/project/not/yet'} = 'Q:/project/not/yet';
     is $library_key->( 'Q:/project', 'Q:/project/not/yet' ), $absent_library,
       'reconstructing missing directories with native separators preserves their key';
+
+    local $INC{'Win32.pm'}        = __FILE__;
+    local *Win32::GetACP          = sub { return 932 };
+    local *Win32::GetANSIPathName = sub ($name) { return Encode::encode( 'cp932', $name ) };
+    my $wide_root = 'Q:/' . chr(0x30bd);
+    $targets{'Q:/project'}     = $wide_root;
+    $targets{'Q:/project/lib'} = "$wide_root/lib";
+    is $library_key->( 'Q:/project', 'Q:/project/lib' ), $portable,
+      'a trail byte in the physical project name does not turn the local library into a different mapping';
+    delete $targets{'Q:/project/not/yet'};
+    is $library_key->( 'Q:/project', 'Q:/project/not/yet' ), $absent_library,
+      'an uncreated suffix below a multibyte path has the same relative fingerprint';
 }
 done_testing;
