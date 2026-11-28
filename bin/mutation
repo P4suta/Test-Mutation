@@ -1069,6 +1069,16 @@ A git command failed and left no error to read.
 C<cannot start a process: {reason}>
 The system refuses a new process for a test.
 
+=item C<process-output-read-failed>
+
+C<cannot read process output: {reason}>
+The operating system cannot read a process stream.
+
+=item C<process-wait-failed>
+
+C<cannot wait for a process: {reason}>
+The operating system cannot supply the process status.
+
 =item C<pipe-unopenable>
 
 C<cannot open a pipe: {reason}>
