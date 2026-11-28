@@ -57,9 +57,11 @@ sub run_in_project (@command) {
     local %ENV = %environment;
     open my $log, '>:raw', "$scratch/command.log" or die "open command.log: $!";
     my $output = '>&' . fileno $log;
+    open my $input, '<', File::Spec->devnull or die "open null input: $!";
+    my $source = '<&' . fileno $input;
     my $where  = Cwd::getcwd();
     chdir $project or die "enter $project: $!";
-    my $pid = IPC::Open3::open3( my $input, $output, $output, @command );
+    my $pid = IPC::Open3::open3( $source, $output, $output, @command );
     chdir $where               or die "return to $where: $!";
     close $input               or die "close command input: $!";
     waitpid( $pid, 0 ) == $pid or die "wait for the installed command: $!";
@@ -69,11 +71,11 @@ sub run_in_project (@command) {
     return $status >> 8;
 }
 
-my $effective_home = q{my $home = $ENV{HOME} // (getpwuid $<)[7]; print $home if -d $home && -w _};
+my $effective_home = q{my $home = $ENV{HOME} // (getpwuid $<)[7]; print $home if -c STDIN && -d $home && -w _};
 my $home_status    = run_in_project( $^X, '-e', $effective_home );
 is [ $home_status, read_text("$scratch/command.log") ], [ 0, "$scratch/home" ],
-  'the installer and its subprocesses use a private home directory'
-  or bail_out('the home directory is not isolated');
+  'the installer receives null input and a private home directory'
+  or bail_out('the installer input or home directory is not isolated');
 my @extract = $windows ? ('-x') : ();
 my $installed =
   run_in_project( $^X, @extract, $installer, '--from', 'https://cpan.metacpan.org', '-L', $prefix, $archive );
