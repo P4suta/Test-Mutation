@@ -63,6 +63,8 @@ sub directory_lock ( $directory, $mode, $display ) {
         ) unless defined $token;
         last   if $token;
         return if $mode & LOCK_NB;
+        require Test::Mutation::Signals;
+        Test::Mutation::Signals::check();
         Time::HiRes::sleep(0.01);
     }
     push @$held, $token;
@@ -73,6 +75,12 @@ signature_for TIEHANDLE => ( positional => [ ClassName, Int ], returns => Instan
 
 sub TIEHANDLE ( $class, $directory ) {
     return bless [$directory], $class;
+}
+
+signature_for CLONE_SKIP => ( positional => [ClassName], returns => Bool );
+
+sub CLONE_SKIP ($class) {
+    return 1;
 }
 
 signature_for CLOSE => ( method => InstanceOf [__PACKAGE__], positional => [], returns => Bool );

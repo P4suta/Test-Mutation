@@ -1,5 +1,6 @@
 use v5.36;
 use Test2::V0;
+use Config     qw(%Config);
 use Fcntl      qw(LOCK_EX LOCK_NB LOCK_SH);
 use File::Temp ();
 use IPC::Open2 ();
@@ -48,5 +49,18 @@ ok take( $directory, LOCK_EX ), 'the operating system released the abandoned loc
 opendir my $dir, $directory or die "open the directory: $!";
 is [ sort readdir $dir ], [qw(. ..)], 'locking leaves no file in the measured directory';
 closedir $dir or die "close the directory: $!";
+
+subtest 'a second Perl interpreter retains no Windows report handle' => sub {
+    plan skip_all => 'Windows native handles' unless $^O eq 'MSWin32';
+    plan skip_all => 'Perl interpreter threads are unavailable' unless $Config{useithreads};
+    require threads;
+    require Scalar::Util;
+    my $writer = take( $directory, LOCK_EX );
+    my $guard  = tied *{$writer};
+    my $copy   = threads->create( sub { return Scalar::Util::blessed($guard) } )->join;
+    is $copy, undef, 'a second interpreter cannot close handles from the first';
+    ok !take( $directory, LOCK_SH ), 'the writer still holds its lock after the other interpreter exits';
+    ok close($writer),               'the creating interpreter owns both handles until it closes them';
+};
 
 done_testing;
