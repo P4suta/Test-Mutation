@@ -2,13 +2,13 @@ package Test::Mutation::Workspace::Slot;
 use v5.36;
 use Cwd             ();
 use File::Basename  ();
-use File::Spec      ();
 use File::Temp      ();
 use List::Util      qw(uniq);
 use Types::Standard qw(ArrayRef Dict HashRef Str);
 use Type::Params    qw(signature_for);
 use Test::Mutation::Error;
 use Test::Mutation::Source;
+use Test::Mutation::Tree;
 use Test::Mutation::Try;
 
 our $VERSION = '0.001';
@@ -73,12 +73,11 @@ sub _replace ( $root, $relative, $bytes ) {
     my $path   = "$root/$relative";
     my $parent = File::Basename::dirname($path);
     my $real   = Cwd::abs_path($parent);
-    my $within = defined $real ? File::Spec->abs2rel( $real, Cwd::abs_path($root) ) : '..';
     Test::Mutation::Error::raise(
         'file-unwritable',
         path   => $path,
         reason => 'target directory is outside the job copy'
-    ) if $within =~ m{\A[.][.](?:/|\z)};
+    ) unless defined $real && Test::Mutation::Tree::contains( Cwd::abs_path($root), $real );
     my @stat = stat $path;
     Test::Mutation::Error::raise( 'file-unreadable', path => $path, reason => "$!" ) unless @stat;
     my $made =

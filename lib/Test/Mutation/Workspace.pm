@@ -56,10 +56,8 @@ sub _temporary_parent ($project) {
     local %ENV = %ENV;
     delete @ENV{qw(TMPDIR TMP TEMP)};
     for my $candidate ( $selected, File::Spec->tmpdir ) {
-        my $path     = Cwd::abs_path($candidate) or next;
-        my $relative = File::Spec->abs2rel( $path, $root );
-        my ($first)  = File::Spec->splitdir($relative);
-        return $path if File::Spec->file_name_is_absolute($relative) || $first eq File::Spec->updir;
+        my $path = Cwd::abs_path($candidate) or next;
+        return $path unless Test::Mutation::Tree::contains( $root, $path );
     }
     return Test::Mutation::Error::raise(
         'directory-uncreatable',

@@ -13,17 +13,19 @@ my $outside = write_file( "$base/neighbor/library.pm", "outside\n" );
 my $source  = write_file( "$slot/library.pm",          "initial\n" );
 chmod oct '444', $source or die "protect source: $!";
 my $placed = eval { Test::Mutation::Workspace::Slot::install( $slot, 'library.pm', "replacement\n", {} ) };
-is $placed, ['library.pm'], 'a private read-only source can be replaced' or diag $@;
+is $placed,                                     ['library.pm'], 'a private read-only source can be replaced' or diag $@;
 is Test::Mutation::Source::read_bytes($source), "replacement\n", 'the replacement contains the new bytes';
 ok !( ( stat $source )[2] & oct '200' ), 'the replacement remains read-only';
 like dies { Test::Mutation::Workspace::Slot::install( $slot, '../neighbor/library.pm', 'misplaced', {} ) },
   qr/outside the job copy/, 'the resolved parent must remain in the slot';
 is Test::Mutation::Source::read_bytes($outside), "outside\n", 'the neighboring source retains its contents';
+
 if ( $^O eq 'MSWin32' ) {
     open my $reader, '<:raw', $source or die "hold source: $!";
     like dies { Test::Mutation::Workspace::Slot::install( $slot, 'library.pm', 'not installed', {} ) },
       qr/cannot rename/, 'a sharing violation prevents replacement';
-    is Test::Mutation::Source::read_bytes($source), "replacement\n", 'a sharing violation retains the preceding contents';
+    is Test::Mutation::Source::read_bytes($source), "replacement\n",
+      'a sharing violation retains the preceding contents';
     ok !( ( stat $source )[2] & oct '200' ), 'a sharing violation restores the original read-only attribute';
     close $reader or die "close source: $!";
 }
