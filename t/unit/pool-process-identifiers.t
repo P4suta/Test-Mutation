@@ -166,4 +166,30 @@ subtest 'fixture interruption targets its registered handler or its own specific
     }
 };
 
+subtest 'a Windows PID record yields only a wait operation on its process' => sub {
+    my $path = File::Temp->new;
+    my ( @opened, @waited );
+    no warnings qw(once redefine);
+    local $INC{'Win32/Process.pm'} = __FILE__;
+    local *Win32::Process::Open = sub {
+        push @opened, $_[1];
+        $_[0] = bless {}, 'FixtureObservation';
+        return 1;
+    };
+    local *FixtureObservation::Wait = sub ( $process, $millis ) {
+        push @waited, $millis;
+        return $millis;
+    };
+    ok dies { FixtureProcess::observe_exit( $path->filename ) }, 'an unconfirmed child cannot be opened';
+    is \@opened, [], 'the operating system saw no invalid PID';
+    print {$path} '42' or die "write: $!";
+    $path->flush or die "flush: $!";
+    my $wait = FixtureProcess::observe_exit( $path->filename );
+    is ref $wait, 'CODE', 'the observation exposes only a wait operation';
+    is $wait->(0),  0,    'the child is still running';
+    is $wait->(20), 20,   'the bounded wait reached the same handle';
+    is \@opened, [42], 'the child was opened once';
+    is \@waited, [ 0, 20 ], 'both waits used the pinned handle';
+};
+
 done_testing;
