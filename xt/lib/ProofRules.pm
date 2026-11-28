@@ -53,6 +53,45 @@ sub in_order ( $body, @fragments ) {
     return 1;
 }
 
+sub uses_match ( $sub, $symbol, $through, @expected ) {
+    my @uses;
+    for my $statement ( $sub->block->schildren ) {
+        for my $token ( $statement->tokens ) {
+            next
+              unless ( $token->isa('PPI::Token::Symbol') && $token->symbol eq $symbol )
+              || ( $token->isa('PPI::Token::ArrayIndex') && $token->content =~ s/\A\$\#/@/r eq $symbol );
+            push @uses, compact( $token->statement );
+        }
+        last if defined $through && compact($statement) eq $through;
+    }
+    return join( "\n", @uses ) eq join( "\n", @expected );
+}
+
+sub check_shard_order ($document) {
+    my $merge   = subroutine( $document, 'merge' );
+    my $parts   = 'my@parts=_parts($reports);';
+    my $results = 'my@results=map{$_->{result}}@parts;';
+    my $entries = 'my@entries=grep{defined}mesh_longestmap{$_->entries}@results;';
+    die 'unknown shard interleave' unless grep { compact($_) eq $entries } $merge->block->schildren;
+
+    my $repeated = q!'merge-repeated-part',first=>$parts[$part-1]{name},name=>$name,part=>$part,parts=>$of!;
+    die 'unknown shard order'
+      unless uses_match(
+        subroutine( $document, '_parts' ),
+        '@parts', undef, '@parts,$whole', $repeated, "Test::Mutation::Error::raise($repeated)" . 'if$parts[$part-1];',
+        '$parts[$part-1]=$report;', '!$parts[$_-1]', 'return@partsif!@missing;'
+      )
+      && uses_match( $merge, '@parts', $results, $parts, $results )
+      && uses_match(
+        $merge, '@results', $entries, $results,
+        'my$count=$results[0]->inventory->{mutants};',
+        'map{$_->entries->@*}@results',
+        'my$held=scalar$results[$index]->entries->@*;', $entries
+      )
+      && uses_match( $merge, '@entries', undef, $entries, 'join"\n",map{$_->{mutant}->id}@entries', '\@entries' );
+    return;
+}
+
 sub check_supervisor_callers ($document) {
     my %callers = (
         _serve                                      => { start         => 1 },
@@ -323,16 +362,7 @@ sub lean ($source) {
     die 'unknown work admission rule'
       unless defined $stop && compact( $guards[0]->snext_sibling ) eq 'my$job=$next_job->()orreturn;';
 
-    my @merges = map { compact($_) } statements( $doc{Merge}, 'merge',  'my' );
-    my @writes = map { compact($_) } statements( $doc{Merge}, '_parts', '$parts' );
-    my @parts  = map { compact($_) } statements( $doc{Merge}, '_parts', 'return' );
-    die 'unknown shard order'
-      unless ( grep { $_ eq 'my@parts=_parts($reports);' } @merges )
-      && ( grep { $_ eq 'my@results=map{$_->{result}}@parts;' } @merges )
-      && ( grep { $_ eq '$parts[$part-1]=$report;' } @writes )
-      && ( grep { $_ eq 'return@partsif!@missing;' } @parts );
-    die 'unknown shard interleave'
-      unless grep { $_ eq 'my@entries=grep{defined}mesh_longestmap{$_->entries}@results;' } @merges;
+    check_shard_order( $doc{Merge} );
     my $conclude = 'Test::Mutation::Verdict::conclude_inventory(\@entries)';
     my @runner   = map { compact($_) } statements( $doc{Runner}, '_mutants', 'return' );
     my @merge    = map { compact($_) } statements( $doc{Merge},  'merge',    'return' );
