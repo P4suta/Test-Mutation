@@ -7,18 +7,24 @@ _open_marker(path, write, create)
         int create
     PREINIT:
         HANDLE file;
+        const WCHAR *filename;
         DWORD error;
         BY_HANDLE_FILE_INFORMATION info;
     CODE:
-        file = CreateFileW((const WCHAR *)SvPVbyte_nolen(path),
+        filename = (const WCHAR *)SvPVbyte_nolen(path);
+        file = CreateFileW(filename,
             GENERIC_READ | (write ? GENERIC_WRITE : 0),
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             NULL, create ? CREATE_NEW : OPEN_EXISTING,
             FILE_FLAG_OPEN_REPARSE_POINT, NULL);
         if (file == INVALID_HANDLE_VALUE) {
             error = GetLastError();
-            if (create && error != ERROR_FILE_EXISTS && error != ERROR_ALREADY_EXISTS)
+            if (error == ERROR_ACCESS_DENIED && GetFileAttributesW(filename) != INVALID_FILE_ATTRIBUTES)
+                error = ERROR_ALREADY_EXISTS;
+            if (create && error != ERROR_FILE_EXISTS && error != ERROR_ALREADY_EXISTS) {
+                SetLastError(error);
                 XSRETURN_UNDEF;
+            }
             RETVAL = 0;
         } else if (GetFileType(file) != FILE_TYPE_DISK ||
             !GetFileInformationByHandle(file, &info) ||

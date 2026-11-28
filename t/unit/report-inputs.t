@@ -125,12 +125,16 @@ subtest 'only published bytes at their recorded paths leave the project input' =
         write_file( "$output/$name", $payload{$name} );
     }
     my $published = tree();
-    chmod 0755, "$output/mutation.json" or die "make report executable: $!";
-    isnt tree(), $published, 'a report repurposed as an executable affects the measurement';
-    chmod 0644, "$output/mutation.json"          or die "restore report mode: $!";
-    chmod 0755, "$output/.test-mutation-outputs" or die "make metadata executable: $!";
-    isnt tree(), $published, 'an executable metadata file is a project input';
-    chmod 0644, "$output/.test-mutation-outputs" or die "restore metadata mode: $!";
+    for my $name (qw(mutation.json .test-mutation-outputs)) {
+        chmod 0755, "$output/$name" or die "set report mode: $!";
+        if ( $^O eq 'MSWin32' ) {
+            is tree(), $published, "Windows preserves publication when chmod leaves $name without execute bits";
+        }
+        else {
+            isnt tree(), $published, "a published $name repurposed as an executable affects the measurement";
+        }
+        chmod 0644, "$output/$name" or die "restore report mode: $!";
+    }
     my $original = tree();
     write_file( "$root/original.json", $payload{'mutation.json'} );
     my $regular = tree();
@@ -243,6 +247,9 @@ subtest 'a file moved onto the metadata path during publication survives' => sub
             no warnings 'redefine';
             local *Digest::SHA::sha256_hex = sub (@bytes) {
                 if ( !$moved++ ) {
+                    if ( $^O eq 'MSWin32' ) {
+                        rename $marker, "$directory/previous" or die "move the open record: $!";
+                    }
                     rename $other, $marker or die "publish concurrent input: $!";
                 }
                 return $hash->(@bytes);
@@ -318,17 +325,18 @@ subtest 'finding published paths reads only files that could still match a publi
         push @reads, $path;
         return $file->($path);
     };
-    my @published = qw(history/.test-mutation-outputs history/mutation.json);
+    my @published  = qw(history/.test-mutation-outputs history/mutation.json);
+    my @candidates = @published;
+    push @candidates, 'history/mutation.html' unless ( stat "$history/mutation.html" )[2] & oct '111';
+    my @expected = sort map { "$project/$_" } @candidates;
     is Test::Mutation::Store::Key::published_outputs( $project, [], [] ), \@published,
       'the executable and both ordinary input directories stay in the copy';
-    is [ sort @reads ], [ map { "$project/$_" } @published ],
-      'only verifiable publication records and report bytes were read';
+    is [ sort @reads ], \@expected, 'only verifiable publication records and report bytes were read';
     symlink 'history/mutation.json', "$project/operand" or die "link the report: $!";
     @reads = ();
     is Test::Mutation::Store::Key::published_outputs( $project, [], [] ), [ $published[0] ],
       'a linked report stays visible as a project input';
-    is [ sort @reads ], [ map { "$project/$_" } @published ],
-      'keeping a linked report does not require reading unrelated input bytes';
+    is [ sort @reads ], \@expected, 'keeping a linked report does not require reading unrelated input bytes';
 };
 
 subtest 'unreadable entries cannot hide a verified report in another directory' => sub {
