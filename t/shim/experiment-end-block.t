@@ -53,7 +53,16 @@ is ending("\$! = 0;\ndie qq{stop\\n};\n"), 'module-end status=255; exit=255 sign
 
 is ending("use POSIX ();\nPOSIX::_exit(5);\n"), 'exit=5 signal=0', 'POSIX::_exit runs no END block';
 write_file( "$root/replaced.pl", "syswrite STDOUT, qq{replaced\\n};\n" );
-is ending("exec { \$^X } \$^X, 'replaced.pl';\n"), 'replaced; exit=0 signal=0',
+write_file( "$root/exec.pl",     "exec { \$^X } \$^X, 'replaced.pl' or die qq{exec: \$!};\n" );
+
+# The reader keeps the job alive until the replacement process on Windows closes the inherited output pipe.
+write_file( "$root/read-exec.pl", <<'PERL' );
+open my $pipe, '-|', $^X, '-Ilib', '-MEnder', 'exec.pl' or die "start interpreter: $!";
+while (my $line = <$pipe>) { print $line or die "write output: $!"; }
+close $pipe or die "interpreter exit: $?";
+PERL
+my $replaced = run_bare( root => $root, args => ['read-exec.pl'] );
+is_deeply [ @{$replaced}{qw(stdout status signal)} ], [ "replaced\n", 0, 0 ],
   'a process that replaced its program runs no END block';
 if ( $^O eq 'MSWin32' ) {
     is ending("use POSIX ();\nPOSIX::_exit(21);\n"), 'exit=21 signal=0', 'a native abrupt exit writes no END record';
