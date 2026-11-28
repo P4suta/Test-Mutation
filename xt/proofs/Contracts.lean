@@ -22,8 +22,27 @@ example (pid limit : Int) (valid : child pid limit) :
     2 ≤ waitTarget pid ∧ waitTarget pid ≤ limit ∧ -limit ≤ groupTarget pid ∧ groupTarget pid ≤ -2 :=
   specificProcessTargets pid limit valid
 
+example (pid limit : Int) (request : SignalRequest) :
+    signalTarget (.controller pid) request limit = none ∧
+    signalTarget (.collected pid) request limit = none ∧
+    signalTarget (.leaseObserver pid) request limit = none :=
+  passiveProcessTargets pid limit request
+
+example (pid session group limit target : Int) (pending : Option Int) :
+    signalTarget (.supervisor pid session group pending) .group limit = some target ↔
+      child pid limit ∧ session = pid ∧ group = pid ∧ target = -pid :=
+  ownedGroupTarget pid session group limit target pending
+
+example (pid session group limit target : Int) (pending : Option Int) :
+    signalTarget (.supervisor pid session group pending) .command limit = some target ↔
+      pending = some target ∧ child target limit :=
+  unreapedCommandTarget pid session group limit target pending
+
 #print axioms Measurement.sameVerdicts
 #print axioms Measurement.shardPosition
 #print axioms Measurement.preparedBound
 #print axioms Measurement.twoConfirmations
 #print axioms Measurement.specificProcessTargets
+#print axioms Measurement.passiveProcessTargets
+#print axioms Measurement.ownedGroupTarget
+#print axioms Measurement.unreapedCommandTarget
