@@ -210,12 +210,13 @@ sub controller_targets ($posix) {
 }
 
 sub check_signal_recipient ($signals) {
-    my @recipients     = map { compact($_) } statements( $signals, '_recipient', 'return' );
-    my $relay          = q!my$pid=_recipient();$SIG{$signal}='DEFAULT';kill$signal,$pid;return;!;
-    my $relays_to_self = index( body( $signals, '_arrived' ), $relay ) >= 0;
+    my $recipient = subroutine( $signals, '_recipient' )->block->schild(0);
+    my $relay     = q!{my$watch=$HELD{watch};if(decide($watch,$$)eq'default'){!
+      . q!my$pid=_recipient();$SIG{$signal}='DEFAULT';kill$signal,$pid;return;}!;
     die 'unknown inherited signal target'
-      unless ( grep { $_ eq q{returnPosixChildPid->assert_return($$)unless$^Oeq'MSWin32';} } @recipients )
-      && $relays_to_self
+      unless $recipient
+      && compact($recipient) eq q{returnPosixChildPid->assert_return($$)unless$^Oeq'MSWin32';}
+      && index( body( $signals, '_arrived' ), $relay ) == 0
       && join( q{ }, map { $_->content } process_calls($signals) ) eq 'kill';
     return;
 }
