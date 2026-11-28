@@ -41,13 +41,17 @@ for my $perl ( $^X, grep { defined && length } $ENV{TEST_MUTATION_SECOND_PERL} )
             write_file( $source, "$text\n" );
             $run->{sources}{$path} = Test::Mutation::Source->from_bytes( path => $path, bytes => $text );
             delete $run->{source_reads}{$path};
-            for my $deparse ( 0, 1 ) {
+            for my $option ( '-c', '-MO=Deparse', $case eq 'plain' ? ('-MO=Deparse,-p') : () ) {
+                my $deparse = $option ne '-c';
                 $run->{config} = Test::Mutation::Settings::of_call( { root => $root, equivalence => $deparse } );
                 my $task    = Test::Mutation::Runner::_compile_task( $run, $job, 'syntax-original', $source, '-c' );   ## no critic (Subroutines::ProtectPrivateSubs)
                 my @command = $task->{command}->@*;
+                if ( $option =~ /,(-p)\z/ ) {
+                    my $argument = $1;
+                    $_ .= ",$argument" for grep { /\A-MO=/ } @command;
+                }
                 splice @command, 1, 0, "-I$vendor";
                 local %ENV = ( %ENV, $task->{env}->%* );
-                my $option = $deparse ? '-MO=Deparse' : '-c';
                 my $native = Test::Mutation::Pool::capture( [ $perl, "-I$vendor", $option, $source ], $task->{cwd} );
                 my $actual = Test::Mutation::Pool::capture( \@command,                                $task->{cwd} );
                 is $actual, $native, "$case preserves the output, warnings and exit of $option";

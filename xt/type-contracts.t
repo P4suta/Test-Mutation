@@ -96,7 +96,8 @@ for my $file (@files) {
     open my $handle, '<:encoding(UTF-8)', $file or die "read $file: $!";
     my $code = do { local $/ = undef; readline $handle };
     close $handle or die "close $file: $!";
-    is TypeContractGate::violations($code), [], "$file declares its contracts";
+    my @callbacks = $file eq 'lib/Test/Mutation/CompilerInputs.pm' ? ('compile') : ();
+    is TypeContractGate::violations( $code, @callbacks ), [], "$file declares its contracts";
     push @loose, map { "$file uses $_" } TypeContractGate::loose_types($code)->@*;
     push @loose, map { "$file $_" } TypeContractGate::value_role($code)->@*;
     my $counts = TypeContractGate::counts($code);

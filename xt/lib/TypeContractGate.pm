@@ -35,8 +35,9 @@ sub _declarations ( $document, $word ) {
     } @{ $document->find('PPI::Statement') || [] };
 }
 
-sub violations ($code) {
-    my $document = _document($code);
+sub violations ( $code, @callbacks ) {
+    my $document  = _document($code);
+    my %callbacks = map { $_ => 1 } @callbacks;
     my ( %signature, @violations );
     for my $statement ( _declarations( $document, 'signature_for' ) ) {
         my ( undef, $declared ) = _first_words($statement);
@@ -48,6 +49,7 @@ sub violations ($code) {
           if defined $declared && !_has_key( $statement, 'isa' );
     }
     for my $name ( map { $_->name } _public_subs($document) ) {
+        next if $callbacks{$name};
         push @violations,
            !$signature{$name}              ? "$name has no signature_for declaration"
           : $signature{$name} eq 'partial' ? "the signature_for declaration of $name has no returns type"

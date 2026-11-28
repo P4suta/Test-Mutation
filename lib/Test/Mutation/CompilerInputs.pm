@@ -118,4 +118,10 @@ Reports and shards use the target Perl's C<-c> check to record inputs when equiv
 Merging shards requires a complete compiler input record.
 A compile-time assignment can change a package variable without changing the deparsed program.
 
+=head1 FUNCTIONS
+
+=head2 compile
+
+Accepts the deparser's option strings and returns the callback Perl runs after compiling the source.
+
 =cut
