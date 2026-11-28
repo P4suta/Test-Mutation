@@ -27,7 +27,9 @@ is_deeply [ grep { $_->[0] eq 'blind' } @{ all_records($root) } ], [ [ 'blind', 
   'the recorded target is the file that Perl loaded';
 my ($name) = glob "$root/records/*.inc";
 open my $list, '<:raw', $name or die "read includes: $!";
-my @includes = map { chomp; pack 'H*', $_ } <$list>;
+my @lines = <$list>;
+chomp @lines;
+my @includes = map { pack 'H*', $_ } @lines;
 close $list or die "close includes: $!";
 ok scalar( grep { -d $_ && Cwd::abs_path($_) eq Cwd::abs_path($library) } @includes ),
   'a native absolute include directory still locates the library';
