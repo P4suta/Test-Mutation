@@ -71,7 +71,13 @@ subtest 'the source check follows the supervisor and its direct child' => sub {
 };
 
 subtest 'new process operations in the driver must have a source-bound rule' => sub {
-    for my $operation ( q{kill 'TERM', $received}, q{CORE::kill 'TERM', $received}, q{POSIX::waitpid($received, 0)} ) {
+    for my $operation (
+        q{kill 'TERM', $received},
+        q{CORE::kill 'TERM', $received},
+        q{POSIX::waitpid($received, 0)},
+        q{CORE::syscall($number, $received)}
+      )
+    {
         my %changed = %source;
         $changed{Runner} =~ s/(?=^sub _execute_jobs\b)/sub request (\$received) { $operation }\n\n/m
           or die 'missing runner entry point';
@@ -83,8 +89,53 @@ subtest 'new process operations in the driver must have a source-bound rule' => 
       'an additional module cannot introduce its own process wait';
 };
 
+subtest 'Linux child identity and final wait state supply the proof input' => sub {
+    ok exists $source{'Pool/Linux'}, 'the syscall adapter is included';
+    for my $case (
+        [ 'Pool/Posix', q{kill 'KILL', $pid if !$waited}, q{kill 'KILL', $pid if $waited <= 0}, qr/waited ≤ 0/ ],
+        [ 'Pool/Linux', 'return 1 if $reported == $pid',  'return 1 if $reported != $pid',      qr/reported ≠ pid/ ],
+        [
+            'Pool/Linux',
+            'return 0 if $error == Errno::ECHILD()',
+            'return 0 if $error != Errno::ECHILD()',
+            qr/error ≠ noChild/
+        ],
+      )
+    {
+        my ( $module, $before, $after, $rule ) = @$case;
+        my %changed = %source;
+        $changed{$module} =~ s/\Q$before\E/$after/ or die "missing child ownership check in $module";
+        like ProofRules::lean( \%changed ), $rule, 'changing the observed kernel fact changes the formal rule';
+    }
+    for my $case (
+        [ 'Pool/Linux', '0x01000000 | 4 | 1',                '4 | 1' ],
+        [ 'Pool/Linux', '_waitid( 1, $pid )',                '_waitid( 0, 0 )' ],
+        [ 'Pool/Posix', q{_signal_command( $pid, 'KILL' );}, q{_wait( $pid, 0 ); _signal_command( $pid, 'KILL' );} ],
+        [
+            'Pool/Posix',
+            'while ( Test::Mutation::Pool::Linux::has_children() )',
+            'while ( Test::Mutation::Pool::Linux::children()->@* )'
+        ],
+        [
+            'Pool/Posix',
+            'my $outcome = Test::Mutation::Try::with_cleanup(',
+            'return _reply( $channel, 1, 0, 0 ); my $outcome = Test::Mutation::Try::with_cleanup('
+        ],
+      )
+    {
+        my ( $module, $before, $after ) = @$case;
+        my %changed = %source;
+        $changed{$module} =~ s/\Q$before\E/$after/ or die "missing supervision operation in $module";
+        ok dies { ProofRules::lean( \%changed ) }, 'a different probe, lifetime or completion order needs a new proof';
+    }
+};
+
 subtest 'the host cannot enter the signal path through a private helper' => sub {
-    for my $operation ( q{_signal_group('TERM')}, q{_force($supervisor->{pid})} ) {
+    for my $operation (
+        q{_signal_group('TERM')},                       q{_force($supervisor->{pid})},
+        q{_signal_command($supervisor->{pid}, 'TERM')}, q{_reap_adopted()}
+      )
+    {
         my %changed = %source;
         $changed{'Pool/Posix'} =~ s/my \$reply = q\{\};/$operation; my \$reply = q{};/
           or die 'missing controller receive';
