@@ -305,6 +305,50 @@ subtest 'a callback failure releases every remaining native job' => sub {
     is $observed->{selector}->count, 1, 'the retained selector has released every stream';
 };
 
+subtest 'an interruption polls for completed jobs before ending the turn' => sub {
+    my @order;
+    my $ready    = job( 0, 0, [ [undef] ], [ [undef] ] );
+    my $observed = exercise(
+        sub ($clock) {
+            my $wait = $clock->can('wait_for');
+            no warnings 'redefine';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+            local *WindowsEvents::Clock::wait_for = sub ( $timer, $select, $seconds ) {
+                $SIG{TERM}->('TERM');
+                return $wait->( $timer, $select, $seconds );
+            };
+            my $error = dies {
+                run_tasks( $clock, sub ($result) { push @order, $result->{exit} }, task() )
+            };
+            isa_ok $error, ['Test::Mutation::Interrupted'];
+            push @order, $error->signal if ref $error;
+            return 1;
+        },
+        [ $ready, 10 ]
+    );
+    is $observed->{waits}, [0], 'the existing interruption never waits for a new kernel event';
+    is \@order, [ 0, 'TERM' ],  'the finished job reaches its callback before the interruption reaches the caller';
+};
+
+subtest 'a deferred or delivered interruption leaves the native wait intact' => sub {
+    my $observed = exercise(
+        sub ($clock) {
+            my $selector = Test::Mutation::Pool::Windows::selector();
+            return Test::Mutation::Signals::watch(
+                sub {
+                    my $error = dies {
+                        Test::Mutation::Signals::deferred(
+                            sub { $SIG{TERM}->('TERM'); $selector->can_read(0.25); return 1 } );
+                    };
+                    isa_ok $error, ['Test::Mutation::Interrupted'];
+                    $selector->can_read(0.5);
+                    return 1;
+                }
+            );
+        }
+    );
+    is $observed->{waits}, [ 250, 500 ], 'both protected work and cleanup keep their requested waiting time';
+};
+
 subtest 'direct commands preserve status and wait for the root' => sub {
     my $p   = job( 259, 1, [], [] );
     my $run = sub ($clock) { return Test::Mutation::Pool::Windows::run_command( ['p'], 'C:\work' ) };
