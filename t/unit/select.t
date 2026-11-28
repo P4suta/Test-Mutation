@@ -3,6 +3,7 @@ use Test2::V0;
 use Config            qw(%Config);
 use Cwd               ();
 use Digest::SHA       ();
+use File::Spec        ();
 use File::Spec::Win32 ();
 use File::Temp        ();
 use lib 't/e2e/lib', 't/lib';
@@ -123,14 +124,24 @@ subtest 'the selection carries matching files, mutants and the bytes that produc
     ok !-e "$project/future", 'validation creates no directory';
     {
         local $ENV{PATH} = 'tools';
-        my $program = "$project/tools/perl-under-test";
-        write_file( $program, "#!$^X\nprint \$];\n" );
+        my $suffix  = $Config{osname} eq 'MSWin32' ? '.exe' : q{};
+        my $program = File::Spec->rel2abs( "tools/perl-under-test$suffix", $project );
+        write_file( "$project/tools/perl-under-test$suffix", 'interpreter stub' );
         chmod 0755, $program or die "chmod: $!";
+        my $version = "$]";
+        no warnings 'redefine';
+        local *Test::Mutation::Pool::capture = sub ( $command, $cwd ) {
+            is $command, [ $program, '-e', 'print $]' ], 'the version probe uses the located executable';
+            ok !exists $ENV{PERL5OPT}, 'the probe removes application switches';
+            return { exit => 0, signal => 0, errors => q{}, output => $version };
+        };
         is $resolve->( perl => 'perl-under-test' )->perl, $program, 'relative PATH entries follow the project root';
-        write_file( $program, "#!$^X\nprint '5.008009';\n" );
+        my $program_operand = File::Spec->catfile( 'tools', 'perl-under-test' );
+        is $resolve->( perl => $program_operand )->perl, $program, 'a native relative path resolves from the project';
+        $version = '5.008009';
         is Raised::error( sub { $resolve->( perl => 'perl-under-test' ) } )->[1], 'interpreter-invalid',
           'the test interpreter must support the Perl 5.10 shim';
-        write_file( $program, "#!$^X\nexit 1 if exists \$ENV{PERL5OPT}; print '5.010000';\n" );
+        $version = '5.010000';
         local $ENV{PERL5OPT} = '-Mstrict';
         is $resolve->( perl => 'perl-under-test' )->perl, $program,
           'the supported lower boundary is probed without loading application switches';
@@ -153,6 +164,24 @@ subtest 'the selection carries matching files, mutants and the bytes that produc
       'a same-length change between analysis and copy stops the run';
     ok !grep( { $_ eq 'baseline' } @phases ), 'no test starts on different bytes';
     is $phases[-1], 'release', 'the failed copy releases its workspace';
+};
+
+subtest 'the Windows executable suffix is resolved in search path order' => sub {
+    my $project = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $first   = write_file( "$project/first/task-perl.exe",  'first interpreter' );
+    my $later   = write_file( "$project/second/task-perl.exe", 'second interpreter' );
+    chmod 0755, $first, $later or die "chmod: $!";
+    local $ENV{PATH} = join $Config{path_sep}, 'first', 'second';
+    local $^O        = 'MSWin32';
+    no warnings 'redefine';
+    local *Test::Mutation::Pool::capture = sub ( $command, $cwd ) {
+        is $command->[0], File::Spec->rel2abs( 'first/task-perl.exe', $project ),
+          'the first directory that supplies the executable wins';
+        return { exit => 0, signal => 0, errors => q{}, output => '5.010001' };
+    };
+    my $config = Test::Mutation::Settings::of_call( { root => $project, perl => 'task-perl' } );
+    is Test::Mutation::Select::resolve( config => $config )->perl,
+      File::Spec->rel2abs( 'first/task-perl.exe', $project ), 'the selected interpreter carries its actual path';
 };
 
 subtest 'a report identifies the requested lines and the inputs that support them' => sub {
