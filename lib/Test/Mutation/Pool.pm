@@ -41,8 +41,9 @@ my $TASK = Dict [
     lease           => Optional [Str],
     digest_line     => Optional [CodeRef],
     observation     => Optional [ Dict [ directory => Str, descriptor => PositiveInt ] ],
-    timeout         => PositiveNum,
-    output_limit    => PositiveInt,
+    timeout         => Maybe [PositiveNum],
+    output_limit    => Maybe [PositiveInt],
+    capture         => Optional [Bool],
     stop_on_failure => Bool,
     payload         => Optional [ HashRef [Defined] ],
 ];
@@ -119,6 +120,30 @@ sub run ($arg) {
 
     # The end of a test that holds no pipe of its own reaches the wait through the pipe of the pool alone.
     return Test::Mutation::Signals::watch( sub { _watch( $windows, $woken, $turns, $end ) } );
+}
+
+signature_for capture => (
+    positional => [ ArrayRef [Str], Str ],
+    returns    => Dict [ exit => Int, signal => Int, output => Str, errors => Str ],
+);
+
+sub capture ( $command, $cwd ) {
+    my $task = {
+        command         => $command,
+        cwd             => $cwd,
+        env             => {},
+        timeout         => undef,
+        output_limit    => undef,
+        stop_on_failure => 0,
+        capture         => 1,
+    };
+    my $result;
+    run(
+        jobs => 1,
+        next => sub { my $pending = $task; $task = undef; return $pending },
+        done => sub ( $finished, $outcome ) { $result = $outcome; return },
+    );
+    return { map { $_ => $result->{$_} } qw(exit signal output errors) };
 }
 
 sub _channels () {
@@ -206,7 +231,8 @@ sub _read_windows ( $pool, $slot ) {
 }
 
 sub _patience ( $pool, $now ) {
-    my $nearest = List::Util::min( $now + $LONGEST_WAIT, map { _deadline($_) } values $pool->{slots}->%* );
+    my @deadlines = grep { defined } map { _deadline($_) } values $pool->{slots}->%*;
+    my $nearest   = List::Util::min( $now + $LONGEST_WAIT, @deadlines );
     return List::Util::max( 0, $nearest - $now );
 }
 
@@ -243,6 +269,10 @@ sub _owner ( $pool, $handle ) {
 }
 
 sub _consume ( $slot, $name, $chunk ) {
+    if ( $slot->{task}{capture} ) {
+        $slot->{$name} .= $chunk;
+        return;
+    }
     $slot->{printed} += length $chunk;
     $slot->{$name} = substr $slot->{$name} . $chunk, -$KEPT_BYTES;
     return if $name ne 'output';
@@ -279,10 +309,10 @@ sub _supervise ( $pool, $slot, $now ) {
     return if defined $slot->{status} || _reaped( $slot, $now );
     my $task = $slot->{task};
     my $cause =
-        $now >= $slot->{deadline}                                                       ? 'timed_out'
-      : $slot->{printed} > $task->{output_limit}                                        ? 'overflowed'
-      : $task->{stop_on_failure} && Test::Mutation::Tap::failed_already( $slot->{tap} ) ? 'stopped'
-      :                                                                                   undef;
+        defined $slot->{deadline}     && $now >= $slot->{deadline}                           ? 'timed_out'
+      : defined $task->{output_limit} && $slot->{printed} > $task->{output_limit}            ? 'overflowed'
+      : $task->{stop_on_failure}      && Test::Mutation::Tap::failed_already( $slot->{tap} ) ? 'stopped'
+      :                                                                                        undef;
     _ask_to_end( $pool, $slot, $now, $cause ) if defined $cause && !defined $slot->{asked};
     return if !defined $slot->{asked} || $slot->{killed} || $now < $slot->{asked} + $GRACE_SECONDS;
     _signal_group( $slot, 'KILL' );
@@ -411,7 +441,7 @@ sub _slot ( $task, $now ) {
         digest   => Digest::SHA->new(256),
         tap      => Test::Mutation::Tap::start(),
         started  => $now,
-        deadline => $now + $task->{timeout},
+        deadline => ( defined $task->{timeout} ? $now + $task->{timeout} : undef ),
     };
 }
 
