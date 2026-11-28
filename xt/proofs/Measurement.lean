@@ -1,9 +1,11 @@
 import Std
+import Rules
 
 namespace Measurement
 
 def shard (xs : List α) (width lane row : Nat) : Option α :=
-  if lane < width then xs[lane + width * row]? else none
+  let position := lane + width * row
+  if lane < width ∧ selected position width (lane + 1) then xs[position]? else none
 
 def interleave (count width : Nat) (read : Nat → Nat → Option α) : List α :=
   (List.range count).filterMap fun i => read (i % width) (i / width)
@@ -24,14 +26,14 @@ theorem sameVerdicts (xs : List α) (width : Nat) (positive : 0 < width)
     (conclude : List α → β) :
     conclude (interleave xs.length width (shard xs width)) = conclude xs := by
   apply congrArg conclude
-  simpa [interleave, shard, Nat.mod_lt _ positive, Nat.mod_add_div] using readAll xs
+  simpa [interleave, shard, selected, Nat.mod_lt _ positive, Nat.mod_add_div] using readAll xs
 
 structure Work where
   single : Nat
   confirming : Nat
 
 inductive Step (jobs : Nat) : Work → Work → Prop where
-  | admit (s c : Nat) (room : s + c < jobs) : Step jobs ⟨s, c⟩ ⟨s + 1, c⟩
+  | admit (s c : Nat) (fits : room (s + c) jobs) : Step jobs ⟨s, c⟩ ⟨s + 1, c⟩
   | confirm (s c : Nat) : Step jobs ⟨s + 1, c⟩ ⟨s, c + 1⟩
   | reset (s c : Nat) : Step jobs ⟨s, c + 1⟩ ⟨s + 1, c⟩
   | keep (state : Work) : Step jobs state state
@@ -49,12 +51,12 @@ theorem preparedBound (jobs : Nat) (state : Work) (history : Reachable jobs stat
   induction history with
   | empty => simp
   | next _ transition ih =>
-    cases transition <;> simp_all <;> omega
+    cases transition <;> simp_all [room] <;> omega
 
 theorem twoConfirmations : Reachable 2 ⟨0, 2⟩ :=
   Reachable.empty
-    |>.next (.admit 0 0 (by decide))
-    |>.next (.admit 1 0 (by decide))
+    |>.next (.admit 0 0 (by simp [room]))
+    |>.next (.admit 1 0 (by simp [room]))
     |>.next (.confirm 1 0)
     |>.next (.confirm 0 1)
 
