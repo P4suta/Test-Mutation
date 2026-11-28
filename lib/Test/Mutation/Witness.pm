@@ -172,9 +172,10 @@ sub reserve ($path) {
     for my $stream (@streams) {
         POSIX::close($stream);
     }
-    Test::Mutation::Error::raise( 'file-unreadable', path => $path, reason => $duplicate_error ) if defined $duplicate_error;
+    Test::Mutation::Error::raise( 'file-unreadable', path => $path, reason => $duplicate_error )
+      if defined $duplicate_error;
     my $file;
-    unless ( open $file, '<&=', $number ) {
+    unless ( open $file, '<&=', $number ) {    ## no critic (InputOutput::RequireBriefOpen)
         my $reason = "$!";
         POSIX::close($number);
         Test::Mutation::Error::raise( 'file-unreadable', path => $path, reason => $reason );
