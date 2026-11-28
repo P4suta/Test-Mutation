@@ -91,6 +91,26 @@ subtest 'a process reading the lease stays independent of workspace cleanup' => 
     is $?,                    0,       'the reader completes normally';
 };
 
+subtest 'a rename during the lock wait leaves the workspace unconfirmed' => sub {
+    for my $entry (qw(missing regular symlink)) {
+        my ( $held, $path ) = File::Temp::tempfile( DIR => $root );
+        my $marker = Test::Mutation::Workspace::Processes::marker($held);
+        flock $held, LOCK_SH or die "hold lease: $!";
+        no warnings 'redefine';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+        local *Time::HiRes::sleep = sub ($seconds) {
+            return unless defined fileno $held;
+            rename $path, "$path.original" or die "move lease: $!";
+            if ( $entry eq 'regular' ) {
+                open my $replacement, '>', $path or die "open replacement: $!";
+                close $replacement or die "close replacement: $!";
+            }
+            symlink "$path.original", $path or die "link original: $!" if $entry eq 'symlink';
+            close $held or die "close original: $!";
+        };
+        ok !Test::Mutation::Workspace::Processes::finish( $path, $marker ), "a $entry entry cannot certify cleanup";
+    }
+};
+
 subtest 'cleanup waits for the lock and observes its deadline' => sub {
     no warnings 'redefine';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
     ok Test::Mutation::Workspace::Processes::finish($lease), 'a free lease can be acquired immediately';
