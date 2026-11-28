@@ -1,0 +1,42 @@
+use v5.36;
+use utf8;
+use Test2::V0;
+use Cwd        ();
+use Encode     ();
+use File::Spec ();
+use File::Temp ();
+use Test::Mutation::Windows::Path;
+
+my $adapter = 'Test::Mutation::Windows::Path';
+my $resolve = $adapter->can('resolved');
+ok $resolve, 'the driver can resolve a native search directory' or bail_out('missing path resolution');
+{
+    my ( $requested, $answer );
+    no warnings qw(once redefine);
+    local *Test::Mutation::Windows::Path::_final_path = sub ($wide) { $requested = $wide; return $answer };
+    for my $pair ( [ "\\\\?\\C:\\測定\\module", "C:/測定/module" ],
+        [ "\\\\?\\UNC\\server\\share\\dir", '//server/share/dir' ] )
+    {
+        $answer = Encode::encode( 'UTF-16LE', $pair->[0] );
+        is $resolve->('local/link'), $pair->[1], 'the resolved target has portable separators and its original volume';
+        is $requested, Encode::encode( 'UTF-16LE', "local/link\0" ), 'the input is a terminated Windows path';
+    }
+    $answer = undef;
+    is $resolve->('missing'), undef, 'an unavailable path has no verified target';
+}
+if ( $^O eq 'MSWin32' ) {
+    my $base = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    mkdir "$base/directory" or die "create the target directory: $!";
+    my $file   = File::Temp->new( DIR => "$base/directory" );
+    my $target = $resolve->("$base/directory");
+    like $target, qr{/directory\z}, 'the native handle locates the directory';
+    ok defined $resolve->( $file->filename ), 'the native handle locates regular files';
+    is $resolve->("$base/absent"), undef, 'missing paths cannot contribute an invented target';
+  SKIP: {
+        skip 'this account cannot create directory symbolic links', 2 unless symlink "$base/directory", "$base/alias";
+        is $resolve->("$base/alias"), $target, 'a directory link identifies its final directory';
+        my ( undef, undef, $name ) = File::Spec->splitpath( $file->filename );
+        is $resolve->("$base/alias/$name"), $resolve->( $file->filename ), 'a link in a parent path resolves too';
+    }
+}
+done_testing;
