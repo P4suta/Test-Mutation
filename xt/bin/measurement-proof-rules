@@ -1,12 +1,9 @@
 #!perl
 use v5.36;
-use lib 'lib', 'xt/lib';
+use lib 'lib', 't/lib', 'xt/lib';
 use ProofRules;
-use Test::Mutation::Source;
 
-my %source =
-  map { $_ => Test::Mutation::Source::read_bytes("lib/Test/Mutation/$_.pm") }
-  qw(Select Merge Runner Pool Types Workspace/Processes Signals);
+my %source = ProofRules::sources()->%*;
 die "usage: measurement-proof-rules DIRECTORY\n" unless @ARGV == 1 && -d $ARGV[0];
 
 sub write_rules ( $name, $source ) {

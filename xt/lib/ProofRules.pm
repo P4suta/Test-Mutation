@@ -2,63 +2,151 @@ package ProofRules;
 use v5.36;
 use utf8;
 use PPI;
+use Library;
+use Test::Mutation::Source ();
+
+sub sources () {
+    my %required = map { $_ => 1 } qw(Select Merge Runner Pool Pool/Posix Types Workspace/Processes Signals);
+    my %source;
+    for my $path ( Library::modules()->@* ) {
+        my $name = $path =~ s{\Alib/(?:Test/Mutation/)?}{}r =~ s{[.]pm\z}{}r;
+        my $text = Test::Mutation::Source::read_bytes($path);
+        $source{$name} = $text if $required{$name} || $text =~ /\b(?:kill|waitpid)\b|Pool::Posix::/;
+    }
+    return \%source;
+}
+
+sub process_calls ($document) {
+    return grep {
+        ( $_->isa('PPI::Token::Word') || $_->isa('PPI::Token::Symbol') )
+          && $_->content =~ /\A&?(?:(?:CORE(?:::GLOBAL)?|POSIX)::)?(?:kill|waitpid)\z/
+    } $document->tokens;
+}
 
 sub compact ($node) {
     return join q{}, map { $_->content } grep { $_->significant } $node->tokens;
 }
 
-sub statements ( $document, $name, $first ) {
+sub subroutine ( $document, $name ) {
     my ($sub) = grep { ( $_->name || q{} ) eq $name } @{ $document->find('PPI::Statement::Sub') || [] };
     die "missing implementation of $name" unless $sub;
+    return $sub;
+}
+
+sub statements ( $document, $name, $first ) {
+    my $sub = subroutine( $document, $name );
     return @{ $sub->find( sub { $_[1]->isa('PPI::Statement') && $_[1]->schild(0)->content eq $first } ) || [] };
 }
 
-sub process_rules ( $types, $pool, $workspace, $signals ) {
+sub body ( $document, $name ) {
+    return compact( subroutine( $document, $name )->block );
+}
+
+sub in_order ( $body, @fragments ) {
+    my $at = 0;
+    for my $fragment (@fragments) {
+        my $found = index $body, $fragment, $at;
+        return 0 if $found < 0;
+        $at = $found + length $fragment;
+    }
+    return 1;
+}
+
+sub process_rules ( $types, $posix, $signals ) {
     my ($minimum) = compact($types) =~ /declarePosixChildPid,asIntRange\[([0-9]+),POSIX::INT_MAX\(\)\];/;
     die 'unknown child identifier range' unless defined $minimum;
-    for my $consumer ( $pool, $workspace, $signals ) {
+    for my $source ( $posix, $signals ) {
         die 'missing shared child identifier type'
-          unless compact($consumer) =~ /useTest::Mutation::Typesqw\(PosixChildPid\);/;
+          unless compact($source) =~ /useTest::Mutation::Typesqw\(PosixChildPid\);/;
     }
-    my @wait = map { compact($_) } statements( $pool, '_waited', 'my' );
-    push @wait, grep { /\A\$waited=(?!=)/ } map { compact($_) } statements( $pool, '_waited', '$waited' );
-    my @pid_writes = grep { /\A\$pid=(?!=)/ } map { compact($_) } statements( $pool, '_waited', '$pid' );
-    die "unknown process wait target: @wait"
-      if @pid_writes
-      || join( q{}, @wait ) ne
-      'my$pid=PosixChildPid->assert_return($slot->{pid});my$waited;$waited=waitpid($pid,$flags);';
-    my @signal =
-      map { compact($_) } statements( $pool, '_signal_processes', 'my' ),
-      statements( $pool, '_signal_processes', 'kill' );
-    die 'unknown process targets'
-      unless join( q{}, @signal ) eq
-      'my@children=map{PosixChildPid->assert_return($_)}@pids;kill$signal,map{(-$_,$_)}@childrenif@children;';
-    my @workspace_checks = map { compact($_) } statements( $workspace, 'finish', 'my' );
-    my @workspace_calls  = map { compact($_) } statements( $workspace, 'finish', 'kill' );
-    die 'unknown workspace process targets'
-      unless ( grep { $_ eq 'my@children=map{PosixChildPid->assert_return($_)}@holders;' } @workspace_checks )
-      && "@workspace_calls" eq q{kill'KILL',@childrenif@children;};
+
+    my $start     = body( $posix, 'start' );
+    my $serve     = body( $posix, '_serve' );
+    my $request   = body( $posix, 'request' );
+    my $finish    = body( $posix, 'finish' );
+    my $wait      = body( $posix, '_wait' );
+    my $drive     = body( $posix, '_drive' );
+    my $force     = body( $posix, '_force' );
+    my $supervise = body( $posix, '_supervise' );
+    my $group     = body( $posix, '_signal_group' );
+    die 'unknown supervisor channel'
+      unless in_order(
+        $start,         'socketpairmy$host,my$worker,Socket::AF_UNIX(),Socket::SOCK_STREAM(),0',
+        'my$pid=fork;', 'if($pid){', 'return{pid=>$pid,channel=>$host};}',
+        'close$host',   '_serve($worker,$command,'
+      );
+    my ($session_check) =
+      $serve =~ /my\$session=POSIX::setsid\(\);return_send\([^;]*\)unlessdefined\$session&&\$session(==|!=)\$\$;/;
+    die 'unknown dedicated session' unless defined $session_check;
+    my ($group_check) =
+      $group =~
+      /\A\{my\$pid=PosixChildPid->assert_return\(\$\$\);kill\$signal,-\$pidifgetpgrp\(0\)(==|!=)\$pid;return;\}\z/;
+    die 'unknown supervisor group target' unless defined $group_check;
+
+    my $pending = 'while(1){my($waited,$status)=_wait($pid,POSIX::WNOHANG());';
+    die 'unknown direct command custody'
+      unless in_order(
+        $serve, 'POSIX::setsid()',
+        'Test::Mutation::Try::with_cleanup(sub{_supervise(',
+        q!sub{return_signal_group('KILL')}!
+      )
+      && in_order(
+        $supervise,                         'my$child=fork;',
+        'unlessdefined$child;if(!$child){', '$command->();',
+        'POSIX::_exit(127);}',              'my$pid=PosixChildPid->assert_return($child);',
+        '_drive($channel,$wake,$pid)',      'if(exists$attempt->{error}){_force($pid);'
+      )
+      && in_order( $drive, $pending . 'return($waited,$status)if$waited;for', 'return_force($pid);' )
+      && $force eq
+      q!{my$pid=PosixChildPid->assert_return($child);my($waited,$status)=_wait($pid,POSIX::WNOHANG());return($waited,$status)if$waited;kill'KILL',$pid;return_wait($pid,0);}!
+      && $wait =~ /\A\{my\$waited;do\{\$waited=waitpid\(\$pid,\$flags\)\}while\$waited<0&&\$!==Errno::EINTR\(\);/;
+    die 'unknown supervisor wait target'
+      unless in_order(
+        $finish,
+        'my$pid=PosixChildPid->assert_return($supervisor->{pid});',
+        'my$waited;do{$waited=waitpid($pid,0)}'
+      );
+
+    my $from_caller =
+        $request eq '{_send($supervisor->{channel},$request);return;}' ? 'none'
+      : $request eq q!{kill'TERM',$supervisor->{pid};return;}!         ? 'some _pid'
+      :                                                                  die 'unknown controller signal target';
+    my $after_wait       = index( $finish, q{kill'KILL',$pid;my($result,$value)=unpack} ) >= 0 ? 'some _pid' : 'none';
+    my $signals_expected = 2 + ( $from_caller ne 'none' ) + ( $after_wait ne 'none' );
+    my @operations       = sort map { $_->content } process_calls($posix);
+    die 'unverified supervisor process call'
+      unless join( q{ }, @operations ) eq join( q{ }, ('kill') x $signals_expected, ('waitpid') x 2 );
+
     my @recipients = map { compact($_) } statements( $signals, '_recipient', 'return' );
     my @relays     = map { compact($_) } statements( $signals, '_arrived',   'my' ),
       statements( $signals, '_arrived', 'kill' );
     die 'unknown inherited signal target'
       unless ( grep { $_ eq q{returnPosixChildPid->assert_return($$)unless$^Oeq'MSWin32';} } @recipients )
       && ( grep { $_ eq 'my$pid=_recipient();' } @relays )
-      && ( grep { $_ eq 'kill$signal,$pid;' } @relays );
-    my @calls =
-      sort map { $_->content }
-      grep { $_->isa('PPI::Token::Word') && $_->content =~ /\A(?:kill|waitpid)\z/ } $pool->tokens, $workspace->tokens,
-      $signals->tokens;
-    die 'unverified process call' unless "@calls" eq 'kill kill kill waitpid';
+      && ( grep { $_ eq 'kill$signal,$pid;' } @relays )
+      && join( q{ }, map { $_->content } process_calls($signals) ) eq 'kill';
+
+    my %equality = ( '==' => '=', '!=' => '≠' );
     return (
         "def child (pid limit : Int) : Prop := $minimum ≤ pid ∧ pid ≤ limit",
         'def waitTarget (pid : Int) : Int := pid',
         'def groupTarget (pid : Int) : Int := -pid',
+        "def callerTarget (_pid : Int) : Option Int := $from_caller",
+        "def collectedTarget (_pid : Int) : Option Int := $after_wait",
+        'def leaseTarget (_pid : Int) : Option Int := none',
+        "def ownGroup (pid session group limit : Int) : Option Int := if $minimum ≤ pid ∧ pid ≤ limit ∧ session $equality{$session_check} pid ∧ group $equality{$group_check} pid then some (groupTarget pid) else none",
+        "def directCommand (pending : Option Int) (limit : Int) : Option Int := pending.bind fun pid => if $minimum ≤ pid ∧ pid ≤ limit then some pid else none",
     );
 }
 
 sub lean ($source) {
-    my %doc    = map { $_ => PPI::Document->new( \$source->{$_} ) || die "cannot parse $_" } keys %$source;
+    my %doc = map { $_ => PPI::Document->new( \$source->{$_} ) || die "cannot parse $_" } keys %$source;
+    for my $name ( keys %doc ) {
+        next if $name eq 'Pool/Posix';
+        die "private supervisor operation in $name"
+          if grep { $_->isa('PPI::Token::Word') && $_->content =~ /\bPool::Posix::_/ } $doc{$name}->tokens;
+        die "unverified process call in $name" if $name ne 'Signals' && process_calls( $doc{$name} );
+    }
     my @shards = map { compact($_) =~ /\A\@mutants=\@mutants\[grep\{\$_%\$parts(==|!=)\$part-1\}0\.\.\$\#mutants\];\z/ }
       statements( $doc{Select}, 'resolve', '@mutants' );
     die 'expected one modulo shard filter' unless @shards == 1;
@@ -89,7 +177,7 @@ sub lean ($source) {
     return join "\n", 'namespace Measurement',
       "def selected (position width part : Nat) : Bool := position % width $shards[0] part - 1",
       "def room (outstanding jobs : Nat) : Prop := ¬ (outstanding $order{$stop} jobs)",
-      process_rules( @doc{qw(Types Pool Workspace/Processes Signals)} ),
+      process_rules( @doc{qw(Types Pool/Posix Signals)} ),
       'end Measurement', q{};
 }
 

@@ -10,7 +10,7 @@ use ProofRules;
 use Test::Mutation::Source;
 
 my %source = ProofRules::sources()->%*;
-my $rules = ProofRules::lean( \%source );
+my $rules  = ProofRules::lean( \%source );
 like $rules, qr/position % width == part - 1/, 'the one-based shard filter determines the lane';
 like $rules, qr/¬ \(outstanding ≥ jobs\)/,     'the returned capacity guard prevents one more admission at the limit';
 
@@ -40,22 +40,25 @@ subtest 'the source check follows the supervisor and its direct child' => sub {
     for my $case (
         [ 'getpgrp(0) == $pid', 'getpgrp(0) != $pid', qr/group ≠ pid/ ],
         [ '$session == $$',     '$session != $$',     qr/session ≠ pid/ ],
-    ) {
+      )
+    {
         my ( $from, $to, $model ) = @$case;
         my %variant = %source;
         $variant{'Pool/Posix'} =~ s/\Q$from\E/$to/ or die "missing supervisor guard: $from";
         like ProofRules::lean( \%variant ), $model, 'the operating-system identity check supplies the proof input';
     }
     for my $case (
-        [ q{PosixChildPid->assert_return($$)}, q{PosixChildPid->assert_return(getppid)} ],
-        [ q{kill $signal, -$pid},              q{kill $signal, $pid} ],
+        [ q{PosixChildPid->assert_return($$)},     q{PosixChildPid->assert_return(getppid)} ],
+        [ q{kill $signal, -$pid},                  q{kill $signal, $pid} ],
         [ q{PosixChildPid->assert_return($child)}, q{PosixChildPid->assert_return($$)} ],
         [ q{if $waited;},                          q{if $waited < 0;} ],
-    ) {
+      )
+    {
         my ( $from, $to ) = @$case;
         my %variant = %source;
         $variant{'Pool/Posix'} =~ s/\Q$from\E/$to/ or die "missing supervisor operation: $from";
-        ok dies { ProofRules::lean( \%variant ) }, 'changing the origin or lifetime of a signal target rejects the source';
+        ok dies { ProofRules::lean( \%variant ) },
+          'changing the origin or lifetime of a signal target rejects the source';
     }
     $changed{'Workspace/Processes'} =~ s/(?=^sub finish\b)/sub stop (\$seen) { kill 'KILL', \$seen }\n\n/m
       or die 'missing lease release';
