@@ -24,4 +24,17 @@ for my $case (
     local @File::Spec::ISA = ($flavor);    ## no critic (Variables::ProtectPrivateVars)
     is !!Test::Mutation::Tree::contains( $root, $file ), !!$contained, "$root contains $file = $contained";
 }
+subtest 'the Windows relative path splits characters at real directory boundaries' => sub {
+    local $^O              = 'MSWin32';
+    local @File::Spec::ISA = ('File::Spec::Win32');    ## no critic (Variables::ProtectPrivateVars)
+    local $INC{'Win32.pm'} = __FILE__;
+    no warnings qw(once redefine);
+    local *Win32::GetACP = sub { return 932 };
+    my $name = "\x83\x5c";
+    is Test::Mutation::Tree::relative( 'Q:/work', "Q:/work/$name/lib" ), "$name/lib",
+      'the relative path retains the original bytes of each component';
+    ok Test::Mutation::Tree::contains( "Q:/work/$name", "Q:/work/$name/lib" ), 'a directory contains its child';
+    ok !Test::Mutation::Tree::contains( "Q:/work/$name", "Q:/work/${name}other" ),
+      'a sibling with the same first character has a distinct component';
+};
 done_testing;
