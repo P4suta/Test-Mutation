@@ -97,7 +97,8 @@ subtest 'validated identifiers reach their operating-system call unchanged' => s
     for my $case (
         [ 'Signals',    'kill $signal, $pid;', q{$pid = $watch->{owner}; kill $signal, $pid;} ],
         [ 'Pool/Posix', 'my $waited;',         q{$pid = $supervisor->{pid}; my $waited;} ],
-    ) {
+      )
+    {
         my ( $name, $before, $after ) = @$case;
         my %changed = %source;
         $changed{$name} =~ s/\Q$before\E/$after/ or die "missing validated identifier in $name";

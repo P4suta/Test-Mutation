@@ -67,10 +67,92 @@ sub check_supervisor_callers ($document) {
         my $previous = $word->sprevious_sibling;
         next if $previous && $previous->content eq 'sub';
         my $scope = $word->parent;
-        $scope = $scope->parent until !$scope || $scope->isa('PPI::Statement::Sub') && $scope->name;
+        $scope = $scope->parent while $scope && !( $scope->isa('PPI::Statement::Sub') && $scope->name );
         my $from = $scope ? $scope->name : 'module load';
         die "unknown supervisor call path from $from to $name" unless $callers{$name}{$from};
     }
+    return;
+}
+
+sub supervisor_guards ($posix) {
+    my $start = body( $posix, 'start' );
+    my $serve = body( $posix, '_serve' );
+    my $group = body( $posix, '_signal_group' );
+    die 'unknown supervisor channel'
+      unless in_order(
+        $start,         'socketpairmy$host,my$worker,Socket::AF_UNIX(),Socket::SOCK_STREAM(),0',
+        'my$pid=fork;', 'if($pid){', 'return{pid=>$pid,channel=>$host};}',
+        'close$host',   '_serve($worker,$command,'
+      );
+    my ($session_check) =
+      $serve =~
+      /\A\{my\$session=POSIX::setsid\(\);return_reply\([^;]*\)unlessdefined\$session&&\$session(==|!=)\$\$;Test::Mutation::Try::with_cleanup\(/;
+    die 'unknown dedicated session' unless defined $session_check;
+    my ($group_check) =
+      $group =~
+      /\A\{my\$pid=PosixChildPid->assert_return\(\$\$\);kill\$signal,-\$pidifgetpgrp\(0\)(==|!=)\$pid;return;\}\z/;
+    die 'unknown supervisor group target' unless defined $group_check;
+
+    die 'unknown session cleanup'
+      unless in_order(
+        $serve, 'POSIX::setsid()',
+        'Test::Mutation::Try::with_cleanup(sub{_supervise(',
+        q!sub{return_signal_group('KILL')}!
+      );
+    return ( $session_check, $group_check );
+}
+
+sub check_command_custody ($posix) {
+    my $supervise = body( $posix, '_supervise' );
+    my $drive     = body( $posix, '_drive' );
+    my $force     = body( $posix, '_force' );
+    my $wait      = body( $posix, '_wait' );
+    my $pending   = 'while(1){my($waited,$status)=_wait($pid,POSIX::WNOHANG());';
+    die 'unknown direct command custody'
+      unless in_order(
+        $supervise,                         'my$child=fork;',
+        'unlessdefined$child;if(!$child){', '$command->();',
+        'POSIX::_exit(127);}',              'my$pid=PosixChildPid->assert_return($child);',
+        '_drive($channel,$wake,$pid)',      'if(exists$attempt->{error}){_force($pid);'
+      )
+      && in_order(
+        $drive,
+        $pending . 'return($waited,$status,$requested)if$waited;for',
+        q!if(_receive($channel,1)eq'T'){($waited,$status)=_wait($pid,POSIX::WNOHANG());return($waited,$status,$requested)if$waited;_signal_group('TERM');!,
+        '_force($pid);'
+      )
+      && $force eq
+      q!{my$pid=PosixChildPid->assert_return($child);my($waited,$status)=_wait($pid,POSIX::WNOHANG());return($waited,$status,0)if$waited;kill'KILL',$pid;($waited,$status)=_wait($pid,0);return($waited,$status,1);}!
+      && $wait =~ /\A\{my\$waited;do\{\$waited=waitpid\(\$pid,\$flags\)\}while\$waited<0&&\$!==Errno::EINTR\(\);/;
+    return;
+}
+
+sub controller_targets ($posix) {
+    my $request = body( $posix, 'request' );
+    my $finish  = body( $posix, 'finish' );
+    my $checked = 'my$pid=PosixChildPid->assert_return($supervisor->{pid});my$waited;do{$waited=waitpid($pid,0)}';
+    die 'unknown supervisor wait target' if index( $finish, $checked ) < 0;
+    my $from_caller =
+        $request eq '{_send($supervisor->{channel},$request);return;}' ? 'none'
+      : $request eq q!{kill'TERM',$supervisor->{pid};return;}!         ? 'some _pid'
+      :                                                                  die 'unknown controller signal target';
+    my $after_wait = index( $finish, q{kill'KILL',$pid;if(length($reply)!=$REPLY_SIZE)} ) >= 0 ? 'some _pid' : 'none';
+    my $signals_expected = 2 + ( $from_caller ne 'none' ) + ( $after_wait ne 'none' );
+    my @operations       = sort map { $_->content } process_calls($posix);
+    die 'unverified supervisor process call'
+      unless join( q{ }, @operations ) eq join( q{ }, ('kill') x $signals_expected, ('waitpid') x 2 );
+
+    return ( $from_caller, $after_wait );
+}
+
+sub check_signal_recipient ($signals) {
+    my @recipients     = map { compact($_) } statements( $signals, '_recipient', 'return' );
+    my $relay          = q!my$pid=_recipient();$SIG{$signal}='DEFAULT';kill$signal,$pid;return;!;
+    my $relays_to_self = index( body( $signals, '_arrived' ), $relay ) >= 0;
+    die 'unknown inherited signal target'
+      unless ( grep { $_ eq q{returnPosixChildPid->assert_return($$)unless$^Oeq'MSWin32';} } @recipients )
+      && $relays_to_self
+      && join( q{ }, map { $_->content } process_calls($signals) ) eq 'kill';
     return;
 }
 
@@ -83,73 +165,10 @@ sub process_rules ( $types, $posix, $signals ) {
           unless compact($source) =~ /useTest::Mutation::Typesqw\(PosixChildPid\);/;
     }
 
-    my $start     = body( $posix, 'start' );
-    my $serve     = body( $posix, '_serve' );
-    my $request   = body( $posix, 'request' );
-    my $finish    = body( $posix, 'finish' );
-    my $wait      = body( $posix, '_wait' );
-    my $drive     = body( $posix, '_drive' );
-    my $force     = body( $posix, '_force' );
-    my $supervise = body( $posix, '_supervise' );
-    my $group     = body( $posix, '_signal_group' );
-    die 'unknown supervisor channel'
-      unless in_order(
-        $start,         'socketpairmy$host,my$worker,Socket::AF_UNIX(),Socket::SOCK_STREAM(),0',
-        'my$pid=fork;', 'if($pid){', 'return{pid=>$pid,channel=>$host};}',
-        'close$host',   '_serve($worker,$command,'
-      );
-    my ($session_check) =
-      $serve =~
-      /\A\{my\$session=POSIX::setsid\(\);return_send\([^;]*\)unlessdefined\$session&&\$session(==|!=)\$\$;Test::Mutation::Try::with_cleanup\(/;
-    die 'unknown dedicated session' unless defined $session_check;
-    my ($group_check) =
-      $group =~
-      /\A\{my\$pid=PosixChildPid->assert_return\(\$\$\);kill\$signal,-\$pidifgetpgrp\(0\)(==|!=)\$pid;return;\}\z/;
-    die 'unknown supervisor group target' unless defined $group_check;
-
-    my $pending = 'while(1){my($waited,$status)=_wait($pid,POSIX::WNOHANG());';
-    die 'unknown direct command custody'
-      unless in_order(
-        $serve, 'POSIX::setsid()',
-        'Test::Mutation::Try::with_cleanup(sub{_supervise(',
-        q!sub{return_signal_group('KILL')}!
-      )
-      && in_order(
-        $supervise,                         'my$child=fork;',
-        'unlessdefined$child;if(!$child){', '$command->();',
-        'POSIX::_exit(127);}',              'my$pid=PosixChildPid->assert_return($child);',
-        '_drive($channel,$wake,$pid)',      'if(exists$attempt->{error}){_force($pid);'
-      )
-      && in_order( $drive, $pending . 'return($waited,$status)if$waited;for', 'return_force($pid);' )
-      && $force eq
-      q!{my$pid=PosixChildPid->assert_return($child);my($waited,$status)=_wait($pid,POSIX::WNOHANG());return($waited,$status)if$waited;kill'KILL',$pid;return_wait($pid,0);}!
-      && $wait =~ /\A\{my\$waited;do\{\$waited=waitpid\(\$pid,\$flags\)\}while\$waited<0&&\$!==Errno::EINTR\(\);/;
-    die 'unknown supervisor wait target'
-      unless in_order(
-        $finish,
-        'my$pid=PosixChildPid->assert_return($supervisor->{pid});',
-        'my$waited;do{$waited=waitpid($pid,0)}'
-      );
-
-    my $from_caller =
-        $request eq '{_send($supervisor->{channel},$request);return;}' ? 'none'
-      : $request eq q!{kill'TERM',$supervisor->{pid};return;}!         ? 'some _pid'
-      :                                                                  die 'unknown controller signal target';
-    my $after_wait       = index( $finish, q{kill'KILL',$pid;my($result,$value)=unpack} ) >= 0 ? 'some _pid' : 'none';
-    my $signals_expected = 2 + ( $from_caller ne 'none' ) + ( $after_wait ne 'none' );
-    my @operations       = sort map { $_->content } process_calls($posix);
-    die 'unverified supervisor process call'
-      unless join( q{ }, @operations ) eq join( q{ }, ('kill') x $signals_expected, ('waitpid') x 2 );
-
-    my @recipients = map { compact($_) } statements( $signals, '_recipient', 'return' );
-    my @relays     = map { compact($_) } statements( $signals, '_arrived',   'my' ),
-      statements( $signals, '_arrived', 'kill' );
-    die 'unknown inherited signal target'
-      unless ( grep { $_ eq q{returnPosixChildPid->assert_return($$)unless$^Oeq'MSWin32';} } @recipients )
-      && ( grep { $_ eq 'my$pid=_recipient();' } @relays )
-      && ( grep { $_ eq 'kill$signal,$pid;' } @relays )
-      && join( q{ }, map { $_->content } process_calls($signals) ) eq 'kill';
-
+    my ( $session_check, $group_check ) = supervisor_guards($posix);
+    check_command_custody($posix);
+    my ( $from_caller, $after_wait ) = controller_targets($posix);
+    check_signal_recipient($signals);
     my %equality = ( '==' => '=', '!=' => '≠' );
     return (
         "def child (pid limit : Int) : Prop := $minimum ≤ pid ∧ pid ≤ limit",

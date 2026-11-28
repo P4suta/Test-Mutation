@@ -15,12 +15,22 @@ sub write_rules ( $name, $source ) {
 }
 
 write_rules( 'Rules', \%source );
-my %opposite = %source;
-$opposite{Select} =~ s/\$_ % \$parts ==/\$_ % \$parts !=/ or die 'missing shard mutation site';
-write_rules( 'WrongShard', \%opposite );
-my %extra = %source;
-$extra{Runner} =~ s/keys %unfinished >=/keys %unfinished >/ or die 'missing admission mutation site';
-write_rules( 'ExtraJob', \%extra );
-my %reserved = %source;
-$reserved{Types} =~ s/IntRange \[ 2,/IntRange [ 1,/ or die 'missing child identifier mutation site';
-write_rules( 'ReservedPid', \%reserved );
+for my $case (
+    [ WrongShard     => 'Select',     '$_ % $parts ==',                        '$_ % $parts !=' ],
+    [ ExtraJob       => 'Runner',     'keys %unfinished >=',                   'keys %unfinished >' ],
+    [ ReservedPid    => 'Types',      'IntRange [ 2,',                         'IntRange [ 1,' ],
+    [ ForeignGroup   => 'Pool/Posix', 'getpgrp(0) == $pid',                    'getpgrp(0) != $pid' ],
+    [ ForeignSession => 'Pool/Posix', '$session == $$',                        '$session != $$' ],
+    [ CallerPid => 'Pool/Posix', '_send( $supervisor->{channel}, $request );', q{kill 'TERM', $supervisor->{pid};} ],
+    [
+        CollectedPid => 'Pool/Posix',
+        'if ( length($reply) != $REPLY_SIZE )', q{kill 'KILL', $pid; if ( length($reply) != $REPLY_SIZE )}
+    ],
+  )
+{
+    my ( $name, $module, $before, $after ) = @$case;
+    my %altered = %source;
+    my $count   = $altered{$module} =~ s/\Q$before\E/$after/g;
+    die "expected one source change for $name in $module" unless $count == 1;
+    write_rules( $name, \%altered );
+}
