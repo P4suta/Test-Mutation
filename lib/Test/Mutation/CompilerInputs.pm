@@ -19,6 +19,7 @@ my %initial       = map { _absolute($_) => 1 } grep { !ref } @INC;
 my $operands      = $ENV{TEST_MUTATION_COMPILER_READS} || q{};
 my $initial_reads = _opened( \%ENV );
 my $recorded;
+my $input_bytes;
 
 sub _absolute {
     my ($path) = @_;
@@ -69,12 +70,13 @@ sub _record {
         push @lines, 'm' . unpack( 'H*', $file ) unless grep { index( $file, "$_/" ) == 0 } @core;
     }
     push @lines, map { unpack( 'H*', $_ ) } sort keys %paths;
-    _write_record( join "\n", @lines, q{.}, q{} );
+    $input_bytes = join "\n", @lines, q{.}, q{};
     return;
 }
 
 sub _write_record {
     my ($bytes) = @_;
+    local $! = 0;
     if ( $^O eq 'MSWin32' ) {
 
         # Older Windows Perls cannot match an open handle to its name after a failed close.
@@ -110,7 +112,10 @@ sub compile {
     };
 }
 
-CHECK { _record() }
+CHECK {
+    _record();
+    _write_record($input_bytes) if defined $input_bytes;
+}
 
 1;
 
