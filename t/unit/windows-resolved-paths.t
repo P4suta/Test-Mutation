@@ -5,11 +5,27 @@ use Cwd        ();
 use Encode     ();
 use File::Spec ();
 use File::Temp ();
+use Symbol     ();
+use XSLoader   ();
 use Test::Mutation::Windows::Path;
 
 my $adapter = 'Test::Mutation::Windows::Path';
 my $resolve = $adapter->can('resolved');
 ok $resolve, 'the driver can resolve a native search directory' or bail_out('missing path resolution');
+for my $name (qw(characters wide resolved)) {
+    my $convert = $adapter->can($name);
+    isa_ok dies { $convert->( 'path', 'extra' ) }, ['Error::TypeTiny'],
+      "$name rejects extra arguments at the driver boundary";
+}
+{
+    my @loaded;
+    no warnings qw(once redefine);
+    local *Test::Mutation::Windows::Path::_final_path = Symbol::gensym();    ## no critic (Variables::ProtectPrivateVars)
+    local *XSLoader::load = sub (@args) { @loaded = @args; die "cannot load the Windows extension\n" };
+    like dies { $resolve->('path') }, qr/\Acannot load the Windows extension/, 'the first lookup loads the native code';
+    is \@loaded, [ 'Test::Mutation', $Test::Mutation::Windows::Path::VERSION ],
+      'the shared extension must match the installed driver version';
+}
 {
     my ( $requested, $answer );
     no warnings qw(once redefine);
