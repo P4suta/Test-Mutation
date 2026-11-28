@@ -2,7 +2,6 @@ package Test::Mutation::Pool::Linux;
 use v5.36;
 use Config          qw(%Config);
 use Errno           ();
-use IO::Handle      ();
 use Types::Standard qw(ArrayRef Bool);
 use Type::Params    qw(signature_for);
 use Test::Mutation::Error;
@@ -23,11 +22,16 @@ sub _calls () {
 
 sub _read_proc ($path) {
     open my $handle, '<:raw', $path or return;
-    local $/ = undef;
-    my $text = readline $handle;
-    return if $handle->error;
+    my $text = q{};
+    while (1) {
+        my $count = sysread $handle, my $chunk, 8192;
+        next if !defined $count && $! == Errno::EINTR();
+        return unless defined $count;
+        last   unless $count;
+        $text .= $chunk;
+    }
     return unless close $handle;
-    return $text // q{};
+    return $text;
 }
 
 sub _children () {
