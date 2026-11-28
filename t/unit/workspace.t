@@ -1,5 +1,7 @@
 use v5.36;
 use Test2::V0;
+use lib 't/lib';
+use Capability;
 use Config      qw(%Config);
 use Cwd         ();
 use Encode      ();
@@ -38,7 +40,8 @@ PERL
 };
 
 subtest 'POSIX reclaims escaped lease holders and refuses release by a forked child' => sub {
-    plan skip_all => 'Windows supervises child processes with Job Objects' if $^O eq 'MSWin32';
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'Windows supervises child processes with Job Objects' )
+      or return;
     pipe my $ready, my $signal or die "pipe: $!";
     my $worker = fork;
     die "fork: $!" if !defined $worker;

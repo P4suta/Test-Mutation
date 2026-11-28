@@ -220,7 +220,7 @@ subtest 'output validation belongs to measurement and merging' => sub {
 };
 
 subtest 'Git keeps both streams separate and retries interrupted reads and waits' => sub {
-    plan skip_all => 'the Unix pipe faults use POSIX process calls' if $^O eq 'MSWin32';
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'the Unix pipe faults use POSIX process calls' ) or return;
     my $git = write_file( "$project/tools/git", "#!$^X\n" . <<'PROGRAM' );
 use strict;
 use warnings;

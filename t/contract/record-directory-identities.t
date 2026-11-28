@@ -19,6 +19,7 @@ BEGIN {
 }
 
 use lib 't/e2e/lib', 't/lib';
+use Capability;
 use Fixture qw(write_file);
 use Raised;
 use Test::Mutation::Witness;
@@ -190,7 +191,11 @@ subtest 'the driver releases its own lease before deleting the workspace' => sub
 };
 
 subtest 'the resolver checks the identity of every inherited disk handle' => sub {
-    plan skip_all => 'the native suite checks inherited Windows directory handles' if $^O eq 'MSWin32';
+    Capability::has(
+        'posix-processes',
+        $^O ne 'MSWin32',
+        'the native suite checks inherited Windows directory handles'
+    ) or return;
     my $records    = "$work/records";
     my $other_task = "$work/tmp/second";
     mkdir $other_task or die "create second task: $!";
