@@ -32,6 +32,28 @@ my @shapes    = Space::shapes()->@*;
 my $failure   = [ { test => 't/sample.t', output => "not ok 1\n", errors => q{} } ];
 my %violations;
 
+subtest 'GitHub reports preserve multibyte Windows file names' => sub {
+    my $root  = Space::scratch();
+    my $path  = "$root/windows-summary.md";
+    my $bytes = "saved\\" . pack( 'H*', '835c' );
+    my $config = Test::Mutation::Settings::of_call( { root => $root, report_dir => $bytes, format => ['json'] } );
+    my $sample = Samples::result( statuses => ['Survived'] );
+    my $errors = q{};
+    open my $warnings, '>', \$errors or die "open report warnings: $!";
+    {
+        no warnings qw(once redefine);
+        local $^O = 'MSWin32';
+        local $INC{'Win32.pm'} = 'fixture';
+        local *Win32::GetACP = sub { return 932 };
+        Test::Mutation::CLI->can('_report_to_github')->(
+            $sample, { env => { GITHUB_STEP_SUMMARY => $path }, err => $warnings }, $config
+        );
+    }
+    close $warnings or die "close report warnings: $!";
+    my $markdown = Encode::decode( 'UTF-8', Test::Mutation::Source::read_bytes($path) );
+    like $markdown, qr{saved/\x{30bd}/mutation\.json}, 'only the directory separator becomes a slash';
+};
+
 sub violation ( $gate, $what, $one, $format ) {
     push $violations{$gate}->@*, [ $what, $one, $format ];
     return;
