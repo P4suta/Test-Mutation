@@ -88,7 +88,8 @@ sub test_command ($arg) {
     my @prior_lib = grep { defined && length } $inherited->{PERL5LIB};
     my @prior_opt = grep { defined && length } $inherited->{PERL5OPT};
     my %env = ( HARNESS_ACTIVE => 1, HARNESS_VERSION => $harness_version, PWD => $arg->root, TMPDIR => $arg->tmp );
-    $env{PERL_DL_NONLAZY} = 1 if grep { m{(?:\A|/)blib/(?:arch|lib)\z} } @lib;
+    $env{PERL_DL_NONLAZY} = 1
+      if grep { m{(?:\A|/)blib/(?:arch|lib)\z} } map { join '/', File::Spec->splitdir($_) } @lib;
     my ( @extra_lib, @instrument );
 
     if ( my $shim = $arg->shim ) {
