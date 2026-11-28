@@ -1,6 +1,6 @@
 use strict;
 use warnings;
-use Config ();
+use Config qw(%Config);
 use Test::More;
 use lib 't/shim/lib';
 use ShimHarness qw(lib_dir project run_perl write_file);
@@ -225,21 +225,17 @@ like $result->{stderr}, qr/short record write/, 'the compiler wrote a prefix of 
 ok !-e $limited, 'a partially written record is discarded';
 
 write_file( "$root/closing.pl", <<'PERL' );
-use IO::Handle ();
-use POSIX ();
 BEGIN {
     *CORE::GLOBAL::close = sub (;*) {
         my ($out) = @_;
-        my @file = stat $out;
-        my @record = stat $ENV{TEST_MUTATION_COMPILER_INPUTS};
-        if (@record && @file && $file[0] == $record[0] && $file[1] == $record[1]) {
-            $out->flush or die "flush record: $!";
-            if ($ENV{REPLACE_RECORD_WITH}) {
-                rename $ENV{REPLACE_RECORD_WITH}, $ENV{TEST_MUTATION_COMPILER_INPUTS} or die "replace record: $!";
-            }
-            POSIX::close(fileno($out)) == 0 or die "close descriptor: $!";
-            warn "record descriptor closed\n";
+        return CORE::close($out) unless caller eq 'Test::Mutation::CompilerInputs';
+        CORE::close($out) or die "close record: $!";
+        if (my $replacement = $ENV{REPLACE_RECORD_WITH}) {
+            my $path = $ENV{TEST_MUTATION_COMPILER_INPUTS};
+            rename $path, "$path.saved" or die "move record: $!" if -f $path;
+            rename $replacement, $path or die "replace record: $!";
         }
+        warn "record descriptor closed\n";
         return CORE::close($out);
     };
 }
@@ -255,19 +251,34 @@ is $close_run->{status}, 0, 'a record close error preserves the success of the t
 like $close_run->{stderr}, qr/record descriptor closed/, 'the compiler flushed its record before the descriptor closed';
 ok !-e $closed, 'a record with a failed close is discarded even if all bytes reached the file';
 
-my $replacement = "$root/replacement";
-symlink $literal, $replacement or die "symlink replacement: $!";
-my $swapped  = "$root/records/swapped";
-my $swap_run = run_perl(
-    root => $root,
-    env  => {
-        TEST_MUTATION_COMPILER_INPUTS => $swapped,
-        TEST_MUTATION_COMPILER_READS  => q{},
-        REPLACE_RECORD_WITH           => $replacement,
-    },
-    args => [ '-I' . lib_dir(), '-c', 'closing.pl' ],
-);
-is $swap_run->{status}, 0,        'a concurrent replacement preserves the target compilation';
-is readlink($swapped),  $literal, 'discarding a failed output preserves a replacement symlink';
+my @kinds = ('file');
+push @kinds, 'symlink' if $Config{d_symlink};
+for my $kind (@kinds) {
+    my $replacement = "$root/$kind-replacement";
+    if ( $kind eq 'symlink' ) {
+        symlink $literal, $replacement or die "symlink replacement: $!";
+    }
+    else {
+        write_file( $replacement, "literal\n" );
+    }
+    my $swapped  = "$root/records/swapped-$kind";
+    my $swap_run = run_perl(
+        root => $root,
+        env  => {
+            TEST_MUTATION_COMPILER_INPUTS => $swapped,
+            TEST_MUTATION_COMPILER_READS  => q{},
+            REPLACE_RECORD_WITH           => $replacement,
+        },
+        args => [ '-I' . lib_dir(), '-c', 'closing.pl' ],
+    );
+    is $swap_run->{status}, 0, "a replacement $kind preserves the target compilation" or diag $swap_run->{stderr};
+    my $line;
+    if ( open my $saved, '<:raw', $swapped ) {
+        $line = <$saved>;
+        close $saved or die "close replacement: $!";
+    }
+    is $line, "literal\n", "discarding a failed output preserves the replacement $kind";
+    ok -l $swapped, 'the replacement keeps its symbolic link' if $kind eq 'symlink';
+}
 
 done_testing;
