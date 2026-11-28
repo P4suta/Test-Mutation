@@ -45,4 +45,17 @@ subtest 'the discovery runner only signals an unreaped direct child' => sub {
     }
 };
 
+subtest 'the discovery wait boundary distinguishes reserved IDs and a live child' => sub {
+    local $wait_result = 0;
+    local @operations;
+    for my $pid ( undef, -1, 0, 1, 4_294_967_295 ) {
+        like dies { Discovery::Child::signal_if_running( 'KILL', $pid, 1 ) }, qr/invalid discovery child PID/,
+          'an invalid PID cannot enter the kernel';
+    }
+    is \@operations, [], 'reserved IDs reach no kernel operation';
+    Discovery::Child::signal_if_running( 'KILL', 42, 1 );
+    is \@operations, [ [ wait => 42, POSIX::WNOHANG() ], [ signal => 'KILL', -42, 42 ] ],
+      'only the unreaped child and its group are requested';
+};
+
 done_testing;

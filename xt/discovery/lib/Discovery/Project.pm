@@ -8,6 +8,7 @@ use File::Path  ();
 use File::Temp  ();
 use POSIX       ();
 use Time::HiRes ();
+use Discovery::Child;
 
 # A generated project stands in a scratch directory of its own, next to the registry of the processes its tests start.
 # The scratch directory holds every file of a case, so one removal ends the case.
@@ -151,7 +152,7 @@ sub proves_with ( $self, @arguments ) {
         @read;
     };
     alarm 0;
-    kill 'KILL', -$pid, $pid;
+    Discovery::Child::signal_if_running( 'KILL', $pid, 1 );
     close $result or 1;
     return { map { /\A(.*)\t(pass|fail)\n\z/ ? ( $1 => $2 ) : () } @lines };
 }
