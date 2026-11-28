@@ -29,11 +29,8 @@ sub marker ( $path, $write, $create ) {
     return $file if Win32API::File::OsFHandleOpen( $file, $native, $write ? 'rwb' : 'rb' );
     my $reason = "$^E";
     Win32API::File::CloseHandle($native);
-    return Test::Mutation::Error::raise(
-        $write ? 'file-unwritable' : 'file-unreadable',
-        path   => $path,
-        reason => $reason
-    );
+    return Test::Mutation::Error::raise( 'file-unwritable', path => $path, reason => $reason ) if $write;
+    return Test::Mutation::Error::raise( 'file-unreadable', path => $path, reason => $reason );
 }
 
 signature_for directory_lock => ( positional => [ Str, Int, Str ], returns => Maybe [GlobRef] );
@@ -56,11 +53,10 @@ sub directory_lock ( $directory, $mode, $display ) {
 
     while (1) {
         $token = _try_lock( $name, $mode & LOCK_EX );
-        Test::Mutation::Error::raise(
-            $mode & LOCK_EX ? 'file-unwritable' : 'file-unreadable',
-            path   => $display,
-            reason => "$^E"
-        ) unless defined $token;
+        if ( !defined $token ) {
+            Test::Mutation::Error::raise( 'file-unwritable', path => $display, reason => "$^E" ) if $mode & LOCK_EX;
+            Test::Mutation::Error::raise( 'file-unreadable', path => $display, reason => "$^E" );
+        }
         last   if $token;
         return if $mode & LOCK_NB;
         require Test::Mutation::Signals;
@@ -120,5 +116,21 @@ A new record needs an unused name and an existing record must have exactly one h
 
 Opens a lock on the volume and file ID of a report directory.
 The returned handle holds the directory and its shared or exclusive kernel object until close.
+
+=head2 TIEHANDLE
+
+Takes ownership of the open directory handle.
+
+=head2 CLONE_SKIP
+
+Keeps the handles in the Perl interpreter that opened them.
+
+=head2 CLOSE
+
+Closes each native handle and returns whether all closes succeeded.
+
+=head2 DESTROY
+
+Releases any handles still held by the tied file.
 
 =cut

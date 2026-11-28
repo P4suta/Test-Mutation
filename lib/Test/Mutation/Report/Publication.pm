@@ -28,11 +28,8 @@ sub directory_lock ( $directory, $mode, $display ) {
       or Test::Mutation::Error::raise( 'directory-unopenable', path => $display, reason => "$!" );
     return $handle if flock $handle, $mode;
     return if $mode & LOCK_NB && ( $!{EWOULDBLOCK} || $!{EAGAIN} );
-    return Test::Mutation::Error::raise(
-        $mode & LOCK_EX ? 'file-unwritable' : 'file-unreadable',
-        path   => $display,
-        reason => "$!"
-    );
+    return Test::Mutation::Error::raise( 'file-unwritable', path => $display, reason => "$!" ) if $mode & LOCK_EX;
+    return Test::Mutation::Error::raise( 'file-unreadable', path => $display, reason => "$!" );
 }
 
 sub _seal ( $relative, @digests ) {
