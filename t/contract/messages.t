@@ -1,6 +1,7 @@
 use v5.36;
 use Test2::V0;
 use Cwd        ();
+use Errno      ();
 use File::Path ();
 use File::Temp ();
 
@@ -25,6 +26,23 @@ BEGIN {
         return CORE::pipe( $_[0], $_[1] ) if !$failing{pipe};
         $! = 24;
         return !1;
+    };
+    *CORE::GLOBAL::sysread = sub : prototype(*\$;$) ( $stream, $buffer, $length, @offset ) {
+        if ( $failing{sysread} && caller eq 'Test::Mutation::Pool' ) {
+            $! = Errno::EIO();
+            return;
+        }
+        return @offset
+          ? CORE::sysread( $stream, $$buffer, $length, $offset[0] )
+          : CORE::sysread( $stream, $$buffer, $length );
+    };
+    *CORE::GLOBAL::waitpid = sub : prototype($$) ( $pid, $flags ) {
+        if ( $failing{waitpid} && caller eq 'Test::Mutation::Pool' ) {
+            CORE::waitpid( $pid, 0 );
+            $! = Errno::ECHILD();
+            return -1;
+        }
+        return CORE::waitpid( $pid, $flags );
     };
     *CORE::GLOBAL::chmod = sub (@arguments) {
         return CORE::chmod(@arguments) if !$failing{chmod};
@@ -426,6 +444,14 @@ copied( $from, directory( 'linked'     => 'a file' ), 'linked' );
 {
     local $failing{pipe} = 1;
     pooled();
+}
+{
+    local $failing{sysread} = 1;
+    like pooled(), qr/\Acannot read process output: \S/, 'an output failure reports the unread stream';
+}
+{
+    local $failing{waitpid} = 1;
+    like pooled(), qr/\Acannot wait for a process: \S/, 'an unavailable process status gives its cause';
 }
 {
     local $failing{close} = 1;
