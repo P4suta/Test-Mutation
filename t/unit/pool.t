@@ -25,7 +25,7 @@ my ( $abrupt_exit, $abrupt_signal, $terminate ) =
 sub script ( $name, $code ) {
     my $path = "$dir/$name";
     open my $handle, '>', $path or die "open $path: $!";
-    print {$handle} ( $name =~ /[.]t\z/ ? $OWN_END : q{} ), $code or die "print $path: $!";
+    print {$handle} $OWN_END, $code or die "print $path: $!";
     close $handle or die "close $path: $!";
     return $path;
 }
