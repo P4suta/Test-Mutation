@@ -132,7 +132,7 @@ subtest 'concurrent comparisons use one original and its measured duration' => s
                 %args,
                 next => sub {
                     my $task = $next->() or return;
-                    if ( grep { $_ eq '-MO=Deparse' } $task->{command}->@* ) {
+                    if ( grep { /\A-MO=/ } $task->{command}->@* ) {
                         if   ( $task->{command}[-1] =~ m{/lib/Idle[.]pm\z} ) { push @originals, $task }
                         else                                                 { push @limits,    $task->{timeout} }
                     }

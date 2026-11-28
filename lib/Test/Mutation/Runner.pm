@@ -779,7 +779,7 @@ sub _prepare_work ($run) {
     my $generation = defined $outer ? $outer + 1 : 1;
     Test::Mutation::Tree::make(
         map { "$work/$_" } 'shim/Test/Mutation/Shim',
-        'compiler/Test/Mutation/CompilerInputs',
+        'compiler/B/Test/Mutation/CompilerInputs',
         'mutants', 'records', 'tmp'
     );
     my $shim = shim_text($generation);
@@ -789,7 +789,7 @@ sub _prepare_work ($run) {
     my $trace = Test::Mutation::Witness::trace_package($work);
     $shim =~ s/^ \Qpackage Test::Mutation::Shim::G$generation;\E $/package $trace;/mx;
     _spew( "$work/trace.pl", $shim );
-    _spew( "$work/compiler/Test/Mutation/CompilerInputs/G$generation.pm",
+    _spew( "$work/compiler/B/Test/Mutation/CompilerInputs/G$generation.pm",
         _generation_text( $COMPILER_FILE, $generation ) );
     $run->{generation} = $generation;
     return;
@@ -811,7 +811,8 @@ sub shim_text ($generation) {
 sub _generation_text ( $file, $generation ) {
     my $text    = _module_text($file);
     my $package = join '::', split m{/}, substr $file, 0, -length '.pm';
-    $text =~ s/^package \Q$package\E;$/package ${package}::G$generation;/m
+    my $prefix  = $file eq $COMPILER_FILE ? 'B::' : q{};
+    $text =~ s/^package \Q$package\E;$/package ${prefix}${package}::G$generation;/m
       or die Test::Mutation::Message::text_of( 'shim-unprepared', generation => $generation ) . "\n";
     return $text;
 }
@@ -2352,10 +2353,12 @@ sub _compile_task ( $run, $job, $kind, $file, $switch ) {
     my $source         = $run->{sources}{$path}->text;
     my $standard_hints = $option eq '-MO=Deparse' && $source =~ /\buse\s+charnames\b/ && $source !~ /[\$%]\^H/;
     my $imports        = $run->{compiler_imports}{$path} || q{};
+    my $observer       = "Test::Mutation::CompilerInputs::G$run->{generation}";
+    my @switches       = $option eq '-MO=Deparse' ? ("-MO=$observer") : ("-MB::$observer", $option);
     my $launch         = _launch(
         $run, $root, $tmp, $path,
         program   => $file,
-        arguments => [ "-I$run->{work}/compiler", "-MTest::Mutation::CompilerInputs::G$run->{generation}", $option ]
+        arguments => [ "-I$run->{work}/compiler", @switches ]
     );
     return {
         command => $launch->{command},

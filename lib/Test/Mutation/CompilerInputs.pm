@@ -10,7 +10,7 @@ our $VERSION = '0.001';
 
 my ($record) = ( $ENV{TEST_MUTATION_COMPILER_INPUTS} || q{} ) =~ /\A(.*)\z/s;
 {
-    local $!;
+    local $! = 0;
     if ( length($record) && lstat $record ) {
         $record = q{} unless -f _ && unlink $record;
     }
@@ -18,6 +18,7 @@ my ($record) = ( $ENV{TEST_MUTATION_COMPILER_INPUTS} || q{} ) =~ /\A(.*)\z/s;
 my %initial       = map { _absolute($_) => 1 } grep { !ref } @INC;
 my $operands      = $ENV{TEST_MUTATION_COMPILER_READS} || q{};
 my $initial_reads = _opened( \%ENV );
+my $recorded;
 
 sub _absolute {
     my ($path) = @_;
@@ -38,7 +39,9 @@ sub _opened {
 }
 
 sub _record {
-    return unless length $record;
+    return if $recorded || !length $record;
+    $recorded = 1;
+    local $! = 0;
     my %paths         = map { $_ => 1 } grep { !$initial{$_} } map { _absolute($_) } grep { !ref } @INC;
     my @libraries     = ( keys %initial, keys %paths );
     my $current_reads = _opened( \%ENV );
@@ -82,7 +85,16 @@ sub _write_record {
     return;
 }
 
-CHECK { local $!; _record() }
+sub compile {
+    my @options = @_;
+    return sub {
+        _record();
+        require B::Deparse;
+        return B::Deparse::compile(@options)->();
+    };
+}
+
+CHECK { _record() }
 
 1;
 
@@ -95,6 +107,7 @@ Test::Mutation::CompilerInputs - record external inputs to a standalone Perl com
 =head1 DESCRIPTION
 
 The driver loads this module in the target Perl before a standalone compilation.
+During an equivalence check, the module records the source inputs before calling the target Perl's C<B::Deparse> backend.
 The module records additional library directories and modules loaded outside the initial search path.
 For known read-only C<open> calls, the target interpreter resolves literal paths and named environment variables.
 The driver checks the load-time code of non-core modules before it trusts a file operand read during compilation.

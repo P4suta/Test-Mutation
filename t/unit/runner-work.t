@@ -63,10 +63,10 @@ subtest 'compilation retains the selected interpreter, file and working tree' =>
     local $ENV{TEST_MUTATION_GENERATION} = $outer;
     Test::Mutation::Runner::_prepare_work($run);
     my $inner    = $outer + 1;
-    my $observer = "$run->{work}/compiler/Test/Mutation/CompilerInputs/G$inner.pm";
+    my $observer = "$run->{work}/compiler/B/Test/Mutation/CompilerInputs/G$inner.pm";
     is Test::Mutation::Source::read_bytes("$run->{work}/shim/Test/Mutation/Shim/G$inner.pm"),
       Test::Mutation::Runner::shim_text($inner), 'the child test loads the shim for the next generation';
-    like Test::Mutation::Source::read_bytes($observer), qr/^package Test::Mutation::CompilerInputs::G$inner;/m,
+    like Test::Mutation::Source::read_bytes($observer), qr/^package B::Test::Mutation::CompilerInputs::G$inner;/m,
       'the standalone compiler loads the observer for the same generation';
     my $private = copy_of('calc');
     my $job     = { mutant => $mutants[0], copy => { root => $private }, tests => ['t/add.t'] };
@@ -88,8 +88,8 @@ subtest 'compilation retains the selected interpreter, file and working tree' =>
         $job->{tests} = $covered ? ['t/add.t'] : [];
         $run->{sources}{$path} = Test::Mutation::Source->from_bytes( path => $path, bytes => $source );
         my $task   = Test::Mutation::Runner::_compile_task( $run, $job, $kind, $file, $request );
-        my $option = $original ? '-MO=Deparse' : $request;
-        is [ grep { $_ eq '-MO=Deparse' || $_ eq '-c' } $task->{command}->@* ], [$option],
+        my $option = $original || $request eq '-MO=Deparse' ? "-MO=Test::Mutation::CompilerInputs::G$inner" : '-c';
+        is [ grep { /\A-MO=/ || $_ eq '-c' } $task->{command}->@* ], [$option],
           'the original is deparsed once for both syntax and equivalence';
         is $task->{command}[-1], $file, 'the compiler reads the intended source';
         is $task->{cwd}, !$covered ? $task->{payload}{tmp} : $original ? $root : $private,
