@@ -122,7 +122,8 @@ subtest 'each cause ends a test that would not end' => sub {
     my %cause = map { $_ => [ $run->{results}{$_}->@{qw(stopped overflowed timed_out)} ] } $failing, $chatty, $sleeping;
     is \%cause, { $failing => [ 1, 0, 0 ], $chatty => [ 0, 1, 0 ], $sleeping => [ 0, 0, 1 ] },
       'the first failure, the output limit, and the time limit';
-    is $run->{work}, { spawns => 3, listings => 3 }, 'and the pool lists the processes once for each';
+    my $work = $^O eq 'MSWin32' ? { spawns => 3 } : { spawns => 3, listings => 3 };
+    is $run->{work}, $work, 'each task uses its platform process supervisor';
 };
 
 subtest 'a test that ignores the request to end is killed' => sub {
@@ -135,25 +136,37 @@ subtest 'a test that ignores the request to end is killed' => sub {
             sub ( $clock, @ ) { $clock->move(0.5) }
         ]
     );
-    is pooled( $clock, 1, [ task($deaf) ] )->{results}{$deaf}{signal}, 9, 'by force';
+    my $result = pooled( $clock, 1, [ task($deaf) ] )->{results}{$deaf};
+    is [ $result->@{qw(timed_out exit signal)} ], $^O eq 'MSWin32' ? [ 1, 1, 0 ] : [ 1, 0, 9 ],
+      'the deadline ends the process with its platform termination status';
 };
 
 subtest 'a pipe that a process outside the group holds stops the pool for a second at most' => sub {
+    plan skip_all => 'a POSIX descendant can leave its process group' if $^O eq 'MSWin32';
     my $held = script( 'held.t', <<'PERL' );
-if ( !fork ) { setpgrp 0, 0; open my $out, '>', "$0.child"; print {$out} $$; close $out; sleep 30; exit 0 }
+if ( !fork ) {
+    setpgrp 0, 0;
+    open my $out, '>', "$0.child" or die $!;
+    print {$out} 'ready';
+    close $out or die $!;
+    alarm 30;
+    select undef, undef, undef, 0.01 until -e "$0.release";
+    exit 0;
+}
 select undef, undef, undef, 0.01 until -s "$0.child";
 print "1..1\nok 1\n";
 PERL
     my $clock = ManualClock->new( steps => [ sub ( $clock, $seconds, @ ) { $seconds == 1 && $clock->move(1) } ] );
     is pooled( $clock, 1, [ task( $held, timeout => 20 ) ] )->{results}{$held}{passed}, 1, 'the test passes';
-    open my $handle, '<', "$held.child" or die "open: $!";
-    kill 'KILL', readline $handle;
+    open my $release, '>', "$held.release" or die "open: $!";
+    close $release or die "close: $!";
 };
 
 subtest 'a signal ends the pool and the tests that still run' => sub {
     my $sleeping = script( 'interrupted.t', $GATE );
-    my $clock    = ManualClock->new( steps => [ sub (@) { kill 'TERM', $$; return 1 } ] );
-    my $error    = dies { pooled( $clock, 1, [ task($sleeping) ] ) };
+    my $clock    = ManualClock->new(
+        steps => [ sub (@) { $^O eq 'MSWin32' ? $SIG{TERM}->('TERM') : kill( 'TERM', $$ ); return 1 } ] );
+    my $error = dies { pooled( $clock, 1, [ task($sleeping) ] ) };
     is $error && $error->can('signal') ? $error->signal : $error, 'TERM', 'under the name of the signal';
 };
 
