@@ -736,6 +736,7 @@ sub _warn ( $run, $text ) {
 
 sub _release_workspace ($run) {
     my $workspace = delete $run->{workspace} or return;
+    delete $run->{task_descriptor};
     if ( my $guard = delete $run->{guard} ) {
         my $restored = Test::Mutation::Try::attempt( sub { _restore_project( $run, $workspace, $guard ) } );
         if ( exists $restored->{error} ) {
