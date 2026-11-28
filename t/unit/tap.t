@@ -259,14 +259,20 @@ for my $case (@decoded) {
 subtest 'malformed Windows output preserves the TAP fields that determine the verdict' => sub {
     local $^O = 'MSWin32';
     for my $case (
-        [ 'unfinished test keyword',               "ok\xE9",                           0 ],
-        [ 'unfinished character in a description', "ok 1 - caf\xC3",                   0 ],
-        [ 'binary description',                    "ok 1 - \xFFa",                     1 ],
-        [ 'binary comment',                        "ok 1\n# \xFF",                     1 ],
-        [ 'binary byte next to the number',        "ok 1\xFFa",                        0 ],
-        [ 'directive after a binary byte',         "not ok 1 - \xFFa # TODO later",    0 ],
-        [ 'binary reason for an existing TODO',    "not ok 1 # TODO \xFFa",            1 ],
-        [ 'binary YAML value',                     "ok 1\n  ---\n  key: \xFFa\n  ...", 0 ],
+        [ 'unfinished test keyword',                                "ok\xE9",                           0 ],
+        [ 'unfinished character in a description',                  "ok 1 - caf\xC3",                   0 ],
+        [ 'partial character with a continuation in a description', "ok 1 - \xE2\x82",                  1 ],
+        [ 'partial character on the result boundary',               "ok\xE2\x82",                       0 ],
+        [ 'unpaired continuation in a description',                 "ok 1 - \x80",                      0 ],
+        [ 'binary description',                                     "ok 1 - \xFFa",                     1 ],
+        [ 'binary comment',                                         "ok 1\n# \xFF",                     1 ],
+        [ 'binary byte next to the number',                         "ok 1\xFFa",                        0 ],
+        [ 'directive after a binary byte',                          "not ok 1 - \xFFa # TODO later",    0 ],
+        [ 'binary reason for an existing TODO',                     "not ok 1 # TODO \xFFa",            1 ],
+        [ 'binary byte before a directive name ends',               "ok 1 # TO\xFFaDO",                 0 ],
+        [ 'binary byte on the directive boundary',                  "not ok 1 # TODO\xFFa",             0 ],
+        [ 'a binary byte after a diagnostic line',                  "a message \xC3\nok 1",             1 ],
+        [ 'binary YAML value',                                      "ok 1\n  ---\n  key: \xFFa\n  ...", 0 ],
       )
     {
         my ( $name, $rows, $passed ) = $case->@*;
