@@ -802,8 +802,8 @@ sub shim_text ($generation) {
     my $driver = $^X;
     utf8::encode($driver) if utf8::is_utf8($driver);
     my $hex = unpack 'H*', $driver;
-    $text =~ s/^my \$IDENTITY_PERL;$/my \$IDENTITY_PERL = pack 'H*', '$hex';/m;
-    $text =~ s/^my \$GENERATION = 0;$/my \$GENERATION = $generation;/m
+    $text =~ s/^my \$IDENTITY_PERL;(?=\r?$)/my \$IDENTITY_PERL = pack 'H*', '$hex';/m;
+    $text =~ s/^my \$GENERATION = 0;(?=\r?$)/my \$GENERATION = $generation;/m
       or die Test::Mutation::Message::text_of( 'shim-unprepared', generation => $generation ) . "\n";
     return $text;
 }
@@ -812,7 +812,7 @@ sub _generation_text ( $file, $generation ) {
     my $text    = _module_text($file);
     my $package = join '::', split m{/}, substr $file, 0, -length '.pm';
     my $prefix  = $file eq $COMPILER_FILE ? 'B::' : q{};
-    $text =~ s/^package \Q$package\E;$/package ${prefix}${package}::G$generation;/m
+    $text =~ s/^package \Q$package\E;(?=\r?$)/package ${prefix}${package}::G$generation;/m
       or die Test::Mutation::Message::text_of( 'shim-unprepared', generation => $generation ) . "\n";
     return $text;
 }
