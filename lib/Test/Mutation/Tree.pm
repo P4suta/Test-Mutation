@@ -94,8 +94,9 @@ sub temporary ( $parent, $prefix ) {
 signature_for find_root => ( positional => [Str], returns => Str );
 
 sub find_root ($root) {
-    $root =~ tr{\\}{/} if $^O eq 'MSWin32';
-    return $root;
+    return $root unless $^O eq 'MSWin32';
+    require Test::Mutation::Windows::Path;
+    return Test::Mutation::Windows::Path::native( Test::Mutation::Windows::Path::forward_slashes($root) );
 }
 
 signature_for snapshot => (

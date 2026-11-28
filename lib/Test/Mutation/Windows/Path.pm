@@ -14,6 +14,24 @@ sub characters ($value) {
     return Encode::decode( 'cp' . Win32::GetACP(), $value );
 }
 
+signature_for forward_slashes => ( positional => [Str], returns => Str );
+
+sub forward_slashes ($value) {
+    return characters($value) =~ tr{\\}{/}r;
+}
+
+signature_for native => ( positional => [Str], returns => Str );
+
+sub native ($value) {
+    return $value unless utf8::is_utf8($value);
+    if ( $value !~ /[^\x00-\x7f]/ ) {
+        utf8::downgrade($value);
+        return $value;
+    }
+    require Win32;
+    return Encode::encode( 'cp' . Win32::GetACP(), $value, Encode::FB_CROAK() );
+}
+
 signature_for wide => ( positional => [Str], returns => Str );
 
 sub wide ($value) {
@@ -59,6 +77,14 @@ Decodes native byte strings with the system ANSI code page and preserves Perl ch
 =head2 wide
 
 Returns a null-terminated UTF-16LE string for a wide Windows API.
+
+=head2 forward_slashes
+
+Returns a character path with forward slashes for Windows directory separators.
+
+=head2 native
+
+Returns the bytes for a Perl filesystem call in the system ANSI code page.
 
 =head2 resolved
 

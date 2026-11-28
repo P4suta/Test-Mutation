@@ -33,7 +33,7 @@ subtest 'a CP932 trail byte identifies its filename during separator conversion'
     local $INC{'Win32.pm'} = __FILE__;
     no warnings qw(once redefine);
     local *Win32::GetACP = sub { return 932 };
-    my $native = "Q:\\\x83\x5c\\lib";
+    my $native   = "Q:\\\x83\x5c\\lib";
     my $expected = "Q:/\x83\x5c/lib";
     is Test::Mutation::Tree::find_root($native), $expected,
       'the filesystem receives the original multibyte name with forward separators';
