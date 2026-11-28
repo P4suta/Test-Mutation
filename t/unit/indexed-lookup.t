@@ -211,7 +211,8 @@ subtest 'lookup reads the current file identities in one group' => sub {
     }
 };
 subtest 'a lookup with directory-based module loading uses disk metadata' => sub {
-    my $probe = <<'PERL';
+    my $program = File::Temp::tempdir( CLEANUP => 1 );
+    my $probe   = write_file( "$program/lookup.pl", <<'PERL' );
 END { print "loaded $_\n" for sort keys %INC }
 require Test::Mutation::CLI;
 local @INC = grep { !ref } @INC;
@@ -219,7 +220,7 @@ do './bin/mutation';
 die $@ || $!;
 PERL
     for my $arguments ( [ 'show', $id ], ['list'] ) {
-        open my $child, q{-|}, $^X, '-Ilib', '-e', $probe, '--', '--root', $root, @$arguments
+        open my $child, q{-|}, $^X, '-Ilib', $probe, '--root', $root, @$arguments
           or die "start the lookup: $!";
         my @output = readline $child;
         ok close($child),                        "$arguments->[0] exits successfully";
@@ -236,7 +237,8 @@ PERL
     }
 };
 subtest 'a loader-supplied parser version determines which catalog can be used' => sub {
-    my $probe = <<'PERL';
+    my $program = File::Temp::tempdir( CLEANUP => 1 );
+    my $probe   = write_file( "$program/lookup.pl", <<'PERL' );
 our ($parser_path, $parser_version) = splice @ARGV, 0, 2;
 my $module = q{
     do $main::parser_path or die $@ || $!;
@@ -256,8 +258,7 @@ PERL
         my ( $version, $generated ) = @$case;
         for my $arguments ( [ 'show', $id ], ['list'] ) {
             my $label = "$arguments->[0] with parser $version";
-            open my $child, q{-|}, $^X, '-Ilib', '-e', $probe, '--', $INC{'PPIx/Regexp.pm'}, $version,
-              '--root', $root, @$arguments
+            open my $child, q{-|}, $^X, '-Ilib', $probe, $INC{'PPIx/Regexp.pm'}, $version, '--root', $root, @$arguments
               or die "start the lookup: $!";
             my @output = readline $child;
             ok close($child),                        "$label exits successfully";
