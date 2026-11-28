@@ -116,6 +116,21 @@ PERL
 my $status = system {$^X} $^X, '-Ilib', $child;
 is $status, 0, 'reserving an identity leaves all three initially closed standard streams closed';
 
+subtest 'an unchanged standard descriptor cannot become the measurement lease' => sub {
+    my ( $attempts, @closed ) = (0);
+    no warnings 'redefine';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+    local *POSIX::open = sub (@) { return 1 };
+    local *POSIX::dup  = sub ($number) {
+        die "duplicated the same descriptor twice\n" if ++$attempts > 1;
+        return $number;
+    };
+    local *POSIX::close = sub ($number) { push @closed, $number; return 0 };
+    like Raised::error( sub { Test::Mutation::Witness::reserve($file) } ),
+      [ 'environment', 'file-unreadable', qr/standard descriptor/ ],
+      'a reserved descriptor requires an owned file above stderr';
+    is \@closed, [1], 'the failed reservation closes the acquired file once';
+};
+
 subtest 'the driver releases its own lease before deleting the workspace' => sub {
     my $workspace = Test::Mutation::Workspace::acquire($work);
     my $lease     = $workspace->directory . '/processes';
