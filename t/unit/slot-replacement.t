@@ -4,6 +4,8 @@ use Cwd        ();
 use Encode     ();
 use Errno      ();
 use File::Temp ();
+use Symbol     ();
+use XSLoader   ();
 
 my $denied;
 
@@ -19,6 +21,7 @@ BEGIN {
 use lib 't/e2e/lib';
 use Fixture qw(write_file);
 use Test::Mutation::Source;
+use Test::Mutation::Windows::Path;
 use Test::Mutation::Workspace::Slot;
 
 my $slot = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
@@ -47,5 +50,14 @@ my ( @native, $error );
     $error = 0;
     is $install->(),   ['input.pm'], 'a successful native rename completes placement';
     is scalar @native, 2,            'each request attempts exactly one native rename';
+    {
+        my @loaded;
+        local *Test::Mutation::Workspace::Slot::_replace_readonly = Symbol::gensym();    ## no critic (Variables::ProtectPrivateVars)
+        local *XSLoader::load = sub (@args) { @loaded = @args; die "native placement unavailable\n" };
+        like dies { $install->() }, qr/\Anative placement unavailable/,
+          'the first read-only replacement loads the extension';
+        is \@loaded, [ 'Test::Mutation', $Test::Mutation::Workspace::Slot::VERSION ],
+          'the placement extension matches the driver version';
+    }
 }
 done_testing;
