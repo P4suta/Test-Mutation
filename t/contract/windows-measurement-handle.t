@@ -62,5 +62,20 @@ for my $directory (@directories) {
     my $owner = Test::Mutation::Witness::native_handle("$work/tmp/1");
     ok ref($owner) && defined fileno($owner), 'a scalar caller keeps an open task handle';
 }
+my $lookup = write_file( "$base/lookup.pl", <<'PERL' );
+my ($script, $records, $driver, $package) = @ARGV;
+%ENV = ();
+require $script;
+my $which = $package->can('native_record_directory');
+my $answer = $which->($records, $driver, $script);
+exit length($answer) ? 1 : 0;
+PERL
+my @command = ( $ENV{TEST_MUTATION_SECOND_PERL} || $^X, $lookup, "$work/trace.pl", "$work/records", $^X,
+    Test::Mutation::Witness::trace_package($work) );
+is system( { $command[0] } @command ), 0, 'stale handle numbers identify no task';
+{
+    my @owners = map { scalar Test::Mutation::Witness::native_handle("$work/tmp/$_") } 1, 2;
+    is system( { $command[0] } @command ), 0, 'two inherited task directories leave the observation unassigned';
+}
 ok $workspace->release(0), 'the workspace closes every registered handle';
 done_testing;

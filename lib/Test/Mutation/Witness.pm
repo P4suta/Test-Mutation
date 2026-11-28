@@ -161,14 +161,25 @@ sub trace_package ($work) {
 signature_for reserve => ( positional => [Str], returns => FileHandle );
 
 sub reserve ($path) {
-    sysopen my $file, $path, Fcntl::O_RDONLY()
-      or Test::Mutation::Error::raise( 'file-unreadable', path => $path, reason => "$!" );
-    return $file if fileno($file) > 2;
-    my $number = fcntl $file, Fcntl::F_DUPFD(), 3;
+    my $number = POSIX::open( $path, Fcntl::O_RDONLY() );
     defined $number or Test::Mutation::Error::raise( 'file-unreadable', path => $path, reason => "$!" );
-    open my $slot, '<&=', $number
-      or Test::Mutation::Error::raise( 'file-unreadable', path => $path, reason => "$!" );
-    return $slot;
+    my @streams;
+    while ( defined $number && $number <= 2 ) {
+        push @streams, $number;
+        $number = POSIX::dup($number);
+    }
+    my $duplicate_error = defined $number ? undef : "$!";
+    for my $stream (@streams) {
+        POSIX::close($stream);
+    }
+    Test::Mutation::Error::raise( 'file-unreadable', path => $path, reason => $duplicate_error ) if defined $duplicate_error;
+    my $file;
+    unless ( open $file, '<&=', $number ) {
+        my $reason = "$!";
+        POSIX::close($number);
+        Test::Mutation::Error::raise( 'file-unreadable', path => $path, reason => $reason );
+    }
+    return $file;
 }
 
 signature_for inherit => ( positional => [ Str, PositiveInt ], returns => Int );
