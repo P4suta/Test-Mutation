@@ -15,6 +15,6 @@ for my $case (
 {
     my ( $flavor, $path, $expected ) = @$case;
     local @File::Spec::ISA = ($flavor);
-    is Test::Mutation::CompilerInputs::_absolute($path), $expected, "the compiler resolves $path";
+    is Test::Mutation::CompilerInputs::_absolute($path), $expected, "the compiler resolves $path";    ## no critic (Subroutines::ProtectPrivateSubs)
 }
 done_testing;

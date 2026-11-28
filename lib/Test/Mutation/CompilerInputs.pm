@@ -20,9 +20,7 @@ my $initial_reads = _opened( \%ENV );
 
 sub _absolute {
     my ($path) = @_;
-    my $absolute = File::Spec->rel2abs($path);
-    $absolute =~ tr{\\}{/} if File::Spec->isa('File::Spec::Win32');
-    return $absolute;
+    return join '/', File::Spec->splitdir( File::Spec->rel2abs($path) );
 }
 
 sub _opened {
