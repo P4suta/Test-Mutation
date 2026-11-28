@@ -114,6 +114,8 @@ subtest 'Linux child identity and final wait state supply the proof input' => su
         [ 'Pool/Linux', 'my $info = "\0" x 128;',            'return (0, 0); my $info = "\0" x 128;' ],
         [ 'Pool/Posix', q{kill 'KILL', $pid if !$waited},    q{$pid = $other; kill 'KILL', $pid if !$waited} ],
         [ 'Pool/Posix', q{_signal_command( $pid, 'KILL' );}, q{_wait( $pid, 0 ); _signal_command( $pid, 'KILL' );} ],
+        [ 'Pool/Posix', 'my $pid = fork;',                   'Test::Mutation::Pool::Linux::adopt(); my $pid = fork;' ],
+        [ 'Pool/Posix', 'local $SIG{CHLD} = sub { syswrite $woken, q{.}; return };', q{local $SIG{CHLD} = 'IGNORE';} ],
         [
             'Pool/Posix',
             'while ( Test::Mutation::Pool::Linux::has_children() )',
