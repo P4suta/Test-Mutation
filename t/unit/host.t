@@ -261,6 +261,7 @@ subtest 'processors reads the files of the platform' => sub {
 };
 
 subtest 'processors runs sysctl only where the list of processors is missing' => sub {
+    plan skip_all => 'the system sysctl probe uses a POSIX command' if $^O eq 'MSWin32';
     my $listed  = platform( 'proc/cpuinfo' => "processor\t: 0\nmodel\t: a\n\nprocessor\t: 1\nmodel\t: a\n" );
     my $missing = platform();
     my $command = "$missing/sysctl";
