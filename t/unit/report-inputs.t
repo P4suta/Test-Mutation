@@ -369,13 +369,18 @@ subtest 'unreadable entries cannot hide a verified report in another directory' 
 };
 
 subtest 'a socket at a former report path is never opened as a report' => sub {
-    my $directory = File::Temp::tempdir( DIR => '/tmp', CLEANUP => 1 );
+    my $directory = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
     my $path      = write_file( "$directory/mutation.json", 'previous output' );
     Test::Mutation::Report::Publication::record( $directory, $directory,
         { 'mutation.json' => Digest::SHA::sha256_hex('previous output') } );
     unlink $path or die "remove report: $!";
-    my $socket = IO::Socket::UNIX->new( Type => Socket::SOCK_STREAM(), Local => $path, Listen => 1 )
-      or die "listen: $!";
+    my $caller = Cwd::getcwd() or die "read the current directory: $!";
+    chdir $directory or die "enter the socket directory: $!";
+    my $socket = eval { IO::Socket::UNIX->new( Type => Socket::SOCK_STREAM(), Local => 'mutation.json', Listen => 1 ) };
+    my $reason = $@ || "$!";
+    chdir $caller or die "return from the socket directory: $!";
+    Capability::has( 'unix-domain-sockets', defined $socket, "the fixture cannot listen on a Unix socket ($reason)" )
+      or return;
     chmod 0600, $path or die "change socket mode: $!";
     my $view;
     ok lives { $view = Test::Mutation::Store::Key::project( $directory, [], [] ) },
