@@ -59,6 +59,7 @@ BEGIN {
 }
 
 use lib 't/contract/lib', 't/e2e/lib', 't/lib';
+use Capability;
 use Gate;
 use Invariants;
 use Library;
@@ -447,15 +448,18 @@ copied( $from, directory( 'linked'     => 'a file' ), 'linked' );
     local $failing{pipe} = 1;
     pooled();
 }
-{
-    local $failing{sysread} = 1;
-    like pooled(), qr/\Acannot read process output: \S/, 'an output failure reports the unread stream';
-}
-{
-    local $failing{waitpid} = $$;
-    my $cause = do { local $! = Errno::ECHILD(); "$!" };
-    like pooled(), qr/\Acannot wait for a process: \Q$cause\E/, 'an unavailable command status gives its system cause';
-}
+subtest 'POSIX stream and wait failures report their system cause' => sub {
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'the failures use POSIX reads and child waits' ) or return;
+    {
+        local $failing{sysread} = 1;
+        like pooled(), qr/\Acannot read process output: \S/, 'an output failure reports the unread stream';
+    }
+    {
+        local $failing{waitpid} = $$;
+        my $cause = do { local $! = Errno::ECHILD(); "$!" };
+        like pooled(), qr/\Acannot wait for a process: \Q$cause\E/, 'an unavailable command status gives its system cause';
+    }
+};
 {
     local $failing{close} = 1;
     pooled();
@@ -624,9 +628,12 @@ subtest 'run and exec report the workspace retained after an unverified lease' =
             is $result->{exit}, $exit, "$command returns its status for a tool failure";
             $diagnostic = $result->{stderr};
         }
-        my ($retained) = glob "$temporary/mutation-*";
-        ok defined $retained, "$command preserves the workspace";
-        next if !defined $retained;
+        opendir my $entries, $temporary or die "read temporary directory: $!";
+        my @retained = grep { /\Amutation-/ } readdir $entries;
+        closedir $entries or die "close temporary directory: $!";
+        is scalar @retained, 1, "$command preserves exactly one workspace";
+        next if @retained != 1;
+        my $retained = "$temporary/$retained[0]";
         is \@checked, ["$retained/processes"], 'the release decision uses the original lease check once';
         like $diagnostic, qr/\Q$retained\E/, "$command identifies the retained directory";
         my $marker = $command eq 'exec' ? 'kept' : 'owner';
