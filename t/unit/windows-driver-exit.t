@@ -4,9 +4,10 @@ use Cwd         ();
 use File::Temp  ();
 use Time::HiRes ();
 use lib 't/lib';
+use Capability;
 use FixtureProcess qw(observe_exit);
 
-plan skip_all => 'Windows job objects require native Windows' unless $^O eq 'MSWin32';
+Capability::need( 'windows-native', $^O eq 'MSWin32', 'Windows job objects require native Windows' );
 require Win32::Process;
 require Test::Mutation::Pool::Windows;
 

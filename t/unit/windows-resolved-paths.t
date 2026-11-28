@@ -1,6 +1,8 @@
 use v5.36;
 use utf8;
 use Test2::V0;
+use lib 't/lib';
+use Capability;
 use Cwd        ();
 use Encode     ();
 use File::Spec ();
@@ -48,11 +50,16 @@ if ( $^O eq 'MSWin32' ) {
     like $target, qr{/directory\z}, 'the native handle locates the directory';
     ok defined $resolve->( $file->filename ), 'the native handle locates regular files';
     is $resolve->("$base/absent"), undef, 'missing paths cannot contribute an invented target';
-  SKIP: {
-        skip 'this account cannot create directory symbolic links', 2 unless symlink "$base/directory", "$base/alias";
+    subtest 'directory symbolic links identify the same native target' => sub {
+        return
+          unless Capability::has(
+            'directory-symlinks',
+            symlink( "$base/directory", "$base/alias" ),
+            'this account cannot create directory symbolic links'
+          );
         is $resolve->("$base/alias"), $target, 'a directory link identifies its final directory';
         my ( undef, undef, $name ) = File::Spec->splitpath( $file->filename );
         is $resolve->("$base/alias/$name"), $resolve->( $file->filename ), 'a link in a parent path resolves too';
-    }
+    };
 }
 done_testing;

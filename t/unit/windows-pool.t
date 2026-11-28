@@ -1,6 +1,7 @@
 use v5.36;
 use Test2::V0;
 use lib 't/lib';
+use Capability;
 use FixtureProcess qw(has_exited read_pid);
 use Config         qw(%Config);
 use Digest::SHA    ();
@@ -8,7 +9,7 @@ use Encode         ();
 use File::Copy     ();
 use File::Temp     ();
 
-plan skip_all => 'Windows job objects require native Windows' unless $^O eq 'MSWin32';
+Capability::need( 'windows-native', $^O eq 'MSWin32', 'Windows job objects require native Windows' );
 require Test::Mutation::Pool;
 
 my $dir = File::Temp::tempdir( CLEANUP => 1 );
@@ -128,7 +129,7 @@ subtest 'wide arguments and environment reach a Unicode process' => sub {
 
 subtest 'native path bytes survive alongside Unicode arguments' => sub {
     require Win32;
-    plan skip_all => 'the fixture uses UTF-8 process bytes' unless Win32::GetACP() == 65001;
+    return unless Capability::has( 'utf8-code-page', Win32::GetACP() == 65001, 'the fixture uses UTF-8 process bytes' );
     my $bytes = Encode::encode_utf8("\x{65E5}");
     my $cwd   = "$dir/$bytes";
     mkdir $cwd or die "create native working directory: $!";
@@ -161,7 +162,7 @@ subtest 'output and TAP stop a running task' => sub {
 };
 
 subtest 'Perl interpreter threads do not share native process ownership' => sub {
-    plan skip_all => 'Perl interpreter threads are unavailable' unless $Config{useithreads};
+    return unless Capability::has( 'perl-threads', $Config{useithreads}, 'Perl interpreter threads are unavailable' );
     require threads;
     require Scalar::Util;
     my $selector     = Test::Mutation::Pool::Windows::selector();

@@ -1,5 +1,7 @@
 use v5.36;
 use Test2::V0;
+use lib 't/lib';
+use Capability;
 use Config     qw(%Config);
 use Fcntl      qw(LOCK_EX LOCK_NB LOCK_SH);
 use File::Temp ();
@@ -51,8 +53,8 @@ is [ sort readdir $dir ], [qw(. ..)], 'locking leaves no file in the measured di
 closedir $dir or die "close the directory: $!";
 
 subtest 'a second Perl interpreter retains no Windows report handle' => sub {
-    plan skip_all => 'Windows native handles'                   unless $^O eq 'MSWin32';
-    plan skip_all => 'Perl interpreter threads are unavailable' unless $Config{useithreads};
+    return unless Capability::has( 'windows-native', $^O eq 'MSWin32',     'Windows native handles' );
+    return unless Capability::has( 'perl-threads',   $Config{useithreads}, 'Perl interpreter threads are unavailable' );
     require threads;
     require Scalar::Util;
     my $writer = take( $directory, LOCK_EX );

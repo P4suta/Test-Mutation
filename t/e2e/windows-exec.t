@@ -5,10 +5,11 @@ use File::Temp ();
 use IPC::Open3 ();
 use JSON::PP   ();
 use Symbol     ();
-use lib 't/e2e/lib';
+use lib 't/e2e/lib', 't/lib';
+use Capability;
 use Fixture qw(copy_of write_file);
 
-plan skip_all => 'Windows job objects require native Windows' unless $^O eq 'MSWin32';
+Capability::need( 'windows-native', $^O eq 'MSWin32', 'Windows job objects require native Windows' );
 require Win32::Process;
 
 my $root = copy_of('calc');

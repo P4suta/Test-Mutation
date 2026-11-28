@@ -3,14 +3,15 @@ use Test2::V0;
 use Cwd        ();
 use Encode     ();
 use File::Temp ();
-use lib 't/e2e/lib';
+use lib 't/e2e/lib', 't/lib';
+use Capability;
 use Fixture qw(write_file);
 use Test::Mutation::Record;
 use Test::Mutation::Runner;
 use Test::Mutation::Workspace;
 use Test::Mutation::Witness;
 
-plan skip_all => 'the Windows pool passes native handles' unless $^O eq 'MSWin32';
+Capability::need( 'windows-native', $^O eq 'MSWin32', 'the Windows pool passes native handles' );
 require Win32;
 my $page = 'cp' . Win32::GetACP();
 my ($name) = grep { defined } map {

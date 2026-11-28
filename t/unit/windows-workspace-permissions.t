@@ -1,9 +1,11 @@
 use v5.36;
 use Test2::V0;
+use lib 't/lib';
+use Capability;
 use File::Temp ();
 use Test::Mutation::Tree;
 
-plan skip_all => 'Windows file security descriptors require native Windows' unless $^O eq 'MSWin32';
+Capability::need( 'windows-native', $^O eq 'MSWin32', 'Windows file security descriptors require native Windows' );
 
 my $parent = File::Temp::tempdir( CLEANUP => 1 );
 my $shell  = "$ENV{SystemRoot}/System32/WindowsPowerShell/v1.0/powershell.exe";
