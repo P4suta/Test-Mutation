@@ -40,15 +40,24 @@ sub physical ($path) {
 signature_for relative => ( positional => [ Str, Str ], returns => Str );
 
 sub relative ( $root, $path ) {
-    return join '/', File::Spec->splitdir( File::Spec->abs2rel( $path, $root ) );
+    my $relative = join '/', File::Spec->splitdir( _relative( $root, $path ) );
+    return $^O eq 'MSWin32' ? Test::Mutation::Windows::Path::native($relative) : $relative;
 }
 
 signature_for contains => ( positional => [ Str, Str ], returns => Bool );
 
 sub contains ( $root, $path ) {
-    my $relative = File::Spec->abs2rel( $path, $root );
+    my $relative = _relative( $root, $path );
     my ($first) = File::Spec->splitdir($relative);
     return !File::Spec->file_name_is_absolute($relative) && $first ne File::Spec->updir;
+}
+
+sub _relative ( $root, $path ) {
+    if ( $^O eq 'MSWin32' ) {
+        require Test::Mutation::Windows::Path;
+        ( $root, $path ) = map { Test::Mutation::Windows::Path::characters($_) } $root, $path;
+    }
+    return File::Spec->abs2rel( $path, $root );
 }
 
 signature_for make => ( positional => [ Slurpy [ ArrayRef [Str] ] ], returns => Int );
