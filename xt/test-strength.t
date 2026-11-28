@@ -39,12 +39,13 @@ subtest 'the gate rejects a test that drops the failed original from its input d
 };
 
 subtest 'the gate rejects a merge test that only counts compiled duplicates' => sub {
-    my $tests = Test::Mutation::Source::read_bytes('t/unit/merge.t');
-    my $group = 'a compiled duplicate names the first undetected mutant in its own file';
-    my $fault = { 'self-reference' => $group };
-    my $adapter = ['-MTestStrengthMerge'];
+    my $tests   = Test::Mutation::Source::read_bytes('t/unit/merge.t');
+    my $group   = 'a compiled duplicate names the first undetected mutant in its own file';
+    my $fault   = { 'self-reference' => $group };
+    my $adapter = [ '-Ixt/controls', '-MTestStrengthMerge' ];
     is TestStrength::missed( $tests, $fault, $adapter ), [], 'the merge suite checks which mutant represents each copy';
-    my $weaker = TestStrength::change_assertion( $tests, 'the report identifies the earlier change', sub { return q{} } );
+    my $weaker =
+      TestStrength::change_assertion( $tests, 'the report identifies the earlier change', sub { return q{} } );
     is TestStrength::missed( $weaker, $fault, $adapter ), ['self-reference'],
       'checking the score and reason alone misses a report that points to itself';
     push @observed_mutations, $weaker;
