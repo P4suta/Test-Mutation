@@ -1,6 +1,7 @@
 use v5.36;
 use Test2::V0;
 use File::Temp  ();
+use File::Spec  ();
 use Config      qw(%Config);
 use Cwd         ();
 use Digest::SHA ();
@@ -30,8 +31,16 @@ is Test::Mutation::Store::Key::tree( $root, ['A.pm'] ), $original, 'targets have
 write_file( "$root/data.txt", "other\n" );
 isnt Test::Mutation::Store::Key::tree( $root, ['A.pm'] ), $original, 'a same-size change to a data file counts';
 write_file( "$root/data.txt", "first\n" );
+my $mode = ( stat "$root/data.txt" )[2] & oct '111';
 chmod 0755, "$root/data.txt" or die $!;
-isnt Test::Mutation::Store::Key::tree( $root, ['A.pm'] ), $original, 'an executable bit changes the project input';
+
+if ( ( ( stat "$root/data.txt" )[2] & oct '111' ) != $mode ) {
+    isnt Test::Mutation::Store::Key::tree( $root, ['A.pm'] ), $original, 'an executable bit changes the project input';
+}
+else {
+    is Test::Mutation::Store::Key::tree( $root, ['A.pm'] ), $original,
+      'unchanged executable bits preserve the project input';
+}
 
 subtest 'a project or workspace fingerprint visits each included file once' => sub {
     my $file = Test::Mutation::Store::Key->can('file');
@@ -206,7 +215,8 @@ subtest 'the project key follows directory aliases independently and terminates 
     my $data = Digest::SHA::sha256_hex('data');
     my @expected;
     for my $name (qw(a b)) {
-        push @expected, 'link', $name, '../external', 'directory', $name, 'file', "$name/item", 0, $data;
+        push @expected, 'link', $name, File::Spec->catfile( '..', 'external' ), 'directory', $name, 'file',
+          "$name/item", 0, $data;
     }
     push @expected, 'link', 'loop', q{.}, 'directory', 'loop', 'link', 'missing', 'absent';
     is Test::Mutation::Store::Key::tree( $tree, [] ), Test::Mutation::Store::Key::digest(@expected),
