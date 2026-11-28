@@ -1,6 +1,9 @@
 use v5.36;
 use Test2::V0;
 use Symbol ();
+use POSIX  ();
+use lib 't/lib';
+use Capability;
 use Test::Mutation::Report::Live;
 use Test::Mutation::Event;
 use Test::Mutation::Signals;
@@ -186,6 +189,29 @@ subtest 'phase events identify their start and only the measuring process publis
     my $unopened = Symbol::gensym();
     is ref Test::Mutation::Report::Live::listener( $unopened, 0, 0, sub { return 0 }, 'processors' ), 'CODE',
       'an unopened glob can receive a listener before the caller attaches its stream';
+};
+
+subtest 'a child does not publish a tick through the inherited listener' => sub {
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'the watch is inherited across a native fork' ) or return;
+    my ( $time, $ticks ) = ( 0, 0 );
+    Test::Mutation::Event::during(
+        sub { ++$ticks },
+        sub {
+            $time = 5;
+            my $pid = fork;
+            die "fork: $!" unless defined $pid;
+            if ( !$pid ) {
+                Test::Mutation::Event::checkpoint();
+                POSIX::_exit($ticks);
+            }
+            my $waited = waitpid $pid, 0;
+            my $status = $?;
+            is $waited, $pid, 'the watched process reaps its child';
+            is $status, 0,    'the child leaves the ready listener alone';
+            return 1;
+        },
+        sub { return $time },
+    );
 };
 
 done_testing;
