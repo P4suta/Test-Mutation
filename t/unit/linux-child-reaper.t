@@ -13,6 +13,17 @@ BEGIN {
         die "unexpected operating system call\n" unless $kernel{call};
         return $kernel{call}->(@_);
     };
+    *CORE::GLOBAL::sysread = sub : prototype(*\$$;$) ( $handle, $buffer, $length, @offset ) {
+        if ( $kernel{reads} && caller eq 'Test::Mutation::Pool::Linux' ) {
+            if ( my $error = shift $kernel{reads}->@* ) {
+                $OS_ERROR = $error;    ## no critic (Variables::RequireLocalizedPunctuationVars)
+                return;
+            }
+            $length = 2 if $length > 2;
+        }
+        return CORE::sysread( $handle, $$buffer, $length, $offset[0] ) if @offset;
+        return CORE::sysread( $handle, $$buffer, $length );
+    };
 }
 
 use Test::Mutation::Pool::Linux;
@@ -215,6 +226,14 @@ subtest 'procfs distinguishes an empty child table from a read failure' => sub {
     close $out            or die "close $file: $!";
     my $read = Test::Mutation::Pool::Linux->can('_read_proc');
     is $read->($file), '24 61 ', 'all child records were read';
+    {
+        local $kernel{reads} = [ 0, Errno::EINTR() ];
+        is $read->($file), '24 61 ', 'an interrupted read resumes after the first child record has begun';
+    }
+    {
+        local $kernel{reads} = [ 0, Errno::EIO() ];
+        is $read->($file), undef, 'a read error after partial data invalidates the entire table';
+    }
     open $out, '>:raw', $file or die "open $file: $!";
     close $out or die "close $file: $!";
     is $read->($file),                 q{},   'zero bytes are a valid snapshot';
