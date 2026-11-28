@@ -3,7 +3,7 @@ use warnings;
 use Config qw(%Config);
 use Test::More;
 use lib 't/shim/lib';
-use ShimHarness qw(lib_dir project run_perl write_file);
+use ShimHarness qw(lib_dir project run_bare run_perl write_file);
 
 sub compile_record {
     my ( $root, $name, $operands, %environment ) = @_;
@@ -241,44 +241,55 @@ BEGIN {
 }
 use Test::Mutation::CompilerInputs ();
 PERL
-my $closed    = "$root/records/closed";
-my $close_run = run_perl(
-    root => $root,
-    env  => { TEST_MUTATION_COMPILER_INPUTS => $closed, TEST_MUTATION_COMPILER_READS => q{} },
-    args => [ '-I' . lib_dir(), '-c', 'closing.pl' ],
-);
-is $close_run->{status}, 0, 'a record close error preserves the success of the target compilation';
-like $close_run->{stderr}, qr/record descriptor closed/, 'the compiler flushed its record before the descriptor closed';
-ok !-e $closed, 'a record with a failed close is discarded even if all bytes reached the file';
 
-my @kinds = ('file');
-push @kinds, 'symlink' if $Config{d_symlink};
-for my $kind (@kinds) {
-    my $replacement = "$root/$kind-replacement";
-    if ( $kind eq 'symlink' ) {
-        symlink $literal, $replacement or die "symlink replacement: $!";
-    }
-    else {
-        write_file( $replacement, "literal\n" );
-    }
-    my $swapped  = "$root/records/swapped-$kind";
-    my $swap_run = run_perl(
-        root => $root,
+sub close_record {
+    my ( $directory, $path, $replacement, $perl ) = @_;
+    my %run = (
+        root => $directory,
         env  => {
-            TEST_MUTATION_COMPILER_INPUTS => $swapped,
+            TEST_MUTATION_COMPILER_INPUTS => $path,
             TEST_MUTATION_COMPILER_READS  => q{},
             REPLACE_RECORD_WITH           => $replacement,
         },
         args => [ '-I' . lib_dir(), '-c', 'closing.pl' ],
     );
-    is $swap_run->{status}, 0, "a replacement $kind preserves the target compilation" or diag $swap_run->{stderr};
-    my $line;
-    if ( open my $saved, '<:raw', $swapped ) {
-        $line = <$saved>;
-        close $saved or die "close replacement: $!";
-    }
-    is $line, "literal\n", "discarding a failed output preserves the replacement $kind";
-    ok -l $swapped, 'the replacement keeps its symbolic link' if $kind eq 'symlink';
+    return $perl ? run_bare( %run, perl => $perl ) : run_perl(%run);
+}
+
+my @targets = ( [ 'current', undef ] );
+push @targets, [ 'selected', $ENV{TEST_MUTATION_SECOND_PERL} ] if $ENV{TEST_MUTATION_SECOND_PERL};
+for my $target (@targets) {
+    my ( $name, $perl ) = @{$target};
+    subtest "$name compiler record handles" => sub {
+        my $closed    = "$root/records/$name-closed";
+        my $close_run = close_record( $root, $closed, q{}, $perl );
+        is $close_run->{status}, 0, 'a record close error preserves the success of the target compilation';
+        like $close_run->{stderr}, qr/record descriptor closed/, 'the compiler closed its record after writing';
+        ok !-e $closed, 'a record with a failed close is discarded even if all bytes reached the file';
+
+        my @kinds = ('file');
+        push @kinds, 'symlink' if $Config{d_symlink};
+        for my $kind (@kinds) {
+            my $replacement = "$root/$name-$kind-replacement";
+            if ( $kind eq 'symlink' ) {
+                symlink $literal, $replacement or die "symlink replacement: $!";
+            }
+            else {
+                write_file( $replacement, "literal\n" );
+            }
+            my $swapped  = "$root/records/$name-swapped-$kind";
+            my $swap_run = close_record( $root, $swapped, $replacement, $perl );
+            is $swap_run->{status}, 0, "a replacement $kind preserves the target compilation"
+              or diag $swap_run->{stderr};
+            my $line;
+            if ( open my $saved, '<:raw', $swapped ) {
+                $line = <$saved>;
+                close $saved or die "close replacement: $!";
+            }
+            is $line, "literal\n", "discarding a failed output preserves the replacement $kind";
+            ok -l $swapped, 'the replacement keeps its symbolic link' if $kind eq 'symlink';
+        }
+    };
 }
 
 done_testing;
