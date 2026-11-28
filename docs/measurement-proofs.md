@@ -28,13 +28,13 @@ Native tests measure process lifetime, the behavior of the filesystem, and recov
 
 The driver sends termination requests over a private socket.
 The supervisor calls `setsid` before starting the command.
-The group target exists only when the supervisor's PID matches both its new session ID and its current process group ID.
-For a direct signal to the command, the supervisor checks that its own child remains unreaped.
+On the portable POSIX path, the supervisor signals its group only when its PID matches both its new session ID and its current process group ID.
+Before signaling its command directly, the supervisor checks that the child remains unreaped.
 The proofs distinguish a running supervisor from a controller, a collected supervisor, and a process observed through a workspace lease.
 A reported PID gives the last three states no signal target.
 
 The source check matches the fork and wait paths, control messages, and signal operations to the model.
-It checks the library's explicit Perl calls to `kill` and `waitpid` and the calls into the supervisor's private termination functions.
+It checks the library's explicit Perl calls to `kill`, `waitpid`, and `syscall`, and the calls into the supervisor's private termination functions.
 The inherited POSIX signal handler can resend a signal to its own process.
 The numeric proof bounds positive targets and their negated process groups using the platform's C integer limit.
 [Linux signal targets](https://man7.org/linux/man-pages/man2/kill.2.html)
@@ -46,8 +46,25 @@ When another thread reaps children of the controller, the wait proof establishes
 Tests exercise real sockets and workspace leases.
 Substitutes for process calls check external reaping and reject invalid targets without sending signals.
 
+The Linux path requires an x86-64 or AArch64 LP64 build and a dedicated supervisor that verifies its child subreaper registration before running the command.
+The command starts in its own process group within the supervisor's session.
+Before signaling the group, the supervisor uses `waitid(P_PID)` with `WNOWAIT` to check its direct child without consuming the exit status.
+The unreaped child reserves its PID until the supervisor collects it.
+The supervisor can signal the child directly when the kernel reports no exit and the child's group ID differs from its PID.
+[Linux child subreapers](https://man7.org/linux/man-pages/man2/PR_SET_CHILD_SUBREAPER.2const.html) · [Linux child wait semantics](https://man7.org/linux/man-pages/man2/waitpid.2.html)
+
+The supervisor reads candidate PIDs from its own thread's `children` file in procfs.
+Before signaling a candidate, it requires `waitpid(candidate, WNOHANG)` to return zero.
+Procfs may omit a child during concurrent exits.
+Successful cleanup requires `waitid(P_ALL)` to report `ECHILD` regardless of the candidate list.
+A wait error or cleanup deadline can prevent a successful result.
+Linux tests observe a private socket held by a child in a separate process group or by a double-forked daemon.
+They require EOF when the pool reports task completion and when an interruption returns control to its caller.
+[Linux procfs child listing](https://man7.org/linux/man-pages/man5/proc_tid_children.5.html)
+
 The checker tests a reversed shard predicate, an extra admission at capacity, and a lower bound that admits process 1.
 It also supplies a caller's PID, a collected supervisor's PID, and mismatched session and group identities as candidate signal targets.
+Linux counterexamples accept an exit report for another child, signal a candidate after a failed wait, or declare cleanup complete on a wait error other than `ECHILD`.
 Each change must fail its corresponding theorem.
 The project inspects theorem dependencies using Lean's validation procedure.
 [Lean reference](https://lean-lang.org/doc/reference/latest/ValidatingProofs/)
