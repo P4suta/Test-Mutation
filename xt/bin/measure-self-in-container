@@ -2,8 +2,16 @@
 set -eu
 
 case "$#:$*" in
-0:) task=measure ;;
-'3:prove -l xt/mutants') task=corpus ;;
+0:)
+	task=measure
+	cpus=3
+	memory=4g
+	;;
+'3:prove -l xt/mutants')
+	task=corpus
+	cpus=2
+	memory=8g
+	;;
 *)
 	echo 'Expected either a self-measurement or the xt/mutants corpus.' >&2
 	exit 2
@@ -32,7 +40,7 @@ esac
 
 set -- docker run --init --rm --pid= --network=none --read-only --cap-drop=ALL \
 	--security-opt=no-new-privileges --user=1000:1000 \
-	--cpus=3 --memory=4g --memory-swap=4g --pids-limit=1024 \
+	--cpus="${cpus}" --memory="${memory}" --memory-swap="${memory}" --pids-limit=1024 \
 	--tmpfs /work:exec,size=3g,uid=1000,gid=1000,mode=0755 \
 	--tmpfs /tmp:exec,size=512m,mode=1777 \
 	--mount "type=bind,source=${scratch}/candidate.bundle,target=/candidate.bundle,readonly"
