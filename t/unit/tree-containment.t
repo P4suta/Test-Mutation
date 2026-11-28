@@ -4,6 +4,10 @@ use File::Spec::Unix  ();
 use File::Spec::Win32 ();
 use Test::Mutation::Tree;
 
+isa_ok dies { Test::Mutation::Tree::physical( [] ) }, ['Error::TypeTiny'], 'a physical path requires a filesystem name';
+isa_ok dies { Test::Mutation::Tree::relative( '/project', [] ) }, ['Error::TypeTiny'],
+  'a relative path requires a filesystem name for the source';
+
 for my $case (
     [ 'File::Spec::Unix',  '/project',        '/project',            1 ],
     [ 'File::Spec::Unix',  '/project',        '/project/..lib',      1 ],
