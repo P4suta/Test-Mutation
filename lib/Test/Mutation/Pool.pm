@@ -332,14 +332,15 @@ sub _supervise ( $pool, $slot, $now ) {
 }
 
 sub _ask_to_end ( $pool, $slot, $now, $cause ) {
-    $slot->{$cause} = 1;
     if ( $slot->{job} ) {
+        $slot->{$cause} = 1;
         $slot->{job}->end_job;
         $slot->{status} = $slot->{job}->exit_code << 8;
         $slot->{ended}  = $pool->{clock}->now;
         return;
     }
     $slot->{asked} = $now;
+    $slot->{cause} = $cause;
     Test::Mutation::Pool::Posix::request( $slot->{process}, 'T' );
     return;
 }
@@ -357,8 +358,10 @@ sub _reaped ( $slot, $now ) {
 sub _collect ( $pool, $slot ) {
     $pool->{select}->remove( $slot->{handles}{control} );
     $slot->{collecting} = 1;
-    $slot->{status}     = Test::Mutation::Pool::Posix::finish( $slot->{process} );
-    $slot->{ended}      = $pool->{clock}->now;
+    my $result = Test::Mutation::Pool::Posix::finish( $slot->{process} );
+    $slot->{status}           = $result->{status};
+    $slot->{ended}            = $pool->{clock}->now;
+    $slot->{ $slot->{cause} } = 1 if $slot->{cause} && $result->{requested};
     return;
 }
 

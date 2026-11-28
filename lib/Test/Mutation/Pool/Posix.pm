@@ -4,7 +4,7 @@ use Errno           ();
 use IO::Select      ();
 use POSIX           ();
 use Socket          ();
-use Types::Standard qw(ArrayRef CodeRef Dict Enum FileHandle Int Undef);
+use Types::Standard qw(ArrayRef Bool CodeRef Dict Enum FileHandle Int Undef);
 use Type::Params    qw(signature_for);
 use Test::Mutation::Error;
 use Test::Mutation::Try;
@@ -13,7 +13,7 @@ use Test::Mutation::Types qw(PosixChildPid);
 our $VERSION = '0.001';
 
 my $SUPERVISOR = Dict [ pid => PosixChildPid, channel => FileHandle ];
-my $REPLY_SIZE = length pack 'CN', 0, 0;
+my $REPLY_SIZE = length pack 'CCN', 0, 0, 0;
 
 signature_for start => (
     positional => [ CodeRef, ArrayRef [FileHandle], ArrayRef [FileHandle], { default => sub { [] } } ],
@@ -52,7 +52,7 @@ sub request ( $supervisor, $request ) {
     return;
 }
 
-signature_for finish => ( positional => [$SUPERVISOR], returns => Int );
+signature_for finish => ( positional => [$SUPERVISOR], returns => Dict [ status => Int, requested => Bool ] );
 
 sub finish ($supervisor) {
     my $reply = q{};
@@ -71,8 +71,8 @@ sub finish ($supervisor) {
     if ( length($reply) != $REPLY_SIZE ) {
         return Test::Mutation::Error::raise( 'process-wait-failed', reason => 'the supervisor ended without a result' );
     }
-    my ( $result, $value ) = unpack 'CN', $reply;
-    return $value if $result == 1;
+    my ( $result, $requested, $value ) = unpack 'CCN', $reply;
+    return { status => $value, requested => $requested } if $result == 1;
     local $! = $value;
     return Test::Mutation::Error::raise( 'process-unstartable', reason => "$!" ) if $result == 0;
     return Test::Mutation::Error::raise( 'process-wait-failed', reason => "$!" );
@@ -80,7 +80,7 @@ sub finish ($supervisor) {
 
 sub _serve ( $channel, $command, $streams ) {
     my $session = POSIX::setsid();
-    return _send( $channel, pack 'CN', 0, 0 + $! ) unless defined $session && $session == $$;
+    return _reply( $channel, 0, 0, 0 + $! ) unless defined $session && $session == $$;
 
     Test::Mutation::Try::with_cleanup( sub { _supervise( $channel, $command, $streams ); return 1 },
         sub { return _signal_group('KILL') } );
@@ -88,11 +88,11 @@ sub _serve ( $channel, $command, $streams ) {
 }
 
 sub _supervise ( $channel, $command, $streams ) {
-    pipe my $wake, my $woken or return _reply( $channel, 0, 0 + $! );
+    pipe my $wake, my $woken or return _reply( $channel, 0, 0, 0 + $! );
     local $SIG{CHLD} = sub { syswrite $woken, q{.}; return };
     local $SIG{TERM} = sub { return };
     my $child = fork;
-    return _reply( $channel, 0, 0 + $! ) unless defined $child;
+    return _reply( $channel, 0, 0, 0 + $! ) unless defined $child;
     if ( !$child ) {
         close $_ or POSIX::_exit(127) for $channel, $wake, $woken;
         local $SIG{TERM} = 'DEFAULT';
@@ -111,17 +111,18 @@ sub _supervise ( $channel, $command, $streams ) {
     );
     if ( exists $attempt->{error} ) {
         _force($pid);
-        return _reply( $channel, 2, Errno::EIO() );
+        return _reply( $channel, 2, 0, Errno::EIO() );
     }
-    my ( $waited, $status ) = $attempt->{value}->@*;
-    return _reply( $channel, $waited > 0 ? 1 : 2, $status );
+    my ( $waited, $status, $requested ) = $attempt->{value}->@*;
+    return _reply( $channel, $waited > 0 ? 1 : 2, $requested, $status );
 }
 
 sub _drive ( $channel, $wake, $pid ) {
-    my $events = IO::Select->new( $wake, $channel );
+    my $events    = IO::Select->new( $wake, $channel );
+    my $requested = 0;
     while (1) {
         my ( $waited, $status ) = _wait( $pid, POSIX::WNOHANG() );
-        return ( $waited, $status ) if $waited;
+        return ( $waited, $status, $requested ) if $waited;
 
         for my $ready ( $events->can_read ) {
             if ( $ready == $wake ) {
@@ -129,11 +130,15 @@ sub _drive ( $channel, $wake, $pid ) {
                 next;
             }
             if ( _receive( $channel, 1 ) eq 'T' ) {
+                ( $waited, $status ) = _wait( $pid, POSIX::WNOHANG() );
+                return ( $waited, $status, $requested ) if $waited;
                 _signal_group('TERM');
+                $requested = 1;
                 next;
             }
 
-            return _force($pid);
+            my ( $forced_wait, $forced_status, $forced ) = _force($pid);
+            return ( $forced_wait, $forced_status, $requested || $forced );
         }
     }
     return;
@@ -142,11 +147,12 @@ sub _drive ( $channel, $wake, $pid ) {
 sub _force ($child) {
     my $pid = PosixChildPid->assert_return($child);
     my ( $waited, $status ) = _wait( $pid, POSIX::WNOHANG() );
-    return ( $waited, $status ) if $waited;
+    return ( $waited, $status, 0 ) if $waited;
 
     # The supervisor alone can reap its command.
     kill 'KILL', $pid;
-    return _wait( $pid, 0 );
+    ( $waited, $status ) = _wait( $pid, 0 );
+    return ( $waited, $status, 1 );
 }
 
 sub _wait ( $pid, $flags ) {
@@ -155,8 +161,8 @@ sub _wait ( $pid, $flags ) {
     return ( $waited, $waited < 0 ? 0 + $! : $? );
 }
 
-sub _reply ( $channel, $result, $value ) {
-    _send( $channel, pack 'CN', $result, $value );
+sub _reply ( $channel, $result, $requested, $value ) {
+    _send( $channel, pack 'CCN', $result, $requested, $value );
     return;
 }
 
@@ -206,6 +212,7 @@ Closing the control socket requests a forced end.
 
 =head2 finish
 
-Reads the command's wait status from a readable controller and reaps the supervisor.
+Reads the command's wait status and whether the supervisor acted on a request.
+Reaps the supervisor after reading its result.
 
 =cut

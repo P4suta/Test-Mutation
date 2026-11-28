@@ -71,14 +71,15 @@ subtest 'the supervisor signals its own group and its unreaped command' => sub {
     local *POSIX::_exit  = sub { die "unexpected exit from the simulated supervisor\n" };    ## no critic (Variables::ProtectPrivateVars)
     my $serve = Test::Mutation::Pool::Posix->can('_serve');
     for my $case (
-        [ 'T',   42, 1,     [ [ signal => 'TERM', -42 ], [ signal => 'KILL', -42 ] ] ],
-        [ 'K',   42, undef, [ [ signal => 'KILL', 52 ], [ signal => 'KILL', -42 ] ] ],
-        [ undef, 42, undef, [ [ signal => 'KILL', 52 ], [ signal => 'KILL', -42 ] ] ],
-        [ 'K',   42, 1,     [ [ signal => 'KILL', -42 ] ] ],
-        [ 'T',   91, 1,     [] ],
+        [ 'T',   42, 2,     1, [ [ signal => 'TERM', -42 ], [ signal => 'KILL', -42 ] ] ],
+        [ 'K',   42, undef, 1, [ [ signal => 'KILL', 52 ], [ signal => 'KILL', -42 ] ] ],
+        [ undef, 42, undef, 1, [ [ signal => 'KILL', 52 ], [ signal => 'KILL', -42 ] ] ],
+        [ 'K',   42, 1,     0, [ [ signal => 'KILL', -42 ] ] ],
+        [ 'T',   42, 1,     0, [ [ signal => 'KILL', -42 ] ] ],
+        [ 'T',   91, 2,     1, [] ],
       )
     {
-        my ( $request, $group, $running_polls, $expected ) = @$case;
+        my ( $request, $group, $running_polls, $requested, $expected ) = @$case;
         my ( $process, $worker ) = controller($PROCESS_ID);
         Test::Mutation::Pool::Posix::request( $process, $request ) if defined $request;
         shutdown $process->{channel}, 1 or die "shutdown controller: $!";
@@ -109,8 +110,8 @@ subtest 'the supervisor signals its own group and its unreaped command' => sub {
           'only the current process group was inspected';
         local $kernel{wait} = \&already_reaped;
         @requests = ();
-        is Test::Mutation::Pool::Posix::finish($process), 7 << 8,
-          'the channel retains the externally reaped supervisor result';
+        is Test::Mutation::Pool::Posix::finish($process), { status => 7 << 8, requested => $requested },
+          'the channel retains the result and whether the supervisor acted before reaping';
         is \@requests, [ [ wait => 42, 0 ] ], 'reaping the supervisor sends no signal to its reassigned PID';
     }
 };
@@ -125,7 +126,7 @@ subtest 'shutting down while output drains respects completed and newly reaped c
     my ( $completed_process, $completed_peer ) = controller(51);
     my ( $active_process,    $active_peer )    = controller(52);
     for my $peer ( $completed_peer, $active_peer ) {
-        my $reply = pack 'CN', 1, 0;
+        my $reply = pack 'CCN', 1, 0, 0;
         syswrite( $peer, $reply ) == length $reply or die "write result: $!";
         shutdown $peer, 1 or die "shutdown worker: $!";
     }
