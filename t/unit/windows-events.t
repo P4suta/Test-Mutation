@@ -5,44 +5,9 @@ use Encode       ();
 use Scalar::Util ();
 use Test::Mutation::Pool;
 use Test::Mutation::Pool::Windows;
-
-{
-
-    package WindowsEvents::Job;
-    use parent -norequire, 'Test::Mutation::Pool::Windows::Process';
-
-    sub read_stream ( $self, $index ) {
-        my $events = $self->{streams}[$index];
-        return unless @$events;
-        my $event = shift @$events;
-        return @$event;
-    }
-
-    sub exit_code ($self) {
-        return $self->{exit} if $self->{ended} || !@{ $self->{pending} };
-        shift @{ $self->{pending} };
-        return;
-    }
-
-    sub end_job ($self) {
-        ++$self->{ended};
-        return;
-    }
-}
-
-{
-
-    package WindowsEvents::Clock;
-
-    sub now ($self) { return $self->{now} }
-
-    sub wait_for ( $self, $select, $seconds ) {
-        push @{ $self->{counts} }, $select->count;
-        my @ready = $select->can_read($seconds);
-        $self->{now} += $self->{step};
-        return \@ready;
-    }
-}
+use lib 't/lib';
+use WindowsEvents::Job;
+use WindowsEvents::Clock;
 
 sub wide_text ($bytes) {
     return Encode::decode( 'UTF-16LE', $bytes );
@@ -53,6 +18,7 @@ sub exercise ( $execute, @results ) {
     my $port  = bless {}, 'WindowsEvents::Port';
     my $clock = bless { now => 10, step => 0, counts => [] }, 'WindowsEvents::Clock';
     no warnings qw(once redefine);
+    ## no critic (Variables::ProtectPrivateVars)
     local *Test::Mutation::Pool::Windows::_new_port = sub { return $port };
     local *Test::Mutation::Pool::Windows::_wait     = sub ( $got, $ms ) {
         die 'wrong completion port' if $got != $port;
@@ -67,6 +33,7 @@ sub exercise ( $execute, @results ) {
         my $next = shift @results;
         return ref($next) eq 'CODE' ? $next->() : @$next;
     };
+    ## use critic
     local $^O  = 'MSWin32';
     local %ENV = ( PATH => 'tools;C:\other', TM_REMOVE => 'present' );
     my $got = $execute->($clock);
@@ -247,6 +214,7 @@ subtest 'the first native pool loads the XS module once' => sub {
     my @loaded;
     my $load = XSLoader->can('load');
     no warnings qw(once redefine);
+    ## no critic (Variables::ProtectPrivateVars, Variables::RequireInitializationForLocalVars)
     local *Test::Mutation::Pool::Windows::_new_port;
     local *XSLoader::load = sub (@arguments) {
         return $load->(@arguments) if $arguments[0] ne 'Test::Mutation';
@@ -254,10 +222,49 @@ subtest 'the first native pool loads the XS module once' => sub {
         *Test::Mutation::Pool::Windows::_new_port = sub { return bless {}, 'WindowsEvents::Port' };
         return;
     };
+    ## use critic
     Test::Mutation::Pool::Windows::selector();
     Test::Mutation::Pool::Windows::selector();
     is \@loaded, [ [ 'Test::Mutation', $Test::Mutation::Pool::Windows::VERSION ] ],
       'the installed distribution and its version identify the XS boot symbol';
+};
+
+subtest 'invalid Windows command arguments raise typed API errors before launch' => sub {
+    exercise(
+        sub ($clock) {
+            my $s       = Test::Mutation::Pool::Windows::selector();
+            my @invalid = (
+                sub { Test::Mutation::Pool::Windows::selector('extra') },
+                sub { $s->can_read(-1) },
+                sub { $s->count('extra') },
+                sub { $s->spawn( { command => undef } ) },
+                sub { Test::Mutation::Pool::Windows::run_command( [], [] ) },
+                sub { Test::Mutation::Pool::Windows::command_line( [ [] ] ) },
+            );
+            for my $invalid (@invalid) {
+                my $err = dies { $invalid->() };
+                isa_ok $err, ['Error::TypeTiny'], 'the caller gets a typed exception';
+            }
+            return 1;
+        }
+    );
+};
+
+subtest 'a waiting direct command reaches the caller progress check' => sub {
+    my $p    = job( 0, 1, [], [] );
+    my $time = 0;
+    like dies {
+        exercise(
+            sub ($clock) {
+                Test::Mutation::Event::during(
+                    sub { die "cancel from progress callback\n" },
+                    sub { Test::Mutation::Pool::Windows::run_command( ['p'], 'C:\work' ) },
+                    sub { $time += 20 }
+                );
+            },
+            [ $p, 20 ]
+        );
+    }, qr/cancel from progress callback/, 'the caller can interrupt while the native process is active';
 };
 
 done_testing;
