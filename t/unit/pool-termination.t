@@ -3,6 +3,7 @@ use Test2::V0;
 use File::Temp ();
 use POSIX      ();
 use lib 't/lib';
+use Capability;
 use ManualClock;
 use FixtureProcess qw(deliver_signal release_script);
 use Test::Mutation::Pool;
@@ -143,7 +144,7 @@ subtest 'a test that ignores the request to end is killed' => sub {
 };
 
 subtest 'a pipe that a process outside the group holds stops the pool for a second at most' => sub {
-    plan skip_all => 'a POSIX descendant can leave its process group' if $^O eq 'MSWin32';
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'a POSIX descendant can leave its process group' ) or return;
     my $held = script( 'held.t', <<'PERL' );
 if ( !fork ) {
     setpgrp 0, 0;

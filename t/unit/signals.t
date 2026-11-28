@@ -5,6 +5,7 @@ use Socket      qw(AF_UNIX SOCK_STREAM);
 use POSIX       ();
 use Time::HiRes ();
 use lib 't/lib';
+use Capability;
 use FixtureProcess qw(deliver_signal);
 use Test::Mutation::Event;
 use Test::Mutation::Signals;
@@ -278,7 +279,11 @@ subtest 'a watch inside a watch leaves the signals to the outer one' => sub {
 };
 
 subtest 'a process that the owner started ends as a program without the watch' => sub {
-    plan skip_all => 'POSIX wait status reports the signal that ended the forked child' if $^O eq 'MSWin32';
+    Capability::has(
+        'posix-processes',
+        $^O ne 'MSWin32',
+        'POSIX wait status reports the signal that ended the forked child'
+    ) or return;
     my $pid = Test::Mutation::Signals::watch(
         sub {
             my $child = fork;

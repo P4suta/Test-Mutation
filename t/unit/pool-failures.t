@@ -3,6 +3,7 @@ use Test2::V0;
 use File::Temp  ();
 use Time::HiRes ();
 use lib 't/lib';
+use Capability;
 use FixtureProcess qw(release_script);
 
 # A process that cannot start and a handle that cannot close are rare, so two overrides provoke them.
@@ -29,7 +30,7 @@ BEGIN {
 
 use Test::Mutation::Pool;
 
-plan skip_all => 'the POSIX supervisor uses fork, pipes and ps' if $^O eq 'MSWin32';
+Capability::need( 'posix-processes', $^O ne 'MSWin32', 'the POSIX supervisor uses fork, pipes and ps' );
 
 my $dir = File::Temp::tempdir( CLEANUP => 1 );
 

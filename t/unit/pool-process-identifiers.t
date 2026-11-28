@@ -5,6 +5,7 @@ use Fcntl      qw(:flock);
 use File::Temp ();
 use POSIX      ();
 use lib 't/lib';
+use Capability;
 
 my @requests;
 
@@ -50,7 +51,8 @@ subtest 'reserved and out-of-range process identifiers never reach the operating
 };
 
 subtest 'workspace cleanup checks every lease holder before sending a signal' => sub {
-    plan skip_all => 'Windows releases jobs through their kernel handles' if $^O eq 'MSWin32';
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'Windows releases jobs through their kernel handles' )
+      or return;
     my ( $lease, $path ) = File::Temp::tempfile( UNLINK => 1 );
     flock $lease, LOCK_SH or die "lock test lease: $!";
     my @holders = ( 2, 51 );
