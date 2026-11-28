@@ -125,4 +125,22 @@ subtest 'only complete child PID records reach fixture process probes' => sub {
     is \@requests, [ [ signal => 0, 42 ] ], 'only the recorded process was probed';
 };
 
+subtest 'a detached fixture releases only its own script after recording its child' => sub {
+    my $dir = File::Temp::tempdir( CLEANUP => 1 );
+    my ( $script, $other ) = map { "$dir/$_.t" } qw(first second);
+    for my $path ( $script, $other ) {
+        open my $out, '>', $path or die "open $path: $!";
+        close $out or die "close $path: $!";
+    }
+    @requests = ();
+    ok dies { FixtureProcess::release_script($script) }, 'an unstarted child cannot be released';
+    ok -e $script, 'the script stays while the child is unconfirmed';
+    open my $pid, '>', "$script.child" or die "open: $!";
+    print {$pid} '42' or die "write: $!";
+    close $pid or die "close: $!";
+    FixtureProcess::release_script($script);
+    ok !-e $script && -e $other, 'only the started fixture sees its script disappear';
+    is \@requests, [], 'releasing a fixture sends no operating system signal';
+};
+
 done_testing;
