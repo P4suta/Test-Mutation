@@ -4,7 +4,7 @@ use Fcntl           qw(LOCK_EX LOCK_NB);
 use Symbol          ();
 use Time::HiRes     ();
 use Type::Params    qw(signature_for);
-use Types::Standard qw(GlobRef Int Maybe Str);
+use Types::Standard qw(Bool ClassName FileHandle GlobRef InstanceOf Int Maybe Str Undef);
 use Test::Mutation::Error;
 
 our $VERSION = '0.001';
@@ -15,6 +15,25 @@ sub _native () {
     require XSLoader;
     XSLoader::load( 'Test::Mutation', $VERSION ) unless __PACKAGE__->can('_directory_id');
     return;
+}
+
+signature_for marker => ( positional => [ Str, Bool, Bool ], returns => Maybe [FileHandle] );
+
+sub marker ( $path, $write, $create ) {
+    _native();
+    my $native = _open_marker( Test::Mutation::Windows::Path::wide($path), $write, $create );
+    Test::Mutation::Error::raise( 'file-unwritable', path => $path, reason => "$^E" ) unless defined $native;
+    return                                                                            unless $native;
+    require IO::File;
+    my $file = IO::File->new;
+    return $file if Win32API::File::OsFHandleOpen( $file, $native, $write ? 'rwb' : 'rb' );
+    my $reason = "$^E";
+    Win32API::File::CloseHandle($native);
+    return Test::Mutation::Error::raise(
+        $write ? 'file-unwritable' : 'file-unreadable',
+        path   => $path,
+        reason => $reason
+    );
 }
 
 signature_for directory_lock => ( positional => [ Str, Int, Str ], returns => Maybe [GlobRef] );
@@ -50,9 +69,13 @@ sub directory_lock ( $directory, $mode, $display ) {
     return $lock;
 }
 
+signature_for TIEHANDLE => ( positional => [ ClassName, Int ], returns => InstanceOf [__PACKAGE__] );
+
 sub TIEHANDLE ( $class, $directory ) {
     return bless [$directory], $class;
 }
+
+signature_for CLOSE => ( method => InstanceOf [__PACKAGE__], positional => [], returns => Bool );
 
 sub CLOSE ($self) {
     my $success = 1;
@@ -61,6 +84,8 @@ sub CLOSE ($self) {
     }
     return $success;
 }
+
+signature_for DESTROY => ( method => InstanceOf [__PACKAGE__], positional => [], returns => Undef );
 
 sub DESTROY ($self) {
     local $^E = $^E;
@@ -77,6 +102,11 @@ __END__
 Test::Mutation::Report::Windows - coordinate access to reports on Windows
 
 =head1 FUNCTIONS
+
+=head2 marker
+
+Opens an ordinary metadata file without following reparse points.
+A new record needs an unused name and an existing record must have exactly one hard link.
 
 =head2 directory_lock
 
