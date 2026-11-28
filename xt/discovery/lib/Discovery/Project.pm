@@ -20,6 +20,7 @@ my $PROVE_SECONDS     = 30;
 my $REGISTRATION_FILE = Cwd::abs_path( $INC{'Discovery/Registration.pm'} );
 my %OUTSIDE           = map { $_ => 1 } '.mutation', 'mutation-report', '.git';
 my %OWNER;
+my %PENDING;
 
 sub new ( $class, %arg ) {
     my $scratch = Cwd::abs_path( File::Temp::tempdir( 'discovery-XXXXXX', TMPDIR => 1 ) );
@@ -277,18 +278,21 @@ sub _holding ( $entries, $seconds ) {
 
 sub living ($self) {
     my $entries = _registered( $self->{registry} );
+    push @$entries, @{ $PENDING{ $self->{registry} } || [] };
     return [ sort map { $_->{label} } _holding( $entries, $GRACE_SECONDS ) ];
 }
 
 sub _reap ($registry) {
     my $entries = _registered($registry);
+    my $pending = $PENDING{$registry} //= [];
     for my $entry (@$entries) {
-        next if unlink $entry->{path};
-        die "release $entry->{path}: $!" unless $!{ENOENT};
+        die "release $entry->{path}: $!" unless unlink( $entry->{path} ) || $!{ENOENT};
+        push @$pending, $entry;
     }
-    my @held = _holding( $entries, 5 );
+    my @held = _holding( $pending, 5 );
     die "fixtures did not release their registrations: " . join( ', ', map { $_->{label} } @held ) . "\n" if @held;
-    return scalar @$entries;
+    delete $PENDING{$registry};
+    return scalar @$pending;
 }
 
 sub reap ($self) {
@@ -308,10 +312,10 @@ sub git ( $self, @arguments ) {
 # A child of the harness holds a copy of the list, and the scratch files belong to the process that made them.
 sub _discard ($scratch) {
     return if !defined $OWNER{$scratch} || $OWNER{$scratch} != $$;
-    delete $OWNER{$scratch};
     _reap("$scratch/registry");
     _open_up($scratch);
     File::Path::remove_tree($scratch);
+    delete $OWNER{$scratch};
 
     # A test of a case may hold a fixed path outside the scratch directory, which carries the name of that directory.
     my ($token) = $scratch =~ m{([^/]+)\z};
