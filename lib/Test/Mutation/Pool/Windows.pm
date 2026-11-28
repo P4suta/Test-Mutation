@@ -31,7 +31,7 @@ sub selector () {
 signature_for can_read => ( method => 1, positional => [PositiveOrZeroNum], returns => Undef );
 
 sub can_read ( $self, $seconds ) {
-    _wait( $self->{port}, POSIX::ceil( $seconds * 1000 ) );
+    _wait( $self->{port}, Test::Mutation::Signals::pending() ? 0 : POSIX::ceil( $seconds * 1000 ) );
     return;
 }
 
