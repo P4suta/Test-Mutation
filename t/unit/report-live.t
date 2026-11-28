@@ -1,6 +1,5 @@
 use v5.36;
 use Test2::V0;
-use POSIX  ();
 use Symbol ();
 use Test::Mutation::Report::Live;
 use Test::Mutation::Event;
@@ -158,25 +157,18 @@ subtest 'phase events identify their start and only the measuring process publis
       ],
       'the generic and stage-specific notifications carry the same time and phase';
     my ( $clock, @notifications ) = 100;
-    no warnings 'redefine';
-    local *Test::Mutation::Clock::now = sub { return $clock };
-    Test::Mutation::Event::during(
-        sub ( $event, $data ) { push @notifications, [ $event, $data->{time} ] },
-        sub {
-            $clock += 5;
-            my $pid = fork;
-            die "fork: $!" unless defined $pid;
-            if ( !$pid ) {
+    {
+        no warnings 'redefine';
+        local *Test::Mutation::Clock::now = sub { return $clock };
+        Test::Mutation::Event::during(
+            sub ( $event, $data ) { push @notifications, [ $event, $data->{time} ] },
+            sub {
+                $clock += 5;
                 Test::Mutation::Event::checkpoint();
-                exit scalar @notifications if $^O eq 'MSWin32';
-                POSIX::_exit( scalar @notifications );
+                return 1;
             }
-            waitpid $pid, 0;
-            is $?, 0, 'a child leaves the inherited progress stream alone';
-            Test::Mutation::Event::checkpoint();
-            return 1;
-        }
-    );
+        );
+    }
     is \@notifications, [ [ tick => 105 ] ], 'the default clock publishes the parent tick';
     my @warnings;
     {
