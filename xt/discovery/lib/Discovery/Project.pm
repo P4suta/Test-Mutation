@@ -129,6 +129,31 @@ sub proves ( $self, @arguments ) {
     return $self->proves_with( '-l', @arguments );
 }
 
+sub _end_prove_group () {
+    my $pid = $$;
+    kill 'KILL', -$pid if $pid > 1 && getpgrp(0) == $pid;
+    return POSIX::_exit(126);
+}
+
+sub _run_prove ( $root, $script, @arguments ) {
+    setpgrp( 0, 0 ) or POSIX::_exit(126);
+    my $prove = fork;
+    POSIX::_exit(126) unless defined $prove;
+    if ( !$prove ) {
+        chdir $root or POSIX::_exit(126);
+
+        # A test that reads its standard input waits for a terminal, which the tool never gives it.
+        open STDIN, '<', '/dev/null' or POSIX::_exit(126);
+        exec {$^X} $^X, $script, @arguments or POSIX::_exit(127);
+    }
+
+    # The leader stays in its own group until prove exits or reaches its deadline.
+    local $SIG{ALRM} = sub { _end_prove_group() };
+    alarm $PROVE_SECONDS;
+    Discovery::Child::observe( $prove, 0 );
+    return _end_prove_group();
+}
+
 # The verdict of prove with the given arguments alone, for a launch without the library switch.
 sub proves_with ( $self, @arguments ) {
     my $script = "$self->{scratch}/prove.pl";
@@ -138,15 +163,8 @@ sub proves_with ( $self, @arguments ) {
         close $handle          or die "close $script: $!";
     }
     my $pid = open my $result, q{-|};
-    die "fork: $!" if !defined $pid;
-    if ( !$pid ) {
-        setpgrp 0, 0;
-        chdir $self->{root} or POSIX::_exit(126);
-
-        # A test that reads its standard input waits for a terminal, which the tool never gives it.
-        open STDIN, '<', '/dev/null' or POSIX::_exit(126);
-        exec {$^X} $^X, $script, @arguments or POSIX::_exit(127);
-    }
+    die "fork: $!"                                   if !defined $pid;
+    _run_prove( $self->{root}, $script, @arguments ) if !$pid;
 
     # A test may loop under a mutant, and prove waits for it without a limit of its own.
     my @lines = eval {
@@ -157,7 +175,6 @@ sub proves_with ( $self, @arguments ) {
         @read;
     };
     alarm 0;
-    Discovery::Child::signal_if_running( 'KILL', $pid, 1 );
     close $result or 1;
     return { map { /\A(.*)\t(pass|fail)\n\z/ ? ( $1 => $2 ) : () } @lines };
 }
