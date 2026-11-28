@@ -6,7 +6,7 @@ use Test::Mutation::Source;
 
 my %source =
   map { $_ => Test::Mutation::Source::read_bytes("lib/Test/Mutation/$_.pm") }
-  qw(Select Merge Runner Pool Types Workspace/Processes);
+  qw(Select Merge Runner Pool Types Workspace/Processes Signals);
 die "usage: measurement-proof-rules DIRECTORY\n" unless @ARGV == 1 && -d $ARGV[0];
 
 sub write_rules ( $name, $source ) {

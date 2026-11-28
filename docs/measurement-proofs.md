@@ -26,7 +26,7 @@ Native tests measure process lifetime, the behavior of the filesystem, and recov
 
 ## Process targets
 
-The pool and workspace cleanup validate POSIX identifiers with the same `PosixChildPid` type.
+The pool, workspace cleanup, and inherited signal handlers validate POSIX identifiers with the same `PosixChildPid` type.
 The source check reads its bounds from 2 to the platform's C integer limit and verifies the calls to `waitpid` and `kill`.
 The theorem establishes that the validated identifier and its negated group identifier stay within their respective ranges.
 The reserved targets `0` and `-1` can reach processes beyond the requested child.
