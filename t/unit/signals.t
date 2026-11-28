@@ -321,4 +321,50 @@ subtest 'a process that the owner started ends as a program without the watch' =
     is [ $? & 127, $? >> 8 ], [ POSIX::SIGTERM(), 0 ], 'the signal ends the child, and no exception runs in it';
 };
 
+subtest 'a fork leaves the recorded interruption and wake channel with their process' => sub {
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'the test observes a real fork' ) or return;
+    socketpair my $read, my $write, AF_UNIX, SOCK_STREAM, 0 or die "socketpair: $!";
+    my @observed;
+    my $parent = ended(
+        sub {
+            Test::Mutation::Signals::watch(
+                sub {
+                    Test::Mutation::Signals::waking(
+                        $write,
+                        sub {
+                            $SIG{TERM}->('TERM');
+                            my $child = fork // die "fork: $!";
+                            if ( !$child ) {
+                                POSIX::_exit(1) if Test::Mutation::Signals::pending();
+                                my $deferred = ended(
+                                    sub {
+                                        Test::Mutation::Signals::deferred( sub { 7 } );
+                                    }
+                                );
+                                POSIX::_exit(2) if $deferred ne 'nothing';
+                                my $own = ended(
+                                    sub {
+                                        Test::Mutation::Signals::watch(
+                                            sub { $SIG{INT}->('INT'); Test::Mutation::Signals::check(); return 1 } );
+                                    }
+                                );
+                                POSIX::_exit( $own eq 'INT' ? 0 : 3 );
+                            }
+                            my $waited = waitpid $child, 0;
+                            @observed = ( $waited == $child ? 1 : 0, $? );
+                            Test::Mutation::Signals::check();
+                            return 1;
+                        }
+                    );
+                }
+            );
+        }
+    );
+    is \@observed, [ 1, 0 ], 'the child starts unwatched and can establish its own watch';
+    is $parent,    'TERM',   'the parent still delivers its recorded interruption';
+    close $write or die "close wake channel: $!";
+    my $count = sysread $read, my $wake, 64;
+    is [ $count, $wake ], [ 1, q{.} ], 'only the parent wakes its own reader';
+};
+
 done_testing;
