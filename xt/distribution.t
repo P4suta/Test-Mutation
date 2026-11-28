@@ -125,7 +125,7 @@ is test_files(), "TEST_FILES = t/unit/*.t t/shim/*.t t/assumptions/*.t\n", 'an i
 }
 ok in_scratch( $^X, 'Makefile.PL' ), 'Makefile.PL runs again' or diag build_log();
 
-ok in_scratch( 'make', 'test' ), 'make test passes' or diag build_log();
+ok in_scratch( $Config{make}, 'test' ), 'the configured make runs the tests' or diag build_log();
 my ($test_files) = build_log() =~ /^Files=(\d+), Tests=\d+/m;
 ok( defined $test_files && $test_files >= 25, 'and runs the unit, assumption, and shim tests' ) || diag build_log();
 
@@ -150,7 +150,7 @@ symlink "$scratch/lib", "$scratch/.claude/worktrees/topic/lib-link" or die "link
 write_file( "$scratch/MANIFEST", "MANIFEST\nlib/Unpublished.pm\n" );
 ok in_scratch( $^X, 'xt/bin/distribution-manifest' ), 'the release regenerates the manifest from tracked sources'
   or diag build_log();
-ok in_scratch( 'make', 'dist' ), 'make packs the distribution' or diag build_log();
+ok in_scratch( $Config{make}, 'dist' ), 'the configured make packs the distribution' or diag build_log();
 
 my $prefix = 'Test-Mutation-' . Test::Mutation->VERSION;
 my %packed = map { $_ => 1 } Archive::Tar->list_archive("$scratch/$prefix.tar.gz");
