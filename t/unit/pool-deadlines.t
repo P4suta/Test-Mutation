@@ -380,16 +380,24 @@ subtest 'a signal ends the wait at once and leaves the tests their grace, then f
     ) or return;
     my $code   = qq{\$SIG{TERM} = 'IGNORE';\nopen my \$pid, '>', "\$0.pid";\nprint {\$pid} \$\$;\nclose \$pid;\n};
     my $after  = qq{open my \$out, '>', "\$0.passed";\nclose \$out;\n};
-    my $signal = sub (@) { kill 'TERM', $$; return 1 };
-
     # The process of a test is a child of this one, so a process that the pool left unreaped is still there to reap.
     my $reaped = sub ($path) { return waitpid( read_pid("$path.pid"), POSIX::WNOHANG() ) == -1 ? 1 : 0 };
+    my $signal = sub ($path) {
+        return ManualClock::after_ready(
+            "$path.pid",
+            sub (@) {
+                is $reaped->($path), 0, 'the supervised command is alive before the interruption';
+                kill 'TERM', $$;
+                return 1;
+            }
+        );
+    };
 
     my $patient = gated( 'interrupted-patient.t', $code, $after );
     my $clock   = ManualClock->new(
         at    => 100,
         steps => [
-            ManualClock::after_ready( "$patient.pid", $signal ),
+            $signal->($patient),
             sub ( $clock, @ ) { $clock->move(0.25); open_gate($patient) }
         ]
     );
@@ -401,7 +409,7 @@ subtest 'a signal ends the wait at once and leaves the tests their grace, then f
 
     my $stubborn = gated( 'interrupted-stubborn.t', $code, $after );
     $clock =
-      ManualClock->new( at => 100, steps => [ ManualClock::after_ready( "$stubborn.pid", $signal ), move_by(0.5) ] );
+      ManualClock->new( at => 100, steps => [ $signal->($stubborn), move_by(0.5) ] );
     $error = dies { pooled( $clock, task( $stubborn, timeout => 20 ) ) };
     is $error && $error->can('signal') ? $error->signal : $error, 'TERM', 'the pool ends with the signal';
     ok !-e "$stubborn.passed", 'a test that is still running when the grace ends is killed';
