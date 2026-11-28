@@ -54,6 +54,19 @@ subtest 'the source check rejects changes that bypass process validation' => sub
       'an inherited handler must signal the checked recipient';
 };
 
+subtest 'new process operations in the driver must have a source-bound rule' => sub {
+    for my $operation ( q{kill 'TERM', $received}, q{CORE::kill 'TERM', $received}, q{POSIX::waitpid($received, 0)} ) {
+        my %changed = %source;
+        $changed{Runner} =~ s/(?=^sub _execute_jobs\b)/sub request (\$received) { $operation }\n\n/m
+          or die 'missing runner entry point';
+        like dies { ProofRules::lean( \%changed ) }, qr/unverified process call in Runner/,
+          'the source check rejects an operation outside the process supervisor';
+    }
+    my %extra = ( %source, 'Another/Module' => q{package Another::Module; sub request ($pid) { waitpid $pid, 0 } 1;} );
+    like dies { ProofRules::lean( \%extra ) }, qr{unverified process call in Another/Module},
+      'an additional module cannot introduce its own process wait';
+};
+
 Gate::checked( 'production modules linked to the proof', scalar keys %source, at_least => 7 );
 
 my $tasks = TOML::Tiny::from_toml( Test::Mutation::Source::read_bytes('mise.toml') )->{tasks};
