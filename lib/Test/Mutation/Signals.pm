@@ -5,6 +5,7 @@ use Type::Params    qw(signature_for);
 use Test::Mutation::Event;
 use Test::Mutation::Exit;
 use Test::Mutation::Interrupted;
+use Test::Mutation::Types qw(PosixChildPid);
 
 our $VERSION = '0.001';
 
@@ -33,8 +34,9 @@ sub _arrived ($signal) {
     if ( decide( $watch, $$ ) eq 'default' ) {
 
         # A process that the owner started holds nothing of the run, so the signal ends it as it ends any program.
+        my $pid = _recipient();
         $SIG{$signal} = 'DEFAULT';    ## no critic (Variables::RequireLocalizedPunctuationVars)
-        kill $signal, $$;
+        kill $signal, $pid;
         return;
     }
     $watch->{signal} = $signal if !defined $watch->{signal};
@@ -42,6 +44,15 @@ sub _arrived ($signal) {
     # A full pipe already wakes the reader, so a write that fails loses nothing.
     syswrite $HELD{wake}, q{.} if $HELD{wake};
     return;
+}
+
+sub _recipient () {
+    return PosixChildPid->assert_return($$) unless $^O eq 'MSWin32';
+    require Win32;
+    my $process = PosixChildPid->assert_return( Win32::GetCurrentProcessId() );
+    my $thread  = PosixChildPid->assert_return( Win32::GetCurrentThreadId() );
+    my $current = Enum [ $process, -$thread ];
+    return $current->assert_return($$);
 }
 
 signature_for watch => ( positional => [CodeRef], returns => Defined );
