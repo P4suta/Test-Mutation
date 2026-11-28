@@ -15,7 +15,7 @@ Any change to the measuring program can invalidate its own cleanup.
 
 Run the complete self-measurement with the candidate commit in a Linux container.
 Give it a private PID namespace without network access or elevated capabilities.
-Mount source and detector reports read-only, and copy out the measured report.
+Mount source and detector reports read-only, and stream the report out.
 Keep CPU, memory, and process limits on the container.
 
 ## Alternatives

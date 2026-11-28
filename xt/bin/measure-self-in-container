@@ -40,18 +40,15 @@ if [ "${task}" = corpus ]; then
 	"$@" "${image}" prove -l xt/mutants
 	exit 0
 fi
-mkdir "${scratch}/output"
-chmod 0777 "${scratch}/output"
-set -- "$@" --mount "type=bind,source=${scratch}/output,target=/output"
 if [ -n "${TEST_MUTATION_DETECTOR_DIR:-}" ]; then
 	hints=$(cd "${TEST_MUTATION_DETECTOR_DIR}" && pwd -P)
 	set -- "$@" --mount "type=bind,source=${hints},target=/hints,readonly"
 fi
 
 status=0
-"$@" "${image}" || status=$?
-report=${scratch}/output/mutation.json
-if [ -f "${report}" ] && [ ! -L "${report}" ]; then
+report=${scratch}/mutation.json
+"$@" "${image}" >"${report}" || status=$?
+if [ -s "${report}" ]; then
 	test ! -d mutation-report/mutation.json
 	mv -f -- "${report}" mutation-report/mutation.json
 else

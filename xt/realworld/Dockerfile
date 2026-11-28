@@ -28,9 +28,9 @@ ENTRYPOINT ["sh", "-ec", "\
     set --; \
     for hint in /hints/*.json; do if [ -f \"$hint\" ]; then set -- \"$@\" \"$hint\"; fi; done; \
     status=0; \
-    perl xt/bin/confirm-self-measurement \"$@\" || status=$?; \
+    perl xt/bin/confirm-self-measurement \"$@\" >&2 || status=$?; \
     if [ -f mutation-report/mutation.json ] && [ ! -L mutation-report/mutation.json ]; then \
-        cp mutation-report/mutation.json /output/mutation.json; \
+        cat mutation-report/mutation.json; \
     fi; \
     exit \"$status\"", "sh"]
 CMD ["measure"]
