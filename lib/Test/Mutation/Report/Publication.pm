@@ -20,11 +20,15 @@ my $MAX_BYTES = 256;
 signature_for directory_lock => ( positional => [ Str, Int, Str ], returns => Maybe [GlobRef] );
 
 sub directory_lock ( $directory, $mode, $display ) {
+    if ( $^O eq 'MSWin32' ) {
+        require Test::Mutation::Report::Windows;
+        return Test::Mutation::Report::Windows::directory_lock( $directory, $mode, $display );
+    }
     sysopen my $handle, $directory, O_RDONLY
       or Test::Mutation::Error::raise( 'directory-unopenable', path => $display, reason => "$!" );
     return $handle if flock $handle, $mode;
-    return undef if $mode & LOCK_NB && ( $!{EWOULDBLOCK} || $!{EAGAIN} );
-    Test::Mutation::Error::raise(
+    return if $mode & LOCK_NB && ( $!{EWOULDBLOCK} || $!{EAGAIN} );
+    return Test::Mutation::Error::raise(
         $mode & LOCK_EX ? 'file-unwritable' : 'file-unreadable',
         path   => $display,
         reason => "$!"

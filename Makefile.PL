@@ -66,7 +66,7 @@ WriteMakefile(
 sub MY::postamble {
     return q{} unless $windows;
     return <<'MAKE';
-Mutation.c : native/Mutation.xs.MSWin32 $(XSUBPPDEPS)
+Mutation.c : native/Mutation.xs.MSWin32 native/report.xsi $(XSUBPPDEPS)
 	$(XSUBPPRUN) $(XSPROTOARG) $(XSUBPPARGS) $(XSUBPP_EXTRA_ARGS) native/Mutation.xs.MSWin32 > Mutation.xsc
 	$(MV) Mutation.xsc Mutation.c
 MAKE

@@ -1,0 +1,47 @@
+MODULE = Test::Mutation  PACKAGE = Test::Mutation::Report::Windows
+
+SV *
+_directory_id(handle)
+        UV handle
+    PREINIT:
+        HANDLE directory;
+        BY_HANDLE_FILE_INFORMATION info;
+        FILE_ID_INFO id;
+    CODE:
+        directory = INT2PTR(HANDLE, handle);
+        if (!GetFileInformationByHandle(directory, &info))
+            XSRETURN_UNDEF;
+        if (!(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+            SetLastError(ERROR_DIRECTORY);
+            XSRETURN_UNDEF;
+        }
+        if (!GetFileInformationByHandleEx(directory, FileIdInfo, &id, sizeof(id))) {
+            ZeroMemory(&id, sizeof(id));
+            id.VolumeSerialNumber = info.dwVolumeSerialNumber;
+            CopyMemory(id.FileId.Identifier, &info.nFileIndexHigh, sizeof(DWORD));
+            CopyMemory(id.FileId.Identifier + sizeof(DWORD), &info.nFileIndexLow, sizeof(DWORD));
+        }
+        RETVAL = newSVpvn((const char *)&id, sizeof(id));
+    OUTPUT:
+        RETVAL
+
+UV
+_try_lock(name, exclusive)
+        const char *name
+        int exclusive
+    PREINIT:
+        HANDLE object;
+        DWORD error;
+    CODE:
+        SetLastError(ERROR_SUCCESS);
+        object = exclusive ? CreateMutexA(NULL, FALSE, name) : CreateEventA(NULL, TRUE, FALSE, name);
+        error = GetLastError();
+        if (!object && error != ERROR_INVALID_HANDLE)
+            XSRETURN_UNDEF;
+        if (object && exclusive && error == ERROR_ALREADY_EXISTS) {
+            CloseHandle(object);
+            object = NULL;
+        }
+        RETVAL = PTR2UV(object);
+    OUTPUT:
+        RETVAL

@@ -3,7 +3,17 @@ use Test2::V0;
 use Fcntl      qw(LOCK_EX LOCK_NB LOCK_SH);
 use File::Temp ();
 use IPC::Open2 ();
+use POSIX      ();
 use Test::Mutation::Report::Publication;
+
+if ( @ARGV && $ARGV[0] eq 'writer' ) {
+    my $lock = Test::Mutation::Report::Publication::directory_lock( $ARGV[1], LOCK_EX | LOCK_NB, $ARGV[1] );
+    binmode STDOUT, ':raw' or die "set the reply mode: $!";
+    STDOUT->autoflush(1);
+    print $lock ? "locked\n" : "busy\n";
+    scalar <STDIN>;
+    POSIX::_exit(0);
+}
 
 my $directory = File::Temp::tempdir( CLEANUP => 1 );
 my $other     = File::Temp::tempdir( CLEANUP => 1 );
@@ -26,21 +36,11 @@ like dies {
     die "staged report failed";
 }, qr/staged report failed/, 'the staged write can fail while holding the lock';
 
-my $child = <<'PERL';
-use v5.36;
-use Fcntl qw(LOCK_EX LOCK_NB);
-use POSIX ();
-use Test::Mutation::Report::Publication;
-my $lock = Test::Mutation::Report::Publication::directory_lock( $ARGV[0], LOCK_EX | LOCK_NB, $ARGV[0] );
-$| = 1;
-print $lock ? "locked\n" : "busy\n";
-scalar <STDIN>;
-POSIX::_exit(0);
-PERL
-my $pid = IPC::Open2::open2( my $reply, my $command, $^X, '-Ilib', '-Iblib/arch', '-e', $child, $directory );
+my $pid = IPC::Open2::open2( my $reply, my $command, $^X, '-Ilib', '-Iblib/arch', __FILE__, 'writer', $directory );
 is scalar <$reply>, "locked\n", 'a new process can publish after an exception releases the writer';
 ok !take( "$directory/.", LOCK_EX ), 'the other process excludes a second writer';
 ok !take( $directory,     LOCK_SH ), 'the other process excludes readers';
+print {$command} "release\n" or die "signal the child: $!";
 close $command or die "end the child command: $!";
 close $reply   or die "close the child reply: $!";
 is waitpid( $pid, 0 ), $pid, 'the child exited without running Perl destructors';

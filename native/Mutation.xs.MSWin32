@@ -183,3 +183,5 @@ DESTROY(object)
     CODE:
         tm_close(tm_pointer(object, TM_PORT));
         sv_setiv(SvRV(object), 0);
+
+INCLUDE: report.xsi
