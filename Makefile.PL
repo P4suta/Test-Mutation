@@ -39,6 +39,7 @@ WriteMakefile(
     VERSION_FROM     => 'lib/Test/Mutation.pm',
     XS               => $windows ? { 'native/Mutation.xs' => 'Mutation.c' } : {},
     C                => $windows ? ['Mutation.c']                           : [],
+    H                => $windows ? ['native/job.h']                         : [],
     MIN_PERL_VERSION => delete $requirements{runtime}{perl},
     EXE_FILES        => ['bin/mutation'],
     PREREQ_PM        => $requirements{runtime},
