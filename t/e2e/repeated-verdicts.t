@@ -3,7 +3,7 @@ use Test2::V0;
 use Cwd        ();
 use File::Temp ();
 use lib 't/e2e/lib';
-use Fixture        qw(ran run_fixture write_file);
+use Fixture        qw(interrupt_on_marker ran run_fixture write_file);
 use Test::Mutation ();
 use Test::Mutation::Store;
 use Test::Mutation::Report::Json;
@@ -24,14 +24,18 @@ if (!$passed) {
     close $input or die "close $path: $!";
     my $answer = shift @answers;
     if (!defined $answer) {
-        kill 'TERM', getppid() or die "cannot end an extra attempt";
+        open my $extra, '>', "$path.extra" or die "record the extra attempt: $!";
+        close $extra or die "close the extra attempt: $!";
         die "ran out of observations";
     }
     open my $output, '>', $path or die "write $path: $!";
     print {$output} @answers;
     close $output or die "close $path: $!";
     if ($answer eq "interrupt\n") {
-        kill 'TERM', $ENV{DRIVER_PID} or die "cannot interrupt the driver";
+        open my $interrupt, '>', "$path.interrupt" or die "request interruption: $!";
+        close $interrupt or die "close the request: $!";
+        $| = 1;
+        print "# interruption requested\n";
         sleep 30;
     }
     $passed = $answer eq "pass\n";
@@ -111,9 +115,8 @@ for my $case ( [ 'pass', 'Survived' ], [ 'fail', 'Killed' ] ) {
 }
 
 subtest 'an interruption in the second attempt keeps the mutant pending' => sub {
-    local $ENV{DRIVER_PID} = $$;
     write_file( $ENV{OBSERVATIONS}, "fail\ninterrupt\n" );
-    my ($partial) = run_fixture( $root, %settings );
+    my ($partial) = interrupt_on_marker( "$ENV{OBSERVATIONS}.interrupt", sub { run_fixture( $root, %settings ) } );
     is $partial->interrupted,                               'TERM',           'the run reports the signal';
     is [ $partial->entries->[0]->@{qw(status tests_run)} ], [ 'Pending', 1 ], 'only the completed attempt counts';
     ok !exists Test::Mutation::Store::load("$root/.mutation/measurement.sqlite")->{$id},
@@ -233,5 +236,7 @@ subtest 'the original passes under two hash orders that detect the same mutant d
           "both fresh attempts give $case->[1] under the chosen traversal";
     }
 };
+
+ok !-e "$ENV{OBSERVATIONS}.extra", 'no run consumes more observations than its fixture supplies';
 
 done_testing;

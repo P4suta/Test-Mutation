@@ -6,10 +6,12 @@ use File::Find  ();
 use File::Path  ();
 use File::Temp  ();
 use Exporter 'import';
-use Test2::API     qw(context);
-use Test::Mutation ();
+use Test2::API              qw(context);
+use Test::Mutation          ();
+use Test::Mutation::Signals ();
 
-our @EXPORT_OK = qw(copy_of leftovers ran ran_from run_fixture tree_digest statuses with_driver_shims write_file);
+our @EXPORT_OK =
+  qw(copy_of interrupt_on_marker leftovers ran ran_from run_fixture tree_digest statuses with_driver_shims write_file);
 
 sub write_file ( $path, $content ) {
     my ($directory) = $path =~ m{\A(.*)/};
@@ -18,6 +20,19 @@ sub write_file ( $path, $content ) {
     print {$handle} $content or die "write $path: $!";
     close $handle            or die "close $path: $!";
     return $path;
+}
+
+sub interrupt_on_marker ( $path, $run ) {
+    my $check = \&Test::Mutation::Signals::check;
+    no warnings 'redefine';
+    local *Test::Mutation::Signals::check = sub {
+        if ( -f $path ) {
+            unlink $path or die "consume interruption request: $!";
+            $SIG{TERM}->('TERM');
+        }
+        return $check->();
+    };
+    return $run->();
 }
 
 my $LIBRARY = Cwd::abs_path('lib');

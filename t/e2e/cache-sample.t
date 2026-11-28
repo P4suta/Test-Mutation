@@ -3,7 +3,7 @@ use Test2::V0;
 use Cwd        ();
 use File::Temp ();
 use lib 't/e2e/lib';
-use Fixture qw(run_fixture write_file);
+use Fixture qw(interrupt_on_marker run_fixture write_file);
 use Test::Mutation::Report::Json;
 use Test::Mutation::Runner;
 use Test::Mutation::Settings;
@@ -112,7 +112,6 @@ sub difference { return $_[0] - $_[1] }
 1;
 PERL
     local $ENV{SAMPLE_PROGRESS} = "$parent/observations";
-    local $ENV{SAMPLE_DRIVER}   = $$;
     write_file( "$project/t/totals.t", <<'PERL' );
 use strict;
 use warnings;
@@ -122,8 +121,11 @@ my @values = ( Totals::sum(5, 2), Totals::difference(5, 2) );
 my $record = $ENV{SAMPLE_PROGRESS};
 if (-d $record && join(',', map { defined $_ ? $_ : 'undef' } @values) ne '7,3') {
     if (-e "$record/first") {
-        die "unexpected parent\n" unless getppid == $ENV{SAMPLE_DRIVER};
-        kill 'TERM', getppid or die "signal the measurement: $!";
+        open my $interrupt, '>', "$record/interrupt" or die "request interruption: $!";
+        close $interrupt or die "close the request: $!";
+        $| = 1;
+        print "# interruption requested\n";
+        sleep 30;
     } else {
         open my $first, '>', "$record/first" or die "record the first observation: $!";
         close $first or die "close the observation: $!";
@@ -137,7 +139,7 @@ PERL
     cmp_ok scalar @ids, '>', 3, 'the inventory includes unsampled verdicts';
     is [ map { $_->{status} } $cold->entries->@* ], [ ('Killed') x @ids ], 'the cold run detected every change';
     mkdir $ENV{SAMPLE_PROGRESS} or die "enable the interrupt: $!";
-    my ($partial) = run_fixture( $project, %options );
+    my ($partial) = interrupt_on_marker( "$ENV{SAMPLE_PROGRESS}/interrupt", sub { run_fixture( $project, %options ) } );
     is $partial->interrupted, 'TERM', 'the interrupt during the second sample reaches the result';
     is $partial->reused,      0,      'previous verdicts do not count as measured after an interrupt';
     is [ map { $_->{mutant}->id } $partial->entries->@* ], \@ids, 'the result keeps the complete ordered inventory';
