@@ -38,7 +38,8 @@ subtest 'the source check rejects changes that bypass process validation' => sub
     like ProofRules::lean( \%changed ), qr/1 ≤ pid ∧ pid ≤ limit/, 'a wider identifier range reaches Lean';
     $changed{Pool} = $source{Pool};
     $changed{Pool} =~ s/kill \$signal, map/kill \$signal, 0, map/ or die 'missing signal targets';
-    like dies { ProofRules::lean( \%changed ) }, qr/process targets/, 'an additional raw target invalidates the proof input';
+    like dies { ProofRules::lean( \%changed ) }, qr/process targets/,
+      'an additional raw target invalidates the proof input';
 };
 
 Gate::checked( 'production modules linked to the proof', scalar keys %source, at_least => 4 );
