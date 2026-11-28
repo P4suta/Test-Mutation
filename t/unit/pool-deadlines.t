@@ -1,7 +1,9 @@
 use v5.36;
 use Test2::V0;
 use File::Temp  ();
+use IO::Select  ();
 use POSIX       ();
+use Socket      ();
 use Time::HiRes ();
 use lib 't/lib';
 use Capability;
@@ -105,6 +107,46 @@ subtest 'the time limit ends a test at its deadline and no earlier' => sub {
       hash { field timed_out => 1; field passed => 0; field signal => $^O eq 'MSWin32' ? 0 : 15; etc },
       'at the limit the pool ends it';
     is $clock->asked->[0], 3, 'the first wait lasts until the deadline';
+};
+
+subtest 'a command reaped before its deadline keeps its result while the supervisor reply is in transit' => sub {
+    Capability::has(
+        'posix-processes',
+        $^O ne 'MSWin32',
+        'the POSIX supervisor reports a reaped command on its socket'
+    ) or return;
+    socketpair my $parent, my $supervisor, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0 or die "socketpair: $!";
+    my $expect = sub ( $handle, $byte ) {
+        die "timed out waiting for $byte\n" unless IO::Select->new($handle)->can_read(3);
+        my $count = sysread $handle, my $received, 1;
+        die "expected $byte\n" unless $count && $received eq $byte;
+        return;
+    };
+    my $reply   = Test::Mutation::Pool::Posix->can('_reply');
+    my $request = Test::Mutation::Pool::Posix->can('request');
+    my @requests;
+    no warnings 'redefine';
+    local *Test::Mutation::Pool::Posix::_reply = sub ( $channel, $kind, $status, @rest ) {    ## no critic (Variables::ProtectPrivateVars)
+        die "the command was not reaped with a clean exit\n" unless $kind == 1 && $status == 0;
+        syswrite( $supervisor, 'R' ) == 1 or die "announce exit: $!";
+        $expect->( $supervisor, 'T' );
+        return $reply->( $channel, $kind, $status, @rest );
+    };
+    local *Test::Mutation::Pool::Posix::request = sub ( $process, $cause ) {
+        $request->( $process, $cause );
+        push @requests, $cause;
+        if ( $cause eq 'T' ) {
+            syswrite( $parent, 'T' ) == 1 or die "release reply: $!";
+        }
+        return;
+    };
+    my $clock =
+      ManualClock->new( steps => [ sub ( $clock, @ ) { $expect->( $parent, 'R' ); return $clock->move(3) } ] );
+    my $path = script( 'late-supervisor-reply.t', $PLAN . $OK );
+    my $got  = pooled( $clock, task($path) )->{$path};
+    is \@requests, ['T'], 'the driver requested a graceful end after the command had exited';
+    is $got, hash { field exit => 0; field signal => 0; field timed_out => 0; field passed => 1; etc },
+      'the delayed reply reports the original passing result';
 };
 
 subtest 'a pending checkpoint leaves a silent test under its deadline' => sub {
