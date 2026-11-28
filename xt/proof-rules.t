@@ -83,6 +83,16 @@ subtest 'new process operations in the driver must have a source-bound rule' => 
       'an additional module cannot introduce its own process wait';
 };
 
+subtest 'the host cannot enter the signal path through a private helper' => sub {
+    for my $operation ( q{_signal_group('TERM')}, q{_force($supervisor->{pid})} ) {
+        my %changed = %source;
+        $changed{'Pool/Posix'} =~ s/my \$reply = q\{\};/$operation; my \$reply = q{};/
+          or die 'missing controller receive';
+        like dies { ProofRules::lean( \%changed ) }, qr/supervisor call path/,
+          'a private termination helper requires the dedicated supervisor';
+    }
+};
+
 Gate::checked( 'production modules linked to the proof', scalar keys %source, at_least => 7 );
 
 my $tasks = TOML::Tiny::from_toml( Test::Mutation::Source::read_bytes('mise.toml') )->{tasks};
