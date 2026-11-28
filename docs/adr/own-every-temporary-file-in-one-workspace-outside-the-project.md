@@ -34,4 +34,4 @@ Windows workspaces require a volume that enforces access control lists.
 
 Tests cover concurrent runs, escaped descendants, interruption, and same-size rewrites with restored timestamps.
 A Windows test checks the workspace and its files under a parent with an extra inheritable access rule.
-Revisit descendant lookup for each new operating system.
+[Successor to descendant lookup](restrict-posix-termination-to-owned-sessions.md)

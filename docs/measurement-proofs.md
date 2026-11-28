@@ -43,7 +43,8 @@ The model assumes POSIX session creation and process group membership as reporte
 The supervisor is the sole reaper of its command.
 The controller reads the command result from the socket.
 When another thread reaps children of the controller, the wait proof establishes the numeric bounds of the PID.
-Native tests check socket closure, external reaping, and workspace retention.
+Tests exercise real sockets and workspace leases.
+Substitutes for process calls check external reaping and reject invalid targets without sending signals.
 
 The checker tests a reversed shard predicate, an extra admission at capacity, and a lower bound that admits process 1.
 It also supplies a caller's PID, a collected supervisor's PID, and mismatched session and group identities as candidate signal targets.
