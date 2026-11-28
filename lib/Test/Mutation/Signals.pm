@@ -85,12 +85,19 @@ sub deferred ($code) {
     return $value;
 }
 
+signature_for pending => ( positional => [], returns => Bool );
+
+sub pending () {
+    my $watch = $HELD{watch};
+    return $watch ? due($watch) : 0;
+}
+
 signature_for check => ( positional => [], returns => Undef );
 
 sub check () {
     Test::Mutation::Event::checkpoint();
+    return unless pending();
     my $watch = $HELD{watch};
-    return if !$watch || !due($watch);
     $watch->{raised} = 1;
     die Test::Mutation::Interrupted->new( signal => $watch->{signal} );    ## no critic (ErrorHandling::RequireCarping)
 }
@@ -131,6 +138,11 @@ A process that the watching one started holds nothing of the run, and a signal e
 Runs the code with a handler for each of the signals and returns its value.
 The process that calls it owns the watch.
 A watch inside a watch runs its code and leaves the signals to the outer one.
+
+=head2 pending
+
+Returns true when the current watch has an interruption ready for the next checkpoint.
+The interruption stays pending until C<check> delivers it.
 
 =head2 check
 
