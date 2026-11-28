@@ -74,9 +74,9 @@ subtest 'a directory supplies the text, and the text gets the generation' => sub
 
 subtest 'generation declarations preserve the source line endings' => sub {
     my $fixture = $SHIM =~ s/1;\n/my \$IDENTITY_PERL;\n1;\n/r;
-    my $driver = $^X;
+    my $driver  = $^X;
     utf8::encode($driver) if utf8::is_utf8($driver);
-    my $hex = unpack 'H*', $driver;
+    my $hex      = unpack 'H*', $driver;
     my $expected = $THIRD =~ s/1;\n/my \$IDENTITY_PERL = pack 'H*', '$hex';\n1;\n/r;
     for my $ending ( "\n", "\r\n" ) {
         my $bytes = $fixture =~ s/\n/$ending/gr;
