@@ -117,15 +117,16 @@ subtest 'a compiler search path inside the project can resolve to an external li
     symlink $external, "$project/z-defaults" or die "link compiler library: $!";
     local $ENV{TEST_LOCAL_LIBRARY}  = "$project/a-local";
     local $ENV{TEST_LINKED_LIBRARY} = "$project/z-defaults";
-    write_file( "$project/lib/Bounds.pm", <<'PERL' );
+    my $source = <<'PERL';
 package Bounds;
-use lib $ENV{TEST_LOCAL_LIBRARY}, $ENV{TEST_LINKED_LIBRARY};
+BEGIN { unshift @INC, $ENV{TEST_LOCAL_LIBRARY}, $ENV{TEST_LINKED_LIBRARY} }
 use Local ();
 use Defaults ();
 sub inside { return Local::floor() < Defaults::limit() }
 1;
 PERL
-    write_file( "$project/t/pass.t", "use Test::More tests => 1; pass 'ready';\n" );
+    write_file( "$project/lib/Bounds.pm", $source );
+    write_file( "$project/t/pass.t",      "use Test::More tests => 1; pass 'ready';\n" );
     my %compiled;
     my $compile = \&Test::Mutation::Runner::_compile_task;    ## no critic (Variables::ProtectPrivateVars)
     no warnings 'redefine';
@@ -139,6 +140,26 @@ PERL
     is $result->compiler_inputs->{ Test::Mutation::Store::Key::digest($external) },
       Test::Mutation::Store::Key::tree( $external, [] ),
       'the compiler binds the external directory reached by the link';
+
+    my $vendor = "$area/distribution";
+    local $ENV{PERL5LIB}               = join $Config{path_sep}, $vendor, grep { defined } $ENV{PERL5LIB};
+    local $ENV{REAL_PERL_CONFIG}       = $INC{'Config.pm'};
+    local $ENV{TEST_DISTRIBUTION_FILE} = write_file( "$area/distribution-data", "setting\n" );
+    write_file( "$vendor/Config.pm", "require \$ENV{REAL_PERL_CONFIG};\nrequire DistributionDefaults;\n1;\n" );
+    write_file( "$vendor/DistributionDefaults.pm", <<'PERL' );
+package DistributionDefaults;
+sub settings_file { return $ENV{TEST_DISTRIBUTION_FILE} }
+open my $settings, '<', settings_file() or die $!;
+our $value = <$settings>;
+close $settings or die $!;
+1;
+PERL
+    $source =~ s/^BEGIN \{ unshift \@INC, (.+) \}$/use lib $1;/m;
+    write_file( "$project/lib/Bounds.pm", $source );
+    %compiled = ();
+    my ($opaque) = run_fixture( $project, cache => 0, jobs => 1 );
+    is $opaque->baseline_failures,  [],    'the target can use the distribution configuration of its lib pragma';
+    is $opaque->measurement_digest, undef, 'a file opened indirectly by the distribution prevents input certification';
 };
 
 subtest 'a mutant that empties the file operand supplies its own compile-time inputs' => sub {
