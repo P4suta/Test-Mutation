@@ -3,7 +3,8 @@ use Test2::V0;
 use Cwd        ();
 use Encode     ();
 use File::Temp ();
-use lib 't/e2e/lib';
+use lib 't/e2e/lib', 't/lib';
+use Capability;
 use Fixture qw(write_file);
 use Test::Mutation::Source;
 use Test::Mutation::Workspace::Slot;
@@ -38,6 +39,28 @@ ok !( ( stat $source )[2] & oct '200' ), 'the second replacement remains read-on
 like dies { Test::Mutation::Workspace::Slot::install( $slot, '../neighbor/library.pm', 'misplaced', {} ) },
   qr/outside the job copy/, 'the resolved parent must remain in the slot';
 is Test::Mutation::Source::read_bytes($outside), "outside\n", 'the neighboring source retains its contents';
+subtest 'placement checks the physical parent before inspecting a destination' => sub {
+    my $parent = "$slot/linked";
+    return
+      unless Capability::has(
+        'directory-symlinks',
+        symlink( "$base/neighbor", $parent ),
+        'the account cannot create directory symbolic links'
+      );
+    like dies { Test::Mutation::Workspace::Slot::install( $slot, 'linked/absent.pm', 'candidate', {} ) },
+      qr/outside the job copy/, 'an external directory link is rejected before looking up its missing child';
+    ok !-e "$base/neighbor/absent.pm", 'the neighboring directory remains untouched';
+};
+subtest 'an unresolved root or parent prevents placing new bytes' => sub {
+    my $inside = write_file( "$slot/sub/original.pm", 'original' );
+    no warnings 'redefine';
+    for my $missing ( $slot, "$slot/sub" ) {
+        local *Test::Mutation::Tree::physical = sub ($path) { return $path eq $missing ? undef : $path };
+        like dies { Test::Mutation::Workspace::Slot::install( $slot, 'sub/original.pm', 'changed', {} ) },
+          qr/outside the job copy/, 'an unverified directory prevents placement';
+        is Test::Mutation::Source::read_bytes($inside), 'original', 'unresolved placement leaves the input intact';
+    }
+};
 
 if ( $^O eq 'MSWin32' ) {
     open my $reader, '<:raw', $source or die "hold source: $!";
