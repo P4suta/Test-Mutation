@@ -4,7 +4,11 @@ use Fcntl      qw(:flock F_GETFD FD_CLOEXEC);
 use File::Path qw(make_path);
 use File::Temp ();
 use POSIX      ();
+use lib 't/lib';
+use Capability;
 use Test::Mutation::Workspace::Processes;
+
+Capability::need( 'posix-processes', $^O ne 'MSWin32', 'workspace leases use POSIX descriptors and process listings' );
 
 my $root  = File::Temp::tempdir( CLEANUP => 1 );
 my $lease = "$root/processes";
