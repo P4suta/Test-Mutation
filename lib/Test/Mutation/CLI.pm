@@ -5,7 +5,7 @@ use Errno          ();
 use File::Spec     ();
 use File::Basename ();
 use File::Temp     ();
-use Fcntl          qw(O_RDONLY LOCK_EX SEEK_END S_ISREG);
+use Fcntl          qw(LOCK_EX SEEK_END S_ISREG);
 use List::Util     ();
 use Scalar::Util   ();
 use Time::HiRes    ();
@@ -394,9 +394,7 @@ sub _file_reports ( $result, $config, $formats ) {
     my $directory = $config->report_dir;
     my $target    = File::Spec->rel2abs( $directory, $config->root );
     Test::Mutation::Tree::make($target);
-    sysopen my $lock, $target, O_RDONLY
-      or Test::Mutation::Error::raise( 'directory-unopenable', path => $directory, reason => "$!" );
-    flock $lock, LOCK_EX or Test::Mutation::Error::raise( 'file-unwritable', path => $directory, reason => "$!" );
+    my $lock = Test::Mutation::Report::Publication::directory_lock( $target, LOCK_EX, $directory );
     my %output;
     for my $format (@$formats) {
         my $name = $FILE_REPORT{$format};

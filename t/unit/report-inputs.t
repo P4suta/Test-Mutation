@@ -3,7 +3,7 @@ use Test2::V0;
 use Cwd              ();
 use Digest::SHA      ();
 use Encode           ();
-use Fcntl            qw(LOCK_EX LOCK_NB O_RDONLY);
+use Fcntl            qw(LOCK_EX LOCK_NB);
 use File::Copy       ();
 use File::Temp       ();
 use IO::Socket::UNIX ();
@@ -64,12 +64,13 @@ subtest 'a concurrent publication presents one version of the record and report'
         no warnings 'redefine';
         local *Test::Mutation::Store::Key::file = sub ($observed) {
             if ( $observed eq $path && !$attempted++ ) {
-                sysopen my $writer, $directory, O_RDONLY or die "open report directory: $!";
-                if ( flock $writer, LOCK_EX | LOCK_NB ) {
+                if ( my $writer =
+                    Test::Mutation::Report::Publication::directory_lock( $directory, LOCK_EX | LOCK_NB, $directory ) )
+                {
                     $publish->('replacement');
                     $updated = 1;
+                    close $writer or die "close report directory: $!";
                 }
-                close $writer or die "close report directory: $!";
             }
             return $file->($observed);
         };

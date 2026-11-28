@@ -2,9 +2,9 @@ package Test::Mutation::Report::Publication;
 use v5.36;
 use Cwd             ();
 use Digest::SHA     ();
-use Fcntl           qw(O_CREAT O_EXCL O_NOFOLLOW O_NONBLOCK O_RDONLY O_RDWR SEEK_SET S_ISREG);
+use Fcntl           qw(LOCK_EX LOCK_NB O_CREAT O_EXCL O_NOFOLLOW O_NONBLOCK O_RDONLY O_RDWR SEEK_SET S_ISREG);
 use File::Spec      ();
-use Types::Standard qw(ArrayRef Dict HashRef Maybe Optional Str StrMatch Undef);
+use Types::Standard qw(ArrayRef Dict GlobRef HashRef Int Maybe Optional Str StrMatch Undef);
 use Type::Params    qw(signature_for);
 use Test::Mutation::Error;
 
@@ -16,6 +16,24 @@ my $HEX       = qr/[0-9a-f]{64}/;
 my $DIGEST    = StrMatch [qr/\A$HEX\z/];
 my $RECORD    = Dict [ map { ( $_ => Optional [$DIGEST] ) } @FILES ];
 my $MAX_BYTES = 256;
+
+signature_for directory_lock => ( positional => [ Str, Int, Str ], returns => Maybe [GlobRef] );
+
+sub directory_lock ( $directory, $mode, $display ) {
+    if ( $^O eq 'MSWin32' ) {
+        require Test::Mutation::Report::Windows;
+        return Test::Mutation::Report::Windows::directory_lock( $directory, $mode, $display );
+    }
+    sysopen my $handle, $directory, O_RDONLY
+      or Test::Mutation::Error::raise( 'directory-unopenable', path => $display, reason => "$!" );
+    return $handle if flock $handle, $mode;
+    return if $mode & LOCK_NB && ( $!{EWOULDBLOCK} || $!{EAGAIN} );
+    return Test::Mutation::Error::raise(
+        $mode & LOCK_EX ? 'file-unwritable' : 'file-unreadable',
+        path   => $display,
+        reason => "$!"
+    );
+}
 
 sub _seal ( $relative, @digests ) {
     my $path = length $relative ? $relative : q{.};
@@ -85,6 +103,11 @@ __END__
 Test::Mutation::Report::Publication - identify unchanged reports at their published paths
 
 =head1 FUNCTIONS
+
+=head2 directory_lock
+
+Acquires a shared or exclusive lock for a report directory until the caller closes the handle.
+A nonblocking request returns an undefined value when another lock excludes it.
 
 =head2 names
 

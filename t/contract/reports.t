@@ -3,7 +3,7 @@ use Test2::V0;
 use lib 't/contract/lib', 't/e2e/lib', 't/lib';
 use Encode   ();
 use JSON::PP ();
-use Fcntl    qw(:flock O_RDONLY);
+use Fcntl    qw(LOCK_EX LOCK_NB);
 use Fixture  qw(write_file);
 use Capability;
 use Gate;
@@ -111,10 +111,8 @@ subtest 'a report update excludes a second writer until both formats are saved' 
     my $root      = Space::scratch();
     my $directory = "$root/locked-reports";
     my $available = sub {
-        sysopen my $writer, $directory, O_RDONLY or die "open the report directory: $!";
-        return 1 if flock $writer, LOCK_EX | LOCK_NB;
-        die "lock the report directory: $!" unless $!{EWOULDBLOCK} || $!{EAGAIN};
-        return 0;
+        my $writer = Test::Mutation::Report::Publication::directory_lock( $directory, LOCK_EX | LOCK_NB, $directory );
+        return $writer ? 1 : 0;
     };
     my $sample      = Samples::result( statuses => ['Killed'], letters => 'latin1' );
     my $stage       = Test::Mutation::CLI->can('_stage_report');

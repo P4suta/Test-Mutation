@@ -4,7 +4,7 @@ use Config          qw(%Config);
 use Cwd             ();
 use Digest::SHA     ();
 use Encode          ();
-use Fcntl           qw(LOCK_SH O_RDONLY);
+use Fcntl           qw(LOCK_SH);
 use File::Basename  ();
 use File::Spec      ();
 use Time::HiRes     ();
@@ -164,12 +164,8 @@ sub _walk ( $state, $relative, $reports ) {
 }
 
 sub _directory_files ( $directory, $relative, $reports, $skip ) {
-    my $lock;
-    if ($reports) {
-        sysopen $lock, $directory, O_RDONLY
-          or Test::Mutation::Error::raise( 'directory-unopenable', path => $directory, reason => "$!" );
-        flock $lock, LOCK_SH or Test::Mutation::Error::raise( 'file-unreadable', path => $directory, reason => "$!" );
-    }
+    my $lock =
+      $reports ? Test::Mutation::Report::Publication::directory_lock( $directory, LOCK_SH, $directory ) : undef;
     opendir my $dir, $directory
       or Test::Mutation::Error::raise( 'directory-unopenable', path => $directory, reason => "$!" );
     my @names = sort grep { $_ ne q{.} && $_ ne q{..} } readdir $dir;
