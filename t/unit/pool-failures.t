@@ -29,6 +29,8 @@ BEGIN {
 
 use Test::Mutation::Pool;
 
+plan skip_all => 'the POSIX supervisor uses fork, pipes and ps' if $^O eq 'MSWin32';
+
 my $dir = File::Temp::tempdir( CLEANUP => 1 );
 
 # A broken pool may leave a test script behind, so each script ends on its own after a while.

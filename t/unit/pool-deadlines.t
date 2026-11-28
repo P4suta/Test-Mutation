@@ -187,6 +187,7 @@ subtest 'draining more data does not retry a busy database at the same instant' 
 };
 
 subtest 'a test that ignores the request to end meets force when its grace ends and no earlier' => sub {
+    plan skip_all => 'POSIX TERM precedes the forced end of a process group' if $^O eq 'MSWin32';
     my $deaf    = qq{\$SIG{TERM} = 'IGNORE';\n$NOTED$PLAN};
     my $patient = gated( 'within-grace.t', $deaf, $OK );
     my $clock   = ManualClock->new(
@@ -208,6 +209,7 @@ subtest 'a test that ignores the request to end meets force when its grace ends 
 };
 
 subtest 'the pool reads a pipe that a process outside the group holds for a second after the end of the test' => sub {
+    plan skip_all => 'a POSIX descendant can hold a pipe outside its process group' if $^O eq 'MSWin32';
     my $code = <<'PERL';
 if ( !fork ) {
     alarm 30;
@@ -249,6 +251,7 @@ PERL
 
 # The test prints nothing, and a process outside its group holds its pipes, so only the signal of its end can wake the pool.
 subtest 'the end of a test whose pipes another process holds wakes the pool at once' => sub {
+    plan skip_all => 'POSIX SIGCHLD wakes the pool while another process holds its pipes' if $^O eq 'MSWin32';
     my $code = <<'PERL';
 if ( !fork ) { alarm 30; setpgrp 0, 0; select undef, undef, undef, 0.01 until -e "$0.late"; print "1..1\nok 1\n"; exit 0 }
 PERL
@@ -305,6 +308,7 @@ subtest 'each wait lasts until the nearest deadline, and five seconds at most' =
 };
 
 subtest 'a signal ends the wait at once and leaves the tests their grace, then force' => sub {
+    plan skip_all => 'POSIX TERM provides a grace period before group termination' if $^O eq 'MSWin32';
     my $code   = qq{\$SIG{TERM} = 'IGNORE';\nopen my \$pid, '>', "\$0.pid";\nprint {\$pid} \$\$;\nclose \$pid;\n};
     my $after  = qq{open my \$out, '>', "\$0.passed";\nclose \$out;\n};
     my $signal = sub (@) { kill 'TERM', $$; return 1 };

@@ -91,6 +91,7 @@ subtest 'a test gets no descriptor beyond the standard three' => sub {
 };
 
 subtest 'a test that moved into the process group of the pool is ended at its time limit' => sub {
+    plan skip_all => 'a POSIX child can join the process group of the pool' if $^O eq 'MSWin32';
     my $path = script( 'joined.t', <<'PERL' );
 $| = 1;
 setpgrp 0, getpgrp getppid;
@@ -181,6 +182,7 @@ subtest 'a line that arrives in two pieces is one line' => sub {
 };
 
 subtest 'ending an escaped group reaches a member absent from the process listing' => sub {
+    plan skip_all => 'POSIX process group IDs identify the unlisted member' if $^O eq 'MSWin32';
     my @children;
     for ( 1 .. 2 ) {
         my $child = fork;
@@ -202,6 +204,7 @@ subtest 'ending an escaped group reaches a member absent from the process listin
 };
 
 subtest 'a grandchild that left the process group is ended at the time limit' => sub {
+    plan skip_all => 'a POSIX grandchild can leave its process group' if $^O eq 'MSWin32';
     my $path = script( 'grand.t', <<'PERL' );
 $| = 1;
 if ( !fork ) {
@@ -242,6 +245,7 @@ sub interrupted (%setup) {
 }
 
 subtest 'each signal that asks a program to end stops the pool under its name' => sub {
+    plan skip_all => 'POSIX signals are delivered to the forked driver' if $^O eq 'MSWin32';
     for my $signal (qw(HUP INT QUIT PIPE TERM)) {
         my $short = script( "short-$signal.t",
                 q{open my $out, '>', "$0.pid"; print {$out} $$; close $out; sleep 3; print "1..1\nok 1\n";}
@@ -253,6 +257,7 @@ subtest 'each signal that asks a program to end stops the pool under its name' =
 };
 
 subtest 'a signal leaves a test the time to clean up' => sub {
+    plan skip_all => 'POSIX TERM provides the cleanup interval' if $^O eq 'MSWin32';
     my $patient = script( 'patient.t', <<'PERL' );
 $SIG{TERM} = sub {
     select undef, undef, undef, 0.25;
@@ -271,6 +276,7 @@ PERL
 };
 
 subtest 'a signal ends a child that ignores it, with or without the ps command' => sub {
+    plan skip_all => 'POSIX process groups and ps identify the interrupted family' if $^O eq 'MSWin32';
     my $code = <<'PERL';
 if ( !fork ) { $SIG{TERM} = 'IGNORE'; open my $out, '>', "$0.child"; print {$out} $$; close $out; sleep 30; exit 0 }
 $SIG{TERM} = sub { exit 0 };

@@ -309,6 +309,7 @@ sub gone ($pid) {
 }
 
 subtest 'a signal ends the polite tasks, the stubborn tasks, and their children' => sub {
+    plan skip_all => 'POSIX signals and process groups provide the graceful shutdown' if $^O eq 'MSWin32';
     my $note   = q{open my $out, '>', "$0.pid"; print {$out} $$; close $out;};
     my $polite = script( 'polite.t',
         qq{\$SIG{TERM} = sub { open my \$out, '>', "\$0.cleaned"; print {\$out} 1; close \$out; exit 0 };\n$note sleep 30;}
@@ -369,6 +370,7 @@ subtest 'a forced end works and stays quiet without the ps command' => sub {
 };
 
 subtest 'a forced end reaches a child that left the process group' => sub {
+    plan skip_all => 'a POSIX child can leave its process group' if $^O eq 'MSWin32';
     my $code = <<'PERL';
 $| = 1;
 if ( !fork ) { setpgrp 0, 0; open my $out, '>', "$0.child"; print {$out} $$; close $out; sleep 30; exit 0 }
@@ -390,6 +392,7 @@ PERL
 };
 
 subtest 'a finished test leaves no child behind and holds no output open' => sub {
+    plan skip_all => 'POSIX descendants can keep pipes open outside their group' if $^O eq 'MSWin32';
     my $path = script( 'litter.t', <<'PERL' );
 $| = 1;
 if ( !fork ) { open my $out, '>', "$0.child"; print {$out} $$; close $out; sleep 30; exit 0 }
