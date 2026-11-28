@@ -42,7 +42,7 @@ sub environment ( $env, $project = undef ) {
     my %values = %$env;
     if ( defined $project ) {
         my $separator = $Config{path_sep};
-        my $root      = Cwd::abs_path($project) || $project;
+        my $root      = _physical($project) || ( $^O eq 'MSWin32' ? File::Spec->rel2abs($project) : $project );
         for my $name ( grep { defined $values{$_} } qw(PATH PERL5LIB PERLLIB) ) {
             $values{$name} =
               digest( map { _search_path( $project, $root, $_ ) } split /\Q$separator\E/, $values{$name}, -1 );
@@ -51,10 +51,23 @@ sub environment ( $env, $project = undef ) {
     return digest( map { ( $_, $values{$_} ) } @names );
 }
 
+sub _physical ($path) {
+    return Cwd::abs_path($path) unless $^O eq 'MSWin32';
+    require Test::Mutation::Windows::Path;
+    return Test::Mutation::Windows::Path::resolved($path);
+}
+
 sub _location ( $root, $path ) {
-    return ( 'project', q{} ) if $path eq $root;
-    my $prefix = $root eq '/' ? '/' : "$root/";
-    return ( 'project', '/' . substr( $path, length($prefix) ) ) if index( $path, $prefix ) == 0;
+    my $comparison = $path;
+    if ( $^O eq 'MSWin32' ) {
+        require Test::Mutation::Windows::Path;
+        ( $root, $path ) = map { Test::Mutation::Windows::Path::characters($_) } $root, $path;
+        $root =~ tr{\\}{/};
+        $comparison = $path =~ tr{\\}{/}r;
+    }
+    return ( 'project', q{} ) if $comparison eq $root;
+    my $prefix = $root =~ m{/\z} ? $root : "$root/";
+    return ( 'project', substr( $path, length($prefix) - 1 ) ) if index( $comparison, $prefix ) == 0;
     return ( 'path',    $path );
 }
 
@@ -63,14 +76,15 @@ sub _search_path ( $project, $root, $entry ) {
     my $path = File::Spec->rel2abs( $entry, $project );
     my ( $directory, @missing ) = $path;
     my $resolved;
-    while ( !defined( $resolved = Cwd::abs_path($directory) ) ) {
+    while ( !defined( $resolved = _physical($directory) ) ) {
         my $parent = File::Basename::dirname($directory);
         return ( 'unresolved', digest( $kind, $spelling, $path ) )
-          if $parent eq $directory || -l $directory || $directory =~ m{(?:\A|/)\.\.(?:/|\z)};
+          if $parent eq $directory || -e $directory || -l $directory || $directory =~ m{(?:\A|/)\.\.(?:/|\z)};
         unshift @missing, File::Basename::basename($directory);
         $directory = $parent;
     }
     $resolved = File::Spec->catdir( $resolved, @missing ) if @missing;
+    $resolved =~ tr{\\}{/}                                if $^O eq 'MSWin32';
     my ( $location, $target ) = _location( $root, $resolved );
     return ( $kind,    $spelling ) if $kind eq $location && $spelling eq $target;
     return ( 'mapped', digest( $kind, $spelling, $location, $target ) );
