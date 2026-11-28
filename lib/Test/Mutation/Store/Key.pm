@@ -79,17 +79,41 @@ sub _search_path ( $project, $root, $entry ) {
 signature_for file => ( positional => [Str], returns => Str );
 
 sub file ($path) {
-    my @stat     = Time::HiRes::stat($path);
-    my $identity = @stat ? join( q{/}, @stat[ 0, 1, 2, 7, 9, 10 ] ) : undef;
+    my ( $identity, $changed ) = _file_identity($path);
     my $previous = $last_file{$path};
     return $previous->[1]
-      if $previous && defined $identity && $previous->[0] eq $identity && $stat[10] < Time::HiRes::time() - 2;
-    open my $input, '<:raw', $path
-      or Test::Mutation::Error::raise( 'file-unreadable', path => $path, reason => "$!" );
-    my $value = Digest::SHA->new(256)->addfile($input)->hexdigest;
-    close $input or Test::Mutation::Error::raise( 'file-unclosable', path => $path, reason => "$!" );
-    $last_file{$path} = [ $identity, $value ] if defined $identity;
-    return $value;
+      if $previous && defined $identity && $previous->[0] eq $identity && $changed < Time::HiRes::time() - 2;
+    for ( 1 .. 2 ) {
+        open my $input, '<:raw', $path
+          or Test::Mutation::Error::raise( 'file-unreadable', path => $path, reason => "$!" );
+        my ($opened) = _file_identity($input);
+        my $value    = Digest::SHA->new(256)->addfile($input)->hexdigest;
+        my ($read)   = _file_identity($input);
+        close $input or Test::Mutation::Error::raise( 'file-unclosable', path => $path, reason => "$!" );
+        return $value unless defined $opened;
+        my ($current) = _file_identity($path);
+        next unless defined $read && defined $current && $opened eq $read && $current eq $read;
+        $last_file{$path} = [ $read, $value ];
+        return $value;
+    }
+    return Test::Mutation::Error::raise( 'measurement-inputs-changed', path => $path );
+}
+
+sub _file_identity ($source) {
+    if ( $^O eq 'MSWin32' ) {
+        require Test::Mutation::Windows::FileTime;
+        my $stamp =
+          ref $source
+          ? Test::Mutation::Windows::FileTime::snapshot_handle($source)
+          : Test::Mutation::Windows::FileTime::snapshot($source);
+        return unless defined $stamp;
+        return (
+            Test::Mutation::Windows::FileTime::fingerprint($stamp),
+            Test::Mutation::Windows::FileTime::changed($stamp)
+        );
+    }
+    my @stat = Time::HiRes::stat($source) or return;
+    return ( join( q{/}, @stat[ 0, 1, 2, 7, 9, 10 ] ), $stat[10] );
 }
 
 signature_for tree => ( positional => [ Str, ArrayRef [Str], Bool, { default => 0 } ], returns => Str );

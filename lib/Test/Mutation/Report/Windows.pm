@@ -87,8 +87,8 @@ signature_for CLOSE => ( method => InstanceOf [__PACKAGE__], positional => [], r
 
 sub CLOSE ($self) {
     my $success = 1;
-    while (@$self) {
-        Win32API::File::CloseHandle( pop @$self ) or $success = 0;
+    for my $handle ( reverse splice @$self ) {
+        Win32API::File::CloseHandle($handle) or $success = 0;
     }
     return $success;
 }
