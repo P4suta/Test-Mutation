@@ -3,15 +3,25 @@ use v5.36;
 use Exporter 'import';
 use POSIX ();
 
-our @EXPORT_OK = qw(has_exited read_pid release_script);
+our @EXPORT_OK = qw(deliver_signal has_exited read_pid release_script);
+
+sub _specific_pid ( $pid, $source ) {
+    die "invalid child PID in $source"
+      if !defined $pid || $pid !~ /\A[1-9][0-9]*\z/ || $pid < 2 || $pid > POSIX::INT_MAX();
+    return 0 + $pid;
+}
+
+sub deliver_signal ($signal) {
+    return $SIG{$signal}->($signal) if $^O eq 'MSWin32';
+    return kill $signal, _specific_pid( $$, 'the running interpreter' );
+}
 
 sub read_pid ($path) {
     open my $in, '<:raw', $path or die "read $path: $!";
     my $record = do { local $/ = undef; readline $in };
     close $in or die "close $path: $!";
-    my ($pid) = ( $record // q{} ) =~ /\A([1-9][0-9]*)(?:\r?\n)?\z/;
-    die "invalid child PID in $path" if !defined $pid || $pid < 2 || $pid > POSIX::INT_MAX();
-    return 0 + $pid;
+    $record =~ s/\r?\n\z// if defined $record;
+    return _specific_pid( $record, $path );
 }
 
 sub release_script ( $script, $record = 'child' ) {
@@ -20,8 +30,8 @@ sub release_script ( $script, $record = 'child' ) {
     return;
 }
 
-sub has_exited ($pid) {
-    die 'invalid fixture PID' if !defined $pid || $pid !~ /\A[0-9]+\z/ || $pid < 2 || $pid > POSIX::INT_MAX();
+sub has_exited ($record) {
+    my $pid = _specific_pid( $record, 'the measured fixture' );
     if ( $^O eq 'MSWin32' ) {
         require Win32::Process;
         return 1 unless Win32::Process::Open( my $process, $pid, 0 );

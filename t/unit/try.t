@@ -1,7 +1,9 @@
 use v5.36;
 use Test2::V0;
-use File::Temp ();
-use POSIX      ();
+use lib 't/lib';
+use FixtureProcess qw(deliver_signal);
+use File::Temp     ();
+use POSIX          ();
 use Test::Mutation::Interrupted;
 use Test::Mutation::Signals;
 use Test::Mutation::Try;
@@ -65,7 +67,7 @@ subtest 'the cleanup ends before a signal ends the run' => sub {
         Test::Mutation::Signals::watch(
             sub {
                 Test::Mutation::Try::with_cleanup( sub { 7 },
-                    sub { kill 'TERM', $$; push @order, 'the cleanup ended'; return } );
+                    sub { deliver_signal('TERM'); push @order, 'the cleanup ended'; return } );
                 push @order, 'the code went on';
                 return 1;
             }

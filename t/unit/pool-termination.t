@@ -4,7 +4,7 @@ use File::Temp ();
 use POSIX      ();
 use lib 't/lib';
 use ManualClock;
-use FixtureProcess qw(release_script);
+use FixtureProcess qw(deliver_signal release_script);
 use Test::Mutation::Pool;
 
 # Every way through the loop of the pool ends by itself, and the pool counts the processes that it started and listed.
@@ -164,9 +164,8 @@ PERL
 
 subtest 'a signal ends the pool and the tests that still run' => sub {
     my $sleeping = script( 'interrupted.t', $GATE );
-    my $clock    = ManualClock->new(
-        steps => [ sub (@) { $^O eq 'MSWin32' ? $SIG{TERM}->('TERM') : kill( 'TERM', $$ ); return 1 } ] );
-    my $error = dies { pooled( $clock, 1, [ task($sleeping) ] ) };
+    my $clock    = ManualClock->new( steps => [ sub (@) { deliver_signal('TERM'); return 1 } ] );
+    my $error    = dies { pooled( $clock, 1, [ task($sleeping) ] ) };
     is $error && $error->can('signal') ? $error->signal : $error, 'TERM', 'under the name of the signal';
 };
 

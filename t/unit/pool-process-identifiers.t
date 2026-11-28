@@ -161,8 +161,8 @@ subtest 'fixture interruption targets its registered handler or its own specific
         my @received;
         local $SIG{TERM} = sub { push @received, @_ };
         FixtureProcess::deliver_signal('TERM');
-        is \@received, ['TERM'], 'the registered handler receives its signal name';
-        is scalar @requests, 1, 'the fixture issues no Windows process signal';
+        is \@received,       ['TERM'], 'the registered handler receives its signal name';
+        is scalar @requests, 1,        'the fixture issues no Windows process signal';
     }
 };
 

@@ -1,15 +1,18 @@
 use v5.36;
 use Test2::V0;
 use IO::Select  ();
+use Socket      qw(AF_UNIX SOCK_STREAM);
 use POSIX       ();
 use Time::HiRes ();
+use lib 't/lib';
+use FixtureProcess qw(deliver_signal);
 use Test::Mutation::Event;
 use Test::Mutation::Signals;
 use Test::Mutation::Try;
 
 # The signals that ask a program to end are handled for the whole run of a command.
 # A signal is noted when it arrives, and it ends the work at the next point that the code offers.
-# The two decisions are functions of the state, and the other tests send real signals to this process.
+# The tests exercise the registered handlers through the signal delivery available on each platform.
 
 sub state_with (%fact) {
     return { owner => 100, signal => undef, raised => 0, deferred => 0, %fact };
@@ -70,7 +73,7 @@ subtest 'each signal ends the watched code at its next check, under its name' =>
                     sub {
                         Test::Mutation::Signals::check();
                         push @reached, 'no signal';
-                        kill $signal, $$;
+                        deliver_signal($signal);
                         push @reached, 'the signal is noted';
                         Test::Mutation::Signals::check();
                         push @reached, 'the check let the code go on';
@@ -86,7 +89,7 @@ subtest 'each signal ends the watched code at its next check, under its name' =>
 };
 
 subtest 'a signal under a watch writes a byte to the handle of the code that waits' => sub {
-    pipe my $read, my $write or die "pipe: $!";
+    socketpair my $read, my $write, AF_UNIX, SOCK_STREAM, 0 or die "socketpair: $!";
     my $waiting = IO::Select->new($read);
     my $bytes   = sub {
         return if !$waiting->can_read(1);
@@ -98,7 +101,7 @@ subtest 'a signal under a watch writes a byte to the handle of the code that wai
             Test::Mutation::Signals::watch(
                 sub {
                     Test::Mutation::Signals::waking( $write,
-                        sub { kill 'TERM', $$; Test::Mutation::Signals::check() } );
+                        sub { deliver_signal('TERM'); Test::Mutation::Signals::check() } );
                 }
             );
         }
@@ -118,7 +121,7 @@ subtest 'a signal under a watch writes a byte to the handle of the code that wai
             Test::Mutation::Signals::watch(
                 sub {
                     Test::Mutation::Signals::waking( $write, sub { 1 } );
-                    kill 'TERM', $$;
+                    deliver_signal('TERM');
                     syswrite $write, 'x' or die "write: $!";
                     Test::Mutation::Signals::check();
                 }
@@ -136,8 +139,8 @@ subtest 'the first signal ends the work once' => sub {
     my @reached;
     is Test::Mutation::Signals::watch(
         sub {
-            push @reached, ended( sub { kill 'TERM', $$; Test::Mutation::Signals::check(); return } );
-            push @reached, ended( sub { kill 'INT',  $$; Test::Mutation::Signals::check(); return } );
+            push @reached, ended( sub { deliver_signal('TERM'); Test::Mutation::Signals::check(); return } );
+            push @reached, ended( sub { deliver_signal('INT');  Test::Mutation::Signals::check(); return } );
             push @reached, ended( sub { Test::Mutation::Signals::check(); return } );
             return 7;
         }
@@ -147,7 +150,7 @@ subtest 'the first signal ends the work once' => sub {
 
     is ended(
         sub {
-            Test::Mutation::Signals::watch( sub { kill 'HUP', $$; Test::Mutation::Signals::check(); 1 } );
+            Test::Mutation::Signals::watch( sub { deliver_signal('HUP'); Test::Mutation::Signals::check(); 1 } );
         }
       ),
       'HUP', 'the next watch starts anew';
@@ -157,7 +160,7 @@ subtest 'the first of two signals gives the name' => sub {
     is ended(
         sub {
             Test::Mutation::Signals::watch(
-                sub { kill 'QUIT', $$; kill 'TERM', $$; Test::Mutation::Signals::check(); return 1 } );
+                sub { deliver_signal('QUIT'); deliver_signal('TERM'); Test::Mutation::Signals::check(); return 1 } );
         }
       ),
       'QUIT', 'the signal that arrived first';
@@ -171,7 +174,7 @@ subtest 'a deferral holds a signal back until its code has ended' => sub {
                 sub {
                     my $value = Test::Mutation::Signals::deferred(
                         sub {
-                            kill 'TERM', $$;
+                            deliver_signal('TERM');
                             Test::Mutation::Signals::check();
                             push @reached, 'the deferred code ended';
                             return 7;
@@ -193,7 +196,7 @@ subtest 'a deferral holds a signal back until its code has ended' => sub {
                 sub {
                     Test::Mutation::Signals::deferred(
                         sub {
-                            Test::Mutation::Signals::deferred( sub { kill 'INT', $$; return 1 } );
+                            Test::Mutation::Signals::deferred( sub { deliver_signal('INT'); return 1 } );
                             Test::Mutation::Signals::check();
                             push @reached, 'the outer code went on';
                             return 1;
@@ -239,7 +242,7 @@ subtest 'a signal that waits survives an error of the deferred code' => sub {
                 sub {
                     push @reached, ended(
                         sub {
-                            Test::Mutation::Signals::deferred( sub { kill 'TERM', $$; die "broken\n" } );
+                            Test::Mutation::Signals::deferred( sub { deliver_signal('TERM'); die "broken\n" } );
                         }
                     );
                     Test::Mutation::Signals::check();
@@ -255,7 +258,7 @@ subtest 'a signal that waits survives an error of the deferred code' => sub {
 
 subtest 'a watch inside a watch leaves the signals to the outer one' => sub {
     my @reached;
-    my $signalled = sub { kill 'TERM', $$; Test::Mutation::Signals::check(); return 1 };
+    my $signalled = sub { deliver_signal('TERM'); Test::Mutation::Signals::check(); return 1 };
     is ended(
         sub {
             Test::Mutation::Signals::watch(
@@ -275,6 +278,7 @@ subtest 'a watch inside a watch leaves the signals to the outer one' => sub {
 };
 
 subtest 'a process that the owner started ends as a program without the watch' => sub {
+    plan skip_all => 'POSIX wait status reports the signal that ended the forked child' if $^O eq 'MSWin32';
     my $pid = Test::Mutation::Signals::watch(
         sub {
             my $child = fork;
