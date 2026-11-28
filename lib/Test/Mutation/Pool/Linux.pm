@@ -43,12 +43,13 @@ sub _children () {
     return \@pids;
 }
 
-sub _waitid ( $number, $kind, $pid ) {
+sub _waitid ( $kind, $pid, $calls = _calls() ) {
+    return ( 0, Errno::ENOSYS() ) unless $calls;
     while (1) {
 
         # Linux LP64 places si_pid after the aligned signal header in siginfo_t.
         my $info = "\0" x 128;
-        return ( unpack( 'x16l', $info ), 0 ) if syscall( $number, $kind, $pid, $info, $POLL_EXIT, 0 ) == 0;
+        return ( unpack( 'x16l', $info ), 0 ) if syscall( $calls->[1], $kind, 0 + $pid, $info, $POLL_EXIT, 0 ) == 0;
         my $error = 0 + $!;
         return ( 0, $error ) unless $error == Errno::EINTR();
     }
@@ -60,8 +61,8 @@ signature_for adopt => ( positional => [], returns => Bool );
 sub adopt () {
     my $calls = _calls();
     return 0 unless $calls && defined _children();
-    my ( $prctl, $waitid ) = @$calls;
-    my ( undef,  $error )  = _waitid( $waitid, 0, 0 );
+    my $prctl = $calls->[0];
+    my ( undef, $error ) = _waitid( 0, 0, $calls );
     return 0 if $error && $error != Errno::ECHILD();
     return 0 if syscall( $prctl, $SET_CHILD_SUBREAPER, 1, 0, 0, 0 ) != 0;
     my $active = pack 'i', 0;
@@ -69,6 +70,30 @@ sub adopt () {
     syscall( $prctl, $SET_CHILD_SUBREAPER, 0, 0, 0, 0 ) == 0
       or Test::Mutation::Error::raise( 'process-unstartable', reason => "$!" );
     return 0;
+}
+
+sub _wait_error ($error) {
+    local $! = $error;
+    return Test::Mutation::Error::raise( 'process-wait-failed', reason => "$!" );
+}
+
+signature_for exited => ( positional => [PosixChildPid], returns => Bool );
+
+sub exited ($pid) {
+    my ( $reported, $error ) = _waitid( 1, $pid );
+    return _wait_error($error) if $error;
+    return 0 unless $reported;
+    return 1 if $reported == $pid;
+    return Test::Mutation::Error::raise( 'process-wait-failed', reason => 'the kernel returned a different child PID' );
+}
+
+signature_for has_children => ( positional => [], returns => Bool );
+
+sub has_children () {
+    my ( undef, $error ) = _waitid( 0, 0 );
+    return 1 unless $error;
+    return 0 if $error == Errno::ECHILD();
+    return _wait_error($error);
 }
 
 signature_for children => ( positional => [], returns => ArrayRef [PosixChildPid] );
@@ -92,6 +117,17 @@ Test::Mutation::Pool::Linux - observe children adopted by a Linux supervisor
 
 Enables and verifies child adoption in the calling supervisor on a supported Linux ABI.
 Returns false if the kernel cannot supply the required observations.
+
+=head2 exited
+
+Returns true if the specified direct child has exited.
+Leaves the child's exit status available for collection.
+Raises a process wait error if the PID does not identify a child of the supervisor.
+
+=head2 has_children
+
+Returns true while the kernel reports a child of the supervisor, including an exited child awaiting collection.
+Returns false when the kernel reports C<ECHILD>.
 
 =head2 children
 
