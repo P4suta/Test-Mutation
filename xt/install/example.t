@@ -19,6 +19,11 @@ sub read_text ($path) {
     return $text // q{};
 }
 
+sub first_installer ( $windows, @candidates ) {
+    my ($installer) = grep { -f && ( $windows || -x ) } @candidates;
+    return $installer;
+}
+
 my $archive = $ENV{TEST_MUTATION_DISTRIBUTION};
 unless ( defined $archive ) {
     my $meta = JSON::PP->new->decode( read_text('MYMETA.json') );
@@ -26,14 +31,21 @@ unless ( defined $archive ) {
 }
 bail_out("build the distribution archive $archive with mise run dist") unless -f $archive;
 $archive = Cwd::abs_path($archive);
-my $consumer    = Cwd::abs_path('xt/bin/check-installed-driver');
-my $origins     = Cwd::abs_path('xt/install/module-paths.pl');
-my $windows     = $^O eq 'MSWin32';
-my $name        = $windows ? 'cpanm.bat' : 'cpanm';
-my ($installer) = grep { -f } map { File::Spec->catfile( $_, $name ) } File::Spec->path;
+my $consumer  = Cwd::abs_path('xt/bin/check-installed-driver');
+my $origins   = Cwd::abs_path('xt/install/module-paths.pl');
+my $windows   = $^O eq 'MSWin32';
+my $name      = $windows ? 'cpanm.bat' : 'cpanm';
+my $installer = first_installer( $windows, map { File::Spec->catfile( $_, $name ) } File::Spec->path );
 bail_out('cpanm is required to install the distribution') unless defined $installer;
 $installer = Cwd::abs_path($installer);
 my $scratch = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+subtest 'the installer search uses the platform file permissions' => sub {
+    my $file = File::Temp->new( DIR => $scratch );
+    is first_installer( 1, $scratch, $file->filename ), $file->filename,
+      'a Windows batch installer must be a regular file';
+    is first_installer( 0, $file->filename, $^X ), $^X, 'Unix skips a non-executable file earlier in the search'
+      unless $windows;
+};
 my $prefix  = "$scratch/install";
 my $project = "$scratch/project";
 File::Path::make_path( $project, "$scratch/home", "$scratch/tmp" );
