@@ -48,6 +48,19 @@ PERL
       'a probe gets no setting of the interpreter from the environment';
 }
 
+write_file( "$root/arguments.pl", <<'PERL' );
+if ($^O eq 'MSWin32') {
+    require Win32;
+    die "probe is not an independent process\n" if $$ != Win32::GetCurrentProcessId();
+}
+print join ',', map { unpack 'H*', $_ } @ARGV;
+PERL
+my @arguments = ( 'space and "quote"', 'a\\path\\', q{}, 'literal|ampersand&percent%' );
+my $arguments = run_bare( root => $root, args => [ 'arguments.pl', @arguments ] );
+is $arguments->{status}, 0, 'a probe executes in its own interpreter' or diag $arguments->{stderr};
+is $arguments->{stdout}, join( q{,}, map { unpack 'H*', $_ } @arguments ),
+  'spaces, quotes, backslashes, and metacharacters reach the independent process';
+
 if ( $^O eq 'MSWin32' ) {
     write_file( "$root/abrupt.pl", "use POSIX ();\nPOSIX::_exit(21);\n" );
     my $abrupt = run_bare( root => $root, args => ['abrupt.pl'] );
