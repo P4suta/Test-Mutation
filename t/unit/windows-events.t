@@ -229,6 +229,14 @@ subtest 'an already exited root keeps its status when the deadline also arrives'
     );
     is $r->{result}[1][0], hash { field passed => 1; field timed_out => 0; field exit => 0; etc },
       'a completed process takes precedence over elapsed time';
+    my $failed = exercise(
+        sub ($clock) {
+            run_tasks( $clock, sub { }, task() );
+        },
+        [ job( 37, 0, [ ["1..1\nok 1\n"], [undef] ], [ [undef] ] ), 12 ]
+    );
+    is $failed->{result}[1][0], hash { field exit => 37; field passed => 0; etc },
+      'the native root exit code decides the result even when all assertions passed';
 };
 
 subtest 'the drain deadline releases native handles before starting another task' => sub {
@@ -271,7 +279,7 @@ subtest 'a callback failure releases every remaining native job' => sub {
             [ $busy,  20 ]
         )
     }, qr/callback failed/, 'the callback exception reaches the caller';
-    is $busy->{ended}, 1, 'the other job ended';
+    is $busy->{ended},               1, 'the other job ended';
     is $observed->{selector}->count, 1, 'the retained selector has released every stream';
 };
 
@@ -351,14 +359,17 @@ subtest 'invalid Windows command arguments raise typed API errors before launch'
                 sub { Test::Mutation::Pool::Windows::selector('extra') },
                 sub { $s->can_read(-1) },
                 sub { $s->count('extra') },
-                sub { $s->spawn( { command => undef } ) },
-                sub { Test::Mutation::Pool::Windows::run_command( [], [] ) },
                 sub { Test::Mutation::Pool::Windows::command_line( [ [] ] ) },
             );
             for my $invalid (@invalid) {
                 my $err = dies { $invalid->() };
                 isa_ok $err, ['Error::TypeTiny'], 'the caller gets a typed exception';
             }
+            like dies { $s->spawn( { command => undef } ) }, qr/type constraint "HashRef\[Defined\]" [(]in \$_\[1\][)]/,
+              'spawn identifies its invalid task argument';
+            like dies { Test::Mutation::Pool::Windows::run_command( [], [] ) },
+              qr/type constraint "Str" [(]in \$_\[1\][)]/,
+              'run_command identifies its invalid working directory argument';
             return 1;
         }
     );
