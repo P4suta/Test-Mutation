@@ -1,5 +1,6 @@
 use v5.36;
 use Test2::V0;
+use English    qw(-no_match_vars);
 use Fcntl      qw(:flock);
 use File::Temp ();
 use POSIX      ();
@@ -18,6 +19,7 @@ BEGIN {
     };
 }
 use Test::Mutation::Pool;
+use Test::Mutation::Signals;
 use Test::Mutation::Workspace::Processes;
 
 my $group  = Test::Mutation::Pool->can('_signal_group');
@@ -65,6 +67,38 @@ subtest 'workspace cleanup checks every lease holder before sending a signal' =>
         @requests = ();
         ok dies { Test::Mutation::Workspace::Processes::finish($path) }, 'an invalid lease holder rejects the list';
         is \@requests, [], 'no partial list reached the operating system';
+    }
+};
+
+subtest 'an inherited signal handler only addresses a specific process' => sub {
+    my $deliver = sub ($pid) {
+        @requests = ();
+        return Test::Mutation::Signals::watch(
+            sub {
+                local $PROCESS_ID = $pid;
+                $SIG{TERM}->('TERM');
+                return 1;
+            }
+        );
+    };
+    for my $reserved ( -1, 0, 1, 4_294_967_295 ) {
+        ok dies { $deliver->($reserved) }, 'a reserved or out-of-range process cannot receive the signal';
+        is \@requests, [], 'the signal stayed on the Perl side of the boundary';
+    }
+    {
+        local $^O = 'MSWin32';
+        no warnings qw(once redefine);
+        local $INC{'Win32.pm'}         = __FILE__;
+        local *Win32::GetCurrentProcessId = sub { return 411 };
+        local *Win32::GetCurrentThreadId  = sub { return 72 };
+        $deliver->(-72);
+        is \@requests, [ [ signal => 'TERM', -72 ] ], 'a Windows pseudo-process addresses its own thread';
+        $deliver->(411);
+        is \@requests, [ [ signal => 'TERM', 411 ] ], 'a native Windows process addresses its own PID';
+        for my $other ( -73, 412 ) {
+            ok dies { $deliver->($other) }, 'another Windows process or thread cannot receive the inherited signal';
+            is \@requests, [], 'the caller retained no external target';
+        }
     }
 };
 
