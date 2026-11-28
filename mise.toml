@@ -84,9 +84,9 @@ run = "sh xt/bin/measure-self-in-container prove -l xt/mutants"
 [tasks.mutation-gate]
 description = "Measure Test::Mutation with itself and check the release conditions"
 run = [
+  "mise run discover-mutants",
   "sh xt/bin/measure-self-in-container",
   "prove -l xt/release",
-  "mise run discover-mutants",
 ]
 
 [tasks.shim-mutation]
@@ -101,11 +101,11 @@ description = "Verify the complete self measurement, coverage, discovery, and pi
 run = [
   "mise run proofs",
   "mise run check",
-  "mise run mutation-gate",
   "mise run release-compatibility",
   "mise run dist",
   "make disttest",
   "mise run verify-install",
+  "mise run mutation-gate",
 ]
 
 [tasks.proofs]

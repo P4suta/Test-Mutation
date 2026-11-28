@@ -19,6 +19,7 @@ The local release gate checks the whole mutation inventory, test coverage, suppo
 The self-measurement runs in a Linux container with a private PID namespace, no network, and a read-only source bundle.
 Run `mise run mutation` for an isolated measurement of the committed source or `mise run discover-mutants` for the isolated corpus checks.
 The gate builds the archive, runs `make disttest`, and tests a fresh installation.
+The full self-measurement starts after the compatibility, installation, and corpus checks pass.
 
 ```sh
 git fetch origin release-please--branches--main
