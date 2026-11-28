@@ -26,7 +26,15 @@ signature_for physical => ( positional => [Str], returns => Maybe [Str] );
 sub physical ($path) {
     return Cwd::abs_path($path) unless $^O eq 'MSWin32';
     require Test::Mutation::Windows::Path;
-    return Test::Mutation::Windows::Path::resolved($path);
+    my $name = Test::Mutation::Windows::Path::resolved($path);
+    return unless defined $name;
+    if ( $name !~ /[^\x00-\x7f]/ ) {
+        utf8::downgrade($name);
+        return $name;
+    }
+    require Win32;
+    my $bytes = Win32::GetANSIPathName($name);
+    return defined $bytes && index( $bytes, '?' ) < 0 ? $bytes : undef;
 }
 
 signature_for relative => ( positional => [ Str, Str ], returns => Str );
@@ -357,6 +365,7 @@ Every function dies with a L<Test::Mutation::Error> of the kind C<environment> w
 =head2 physical
 
 Resolves a filesystem path through symbolic links and returns C<undef> when the operating system cannot resolve the path.
+On Windows, the returned bytes use the system code page or an available short filename.
 
 =head2 relative
 
