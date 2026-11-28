@@ -98,6 +98,7 @@ subtest 'a process that the code started runs no cleanup of its parent' => sub {
         );
         1;
     };
+    die $@ unless defined $pid;
     if ( !$pid ) {
         exit( $lived         ? 1 : 0 ) if $^O eq 'MSWin32';
         POSIX::_exit( $lived ? 1 : 0 );
