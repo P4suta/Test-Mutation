@@ -1,9 +1,23 @@
 use v5.36;
 use Test2::V0;
+use Errno      ();
 use Fcntl      ();
 use File::Temp ();
 use IO::File   ();
 use POSIX      ();
+
+our $failed_observation_close;    ## no critic (Variables::ProhibitPackageVars)
+
+BEGIN {
+    no warnings 'once';
+    *CORE::GLOBAL::close = sub : prototype(;*) (@handles) {
+        my $closed = @handles ? CORE::close( $handles[0] ) : CORE::close();
+        return $closed unless $failed_observation_close && caller eq 'Test::Mutation::Witness';
+        $! = Errno::EIO();    ## no critic (Variables::RequireLocalizedPunctuationVars)
+        return 0;
+    };
+}
+
 use lib 't/e2e/lib', 't/lib';
 use Fixture qw(write_file);
 use Raised;
@@ -88,6 +102,10 @@ mkdir "$work/records" or die "create records: $!";
     write_file( "$blocked/tmp/fourth/marker", q{} );
     like Raised::error( sub { Test::Mutation::Witness::native_handle("$blocked/tmp/fourth") } ),
       [ 'environment', 'file-unwritable', qr/handle-42/ ], 'the child receives no unregistered measurement handle';
+
+    local $failed_observation_close = 1;
+    like Raised::error( sub { Test::Mutation::Witness::native_handle($task) } ),
+      [ 'environment', 'file-unclosable', qr/handle-42/ ], 'a failed publication close rejects the observation';
 }
 my $child = write_file( "$work/reserve.pl", <<'PERL' );
 use strict;
@@ -118,17 +136,36 @@ is $status, 0, 'reserving an identity leaves all three initially closed standard
 
 subtest 'an unchanged standard descriptor cannot become the measurement lease' => sub {
     my ( $attempts, @closed ) = (0);
+    my $duplicate;
     no warnings 'redefine';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
     local *POSIX::open = sub (@) { return 1 };
     local *POSIX::dup  = sub ($number) {
         die "duplicated the same descriptor twice\n" if ++$attempts > 1;
-        return $number;
+        return $duplicate;
     };
     local *POSIX::close = sub ($number) { push @closed, $number; return 0 };
+    for my $case ( [ 1, [1] ], [ 0, [ 0, 1 ] ] ) {
+        $duplicate = $case->[0];
+        ( $attempts, @closed ) = (0);
+        like Raised::error( sub { Test::Mutation::Witness::reserve($file) } ),
+          [ 'environment', 'file-unreadable', qr/standard descriptor/ ],
+          'a reserved descriptor requires an owned file above stderr';
+        is [ sort @closed ], $case->[1], 'the failed reservation closes each acquired descriptor once';
+    }
+};
+
+subtest 'an unadoptable descriptor is released before reporting the failure' => sub {
+    open my $probe, '<', $file or die "open descriptor probe: $!";
+    my $invalid = fileno $probe;
+    close $probe or die "close descriptor probe: $!";
+    my @closed;
+    no warnings 'redefine';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+    local *POSIX::open  = sub (@) { return $invalid };
+    local *POSIX::close = sub ($number) { push @closed, $number; return 0 };
     like Raised::error( sub { Test::Mutation::Witness::reserve($file) } ),
-      [ 'environment', 'file-unreadable', qr/standard descriptor/ ],
-      'a reserved descriptor requires an owned file above stderr';
-    is \@closed, [1], 'the failed reservation closes the acquired file once';
+      [ 'environment', 'file-unreadable', qr/\Q$file\E/ ],
+      'the driver reports the identity file that could not be opened';
+    is \@closed, [$invalid], 'the failed adoption releases the descriptor exactly once';
 };
 
 subtest 'the driver releases its own lease before deleting the workspace' => sub {
