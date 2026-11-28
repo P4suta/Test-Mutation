@@ -113,9 +113,12 @@ subtest 'the command and API measure a project with a non-ASCII name' => sub {
         my @linked   = ( $^X, '-Mblib', 'bin/mutation', '-C', $alias );
         my $baseline = command( q{}, undef, @linked, 'baseline', '--no-cache' );
         is $baseline->{exit}, 0, 'the baseline runs the test in the physical project copy' or diag $baseline->{errors};
-        my $id  = $document->{files}{'lib/Arithmetic.pm'}{mutants}[0]{id};
-        my $one = command( q{}, undef, @linked, 'exec', $id, '--', $^X, '-Ilib', '-MArithmetic', '-e',
-            'print Arithmetic::answer() == 7 ? "original" : "changed"' );
+        my $arithmetic_id = $document->{files}{'lib/Arithmetic.pm'}{mutants}[0]{id};
+        my $inspection    = write_file( "$dir/inspect-source.pl", <<'PERL' );
+use Arithmetic;
+print Arithmetic::answer() == 7 ? 'original' : 'changed';
+PERL
+        my $one = command( q{}, undef, @linked, 'exec', $arithmetic_id, '--', $^X, '-Ilib', $inspection );
         is $one, { exit => 0, output => 'changed', errors => q{} }, 'exec runs with the selected source changed';
     };
 };
