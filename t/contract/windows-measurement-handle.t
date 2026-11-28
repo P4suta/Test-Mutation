@@ -57,7 +57,9 @@ for my $number ( 1, 2 ) {
     is $record->{compiled}, { 'Observed.pm' => 1 }, 'the inherited handle identifies the record directory of its task';
 }
 for my $directory (@directories) {
-    my @records = glob "$directory/*.rec";
+    opendir my $entries, $directory or die "open records: $!";
+    my @records = grep { /[.]rec\z/ && -f "$directory/$_" } readdir $entries;
+    closedir $entries or die "close records: $!";
     is scalar(@records), 1, 'the task receives only its own grandchild';
 }
 {
