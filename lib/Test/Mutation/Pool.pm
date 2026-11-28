@@ -615,4 +615,8 @@ C<passed> is true when the process ended within its limits and L<Test::Mutation:
 C<early> is true when the stream had failed before the process ended.
 C<output> and C<errors> hold the ends of the two streams, and C<digest> is the SHA-256 digest of all of the standard output.
 
+=head2 capture
+
+Runs one command in the supplied working directory and returns its exit code, signal, and complete standard output and standard error.
+
 =cut
