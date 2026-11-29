@@ -250,6 +250,7 @@ sub _include_directories {
     }
     return unless @new;
     open my $list, '>>:raw', "$dir/$$.inc" or do { _record( 'error', $dir, "cannot record includes: $!" ); return };
+    local $\ = undef;
     print {$list} join( "\n", @new ) . "\n" or _record( 'error', $dir, "cannot write includes: $!" );
     close $list                             or _record( 'error', $dir, "cannot close includes: $!" );
     return;
