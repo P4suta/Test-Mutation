@@ -106,4 +106,44 @@ for my $case (
     is_deeply [ $result->{status}, $result->{stdout}, $result->{stderr} ], [ 0, $expected, q{} ], $label;
 }
 
+my $copies   = project();
+my $ordinary = "package Enrolled; sub value { 11 } 1;\n";
+write_file( "$copies/source/Enrolled.pm",    $ordinary );
+write_file( "$copies/installed/Enrolled.pm", $ordinary );
+write_file( "$copies/replacement",           "package Enrolled; sub value { 29 } 1;\n" );
+write_file( "$copies/require.pl",            <<'PERL' );
+use strict;
+use warnings;
+use Test::Mutation::Shim ();
+my $mode = shift;
+my $checking = 0;
+my $identify = Test::Mutation::Shim->can('_identity');
+no warnings qw(once redefine);
+local *Test::Mutation::Shim::_identity = sub {
+    my ($path) = @_;
+    return (7, 93) if $path eq 'installed/Enrolled.pm';
+    return $identify->($path) unless $path eq 'source/Enrolled.pm';
+    return (7, 31) unless $checking;
+    return (8, 31) if $mode eq 'volume';
+    return (7, 32) if $mode eq 'file';
+    return () if $mode eq 'absent';
+    return (7, 31);
+};
+Test::Mutation::Shim::activate({ targets => [{ original => 'source/Enrolled.pm', serve => 'replacement' }] }, 'records');
+$checking = 1;
+require Enrolled;
+print Enrolled::value(), "\n";
+PERL
+for my $case (
+    [ retained => 29, 'a registered source supplies the replacement to its installed copy' ],
+    [ volume   => 11, 'a matching file ID on another volume keeps the installed bytes' ],
+    [ file     => 11, 'another file ID on the same volume keeps the installed bytes' ],
+    [ absent   => 11, 'an unidentified source keeps the installed bytes' ],
+  )
+{
+    my ( $mode, $value, $label ) = @$case;
+    my $result = run_bare( root => $copies, args => [ '-I' . lib_dir(), '-Iinstalled', 'require.pl', $mode ] );
+    is_deeply [ $result->{status}, $result->{stdout}, $result->{stderr} ], [ 0, "$value\n", q{} ], $label;
+}
+
 done_testing;
