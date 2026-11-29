@@ -63,4 +63,47 @@ is_deeply [ grep { $_->[0] eq 'error' } @{ all_records($root) } ],
   [ [ 'error', 'records', 'cannot resolve a Windows include directory' ] ],
   'the observer records the directory resolution error';
 
+my $identities = project();
+write_file( "$identities/source",      q{source} );
+write_file( "$identities/identity.pl", <<'PERL' );
+use strict;
+use warnings;
+BEGIN {
+    *CORE::GLOBAL::stat = sub (;$) {
+        my ($path) = @_;
+        my @stat = CORE::stat($path);
+        $stat[1] = 0 if @stat && $path eq 'source';
+        return wantarray ? @stat : scalar @stat;
+    };
+}
+use Cwd ();
+use Test::Mutation::Shim ();
+no warnings qw(once redefine);
+local *Cwd::abs_path = sub { return };
+local *Test::Mutation::Shim::_native_lookup = sub {
+    my (undef, $driver, undef, $operation, $input) = @_;
+    die 'unexpected file identity request' unless $driver eq $^X && $operation eq '--file-identity' && $input eq 'source';
+    return $ARGV[0];
+};
+my $identity = Test::Mutation::Shim->can('_identity');
+print join(q{:}, map { defined $_ ? $_ : 'unknown' } $identity->('source')), "\n";
+PERL
+my $shim_file = lib_dir() . '/Test/Mutation/Shim.pm';
+open my $source_handle, '<:raw', $shim_file or die "read shim: $!";
+my $generation = do { local $/ = undef; <$source_handle> };
+close $source_handle                                                       or die "close shim: $!";
+$generation =~ s/^my \$IDENTITY_PERL;(?=\r?$)/my \$IDENTITY_PERL = \$^X;/m or die 'missing driver declaration';
+write_file( "$identities/staged/Test/Mutation/Shim.pm", $generation );
+
+for my $case (
+    [ 'the driver returns a volume and file ID', "$identities/staged", '17-531', "17:531\n" ],
+    [ 'the driver cannot identify the file',     "$identities/staged", q{},      "\n" ],
+    [ 'the physical name is unavailable',        lib_dir(),            q{},      "\n" ],
+  )
+{
+    my ( $label, $library, $reply, $expected ) = @$case;
+    my $result = run_bare( root => $identities, args => [ "-I$library", 'identity.pl', $reply ] );
+    is_deeply [ $result->{status}, $result->{stdout}, $result->{stderr} ], [ 0, $expected, q{} ], $label;
+}
+
 done_testing;
