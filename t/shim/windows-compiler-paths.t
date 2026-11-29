@@ -11,6 +11,16 @@ use File::Spec::Win32 ();
 BEGIN {
     my $absolute = Test::Mutation::CompilerInputs->can('_absolute');
     no warnings qw(once redefine);
+    my $checkout = "C:/checkout/\xe9/lib";
+    if ( $^O eq 'MSWin32' ) {
+        $absolute->($checkout);
+    }
+    else {
+        local $^O              = 'MSWin32';
+        local $INC{'Win32.pm'} = 'host code page fixture';
+        local *Win32::GetACP   = sub { return 1252 };
+        $absolute->($checkout);
+    }
     *Test::Mutation::CompilerInputs::_absolute = sub {
         my ($path) = @_;
         return $absolute->($path) unless defined $path && $path =~ /\AQ:/;
