@@ -9,6 +9,7 @@ use Digest::SHA ();
 use Time::HiRes ();
 use lib 't/lib';
 use Bounded;
+use Capability;
 use Raised;
 use lib 't/e2e/lib';
 use Fixture qw(run_fixture write_file);
@@ -97,6 +98,7 @@ subtest 'search paths inside a checkout compare by their relative names' => sub 
 };
 
 subtest 'an unresolved search directory keeps its checkout location' => sub {
+    return unless Capability::has_file_symlinks();
     my @keys;
     for ( 1 .. 2 ) {
         my $project = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
@@ -107,31 +109,38 @@ subtest 'an unresolved search directory keeps its checkout location' => sub {
 };
 
 subtest 'a search directory outside the checkout keeps its location' => sub {
-    my $base = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $base  = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $links = Capability::has_directory_symlinks();
     for my $site (qw(first second)) {
         write_file( "$base/$site/repo/bin/tool", 'local' );
         write_file( "$base/$site/tools/tool",    'external' );
+        next unless $links;
         symlink '../tools',          "$base/$site/repo/tool-link" or die "link external search directory: $!";
         symlink 'bin',               "$base/$site/repo/alias"     or die "link local search directory: $!";
         symlink "$base/first/tools", "$base/$site/repo/shared"    or die "link shared search directory: $!";
     }
-    my $alias = "$base/linked-project";
-    symlink "$base/first/repo", $alias or die "link project root: $!";
-    is Test::Mutation::Store::Key::environment( { PERL5LIB => "$alias/bin" }, $alias ),
-      Test::Mutation::Store::Key::environment( { PERL5LIB => "$base/second/repo/bin" }, "$base/second/repo" ),
-      'a library in a checkout reached through a symlink relocates with the project';
+    if ($links) {
+        my $alias = "$base/linked-project";
+        symlink "$base/first/repo", $alias or die "link project root: $!";
+        is Test::Mutation::Store::Key::environment( { PERL5LIB => "$alias/bin" }, $alias ),
+          Test::Mutation::Store::Key::environment( { PERL5LIB => "$base/second/repo/bin" }, "$base/second/repo" ),
+          'a library in a checkout reached through a symlink relocates with the project';
+    }
     for my $name (qw(PATH PERL5LIB PERLLIB)) {
         my $key = sub ( $site, $entry ) {
             my $project = "$base/$site/repo";
             $entry =~ s{^ROOT}{$project};
             return Test::Mutation::Store::Key::environment( { $name => $entry }, $project );
         };
-        for my $external (qw(ROOT/../tools ROOT/tool-link ROOT/tool-link/absent/lib ../tools tool-link)) {
+        my @external = qw(ROOT/../tools ../tools);
+        push @external, qw(ROOT/tool-link ROOT/tool-link/absent/lib tool-link) if $links;
+        for my $external (@external) {
             isnt $key->( 'first', $external ), $key->( 'second', $external ), "$name distinguishes $external";
         }
         for my $local (qw(ROOT/bin ROOT/bin/../bin ROOT/absent/lib bin)) {
             is $key->( 'first', $local ), $key->( 'second', $local ), "$name relocates $local";
         }
+        next unless $links;
         isnt $key->( 'first', 'ROOT/bin' ), $key->( 'first', 'ROOT/alias' ), "a test can read the $name spelling";
         is $key->( 'first', 'ROOT/shared' ), $key->( 'second', 'ROOT/shared' ),
           "$name can refer to the same external directory from both checkouts";
@@ -209,18 +218,21 @@ subtest 'the project key follows directory aliases independently and terminates 
     mkdir $tree or die $!;
     write_file( "$scratch/external/item", 'data' );
     chmod oct '644', "$scratch/external/item" or die $!;
-    for my $name (qw(a b)) {
-        symlink '../external', "$tree/$name" or die $!;
-    }
-    symlink q{.},     "$tree/loop"    or die $!;
-    symlink 'absent', "$tree/missing" or die $!;
     my $data = Digest::SHA::sha256_hex('data');
     my @expected;
-    for my $name (qw(a b)) {
-        push @expected, 'link', $name, File::Spec->catfile( '..', 'external' ), 'directory', $name, 'file',
-          "$name/item", 0, $data;
+    if ( Capability::has_directory_symlinks() ) {
+        for my $name (qw(a b)) {
+            symlink '../external', "$tree/$name" or die $!;
+            push @expected, 'link', $name, File::Spec->catfile( '..', 'external' ), 'directory', $name, 'file',
+              "$name/item", 0, $data;
+        }
+        symlink q{.}, "$tree/loop" or die $!;
+        push @expected, 'link', 'loop', q{.}, 'directory', 'loop';
     }
-    push @expected, 'link', 'loop', q{.}, 'directory', 'loop', 'link', 'missing', 'absent';
+    if ( Capability::has_file_symlinks() ) {
+        symlink 'absent', "$tree/missing" or die $!;
+        push @expected, 'link', 'missing', 'absent';
+    }
     is Test::Mutation::Store::Key::tree( $tree, [] ), Test::Mutation::Store::Key::digest(@expected),
       'the names, link destinations, independent descendants, mode and contents all contribute';
     my $empty = Test::Mutation::Store::Key::tree( $tree, [qw(a b loop missing)] );
@@ -349,7 +361,12 @@ subtest 'a verdict depends on a complete original test and its external include 
     write_file( "$outside/Extra.pm",     "package Extra;\n1;\n" );
     my $workspace = Test::Mutation::Workspace::acquire($project);
     my $private   = $workspace->directory;
-    symlink $outside, "$parent/alias" or die "symlink: $!";
+    my $include   = $outside;
+
+    if ( Capability::has_directory_symlinks() ) {
+        $include = "$parent/alias";
+        symlink $outside, $include or die "symlink: $!";
+    }
     my $missing = "$parent/unavailable/lib";
     my $target  = "$project/lib/Value.pm";
     my $run     = {
@@ -375,7 +392,7 @@ subtest 'a verdict depends on a complete original test and its external include 
         my ( $label, $changes, $extra, $eligible ) = @$case;
         my $log    = join "\n", grep { length } "begin\t1", "seen\t$target", $extra, "end\t1";
         my $record = Test::Mutation::Record::parse( [$log] );
-        $record->{includes} = [ $project, "$project/lib", $private, "$parent/alias", $missing ];
+        $record->{includes} = [ $project, "$project/lib", $private, $include, $missing ];
         my $result  = { passed      => 1, early => 0, stopped => 0, duration => 1, %$changes };
         my $outcome = { 't/value.t' => { result => $result, record => $record } };
         my ($tests) = Test::Mutation::Runner::_baseline_records( $run, ['t/value.t'], ['lib/Value.pm'], $outcome );    ## no critic (Subroutines::ProtectPrivateSubs)
