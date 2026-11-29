@@ -57,6 +57,7 @@ isnt $key->( $first_root, 'opaque' ), $key->( $other_root, 'opaque' ),
 
 {
     no warnings 'once';
+    local *Cwd::getcwd = sub { return 'Q:/work' };
     my ( $dirname, $basename ) = ( File::Basename->can('dirname'), File::Basename->can('basename') );
     local *Test::Mutation::Store::Key::Config = { path_sep => q{;} };
     local *File::Spec::rel2abs                = sub ( $class, $path, $base = 'Q:/work' ) {
