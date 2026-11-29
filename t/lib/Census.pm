@@ -263,13 +263,14 @@ sub _add_record ( $census, $path, $kind, @fields ) {
 
 # The gaps of a census: a key without a mutant and without a reason, and a reason that stands beside a mutant or beside nothing.
 # A key whose changes the generator refuses with a rule has its reason in that rule.
-sub undecided ( $census, $declined ) {
+sub undecided ( $census, $declined, $checked = {} ) {
     my ( $observed, $claimed ) = $census->@{qw(observed claimed)};
     my $refused = $census->{refused} || {};
-    my @open    = grep { !$claimed->{$_} && !$refused->{$_} && !exists $declined->{$_} } keys $observed->%*;
-    my @both    = grep { $claimed->{$_} } keys $declined->%*;
-    my @never   = grep { !$observed->{$_} } keys $declined->%*;
-    my @gaps    = (
+    my @open    = grep { !$checked->{$_} && !$claimed->{$_} && !$refused->{$_} && !exists $declined->{$_} }
+      keys $observed->%*;
+    my @both  = grep { $claimed->{$_} } keys $declined->%*;
+    my @never = grep { !$observed->{$_} } keys $declined->%*;
+    my @gaps  = (
         ( map { "no mutant covers $_, and no reason declines it" } @open ),
         ( map { "a mutant covers $_, and a reason declines it" } @both ),
         ( map { "a reason declines $_, and the corpus never shows it" } @never ),
@@ -286,23 +287,10 @@ sub uncounted ($census) {
     return [ $short ? 'the analysis leaves out a pattern that PPIx::Regexp cannot read, without a count' : () ];
 }
 
-# The keys of a census that another census never shows, as a census of its own.
-sub beyond ( $far, $near ) {
-    my @keys = grep { !$near->{observed}{$_} } keys $far->{observed}->%*;
-    return {
-        observed   => { map { $_ => $far->{observed}{$_} } @keys },
-        claimed    => { map { $_ => $far->{claimed}{$_} } grep { $far->{claimed}{$_} } @keys },
-        refused    => { map { $_ => $far->{refused}{$_} } grep { $far->{refused}{$_} } @keys },
-        statements => {},
-        files      => {},
-        unplaced   => 0,
-    };
-}
-
+# A claim in an installed module tests its declared reason even when the fast corpus observes the same key.
 sub installed_gaps ( $far, $near, $declined ) {
-    my $added  = beyond( $far, $near );
-    my %reason = map { $_ => $declined->{$_} } grep { $added->{observed}{$_} } keys $declined->%*;
-    return undecided( $added, \%reason );
+    my %reason = map { $_ => $declined->{$_} } grep { $far->{observed}{$_} } keys $declined->%*;
+    return undecided( $far, \%reason, $near->{observed} );
 }
 
 # The classes of statement that the tool leaves without a mutant in every place.
