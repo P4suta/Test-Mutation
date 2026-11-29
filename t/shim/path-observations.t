@@ -146,4 +146,26 @@ for my $case (
     is_deeply [ $result->{status}, $result->{stdout}, $result->{stderr} ], [ 0, "$value\n", q{} ], $label;
 }
 
+for my $outside_exists ( 0, 1 ) {
+    my $project = project();
+    my $source  = write_file( "$project/lib/Resident.pm", "package Resident; sub value { 13 } 1;\n" );
+    my $outside = "$project/original/lib/Resident.pm";
+    write_file( $outside,        "package Resident; sub value { 23 } 1;\n" ) if $outside_exists;
+    write_file( "$project/spec", "observe\t1\nplaced\t1\ntarget\t$source\t$source\t$outside\n" );
+    write_file( "$project/load.pl",
+        "require Resident;\nprint Resident::value(), qq{\\n}, \$INC{'Resident.pm'}, qq{\\n};\n" );
+    my $result = run_bare(
+        root => $project,
+        args => [ '-I' . lib_dir(), '-Ilib', '-MTest::Mutation::Shim', 'load.pl' ],
+        env  => { TEST_MUTATION_SPEC => "$project/spec", TEST_MUTATION_RECORD => "$project/records" },
+    );
+    is_deeply [ $result->{status}, $result->{stdout}, $result->{stderr} ], [ 0, "13\nlib/Resident.pm\n", q{} ],
+      'the interpreter records the relative name of the loaded module';
+    my @observed = grep { $_->[0] eq 'outside' || $_->[0] eq 'blind' } @{ all_records($project) };
+    is_deeply \@observed, $outside_exists ? [] : [ [ 'blind', $source, 'loaded-at-exit' ] ],
+      $outside_exists
+      ? 'two files with the same suffix leave the load unattributed'
+      : 'a missing outside file leaves one matching input';
+}
+
 done_testing;
