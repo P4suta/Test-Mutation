@@ -1367,14 +1367,15 @@ sub _body_site ( $context, $segment ) {
 
 sub _add_body ( $context, $block, $name, $head ) {
     my ( $start, $end ) = _inner_span( $context, $block ) or return;
-    my $scope = _scope_lines( $head, $block->finish ) or return;
+    my $scope   = _scope_lines( $head, $block->finish ) or return;
+    my $keyword = _is_word( $head, \%DECLARATION ) ? $head->snext_sibling : $head;
     _add(
         $context,
         kind  => 'sub_body',
         start => $start,
         end   => $end,
         scope => $scope,
-        facts => { name => $name, _anchors( $context, $head ) },
+        facts => { name => $name, _anchors( $context, $keyword ) },
     );
     return;
 }
