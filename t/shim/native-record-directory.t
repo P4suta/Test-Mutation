@@ -38,7 +38,8 @@ my $mode = <$scenario>;
 close $scenario or die "close scenario: $!";
 exit 0 if $mode eq 'missing';
 open my $output, '>:raw', $reply or die "open reply: $!";
-my %body = ( valid => '12-34', failed => '12-34', empty => q{}, invalid => '../12-34', trailing => "12-34\n" );
+my %body = ( valid => '12-34', failed => '12-34', empty => q{}, invalid => '../12-34', trailing => "12-34\n",
+    longer => '12-34trailing' );
 print {$output} $body{$mode} or die "write reply: $!";
 close $output or die "close reply: $!";
 exit 19 if $mode eq 'failed';
@@ -98,5 +99,16 @@ for my $mode (qw(valid failed missing empty invalid trailing)) {
     ok !-e $available && -f "$first/key", "$mode reply removes only the directory it created";
     is_deeply [ $number, $status, $exception ], [ 5, 1792, 'earlier exception' ], "$mode reply preserves caller errors";
     is_deeply \@warnings,                       [], "$mode reply leaves the measured program's warnings alone";
+}
+for my $case ( [ 'valid', 1, "$records/12-34" ], [ 'longer', 5, q{} ] ) {
+    my ( $mode, $chunk, $expected ) = @$case;
+    @attempts = ();
+    write_file( "$records/scenario", $mode );
+    my $directory;
+    {
+        local $/ = \$chunk;
+        $directory = Test::Mutation::Shim::native_record_directory( $records, $^X, $helper );
+    }
+    is $directory, $expected, "the complete $mode reply determines the identity with a $chunk-byte input record";
 }
 done_testing;
