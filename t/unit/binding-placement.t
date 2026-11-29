@@ -144,6 +144,26 @@ subtest 'a binding without a reserved descriptor writes only to the directory of
       ['Error::TypeTiny'], 'the public binding probe requires a qualified Perl name';
 };
 
+subtest 'native witnesses load the resolver from a CP932 workspace' => sub {
+    my $work     = 'project/' . pack( 'H*', '835c' );
+    my $resolver = Test::Mutation::Witness::trace_package($work);
+    local $^O                               = 'MSWin32';
+    local $INC{'Win32.pm'}                  = __FILE__;
+    local $File::Basename::Fileparse_fstype = 'MSWin32';    ## no critic (Variables::ProhibitPackageVars)
+    no warnings qw(once redefine);
+    local *Win32::GetACP = sub { return 932 };
+    my $records = "$work/records";
+    my $insert  = Test::Mutation::Witness::insert( '1;', 0, 9, 3, $records, 8 );
+    my $binding = Test::Mutation::Witness::binding( $name, 9, $path, $records, 8 );
+
+    for my $probe ( $insert, $binding ) {
+        my %resolvers = map { $_ => 1 }
+          grep { m{/trace[.]pl\z} } map { pack 'H*', $_ } $probe =~ /CORE::pack\(q\{H\*\},q\{([0-9a-f]+)\}\)/g;
+        is [ keys %resolvers ], ["$work/trace.pl"], 'every embedded resolver path retains the native workspace bytes';
+        like $probe, qr/\Q${resolver}::native_record_directory\E/, 'the resolver package belongs to the same workspace';
+    }
+};
+
 subtest 'a native witness can find its task when the direct environment record is absent' => sub {
     my $project      = File::Temp::tempdir( CLEANUP => 1 );
     my $task_records = "$project/records";
