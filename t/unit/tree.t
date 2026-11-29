@@ -16,6 +16,8 @@ use Test::Mutation::Tree;
 
 # The modes of the trees below follow from one mask, whatever mask the caller of the test has.
 umask oct '022';
+my $file_links      = Capability::has_file_symlinks();
+my $directory_links = Capability::has_directory_symlinks();
 
 sub tree (%files) {
     my $root = File::Temp::tempdir( CLEANUP => 1 );
@@ -42,17 +44,20 @@ sub restore (%arguments) {
 subtest 'the state names every file, directory, and link below the root' => sub {
     my $root = tree( 'lib/A.pm' => "1;\n", 't/a.t' => 'ok', '.mutation/run/x' => 'work', '.git/HEAD' => 'ref' );
     mkdir "$root/empty" or die "mkdir: $!";
-    symlink 'lib/A.pm', "$root/link" or die "symlink: $!";
+    my @link = $file_links ? ('link') : ();
+    if ($file_links) {
+        symlink 'lib/A.pm', "$root/link" or die "symlink: $!";
+    }
     is [ sort keys snapshot($root)->%* ],
       [
         '.git', '.git/HEAD', '.mutation', '.mutation/run', '.mutation/run/x', 'empty',
-        'lib',  'lib/A.pm',  'link',      't',             't/a.t'
+        'lib',  'lib/A.pm',  @link,       't',             't/a.t'
       ],
       'paths from the root, hidden ones included';
-    is [ sort keys snapshot( $root, '.git', '.mutation' )->%* ], [ 'empty', 'lib', 'lib/A.pm', 'link', 't', 't/a.t' ],
+    is [ sort keys snapshot( $root, '.git', '.mutation' )->%* ], [ 'empty', 'lib', 'lib/A.pm', @link, 't', 't/a.t' ],
       'a skipped directory is left out with all it holds';
     is [ sort keys snapshot( $root, 'lib/A.pm', 't' )->%* ],
-      [ '.git', '.git/HEAD', '.mutation', '.mutation/run', '.mutation/run/x', 'empty', 'lib', 'link' ],
+      [ '.git', '.git/HEAD', '.mutation', '.mutation/run', '.mutation/run/x', 'empty', 'lib', @link ],
       'a skipped path may lie below the top';
 };
 
@@ -162,6 +167,7 @@ subtest 'a path that changes its kind is a change' => sub {
     mkdir "$root/thing"  or die "mkdir: $!";
     is Test::Mutation::Tree::changes( $before, snapshot($root) ), ['changed thing'], 'a file that became a directory';
 
+    return unless $file_links;
     my $linked = tree( 'target' => 'x' );
     symlink 'target', "$linked/link" or die "symlink: $!";
     my $earlier = snapshot($linked);
@@ -317,18 +323,25 @@ subtest 'restore undoes what was created, removed, and changed' => sub {
 
 subtest 'remove takes a tree away, whatever rights its directories give' => sub {
     my $root = tree( 'keep/file.txt' => 'kept', 'gone/inner/file.txt' => 'x', 'gone/plain.txt' => 'y' );
-    symlink '../keep', "$root/gone/link" or die "symlink: $!";
+    if ($directory_links) {
+        symlink '../keep', "$root/gone/link" or die "symlink: $!";
+    }
     chmod 0,         "$root/gone/inner" or die "chmod: $!";
     chmod oct '500', "$root/gone"       or die "chmod: $!";
     my $kept = content( $root, 'gone' );
-    is Test::Mutation::Tree::remove("$root/gone"), 5,     'the number of removed paths';
+    is Test::Mutation::Tree::remove("$root/gone"), $directory_links ? 5 : 4, 'the number of removed paths';
     is content($root),                             $kept, 'the tree is gone, and the target of its link stays';
     is Test::Mutation::Tree::remove("$root/gone"), 0,     'an absent path counts nothing';
 
-    symlink 'keep',         "$root/alias"    or die "symlink: $!";
-    symlink '/nonexistent', "$root/dangling" or die "symlink: $!";
-    is [ map { Test::Mutation::Tree::remove("$root/$_") } 'alias', 'dangling' ], [ 1, 1 ], 'a link counts once';
-    is content($root),                                      $kept,    'and a link to a directory leaves the directory';
+    if ($directory_links) {
+        symlink 'keep', "$root/alias" or die "symlink: $!";
+        is Test::Mutation::Tree::remove("$root/alias"), 1,     'a directory link counts once';
+        is content($root),                              $kept, 'removing a directory link leaves the directory';
+    }
+    if ($file_links) {
+        symlink '/nonexistent', "$root/dangling" or die "symlink: $!";
+        is Test::Mutation::Tree::remove("$root/dangling"), 1, 'a dangling link counts once';
+    }
     is Test::Mutation::Tree::remove("$root/keep/file.txt"), 1,        'a single file';
     is [ sort keys content($root)->%* ],                    ['keep'], 'and nothing else';
 };
@@ -397,8 +410,10 @@ subtest 'a failure of the system is an error of the environment with the path' =
       [ 'environment', 'directory-uncreatable', "cannot create $root/taken/dir: File exists" ],
       'copy names a directory that stands in the target';
     File::Path::make_path("$root/held/linked");
+    symlink "$root/from/linked", "$root/held/linked" and die "the occupied link destination was replaced\n";
+    my $reason = "$!";
     is $error->( to => "$root/held", link => ['linked'] ),
-      [ 'environment', 'file-unlinkable', "cannot link $root/held/linked: File exists" ],
+      [ 'environment', 'file-unlinkable', "cannot link $root/held/linked: $reason" ],
       'copy names a link that it cannot make';
 };
 
