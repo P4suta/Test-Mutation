@@ -152,11 +152,11 @@ subtest 'native witnesses load the resolver from a CP932 workspace' => sub {
     local $File::Basename::Fileparse_fstype = 'MSWin32';    ## no critic (Variables::ProhibitPackageVars)
     no warnings qw(once redefine);
     local *Win32::GetACP = sub { return 932 };
-    my $records = "$work/records";
-    my $insert  = Test::Mutation::Witness::insert( '1;', 0, 9, 3, $records, 8 );
-    my $binding = Test::Mutation::Witness::binding( $name, 9, $path, $records, 8 );
+    my $native_records = "$work/records";
+    my $inserted       = Test::Mutation::Witness::insert( '1;', 0, 9, 3, $native_records, 8 );
+    my $bound          = Test::Mutation::Witness::binding( $name, 9, $path, $native_records, 8 );
 
-    for my $probe ( $insert, $binding ) {
+    for my $probe ( $inserted, $bound ) {
         my %resolvers = map { $_ => 1 }
           grep { m{/trace[.]pl\z} } map { pack 'H*', $_ } $probe =~ /CORE::pack\(q\{H\*\},q\{([0-9a-f]+)\}\)/g;
         is [ keys %resolvers ], ["$work/trace.pl"], 'every embedded resolver path retains the native workspace bytes';

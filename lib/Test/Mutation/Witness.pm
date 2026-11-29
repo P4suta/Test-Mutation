@@ -3,12 +3,12 @@ use v5.36;
 use Digest::SHA            ();
 use Encode                 ();
 use Fcntl                  ();
-use File::Basename         ();
 use POSIX                  ();
 use Types::Standard        qw(FileHandle Int Maybe Str StrMatch Tuple);
 use Types::Common::Numeric qw(PositiveOrZeroInt PositiveInt);
 use Type::Params           qw(signature_for);
 use Test::Mutation::Error;
+use Test::Mutation::Tree;
 
 our $VERSION = '0.001';
 
@@ -17,7 +17,7 @@ signature_for insert =>
 
 sub insert ( $text, $offset, $generation, $index, $records, $descriptor ) {
     my $package   = "Test::Mutation::Shim::G$generation";
-    my $work      = File::Basename::dirname($records);
+    my $work      = Test::Mutation::Tree::parent($records);
     my $trace     = trace_package($work);
     my $preloaded = _preloaded( $generation, $work );
     my $directory = _directory( $generation, $records, $descriptor );
@@ -64,7 +64,7 @@ sub _directory ( $generation, $records, $descriptor ) {
     my $variable = "TEST_MUTATION_RECORD_G$generation";
     return 'my($d)=keys%{+{($ENV{' . $variable . '}||q{}),1}};' unless defined $descriptor;
     if ( $^O eq 'MSWin32' ) {
-        my $work   = File::Basename::dirname($records);
+        my $work   = Test::Mutation::Tree::parent($records);
         my $script = _literal("$work/trace.pl");
         my $trace  = trace_package($work);
         my $lookup = $trace . '::native_record_directory';
@@ -107,7 +107,8 @@ sub binding ( $name, $generation, $target, $records, $descriptor ) {
       . _directory( $generation, $records, $descriptor )
       . 'if(length($d)&&CORE::open(my$h,q{>>:raw},"$d/call-$$.rec")){CORE::syswrite($h,"seen\t".'
       . _literal($target);
-    my $prepare = defined $descriptor ? _load_native_resolver( $generation, File::Basename::dirname($records) ) : q{};
+    my $prepare =
+      defined $descriptor ? _load_native_resolver( $generation, Test::Mutation::Tree::parent($records) ) : q{};
     return $prepare . join q{},
       map { $_->[0] . '{' . $missing . $write . '."\t' . $_->[1] . '\n");CORE::close($h)}}}' }
       [ 'UNITCHECK', 'unresolved' ], [ 'END', 'unresolved-at-exit' ];
@@ -220,7 +221,7 @@ sub native_handle ($directory) {
     my $inherit = Win32API::File::HANDLE_FLAG_INHERIT();
     Win32API::File::SetHandleInformation( $native, $inherit, $inherit )
       or Test::Mutation::Error::raise( 'test-streams-unset', reason => "$^E" );
-    my $work = File::Basename::dirname( File::Basename::dirname($directory) );
+    my $work = Test::Mutation::Tree::parent( Test::Mutation::Tree::parent($directory) );
     my $hint = "$work/records/handle-$native";
     sysopen my $marker, $hint, Fcntl::O_WRONLY() | Fcntl::O_CREAT(), oct '600'
       or Test::Mutation::Error::raise( 'file-unwritable', path => $hint, reason => "$!" );
