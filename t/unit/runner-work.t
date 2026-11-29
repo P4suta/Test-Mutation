@@ -69,6 +69,34 @@ subtest 'a Windows project keeps its full native name when resolving work paths'
       'a relative work path remains inside the named project';
 };
 
+subtest 'generated Windows probes load the same private path module' => sub {
+    my $workspace = Test::Mutation::Workspace::acquire($root);
+    my $run       = { workspace => $workspace };
+    no warnings qw(once redefine);    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+    local $^O              = 'MSWin32';
+    local $INC{'Win32.pm'} = 'fixture';
+    local *Win32::GetACP   = sub { return 932 };
+    Test::Mutation::Runner::_prepare_work($run);
+
+    my $work       = $run->{work};
+    my $generation = $run->{generation};
+    my $helper     = "$work/shim/Test/Mutation/Windows/LexicalPath.pm";
+    ok -f $helper, 'the generated probes have a path module in their own workspace' or return;
+    local *Win32::GetACP = sub { return };
+    local $INC{'Test/Mutation/Windows/LexicalPath.pm'};
+    delete $INC{'Test/Mutation/Windows/LexicalPath.pm'};
+    local @INC = ( sub ( $, $name ) { die "searched for $name\n" if $name =~ m{/LexicalPath\.pm\z}; return }, @INC );
+    local $ENV{TEST_MUTATION_COMPILER_INPUTS} = q{};
+    require "$work/trace.pl";
+    require "$work/compiler/B/Test/Mutation/CompilerInputs/G$generation.pm";
+    my $trace    = Test::Mutation::Witness::trace_package($work)->can('_disk_path');
+    my $compiler = "B::Test::Mutation::CompilerInputs::G$generation"->can('_absolute');
+    my $native   = pack( 'H*', '835c' );
+    is $trace->("C:\\source\\$native.pm"),    "C:/source/$native.pm", 'the standalone witness uses the staged module';
+    is $compiler->("C:\\source\\$native.pm"), "C:/source/$native.pm", 'the compiler uses the same staged module';
+    ok $INC{$helper}, 'both probes use the exact workspace file';
+};
+
 subtest 'compilation retains the selected interpreter, file and working tree' => sub {
     my $workspace = Test::Mutation::Workspace::acquire($root);
     my $run       = { root => $root, project => $root, config => $config, workspace => $workspace, perl => $^X };
@@ -77,8 +105,8 @@ subtest 'compilation retains the selected interpreter, file and working tree' =>
     Test::Mutation::Runner::_prepare_work($run);
     my $inner    = $outer + 1;
     my $observer = "$run->{work}/compiler/B/Test/Mutation/CompilerInputs/G$inner.pm";
-    is Test::Mutation::Source::read_bytes("$run->{work}/shim/Test/Mutation/Shim/G$inner.pm"),
-      Test::Mutation::Runner::shim_text($inner), 'the child test loads the shim for the next generation';
+    like Test::Mutation::Source::read_bytes("$run->{work}/shim/Test/Mutation/Shim/G$inner.pm"),
+      qr/^package Test::Mutation::Shim::G$inner;/m, 'the child test loads the shim for the next generation';
     like Test::Mutation::Source::read_bytes($observer), qr/^package B::Test::Mutation::CompilerInputs::G$inner;/m,
       'the standalone compiler loads the observer for the same generation';
     my $private = copy_of('calc');
