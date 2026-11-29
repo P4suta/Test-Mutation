@@ -193,14 +193,14 @@ subtest 'words carry a role and data words are left out' => sub {
 
 subtest 'single-component v-strings are quoted in literal hash keys' => sub {
     my $code = <<'CODE';
-my %tags = (v1 => 'bare', v2_5 => 'underscored', v2.3 => 'dotted', (v4) => 'value');
-my @read = ($tags{v5}, $table->{v6}, $tags{v7.8}, $tags{+v9}, $row->[v10], v11, v12->method);
+my %tags = (v1 => 'bare', v2_5 => 'underscored', v2.3 => 'dotted', (v4) => 'value', .1.2 => 'leading dot');
+my @read = ($tags{v5}, $table->{v6}, $tags{v7.8}, $tags{+v9}, $row->[v10], v11, v12->method, $tags{.3.4});
 CODE
-    is [ map { $_->text } sites_of( $code, 'number' )->@* ], [qw(v2.3 v4 v7.8 v9 v10 v11 v12)],
+    is [ map { $_->text } sites_of( $code, 'number' )->@* ], [qw(v2.3 v4 .1.2 v7.8 v9 v10 v11 v12 .3.4)],
       'only the quoted hash keys leave the numeric sites';
-    my %tags = ( v1 => 'bare', v2.3 => 'dotted', (v4) => 'value' );
+    my %tags = ( v1 => 'bare', v2.3 => 'dotted', (v4) => 'value', .1.2 => 'packed' );
     $tags{v5} = 'index';
-    is [ @tags{ 'v1', v2.3, v4, 'v5' } ], [qw(bare dotted value index)],
+    is [ @tags{ 'v1', v2.3, v4, 'v5', v0.1.2 } ], [qw(bare dotted value index packed)],
       'Perl reads the single number in bare hash keys as the spelling of the key';
 };
 
