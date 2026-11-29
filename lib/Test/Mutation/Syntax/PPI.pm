@@ -877,7 +877,7 @@ sub _token_site ( $context, $token ) {
 sub _literal_kind ($token) {
     return 'word' if $token->isa('PPI::Token::Word');
     return        if $token->isa('PPI::Token::Prototype');
-    if ( $token->isa('PPI::Token::Number::Version') && index( $token->content, q{.} ) < 0 ) {
+    if ( $token->isa('PPI::Token::Number::Version') && $token->content !~ /[.]/ ) {
         my $next = $token->snext_sibling;
         return
           if _is_operator( $next, '=>' )
