@@ -99,6 +99,9 @@ sub _serve ( $channel, $command, $streams, $linux = 0 ) {
 
 sub _supervise ( $channel, $command, $streams, $linux ) {
     pipe my $wake, my $woken or return [ 0, 0, 0 + $! ];
+    my $previous = POSIX::SigSet->new;
+    return [ 0, 0, 0 + $! ]
+      unless defined POSIX::sigprocmask( POSIX::SIG_BLOCK(), POSIX::SigSet->new( POSIX::SIGTERM() ), $previous );
     local $SIG{CHLD} = sub { syswrite $woken, q{.}; return };
     local $SIG{TERM} = sub { return };
     my $child = fork;
@@ -107,6 +110,7 @@ sub _supervise ( $channel, $command, $streams, $linux ) {
         close $_ or POSIX::_exit(127) for $channel, $wake, $woken;
         POSIX::_exit(127) if $linux && !setpgrp( 0, 0 );
         local $SIG{TERM} = 'DEFAULT';
+        POSIX::_exit(127) unless defined POSIX::sigprocmask( POSIX::SIG_SETMASK(), $previous );
         $command->();
         POSIX::_exit(127);
     }
