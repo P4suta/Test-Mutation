@@ -39,6 +39,18 @@ subtest 'the Windows relative path splits characters at real directory boundarie
     local *Cwd::getcwd = sub { return "Q:/work/$name" };
     is Test::Mutation::Tree::absolute('lib'), "Q:\\work\\$name\\lib",
       'resolving against the current directory decodes its native bytes';
+    my @drives;
+    local *Cwd::getdcwd = sub ($volume) {
+        push @drives, $volume;
+        return "D:/sources/$name" if $volume eq 'D:';
+        return;
+    };
+    is Test::Mutation::Tree::absolute('D:project'), "D:\\sources\\$name\\project",
+      'a drive-relative project uses the current directory of its own drive';
+    is Test::Mutation::Tree::absolute( 'D:project', 'Q:/chosen' ), 'Q:\\chosen\\project',
+      'an explicit base retains the native path resolution rules';
+    is Test::Mutation::Tree::absolute('D:/fixed'), 'D:\\fixed', 'a full drive path needs no working directory';
+    is \@drives, ['D:'], 'only the drive-relative operand without a base queries the drive directory';
     is Test::Mutation::Tree::parent("Q:/work/$name/lib"), "Q:/work/$name",
       'the parent of a new directory retains the final character of its name';
     is Test::Mutation::Tree::name("Q:/work/$name"), $name,
