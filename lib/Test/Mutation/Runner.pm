@@ -3,7 +3,6 @@ use v5.36;
 use Cwd             ();
 use Digest::SHA     ();
 use Errno           ();
-use File::Basename  ();
 use File::Find      ();
 use File::Spec      ();
 use List::Util      ();
@@ -45,7 +44,7 @@ our $VERSION = '0.001';
 
 my $SHIM_FILE     = 'Test/Mutation/Shim.pm';
 my $COMPILER_FILE = 'Test/Mutation/CompilerInputs.pm';
-my $DRIVER_LIB    = Cwd::abs_path( File::Basename::dirname(__FILE__) . '/../..' );
+my $DRIVER_LIB    = Test::Mutation::Tree::physical( Test::Mutation::Tree::parent(__FILE__) . '/../..' );
 my %UNDETECTED    = map { $_->name => 1 } grep { $_->role eq 'undetected' } Test::Mutation::Status::rows()->@*;
 my $CHANGES_NAMED = 5;
 my $TYPED         = InstanceOf ['Test::Mutation::Error'];
@@ -306,7 +305,7 @@ sub _build_command ( $run, $root, $command ) {
 
 # The path from the project to a place inside it, and nothing for a place outside.
 sub _inside ( $project, $path ) {
-    my $absolute = File::Spec->rel2abs( $path, $project );
+    my $absolute = Test::Mutation::Tree::absolute( $path, $project );
     return unless Test::Mutation::Tree::contains( $project, $absolute );
     my $relative = Test::Mutation::Tree::relative( $project, $absolute );
     return if $relative eq File::Spec->curdir;
@@ -315,7 +314,7 @@ sub _inside ( $project, $path ) {
 
 # Each copy has the name of the project inside a directory of its own.
 sub _new_copy ( $run, $directory, $from, $skip, $link, $state = undef ) {
-    my $to = "$directory/" . File::Basename::basename( $run->{project} );
+    my $to = "$directory/" . Test::Mutation::Tree::name( $run->{project} );
     Test::Mutation::Tree::copy(
         from => $from,
         to   => $to,
@@ -1272,7 +1271,7 @@ sub _observe_in_place_loads ( $run, $tests, $targets, $outcome ) {
     }
     my @probe_tests = sort keys %unknown;
     return unless @probe_tests;
-    local $run->{name} = File::Basename::basename($project);
+    local $run->{name} = Test::Mutation::Tree::name($project);
     my $probe = _control_copy( $run, $run->{guard}{backup} );
     local $run->{root}            = $probe;
     local $run->{copies}          = $probe;
@@ -2276,7 +2275,7 @@ sub _compiler_inputs ( $run, $tmp, $result ) {
             next;
         }
         return unless $line =~ /\A(?:[0-9a-f]{2})+\z/;
-        my $path  = join '/', File::Spec->splitdir( File::Spec->canonpath( pack 'H*', $line ) );
+        my $path  = Test::Mutation::Tree::find_root( Test::Mutation::Tree::absolute( pack 'H*', $line ) );
         my @roots = ( $run->{project}, $run->{workspace}->directory );
         if ( grep { Test::Mutation::Tree::contains( $_, $path ) } @roots ) {
             $path = Test::Mutation::Tree::physical($path);
