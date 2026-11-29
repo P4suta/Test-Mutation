@@ -7,6 +7,7 @@ use Test::Mutation::Launch;
 use Test::Mutation::Settings;
 use Test::Mutation::Store;
 use Test::Mutation::Windows::Path;
+use Test::Mutation::Workspace;
 use Test::Mutation::Workspace::Slot;
 
 my $name   = "\x83\x5c";
@@ -70,5 +71,16 @@ local *Test::Mutation::Tree::physical = sub ($path) { push @resolved, $path; ret
 like dies { Test::Mutation::Workspace::Slot::install( 'Q:/project', "$name/input.pm", 'change', {} ) },
   qr/outside the job copy/, 'an unresolved placement parent is refused';
 is \@resolved, [ 'Q:/project', "Q:/project/$name" ], 'placement checks the complete parent of its source file';
+
+subtest 'workspace selection preserves a CP932 temporary directory' => sub {
+    my $temporary = "$folder/tmp-\xc2$name";
+    mkdir $temporary or die "create temporary parent: $!";
+    local @ENV{qw(TMPDIR TEMP TMP)} = ($temporary) x 3;
+    local *Test::Mutation::Tree::physical = sub ($path) { return $path };
+    my $selected = Test::Mutation::Workspace->can('_temporary_parent')->('Q:/project');
+    my $expected = Test::Mutation::Windows::Path::forward_slashes($temporary);
+    like Test::Mutation::Windows::Path::forward_slashes($selected), qr{(?:\A|/)\Q$expected\E\z},
+      'the name from the environment remains intact after selection';
+};
 
 done_testing;
