@@ -1,6 +1,8 @@
 use v5.36;
 use Test2::V0;
+use DBI               ();
 use File::Spec::Win32 ();
+use File::Temp        ();
 use Test::Mutation::Launch;
 use Test::Mutation::Settings;
 use Test::Mutation::Store;
@@ -8,6 +10,7 @@ use Test::Mutation::Workspace::Slot;
 
 my $name   = "\x83\x5c";
 my $config = Test::Mutation::Settings::of_call( { cache_dir => "Q:/project/$name" } );
+my $folder = File::Temp::tempdir( 'mutation-store-XXXXXX', DIR => '.', CLEANUP => 1 );
 local $^O              = 'MSWin32';
 local @File::Spec::ISA = ('File::Spec::Win32');    ## no critic (Variables::ProtectPrivateVars)
 local $INC{'Win32.pm'} = __FILE__;
@@ -24,6 +27,15 @@ my $command = Test::Mutation::Launch::test_command(
 ok !exists $command->{env}{PERL_DL_NONLAZY}, 'a directory whose name ends in blib is an ordinary library';
 is Test::Mutation::Store::path( $config, 0 ), "Q:\\project\\$name\\measurement.sqlite",
   'the SQLite file is a child of the requested cache directory';
+
+my $version;
+is dies {
+    Test::Mutation::Store::database("$folder/cache-$name.sqlite")->disconnect;
+    my $db = DBI->connect( "dbi:SQLite:uri=file:$folder/cache-\xe3\x82\xbd.sqlite?mode=ro",
+        undef, undef, { RaiseError => 1, PrintError => 0 } );
+    $version = $db->selectrow_array('PRAGMA user_version');
+}, undef, 'SQLite can reopen the cache by its UTF-8 filename';
+is $version, 1, 'the reopened database contains the measurement schema';
 
 my @resolved;
 local *Test::Mutation::Tree::physical = sub ($path) { push @resolved, $path; return };
