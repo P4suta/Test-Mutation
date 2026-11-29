@@ -1252,13 +1252,20 @@ sub _is_quoted_key ( $token, $previous, $next ) {
     my $structure = $token->parent->parent;
     return $structure->start->content eq '{' if $structure->isa('PPI::Structure::Subscript');
 
-    # PPI reads the key/value slice of a hash symbol or a braced hash dereference as a block.
+    # PPI reads a key/value hash slice or a typeglob slot as a block after the symbol or braced dereference.
     return 0 unless $structure->isa('PPI::Structure::Block');
-    my $hash = $structure->sprevious_sibling or return 0;
-    return $hash->raw_type eq '%' if $hash->isa('PPI::Token::Symbol');
-    return 0 unless $hash->isa('PPI::Structure::Block');
-    my $cast = $hash->sprevious_sibling;
-    return $cast && $cast->isa('PPI::Token::Cast') && $cast->content eq '%';
+    my $target = $structure->sprevious_sibling or return 0;
+    my $sigil;
+    if ( $target->isa('PPI::Structure::Block') ) {
+        my $cast = $target->sprevious_sibling;
+        return 0 unless ref $cast eq 'PPI::Token::Cast';
+        $sigil = $cast->content;
+    }
+    else {
+        return 0 unless $target->isa('PPI::Token::Symbol');
+        $sigil = $target->raw_type;
+    }
+    return $sigil eq '%' || $sigil eq '*';
 }
 
 sub _is_name ($element) {
