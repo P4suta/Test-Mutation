@@ -5,7 +5,7 @@ use Cwd        ();
 use File::Path ();
 use File::Temp ();
 use lib 't/e2e/lib', 't/shim/lib', 't/lib';
-use Fixture     qw(write_file);
+use Fixture qw(write_file);
 use Gate;
 use ShimHarness qw(run_command);
 
