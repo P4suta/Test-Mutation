@@ -23,6 +23,15 @@ my $tied_handle = <<'CODE';
 sub handle { tied($_[0]) and tied($_[0])->can('TIEHANDLE') and return $_[0]; }
 CODE
 
+my $leading_file_calls = <<'CODE';
+sub next_character { getc($_[0]) }
+sub rewind_handle { seek($_[0], 0, 0) }
+CODE
+
+my $nested_file_calls = <<'CODE';
+sub read_and_rewind { my ($handle) = @_; return (getc($handle), seek($handle, 0, 0)); }
+CODE
+
 subtest 'a token has the key of its construct' => sub {
     my $code = <<'CODE';
 my $x = -$y + 3 - 1;
@@ -110,6 +119,18 @@ subtest 'a change of a wider site claims the tokens that name its construct' => 
     is $handle->{observed}{'word tied'}, 2, 'the handle guard reads the tied object twice';
     is $handle->{claimed}{'word tied'},  1, 'statement removal claims the leading lookup';
     ok !exists Census::declined()->{'word tied'}, 'the guard already has a mutant';
+};
+
+subtest 'statement removal covers the leading character read and seek' => sub {
+    my $leading = census_of($leading_file_calls);
+    my $nested  = census_of($nested_file_calls);
+    for my $word (qw(getc seek)) {
+        my $key = "word $word";
+        is [ $leading->{observed}{$key}, $leading->{claimed}{$key} ], [ 1, 1 ],
+          "statement removal claims a leading $word";
+        is [ $nested->{observed}{$key}, $nested->{claimed}{$key} ], [ 1, undef ], "the nested $word has no replacement";
+        ok !exists Census::declined()->{$key}, "the leading $word already has a mutant";
+    }
 };
 
 subtest 'the gate rejects an undecided key, a declined key with a mutant, and a declined key that never shows' => sub {
@@ -244,7 +265,7 @@ subtest 'the census rejects a pattern that the analysis leaves out without a cou
 };
 
 # The seed preserves language examples when the library stops using a particular form.
-my $SEED = $account_lookups . $tied_handle . <<'CODE';
+my $SEED = $account_lookups . $tied_handle . $leading_file_calls . $nested_file_calls . <<'CODE';
 my ( $x, @list ) = ( \&code, [ 1, 2 ] );
 print { $x->[0] } "@list$#list";
 LABEL: for my $item ( @{ $x }, $_ ) { next LABEL }
@@ -256,7 +277,6 @@ my $encode = sub { pack 'H*', $_[0] };
 my $order = $x cmp 'limit';
 my @declined = ( 0b11, 1e3, +$x, `true`, qx{true}, getpgrp($x), chown( 0, 0, $x ), ioctl( $x, 0, $x ), each %$x, gethostbyname $x );
 my @valued = ( gmtime $x, localtime $x, log $x, lstat $x, ord $x, prototype $x, tell $x, telldir $x, tied $x, fc $x );
-my @file_operations = ( getc($x), seek($x, 0, 0) );
 my $counter;
 bless {}, 'Sample::Object';
 tie $counter, 'Sample::Counter';
