@@ -1,7 +1,8 @@
 use v5.36;
 use Test2::V0;
-use Config     qw(%Config);
-use File::Temp ();
+use Config            qw(%Config);
+use File::Spec::Win32 ();
+use File::Temp        ();
 use lib 't/lib';
 use ManualClock;
 use lib 't/e2e/lib';
@@ -55,6 +56,17 @@ PERL
     );
     is $run->{status}, 0, 'the installed driver can read the observer' or diag $run->{stderr};
     is $run->{stdout}, "$installed/$runner\n$change", 'the installed copy receives the replacement from the outer shim';
+};
+
+subtest 'a Windows project keeps its full native name when resolving work paths' => sub {
+    my $native = pack( 'H*', '835c' );
+    no warnings qw(once);
+    local $^O              = 'MSWin32';
+    local $INC{'Win32.pm'} = 'fixture';
+    local *Win32::GetACP   = sub { return 932 };
+    local @File::Spec::ISA = ('File::Spec::Win32');
+    is Test::Mutation::Runner::_inside( "C:/source/$native", 'lib' ), 'lib',
+      'a relative work path remains inside the named project';
 };
 
 subtest 'compilation retains the selected interpreter, file and working tree' => sub {
