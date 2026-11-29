@@ -23,7 +23,11 @@ require Listed;
 my @before = included();
 lib->import('extra');
 push @INC, 'after-duplicate';
-require Discovered;
+{
+    local $\ = "application output marker\n";
+    require Discovered;
+    die 'the application output separator changed' if $\ ne "application output marker\n";
+}
 my @after = included();
 my %times;
 $times{$_}++ for @after;
