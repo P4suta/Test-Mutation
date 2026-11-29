@@ -18,6 +18,7 @@ use Test::Mutation::Tree;
 umask oct '022';
 my $file_links      = Capability::has_file_symlinks();
 my $directory_links = Capability::has_directory_symlinks();
+my @linked_modules  = $directory_links ? ('local') : ();
 
 sub tree (%files) {
     my $root = File::Temp::tempdir( CLEANUP => 1 );
@@ -212,9 +213,13 @@ sub project_tree () {
     chmod oct $file_mode,      "$root/bin/tool" or die "chmod: $!";
     chmod oct $directory_mode, "$root/t/data"   or die "chmod: $!";
     mkdir "$root/empty" or die "mkdir: $!";
-    symlink 'lib/A.pm', "$root/link"    or die "symlink: $!";
-    symlink 'lib',      "$root/library" or die "symlink: $!";
-    symlink 'docs',     "$root/mirror"  or die "symlink: $!";
+    if ($file_links) {
+        symlink 'lib/A.pm', "$root/link" or die "symlink: $!";
+    }
+    if ($directory_links) {
+        symlink 'lib',  "$root/library" or die "symlink: $!";
+        symlink 'docs', "$root/mirror"  or die "symlink: $!";
+    }
     utime 1_000_000_000, 1_000_000_000, "$root/lib/A.pm" or die "utime: $!";
     return $root;
 }
@@ -227,20 +232,27 @@ sub copy_of ( $root, %arg ) {
 
 subtest 'copy reproduces the files, directories, and links of a tree' => sub {
     my $root = project_tree();
-    my $copy = copy_of( $root, skip => [ '.git', '.mutation' ], link => [ 'local', 'absent' ] );
+    my $copy = copy_of( $root, skip => [ '.git', '.mutation' ], link => [ @linked_modules, 'absent' ] );
     is content( $copy, 'local' ), content( $root, '.git', '.mutation', 'local' ),
       'the same paths, kinds, contents, modes, and link targets, without the skipped paths';
     my ( $file_mode, $directory_mode ) = $^O eq 'MSWin32' ? qw(0444 0555) : qw(0755 0750);
     is content($copy)->{'bin/tool'}, "file $file_mode #!perl\n",  'the copied file keeps its mode';
     is content($copy)->{'t/data'},   "directory $directory_mode", 'the copied directory keeps its mode';
-    is File::Spec->canonpath( readlink "$copy/local" ), File::Spec->canonpath("$root/local"),
-      'a linked path points at the original';
+    if ($directory_links) {
+        is File::Spec->canonpath( readlink "$copy/local" ), File::Spec->canonpath("$root/local"),
+          'a linked path points at the original';
+    }
     is [ ( stat "$copy/lib/A.pm" )[9] ], [1_000_000_000], 'a file keeps its modification time';
     ok !-e "$copy/absent" && !-l "$copy/absent", 'a linked name that the tree lacks adds nothing';
     is content( copy_of($root) ), content($root), 'without a skip or a link, the copy holds everything';
     my $counted = File::Temp::tempdir( CLEANUP => 1 ) . '/copy';
-    is Test::Mutation::Tree::copy( from => $root, to => $counted, skip => [ '.git', '.mutation' ], link => ['local'] ),
-      scalar( keys content( $counted, 'local' )->%* ), 'the number of the copied paths, without the linked one';
+    is Test::Mutation::Tree::copy(
+        from => $root,
+        to   => $counted,
+        skip => [ '.git', '.mutation' ],
+        link => \@linked_modules
+      ),
+      scalar( keys content( $counted, @linked_modules )->%* ), 'the number of copied paths excludes linked modules';
 };
 
 sub add_fifo_if_supported ($path) {
@@ -251,24 +263,27 @@ sub add_fifo_if_supported ($path) {
 }
 
 subtest 'copy keeps a link as a link and leaves out what is no file' => sub {
-    my $root = tree( 'real/file.txt' => 'x' );
-    symlink 'real',            "$root/inside"  or die "symlink: $!";
-    symlink '/nonexistent/at', "$root/dangles" or die "symlink: $!";
+    my $root     = tree( 'real/file.txt' => 'x' );
+    my %expected = (
+        'real'          => content($root)->{real},
+        'real/file.txt' => sprintf( 'file %04o x', ( stat "$root/real/file.txt" )[2] & oct '7777' )
+    );
+    if ($directory_links) {
+        symlink 'real', "$root/inside" or die "symlink: $!";
+        $expected{inside} = 'link to real';
+    }
+    if ($file_links) {
+        symlink '/nonexistent/at', "$root/dangles" or die "symlink: $!";
+        $expected{dangles} = 'link to ' . readlink("$root/dangles");
+    }
     add_fifo_if_supported("$root/pipe");
     my $copy = copy_of($root);
-    is content($copy),
-      {
-        'real'          => content( $root, 'pipe' )->{real},
-        'real/file.txt' => sprintf( 'file %04o x', ( stat "$root/real/file.txt" )[2] & oct '7777' ),
-        'inside'        => 'link to real',
-        'dangles'       => 'link to ' . readlink("$root/dangles")
-      },
-      'a link to a directory stays one link, a dangling link stays, and a pipe is left out';
+    is content($copy), \%expected, 'the copy preserves ordinary files and links and omits the pipe';
     my $counted = File::Temp::tempdir( CLEANUP => 1 ) . '/copy';
     my $count;
     is warns { $count = Test::Mutation::Tree::copy( from => $root, to => $counted, skip => [], link => [] ) }, 0,
       'the pipe draws no warning';
-    is $count, 4, 'and is no copied path';
+    is $count, scalar keys %expected, 'the pipe contributes no copied path';
 };
 
 subtest 'restore undoes what was created, removed, and changed' => sub {
@@ -276,14 +291,16 @@ subtest 'restore undoes what was created, removed, and changed' => sub {
     # The source of the restore holds a link that leads out of it, as a copy of a project does for its modules.
     my $project  = project_tree();
     my $original = content($project);
-    my $master   = copy_of( $project, skip => [ '.git', '.mutation' ], link => ['local'] );
+    my $master   = copy_of( $project, skip => [ '.git', '.mutation' ], link => \@linked_modules );
     my $slot     = copy_of($master);
     my $before   = snapshot($slot);
     my $wanted   = content($slot);
 
     # A directory takes the place of that link, with a file that has the name of a file behind the link.
-    unlink "$slot/local" or die "unlink: $!";
-    File::Path::make_path("$slot/local/lib/perl5");
+    if ($directory_links) {
+        unlink "$slot/local" or die "unlink: $!";
+        File::Path::make_path("$slot/local/lib/perl5");
+    }
     tree_file( "$slot/local/lib/perl5/B.pm", "0;\n" );
 
     tree_file( "$slot/stray", 'left behind' );
@@ -296,25 +313,32 @@ subtest 'restore undoes what was created, removed, and changed' => sub {
     my ( $lib_mode, $docs_mode ) = $^O eq 'MSWin32' ? qw(555 555) : qw(711 700);
     chmod oct $lib_mode,  "$slot/lib"  or die "chmod: $!";
     chmod oct $docs_mode, "$slot/docs" or die "chmod: $!";
-    unlink "$slot/library" or die "unlink: $!";
-    symlink 'docs', "$slot/library" or die "symlink: $!";
 
-    # A directory takes the place of a link, with a file that has the name of a file behind the link.
-    unlink "$slot/mirror" or die "unlink: $!";
-    mkdir "$slot/mirror"  or die "mkdir: $!";
-    tree_file( "$slot/mirror/guide.txt", 'another text' );
+    if ($directory_links) {
+        unlink "$slot/library" or die "unlink: $!";
+        symlink 'docs', "$slot/library" or die "symlink: $!";
+        unlink "$slot/mirror" or die "unlink: $!";
+        mkdir "$slot/mirror"  or die "mkdir: $!";
+        tree_file( "$slot/mirror/guide.txt", 'another text' );
+    }
     unlink "$slot/bin/tool" or die "unlink: $!";
     mkdir "$slot/bin/tool"  or die "mkdir: $!";
     tree_file( "$slot/bin/tool/inner", 'x' );
     rmdir "$slot/empty" or die "rmdir: $!";
     tree_file( "$slot/empty", 'now a file' );
-    unlink "$slot/link" or die "unlink: $!";
-    symlink 'elsewhere', "$slot/link" or die "symlink: $!";
+    if ($file_links) {
+        unlink "$slot/link" or die "unlink: $!";
+        symlink 'elsewhere', "$slot/link" or die "symlink: $!";
+    }
 
     my $changes = Test::Mutation::Tree::changes( $before, snapshot($slot) );
-    is scalar $changes->@*,                                          23,      'the changes of the trial';
-    is restore( from => $master, to => $slot, changes => $changes ), 23,      'one restored path for each';
-    is content($slot),                                               $wanted, 'the tree is as it was';
+    my @paths   = qw(bin/tool bin/tool/inner docs empty lib lib/A.pm local/lib/perl5/B.pm
+      made made/deeper made/deeper/file stray t t/a.t t/data t/data/deep t/data/deep/list.txt);
+    push @paths, qw(library local local/lib local/lib/perl5 mirror mirror/guide.txt) if $directory_links;
+    push @paths, 'link'                                                              if $file_links;
+    is [ map { s/\A\w+ //r } $changes->@* ],                         [ sort @paths ], 'the changes of the trial';
+    is restore( from => $master, to => $slot, changes => $changes ), scalar @paths,   'one restored path for each';
+    is content($slot),                                               $wanted,         'the tree is as it was';
     is [ grep { !/\Achanged / } Test::Mutation::Tree::changes( $before, snapshot($slot) )->@* ], [],
       'and no path is missing or left over';
     is restore( from => $master, to => $slot, changes => [] ), 0, 'no change, no work';
@@ -460,7 +484,7 @@ subtest 'the copy records the same state as an independent snapshot and retains 
     my $source = project_tree();
     add_fifo_if_supported("$source/unused.pipe");
     my $state = {};
-    my $copy  = copy_of( $source, skip => [ '.git', '.mutation' ], link => ['local'], state => $state );
+    my $copy  = copy_of( $source, skip => [ '.git', '.mutation' ], link => \@linked_modules, state => $state );
     is $state, snapshot($copy), 'the state represents files, completed directory modes and the selected link';
     my $working = "$copy/lib/A.pm";
     tree_file( $working,          "changed\n" );
