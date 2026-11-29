@@ -54,7 +54,7 @@ else {
 print $$;
 PERL
     for my $entry (qw(activate trace_source)) {
-        for my $case ( [ 'missing' ], [ 'empty', q{} ], [ 'zero', '0' ] ) {
+        for my $case ( ['missing'], [ 'empty', q{} ], [ 'zero', '0' ] ) {
             my ( $name, @arguments ) = @$case;
             my $run = run_perl( root => $project, args => [ '-I' . lib_dir(), 'directory.pl', $entry, @arguments ] );
             is_deeply [ @$run{qw(status stderr)} ], [ 0, q{} ], "$entry accepts the $name directory value"
