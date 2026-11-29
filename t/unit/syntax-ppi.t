@@ -191,6 +191,19 @@ subtest 'words carry a role and data words are left out' => sub {
       'declarators, hash keys, subscripts, method names, class names, and sub names produce no site';
 };
 
+subtest 'single-component v-strings are quoted in literal hash keys' => sub {
+    my $code = <<'CODE';
+my %tags = (v1 => 'bare', v2_5 => 'underscored', v2.3 => 'dotted', (v4) => 'value');
+my @read = ($tags{v5}, $table->{v6}, $tags{v7.8}, $tags{+v9}, $row->[v10], v11, v12->method);
+CODE
+    is [ map { $_->text } sites_of( $code, 'number' )->@* ], [qw(v2.3 v4 v7.8 v9 v10 v11 v12)],
+      'only the quoted hash keys leave the numeric sites';
+    my %tags = ( v1 => 'bare', v2.3 => 'dotted', (v4) => 'value' );
+    $tags{v5} = 'index';
+    is [ @tags{ 'v1', v2.3, v4, 'v5' } ], [qw(bare dotted value index)],
+      'Perl reads the single number in bare hash keys as the spelling of the key';
+};
+
 subtest 'excluded regions produce no sites' => sub {
     is analyze("use List::Util 1.45 qw(max);\nno warnings;\npackage Foo;\nour \$VERSION = '1.2' + 0;\n")->{sites},
       [], 'imports, pragmas, package declarations, and version assignments';
