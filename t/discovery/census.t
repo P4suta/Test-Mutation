@@ -118,6 +118,28 @@ CODE
       'an operator and a keyword show their text, a sign shows its arity, and a name used as data is a plain word';
 };
 
+subtest 'the census counts builtins only in evaluated slice expressions' => sub {
+    my @quoted =
+      qw($h{length} @h{length} %h{length} %Local::h{length} %$ref{length} %{$ref}{length} $ref->%{length} %+{length} %-{length});
+    for my $slice (@quoted) {
+        my $counts = census_of("my \@items = $slice;")->{observed};
+        is [ $counts->{Word}, $counts->{'word length'} ], [ 1, undef ], "$slice reads the named key";
+    }
+    for my $expression (
+        '$a[length]',   '@a[length]',  '%a[length]',    '%h{+length}',
+        '%h{(length)}', '%h{length,}', 'do { length }', '%{length}'
+      )
+    {
+        my $counts = census_of("my \@items = $expression;")->{observed};
+        is [ $counts->{Word}, $counts->{'word length'} ], [ undef, 1 ], "$expression evaluates the builtin";
+    }
+    local $_ = 'a';
+    my %hash  = ( length => 'name', 1 => 'called' );
+    my @array = qw(zero one);
+    is [ %hash{length}, $array[length], %hash{ +length } ], [qw(length name one 1 called)],
+      'Perl reads the literal hash key and uses the builtin result in both value expressions';
+};
+
 subtest 'the census rejects a key that no token-level mutant covers' => sub {
     my $census = census_of("sub f { return \$_[0] + \$_[1] <=> 2 }\nsub g { my \$n = 1 + 2; return }\n1;\n");
     is $census->{observed}{'operator + (binary)'}, 2,     'both additions are observed';
