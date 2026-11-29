@@ -37,6 +37,7 @@ sub import {
 
 sub read_spec {
     my ($path) = @_;
+    local $/ = "\n";
     open my $handle, '<', $path or die "mutation: cannot read spec $path: $!\n";
     my @lines = <$handle>;
     close $handle or die "mutation: cannot close spec $path: $!\n";
