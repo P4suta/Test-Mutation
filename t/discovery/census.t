@@ -32,6 +32,17 @@ my $nested_file_calls = <<'CODE';
 sub read_and_rewind { my ($handle) = @_; return (getc($handle), seek($handle, 0, 0)); }
 CODE
 
+my $output_and_process_calls = <<'CODE';
+use feature 'say';
+sub write_record {
+    print $_[0];
+    printf '%s', $_[0];
+    say $_[0];
+}
+sub replace_program { exec @_ }
+sub run_program { system @_ }
+CODE
+
 subtest 'a token has the key of its construct' => sub {
     my $code = <<'CODE';
 my $x = -$y + 3 - 1;
@@ -276,7 +287,8 @@ subtest 'the census rejects a pattern that the analysis leaves out without a cou
 };
 
 # The seed preserves language examples when the library stops using a particular form.
-my $SEED = $account_lookups . $tied_handle . $leading_file_calls . $nested_file_calls . <<'CODE';
+my $SEED =
+  $account_lookups . $tied_handle . $leading_file_calls . $nested_file_calls . $output_and_process_calls . <<'CODE';
 my ( $x, @list ) = ( \&code, [ 1, 2 ] );
 print { $x->[0] } "@list$#list";
 LABEL: for my $item ( @{ $x }, $_ ) { next LABEL }
