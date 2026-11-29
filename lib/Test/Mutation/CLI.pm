@@ -226,7 +226,7 @@ sub _planned ( $argv, $world ) {
         Test::Mutation::Error::raise('working-directory-gone') if !defined $inside;
         $plan{processors} = $world->{processors}->();
         $plan{config}     = Test::Mutation::Settings::configure(
-            root  => Cwd::abs_path($inside),
+            root  => Test::Mutation::Tree::physical($inside),
             given => $given,
             facts => {
                 processors => $plan{processors}{count},
