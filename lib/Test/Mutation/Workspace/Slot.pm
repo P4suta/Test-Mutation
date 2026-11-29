@@ -1,6 +1,5 @@
 package Test::Mutation::Workspace::Slot;
 use v5.36;
-use File::Basename  ();
 use File::Temp      ();
 use List::Util      qw(uniq);
 use Types::Standard qw(ArrayRef Dict HashRef Str);
@@ -25,7 +24,7 @@ sub _classify_products ( $root, $path, $original ) {
     my @copies = ("blib/$path");
     if ( $path =~ m{\A(?:bin|script)/(.+)\z} ) {
         my $relative = $1;
-        push @copies, "blib/script/$relative", 'blib/script/' . File::Basename::basename($relative);
+        push @copies, "blib/script/$relative", 'blib/script/' . Test::Mutation::Tree::name($relative);
     }
     for my $copy ( uniq @copies ) {
         next unless -f "$root/$copy";
@@ -70,7 +69,7 @@ sub install ( $root, $path, $mutant, $headers ) {
 
 sub _replace ( $root, $relative, $bytes ) {
     my $path      = "$root/$relative";
-    my $parent    = File::Basename::dirname($path);
+    my $parent    = Test::Mutation::Tree::parent($path);
     my $real_root = Test::Mutation::Tree::physical($root);
     my $real      = Test::Mutation::Tree::physical($parent);
     Test::Mutation::Error::raise(
@@ -78,7 +77,7 @@ sub _replace ( $root, $relative, $bytes ) {
         path   => $path,
         reason => 'target directory is outside the job copy'
     ) unless defined $real_root && defined $real && Test::Mutation::Tree::contains( $real_root, $real );
-    my $target = "$real/" . File::Basename::basename($path);
+    my $target = "$real/" . Test::Mutation::Tree::name($path);
     my @stat   = stat $target;
     Test::Mutation::Error::raise( 'file-unreadable', path => $path, reason => "$!" ) unless @stat;
     my $made =
