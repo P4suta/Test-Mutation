@@ -60,7 +60,7 @@ subtest 'the report publisher stages files in their CP932 directory' => sub {
     my $label  = pack 'H*', '835c';
     my $config = Test::Mutation::Settings::of_call( { root => Space::scratch(), report_dir => "saved/$label" } );
     my $sample = Samples::result( statuses => ['Survived'] );
-    my ( $created, $parent );
+    my ( $created, $template );
     require Test::Mutation::Report::Publication;
     local $^O                               = 'MSWin32';
     local $INC{'Win32.pm'}                  = __FILE__;
@@ -72,12 +72,13 @@ subtest 'the report publisher stages files in their CP932 directory' => sub {
     local *Test::Mutation::Tree::make                          = sub ($directory) { $created = $directory; return 1 };
     local *Test::Mutation::Report::Publication::directory_lock = sub (@) { return 1 };
     local *File::Temp::new =
-      sub ( $class, %options ) { $parent = $options{DIR}; die "reached temporary file creation\n" };
+      sub ( $class, %options ) { $template = $options{TEMPLATE}; die "reached temporary file creation\n" };
     like dies { Test::Mutation::CLI->can('_file_reports')->( $sample, $config, ['json'] ) },
       qr/reached temporary file creation/,
       'the publisher requests its temporary file';
-    is [ $created, $parent ], [ ("Q:\\project\\saved\\$label") x 2 ],
-      'the output directory and the parent of the staged file both preserve the native name';
+    my $directory = "Q:\\project\\saved\\$label";
+    is $created, $directory, 'the output directory preserves the native name';
+    like $template, qr{\A\Q$directory\E/[^/]+\z}, 'the staging template preserves the same native name';
 };
 
 subtest 'the staging file opens beside a report in a CP932 directory' => sub {

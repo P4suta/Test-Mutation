@@ -486,7 +486,8 @@ sub _stage_report ( $path, $name ) {
     require Digest::SHA;
     require Encode;
     $path = Cwd::abs_path($path) if -l $path;
-    my $temporary = File::Temp->new( DIR => Test::Mutation::Tree::parent($path), PERMS => oct '666' );
+    my $parent    = Test::Mutation::Tree::parent($path);
+    my $temporary = File::Temp->new( TEMPLATE => "$parent/.mutation-report-XXXXXXXXXX", PERMS => oct '666' );
     if ( -f $path ) {
         chmod( ( stat $path )[2] & oct('777'), $temporary->filename )
           or Test::Mutation::Error::raise( 'file-unwritable', path => $name, reason => "$!" );
