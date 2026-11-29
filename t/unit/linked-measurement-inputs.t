@@ -1,8 +1,20 @@
 use v5.36;
 use Test2::V0;
-use Cwd         ();
-use Digest::SHA ();
-use File::Temp  ();
+use Cwd               ();
+use Digest::SHA       ();
+use File::Spec::Win32 ();
+use File::Temp        ();
+
+my %native_targets;
+
+BEGIN {
+    no warnings 'once';
+    *CORE::GLOBAL::readlink = sub : prototype(_) ($file) {
+        return $native_targets{$file} if exists $native_targets{$file};
+        return CORE::readlink($file);
+    };
+}
+
 use lib 't/lib', 't/e2e/lib';
 use Capability;
 use Fixture qw(write_file);
@@ -34,6 +46,21 @@ unlink "$copy/$library" or die "remove the fixture link: $!";
 symlink "$base/other", "$copy/$library" or die "link the other input: $!";
 is dies { Test::Mutation::Store::Key::workspace( $copy, [], [$library], $project ) },
   object { call id => 'measurement-inputs-changed' }, 'a link to identical files elsewhere is a different input';
+
+subtest 'a workspace link retains the complete Windows directory name' => sub {
+    my $name = "\x83\x5c";
+    local $^O              = 'MSWin32';
+    local @File::Spec::ISA = ('File::Spec::Win32');    ## no critic (Variables::ProtectPrivateVars)
+    local $INC{'Win32.pm'} = __FILE__;
+    no warnings qw(once redefine);
+    local *Win32::GetACP = sub { return 932 };
+    my $validate = sub { Test::Mutation::Store::Key::workspace( $copy, [], [$library], "Q:/original/$name" ) };
+    $native_targets{"$copy/$library"} = "Q:\\original\\$name\\$library";
+    is dies { $validate->() }, undef, 'the target returned by the native filesystem matches the selected input';
+    $native_targets{"$copy/$library"} = "Q:\\original\\$name$library";
+    is dies { $validate->() }, object { call id => 'measurement-inputs-changed' },
+      'a different target with no separator after the multibyte character is refused';
+};
 
 my $reports = "$project/history";
 write_file( "$reports/mutation.json", 'published' );
