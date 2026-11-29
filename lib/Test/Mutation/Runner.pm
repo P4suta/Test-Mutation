@@ -481,6 +481,11 @@ sub _compiler_parser_versions () {
     return ( PPI->VERSION, PPIx::QuoteLike->VERSION, PPIx::Regexp->VERSION );
 }
 
+sub _windows_path_inputs () {
+    my $page = _windows_code_page();
+    return defined $page ? ( _module_text($PATH_FILE), $page ) : q{};
+}
+
 sub _measurement_digest ( $run, $selection ) {
     my $config  = $run->{config};
     my $project = $run->{project};
@@ -509,7 +514,7 @@ sub _measurement_digest ( $run, $selection ) {
         Test::Mutation::Store::Key::environment( \%ENV, $project ),
         _module_text($SHIM_FILE),
         _module_text($COMPILER_FILE),
-        $^O eq 'MSWin32' ? _module_text($PATH_FILE) : q{},
+        _windows_path_inputs(),
         _module_text('Test/Mutation/Witness.pm'),
         $config->mutant->@* ? 1 : 0,
         $config->coverage,
@@ -821,9 +826,14 @@ sub shim_text ($generation) {
     return $text;
 }
 
-sub _with_windows_code_page ($text) {
+sub _windows_code_page () {
+    return unless $^O eq 'MSWin32';
     require Win32;
-    my $page = 0 + Win32::GetACP();
+    return 0 + Win32::GetACP();
+}
+
+sub _with_windows_code_page ($text) {
+    my $page = _windows_code_page();
     return $text =~ s/^my \$WINDOWS_CODE_PAGE;(?=\r?$)/my \$WINDOWS_CODE_PAGE = $page;/mr;
 }
 
@@ -1887,7 +1897,7 @@ sub _fingerprint ( $run, $baseline ) {
         _module_text($SHIM_FILE),
         _module_text($COMPILER_FILE),
         _module_text('Test/Mutation/Witness.pm'),
-        $^O eq 'MSWin32' ? _module_text($PATH_FILE) : q{},
+        _windows_path_inputs(),
         Test::Mutation::Store::Key::interpreter( $run->{perl} ),
         Test::Mutation::Store::Key::digest(@libraries),
         Test::Mutation::Store::Key::digest(@launch),
