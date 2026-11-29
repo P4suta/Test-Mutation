@@ -6,6 +6,7 @@ use File::Temp        ();
 use Test::Mutation::Launch;
 use Test::Mutation::Settings;
 use Test::Mutation::Store;
+use Test::Mutation::Windows::Path;
 use Test::Mutation::Workspace::Slot;
 
 my $name   = "\x83\x5c";
@@ -41,6 +42,28 @@ is dies {
     $version = $db->selectrow_array('PRAGMA user_version');
 }, undef, 'SQLite can reopen the cache by its UTF-8 filename';
 is $version, 1, 'the reopened database contains the measurement schema';
+
+subtest 'placement stages the mutation beside a source in a CP932 directory' => sub {
+    my $slot = "$folder/\xc2$name";
+    mkdir $slot or die "create slot: $!";
+    open my $source, '>:raw', "$slot/input.pm" or die "create source: $!";
+    print {$source} 'original';
+    close $source or die "close source: $!";
+
+    local *Test::Mutation::Tree::physical = sub ($path) { return $path };
+    my $new = File::Temp->can('new');
+    my $staged;
+    local *File::Temp::new = sub (@args) {
+        my $file = $new->(@args);
+        $staged = $file->filename;
+        return $file;
+    };
+    is dies { Test::Mutation::Workspace::Slot::install( $slot, 'input.pm', 'changed', {} ) }, undef,
+      'the replacement completes in the source directory';
+    my $parent = Test::Mutation::Windows::Path::forward_slashes($slot);
+    like Test::Mutation::Windows::Path::forward_slashes( $staged // q{} ), qr{\Q$parent\E/[.]mutation-[^/]+\z},
+      'the staging file has the same parent as the source';
+};
 
 my @resolved;
 local *Test::Mutation::Tree::physical = sub ($path) { push @resolved, $path; return };
