@@ -9,6 +9,7 @@ our $VERSION = '0.001';
 sub encoding {
     my ( $cached, $fallback ) = @_;
     return $$cached if defined $$cached;
+    local $@ = q{};
     my $page = eval {
         require Win32;
         my $read = Win32->can('GetACP');
@@ -23,9 +24,11 @@ sub characters {
     return unless defined $path;
     return $path if utf8::is_utf8($path) || $path !~ /[^\x00-\x7f]/;
     my $encoding = $read_encoding->() or return;
+    local $@ = q{};
     require Encode;
-    my $text = eval { Encode::decode( $encoding, $path, Encode::FB_CROAK() ) };
-    return if !defined $text || length $path;
+    my $codec = Encode::find_encoding($encoding) or return;
+    my $text  = $codec->decode( $path, Encode::FB_QUIET() );
+    return if length $path;
     return $text;
 }
 
@@ -37,9 +40,11 @@ sub bytes {
         return $path;
     }
     my $encoding = $read_encoding->() or return;
+    local $@ = q{};
     require Encode;
-    my $bytes = eval { Encode::encode( $encoding, $path, Encode::FB_CROAK() ) };
-    return if !defined $bytes || length $path;
+    my $codec = Encode::find_encoding($encoding) or return;
+    my $bytes = $codec->encode( $path, Encode::FB_QUIET() );
+    return if length $path;
     return $bytes;
 }
 
