@@ -27,29 +27,41 @@ sub selection (@operands) {
 }
 
 subtest 'directory and file links select source paths under their physical project' => sub {
-    Capability::has( 'directory-symlinks', Capability::directory_symlinks(), 'the fixture links its project root' )
-      or return;
     my $directory = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
     my $project   = "$directory/project";
     write_file( "$project/lib/Linked.pm", "package Linked;\nsub value { 7 }\n1;\n" );
-    symlink $project,        "$directory/alias" or die "link project: $!";
-    symlink 'lib/Linked.pm', "$project/picked"  or die "link source: $!";
-    my $config = Test::Mutation::Settings::of_call( { root => "$directory/alias" } );
+    my $location = $project;
+    my $dirs     = Capability::has_directory_symlinks();
+    if ($dirs) {
+        $location = "$directory/alias";
+        symlink $project, $location or die "link project: $!";
+    }
+    my $files   = Capability::has_file_symlinks();
+    my $operand = 'lib/Linked.pm:2';
+    if ($files) {
+        symlink 'lib/Linked.pm', "$project/picked" or die "link source: $!";
+        $operand = 'picked:2';
+    }
+    my $config = Test::Mutation::Settings::of_call( { root => $location } );
     my $wanted = { 'lib/Linked.pm' => [ [ 2, 2 ] ] };
-    is Test::Mutation::Select::paths( "$directory/alias", ['picked:2'], ['lib/Linked.pm'] ), $wanted,
+    is Test::Mutation::Select::paths( $location, [$operand], ['lib/Linked.pm'] ), $wanted,
       'path selection resolves the root and the source';
-    is Test::Mutation::Select::operand_paths( $config, ['picked:2'] ), $wanted,
+    is Test::Mutation::Select::operand_paths( $config, [$operand] ), $wanted,
       'the command can select an operand before acquiring a workspace';
-    my $selected = Test::Mutation::Select::resolve( config => $config, operands => ['picked:2'] );
+    my $selected = Test::Mutation::Select::resolve( config => $config, operands => [$operand] );
     is $selected->project,            $project, 'the public selection identifies the physical project';
     is $selected->selection->{paths}, $wanted,  'the resolved selection retains the requested source line';
 
     write_file( "$project/shared/Real.pm", "package Real;\nsub value { 7 }\n1;\n" );
+    if ($dirs) {
+        symlink "$project/shared", "$project/mounted" or die "link source directory: $!";
+        is Test::Mutation::Select::paths( $project, ['mounted/Real.pm:2'], ['shared/Real.pm'] ),
+          { 'shared/Real.pm' => [ [ 2, 2 ] ] },
+          'a path through an undiscovered directory link selects its resolved source';
+    }
+    return unless $files;
     symlink '../shared/Real.pm', "$project/lib/Alias.pm" or die "link discovered source: $!";
-    symlink "$project/shared",   "$project/mounted"      or die "link source directory: $!";
     my $linked = { 'lib/Alias.pm' => [ [ 2, 2 ] ] };
-    is Test::Mutation::Select::paths( $project, ['mounted/Real.pm:2'], ['shared/Real.pm'] ),
-      { 'shared/Real.pm' => [ [ 2, 2 ] ] }, 'a path through an undiscovered directory link selects its resolved source';
     is Test::Mutation::Select::paths( $project, ['lib/Alias.pm:2'], [qw(lib/Alias.pm shared/Real.pm)] ), $linked,
       'the discovered link name takes precedence when both names appear';
     is Test::Mutation::Select::operand_paths( $config, ['lib/Alias.pm:2'] ), $linked,
