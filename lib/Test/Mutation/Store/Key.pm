@@ -245,7 +245,8 @@ sub _node ( $state, $path, $observed, $reports ) {
     my $files    = $state->{files};
     my $linked   = $state->{links}{$path};
     if ( $linked && defined $state->{original} ) {
-        my $expected = File::Spec->catfile( $state->{original}, $path );
+        my $expected = File::Spec->catfile( _comparison_path( $state->{original} ), _comparison_path($path) );
+        $expected = Test::Mutation::Windows::Path::native($expected) if $^O eq 'MSWin32';
         Test::Mutation::Error::raise( 'measurement-inputs-changed', path => $path )
           unless -l $absolute && readlink($absolute) eq $expected;
         $absolute = $expected;
