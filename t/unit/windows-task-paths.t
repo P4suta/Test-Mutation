@@ -83,4 +83,29 @@ subtest 'workspace selection preserves a CP932 temporary directory' => sub {
       'the name from the environment remains intact after selection';
 };
 
+subtest 'a private cache uses the same temporary parent for its lifetime' => sub {
+    my $temporary = "$folder/cache-\xc2$name";
+    mkdir $temporary or die "create temporary parent: $!";
+    my $created   = "$temporary/private-cache";
+    my $read_only = Test::Mutation::Settings::of_call( { root => 'Q:/read-only-project' } );
+    local @ENV{qw(TMPDIR TEMP TMP)} = ($temporary) x 3;
+    my $parent;
+    local *Test::Mutation::Tree::temporary = sub ( $path, $ ) {
+        $parent = Test::Mutation::Windows::Path::forward_slashes($path);
+        mkdir $created or die "create private cache: $!";
+        return $created;
+    };
+    my $copy;
+    is dies { $copy = Test::Mutation::Store::path($read_only) }, undef,
+      'the private cache can use the configured parent';
+    my $expected = Test::Mutation::Windows::Path::forward_slashes($temporary);
+    like $parent // q{}, qr{(?:\A|/)\Q$expected\E\z}, 'the private cache preserves the complete directory name';
+    like Test::Mutation::Windows::Path::forward_slashes( $copy // q{} ), qr{/private-cache/measurement\.sqlite\z},
+      'the database remains in the private directory';
+    is Test::Mutation::Store::path($read_only), $copy, 'one configuration reuses its private directory'
+      if defined $copy;
+    undef $read_only;
+    ok !-d $created, 'dropping the configuration removes its private directory';
+};
+
 done_testing;
