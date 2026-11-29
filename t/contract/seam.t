@@ -1,9 +1,10 @@
 use v5.36;
 use Test2::V0;
 use lib 't/contract/lib', 't/e2e/lib', 't/lib';
-use Cwd            ();
-use File::Basename ();
-use File::Temp     ();
+use Cwd               ();
+use File::Basename    ();
+use File::Spec::Win32 ();
+use File::Temp        ();
 use Capability;
 use Fixture qw(copy_of write_file);
 use Samples;
@@ -39,6 +40,24 @@ subtest 'the plan changes no directory and no search path' => sub {
     is $plan->{command}, 'list',   'the plan names the command';
     is Cwd::getcwd(),    $here,    'the directory of the process stays';
     is \@INC,            \@before, 'and so does the search path';
+};
+
+subtest 'the root operand preserves a Windows multibyte directory separator' => sub {
+    my $name = pack 'H*', '835c';
+    my $checked;
+    local $^O = 'MSWin32';
+    local $INC{'Win32.pm'} = __FILE__;
+    no warnings qw(once redefine);
+    local *Win32::GetACP                = sub { return 932 };
+    local @File::Spec::ISA              = ('File::Spec::Win32');                       ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::CLI::_closed = sub ($path) { $checked = $path; return };    ## no critic (Variables::ProtectPrivateVars)
+    my $plan = Test::Mutation::CLI::plan(
+        argv  => [ '--root', "$name/lib", 'mutators' ],
+        world => { World::facts( cwd => 'Q:/work' ), out => \*STDOUT, err => \*STDERR },
+    );
+    is $plan->{command}, 'mutators', 'the command accepts the relative root';
+    is $checked, "Q:\\work\\$name\\lib",
+      'the directory check receives both the native character and the following separator';
 };
 
 subtest 'the plan names the command, the directory, the settings, and the operands' => sub {

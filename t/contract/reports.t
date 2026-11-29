@@ -1,10 +1,11 @@
 use v5.36;
 use Test2::V0;
 use lib 't/contract/lib', 't/e2e/lib', 't/lib';
-use Encode   ();
-use JSON::PP ();
-use Fcntl    qw(LOCK_EX LOCK_NB);
-use Fixture  qw(write_file);
+use Encode            ();
+use File::Spec::Win32 ();
+use JSON::PP          ();
+use Fcntl             qw(LOCK_EX LOCK_NB);
+use Fixture           qw(write_file);
 use Capability;
 use Gate;
 use Invariants;
@@ -42,15 +43,40 @@ subtest 'GitHub reports preserve multibyte Windows file names' => sub {
     open my $warnings, '>', \$errors or die "open report warnings: $!";
     {
         no warnings qw(once redefine);
-        local $^O              = 'MSWin32';
-        local $INC{'Win32.pm'} = 'fixture';
-        local *Win32::GetACP   = sub { return 932 };
+        local $^O                  = 'MSWin32';
+        local $INC{'Win32.pm'}     = 'fixture';
+        local *Win32::GetACP       = sub { return 932 };
+        local *File::Spec::catfile = sub ( $class, @parts ) { return File::Spec::Win32->catfile(@parts) };
         Test::Mutation::CLI->can('_report_to_github')
           ->( $sample, { env => { GITHUB_STEP_SUMMARY => $path }, err => $warnings }, $config );
     }
     close $warnings or die "close report warnings: $!";
     my $markdown = Encode::decode( 'UTF-8', Test::Mutation::Source::read_bytes($path) );
     like $markdown, qr{saved/\x{30bd}/mutation\.json}, 'only the directory separator becomes a slash';
+};
+
+subtest 'the report publisher stages files in their CP932 directory' => sub {
+    my $label  = pack 'H*', '835c';
+    my $config = Test::Mutation::Settings::of_call( { root => Space::scratch(), report_dir => "saved/$label" } );
+    my $sample = Samples::result( statuses => ['Survived'] );
+    my ( $created, $parent );
+    require Test::Mutation::Report::Publication;
+    local $^O                               = 'MSWin32';
+    local $INC{'Win32.pm'}                  = __FILE__;
+    local $File::Basename::Fileparse_fstype = 'MSWin32';    ## no critic (Variables::ProhibitPackageVars)
+    no warnings qw(once redefine);
+    local *Win32::GetACP = sub { return 932 };
+    local *File::Spec::rel2abs =
+      sub ( $class, $path, $base ) { return File::Spec::Win32->rel2abs( $path, 'Q:/project' ) };
+    local *Test::Mutation::Tree::make                          = sub ($directory) { $created = $directory; return 1 };
+    local *Test::Mutation::Report::Publication::directory_lock = sub (@) { return 1 };
+    local *File::Temp::new =
+      sub ( $class, %options ) { $parent = $options{DIR}; die "reached temporary file creation\n" };
+    like dies { Test::Mutation::CLI->can('_file_reports')->( $sample, $config, ['json'] ) },
+      qr/reached temporary file creation/,
+      'the publisher requests its temporary file';
+    is [ $created, $parent ], [ ("Q:\\project\\saved\\$label") x 2 ],
+      'the output directory and the parent of the staged file both preserve the native name';
 };
 
 sub violation ( $gate, $what, $one, $format ) {
