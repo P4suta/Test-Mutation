@@ -63,7 +63,7 @@ subtest 'a numeric mutation of an autoquoted key expires with the old analysis' 
     my $project = File::Temp::tempdir( CLEANUP => 1 );
     my $path    = 'lib/Names.pm';
     write_file( "$project/$path", "package Names;\nsub exports { return { v1 => 7 } }\n1;\n" );
-    my $settings = Test::Mutation::Settings::of_call( { root => $project } );
+    my $settings = Test::Mutation::Settings::of_call( { root => $project, profile => 'extended' } );
     my $obsolete = Test::Mutation::Mutant->new(
         id          => '3ee463eb7bca',
         path        => $path,
