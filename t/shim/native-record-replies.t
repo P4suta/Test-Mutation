@@ -96,4 +96,81 @@ PERL
     is $run->{stderr}, q{}, 'a rejected write uses the ordinary lookup protocol';
 };
 
+subtest 'the native command associates replies with one inherited recording directory' => sub {
+    write_file( "$root/HandleFixture.pm", <<'PERL' );
+package HandleFixture;
+use strict;
+use warnings;
+use Scalar::Util qw(weaken);
+our ( $closed_hints, @owners, %identities );
+BEGIN {
+    *CORE::GLOBAL::closedir = sub (*) {
+        my $closed = CORE::closedir($_[0]);
+        $closed_hints = $closed if caller eq 'Test::Mutation::Shim';
+        return $closed;
+    };
+    *CORE::GLOBAL::stat = sub (;$) {
+        my ($file) = @_;
+        return CORE::stat($file) unless ref $file && defined fileno($file) && exists $identities{fileno($file)};
+        my ($path, $inode) = @{$identities{fileno($file)}};
+        my @stat = CORE::stat($path);
+        @stat[0, 1] = (7, $inode) if @stat;
+        return @stat;
+    };
+    $INC{'Win32API/File.pm'} = __FILE__;
+}
+
+package Win32API::File;
+use strict;
+use warnings;
+my @roles = split /,/, $ENV{CANDIDATE_HANDLES};
+my %identity = (
+    first => ['first', 101], second => ['second', 102],
+    unregistered => ['unregistered', 103], file => ['file', 104], zero => ['first', 0],
+);
+sub FILE_TYPE_DISK { return 1 }
+sub GetFileType {
+    my ($number) = @_;
+    die "the hint directory is still open" unless $HandleFixture::closed_hints;
+    for my $owner (@HandleFixture::owners) {
+        die "an adopted handle closed during enumeration" unless defined $owner && defined fileno($owner);
+    }
+    return $roles[$number] eq 'pipe' ? 3 : 1;
+}
+sub OsFHandleOpen {
+    my ($handle, $number, $mode) = @_;
+    my $role = $roles[$number];
+    die "adopted a non-disk handle" if $role eq 'pipe';
+    return 0 if $role eq 'stale';
+    die "unexpected access mode $mode" unless $mode eq 'rb';
+    open $handle, '<', 'file' or die "open a handle: $!";
+    $HandleFixture::identities{fileno($handle)} = $identity{$role};
+    push @HandleFixture::owners, $handle;
+    Scalar::Util::weaken($HandleFixture::owners[-1]);
+    return 1;
+}
+1;
+PERL
+    for my $directory (qw(first second unregistered records/7-101 records/7-102 records/7-104 records/7-0)) {
+        mkdir "$root/$directory" or die "create $directory: $!";
+    }
+    write_file( "$root/file", 'ordinary file' );
+    write_file( "$root/records/handle-$_", q{} ) for 0, 1;
+    my @cases = ( [ 'first,first', '7-101' ], [ 'first,second', undef ], [ 'stale,pipe', undef ], );
+    for my $invalid (qw(pipe stale file zero unregistered)) {
+        push @cases, [ "$invalid,first", '7-101' ], [ "first,$invalid", '7-101' ];
+    }
+    for my $case (@cases) {
+        my ( $roles, $wanted ) = @$case;
+        my $reply = "$root/reply-$roles";
+        my $run   = run_bare(
+            root => $root,
+            env  => { CANDIDATE_HANDLES => $roles },
+            args => [ "-I$root", '-MHandleFixture', $script, '--native-record-directory', "$root/records", $reply ]
+        );
+        is $run->{status}, defined($wanted) ? 0 : 1, "$roles gives the expected resolver status" or diag $run->{stderr};
+        is scalar reply_bytes($reply), $wanted,      "$roles publishes only an unambiguous registered directory";
+    }
+};
+
 done_testing;
