@@ -204,6 +204,41 @@ CODE
       'Perl reads the single number in bare hash keys as the spelling of the key';
 };
 
+sub slice_index () { return 1 }
+
+subtest 'key-value slices quote a single simple hash key' => sub {
+    my $numbers = <<'PERL';
+my @keys = (%h{v1}, %Local::h{v2}, %$ref{v3}, %{$ref}{v4}, $ref->%{v5}, $h{v6}, @h{v7}, %+{v8}, %-{v9});
+my @values = (%h{()}, %h{v10, v11}, %h{+v12}, %h{(v13)}, %h{v14,}, %h{v15.1}, $a[v16], @a[v17], %a[v18]);
+my @more = (do { v19 }, %h{do { v20 }}); { v21 }
+PERL
+    is [ map { $_->text } sites_of( $numbers, 'number' )->@* ], [qw(v10 v11 v12 v13 v14 v15.1 v16 v17 v18 v19 v20 v21)],
+      'hash names, dereferences and capture hashes quote lone keys, while value expressions keep their sites';
+
+    my $words = <<'PERL';
+my @keys = (%h{pair}, %Local::h{qualified}, %$ref{short}, %{$ref}{braced}, $ref->%{postfix}, %+{matched}, %-{captures});
+my @calls = (%h{first_key, last_key}, %h{+positive}, %h{(grouped)}, %h{called()}, $a[element], @a[slice], %a[pairs]);
+my @named = ($h{Local::element}, %h{Local::pair}, Local::mapped => 1, +quoted => 1, do { code });
+PERL
+    is [ map { $_->text } sites_of( $words, 'word' )->@* ],
+      [qw(first_key last_key positive grouped called element slice pairs Local::element Local::pair Local::mapped code)
+      ],
+      'ordinary calls remain observable in arrays, compound expressions and package-qualified keys';
+
+    my %tags = ( v65 => 'spelled', A => 'packed', slice_index => 'name', 1 => 'called' );
+    my $ref  = \%tags;
+    is [ %tags{v65}, %$ref{v65}, %{$ref}{v65}, $ref->%{v65} ], [ ( 'v65', 'spelled' ) x 4 ],
+      'Perl returns the written key and its value for each hash slice';
+    my @array = qw(zero one);
+    is [
+        %tags{slice_index}, %tags{ +slice_index }, %tags{main::slice_index}, $array[slice_index],
+        main::slice_index => 'rhs',
+        +slice_index      => 'rhs'
+      ],
+      [qw(slice_index name 1 called 1 called one 1 rhs slice_index rhs)],
+      'Perl evaluates array indexes and qualified calls and quotes the simple name before a fat comma';
+};
+
 subtest 'excluded regions produce no sites' => sub {
     is analyze("use List::Util 1.45 qw(max);\nno warnings;\npackage Foo;\nour \$VERSION = '1.2' + 0;\n")->{sites},
       [], 'imports, pragmas, package declarations, and version assignments';
