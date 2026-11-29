@@ -2,6 +2,8 @@ use v5.36;
 use Test2::V0;
 use lib 't/lib';
 use Bounded;
+use Test::Mutation::Mutant::Generator;
+use Test::Mutation::Mutator::Catalog;
 use Test::Mutation::Source;
 use Test::Mutation::Syntax::PPI;
 
@@ -327,6 +329,37 @@ subtest 'a site wider than a token names the token of its construct' => sub {
     is $anchored->('return'),    [ ['return'] ],        'a return value its word';
     is $anchored->('sub_body'),  [ ['sub'] ],           'the body of a subroutine its declaration';
     is $anchored->('statement'), [ ['g'] ],             'and a statement the function that it calls first';
+};
+
+subtest 'the body of a lexical subroutine names its sub keyword' => sub {
+    my $code = <<'CODE';
+use v5.36;
+sub plain { return 1 }
+my
+sub lexical { return 2 }
+our sub shared { return 3 }
+state sub cached { return 4 }
+1;
+CODE
+    my $analysis = analyze($code);
+    my @bodies   = grep { $_->kind eq 'sub_body' } $analysis->{sites}->@*;
+    my @starts   = map  { index $code, "sub $_" } qw(plain lexical shared cached);
+    is [ map { $_->facts->{anchors} } @bodies ], [ map { [ [ $_, $_ + 3 ] ] } @starts ],
+      'each body points to its own sub keyword';
+    my $source = Test::Mutation::Source->new( path => 'lib/X.pm', text => $code, encoding => 'UTF-8' );
+    my $made   = Test::Mutation::Mutant::Generator::generate(
+        source   => $source,
+        analysis => $analysis,
+        mutators => [ grep { $_->name eq 'sub-body' } Test::Mutation::Mutator::Catalog::mutators()->@* ],
+    );
+    is [ map { [ $_->id, $_->start, $_->end, $_->scope, $_->replacement ] } $made->{mutants}->@* ],
+      [
+        [ '728a6e491df8', 22,  32,  [ 2, 2 ], q{} ],
+        [ '8fe7db5ff6d1', 50,  60,  [ 3, 4 ], q{} ],
+        [ 'e4f7ef7cf55a', 78,  88,  [ 5, 5 ], q{} ],
+        [ '22f0f758d645', 108, 118, [ 6, 6 ], q{} ],
+      ],
+      'body removal keeps each published identifier, source span, scope and replacement';
 };
 
 subtest 'a word with an argument or inside a list is a call' => sub {
