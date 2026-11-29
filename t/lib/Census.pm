@@ -56,8 +56,8 @@ sub _is_keyword ($token) {
     return $brackets->start->content ne '{' if $brackets->isa('PPI::Structure::Subscript');
     return 1 unless $brackets->isa('PPI::Structure::Block');
     my $target = $brackets->sprevious_sibling or return 1;
-    return 0 if $target->isa('PPI::Token::Symbol') && $target->raw_type eq '%';
-    return !$target->isa('PPI::Structure::Block') || !_is( scalar $target->sprevious_sibling, 'Cast', '%' );
+    return 0 if $target->isa('PPI::Token::Symbol') && $target->raw_type =~ /[%*]/;
+    return !$target->isa('PPI::Structure::Block') || !_is( scalar $target->sprevious_sibling, 'Cast', '%', '*' );
 }
 
 sub key_of ($token) {
