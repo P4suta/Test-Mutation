@@ -51,8 +51,13 @@ sub _is_keyword ($token) {
     my ( $previous, $next ) = ( $token->sprevious_sibling, $token->snext_sibling );
     return 0 if _is( $next, 'Operator', '=>' ) || _is( $previous, 'Operator', '->' );
     return 0 if $previous && $previous->isa('PPI::Token::Word') && $DECLARES{ $previous->content };
-    my $alone = !$previous && !$next;
-    return $alone && $token->parent->parent->isa('PPI::Structure::Subscript') ? 0 : 1;
+    return 1 if $previous || $next;
+    my $brackets = $token->parent->parent;
+    return $brackets->start->content ne '{' if $brackets->isa('PPI::Structure::Subscript');
+    return 1 unless $brackets->isa('PPI::Structure::Block');
+    my $target = $brackets->sprevious_sibling or return 1;
+    return 0 if $target->isa('PPI::Token::Symbol') && $target->raw_type eq '%';
+    return !$target->isa('PPI::Structure::Block') || !_is( scalar $target->sprevious_sibling, 'Cast', '%' );
 }
 
 sub key_of ($token) {
