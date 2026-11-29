@@ -41,6 +41,8 @@ for my $case ( [ "Q:\\checks\\$component\\lib", "Q:/checks/$component/lib" ], [ 
         close $in or die "close compiler record: $!";
         ok scalar( grep { $_ eq unpack( 'H*', $expected ) } @lines ),
           'the record preserves the include directory in the system code page';
+        my $helper = 'm' . unpack( 'H*', lib_dir() . '/Test/Mutation/Windows/LexicalPath.pm' );
+        ok !scalar( grep { $_ eq $helper } @lines ), 'the compiler does not record its path conversion code as a project input';
         is $lines[-1], q{.}, 'the driver can read the complete observation';
     }
     else {
