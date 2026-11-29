@@ -8,6 +8,10 @@ use File::Spec ();
 
 our $VERSION = '0.001';
 
+my $WINDOWS_CODE_PAGE;
+my $WINDOWS_PATH_FILE;
+my $WINDOWS_ENCODING;
+my $path_dependency;
 my ($record) = ( $ENV{TEST_MUTATION_COMPILER_INPUTS} || q{} ) =~ /\A(.*)\z/s;
 {
     local $! = 0;
@@ -15,7 +19,7 @@ my ($record) = ( $ENV{TEST_MUTATION_COMPILER_INPUTS} || q{} ) =~ /\A(.*)\z/s;
         $record = q{} unless -f _ && unlink $record;
     }
 }
-my %initial       = map { _absolute($_) => 1 } grep { !ref } @INC;
+my $initial       = _directories(@INC);
 my $operands      = $ENV{TEST_MUTATION_COMPILER_READS} || q{};
 my $initial_reads = _opened( \%ENV );
 my $recorded;
@@ -23,7 +27,41 @@ my $input_bytes;
 
 sub _absolute {
     my ($path) = @_;
+    return unless defined $path;
+    if ( $^O eq 'MSWin32' ) {
+        _load_windows_path();
+        return Test::Mutation::Windows::LexicalPath::absolute( $path, \&_windows_encoding );
+    }
     return join '/', File::Spec->splitdir( File::Spec->rel2abs($path) );
+}
+
+sub _load_windows_path {
+    return if defined $path_dependency;
+    if ( defined $WINDOWS_PATH_FILE ) {
+        require $WINDOWS_PATH_FILE;
+        $path_dependency = $WINDOWS_PATH_FILE;
+    }
+    else {
+        require Test::Mutation::Windows::LexicalPath;
+        $path_dependency = 'Test/Mutation/Windows/LexicalPath.pm';
+    }
+    return;
+}
+
+sub _windows_encoding {
+    return Test::Mutation::Windows::LexicalPath::encoding( \$WINDOWS_ENCODING, $WINDOWS_CODE_PAGE );
+}
+
+sub _directories {
+    my @entries = @_;
+    my %directories;
+    for my $entry (@entries) {
+        next if ref $entry;
+        my $path = _absolute($entry);
+        return unless defined $path;
+        $directories{$path} = 1;
+    }
+    return \%directories;
 }
 
 sub _opened {
@@ -34,7 +72,9 @@ sub _opened {
         my ( $kind, $name ) = ( $1, pack 'H*', $2 );
         my $path = $kind eq 'e' ? $environment->{$name} : $name;
         return unless defined $path && length $path && -f $path;
-        $paths{$operand} = _absolute($path);
+        my $absolute = _absolute($path);
+        return unless defined $absolute;
+        $paths{$operand} = $absolute;
     }
     return \%paths;
 }
@@ -43,35 +83,47 @@ sub _record {
     return if $recorded || !length $record;
     $recorded = 1;
     local $! = 0;
-    my %paths         = map { $_ => 1 } grep { !$initial{$_} } map { _absolute($_) } grep { !ref } @INC;
-    my @libraries     = ( keys %initial, keys %paths );
+    my $current = _directories(@INC);
+    return unless $initial && $current;
+    my %paths         = map { $_ => 1 } grep { !$initial->{$_} } keys %$current;
+    my @libraries     = ( keys %$initial, keys %paths );
     my $current_reads = _opened( \%ENV );
     return unless $initial_reads && $current_reads;
+
     for my $operand ( keys %$initial_reads ) {
         return if $initial_reads->{$operand} ne $current_reads->{$operand};
         $paths{ $current_reads->{$operand} } = 1;
     }
+    my $modules = _modules( \@libraries, \%paths ) or return;
+    require Config;
+    my $core = _directories( @Config::Config{qw(privlibexp archlibexp)} );    ## no critic (Variables::ProhibitPackageVars)
+    return unless $core;
+    my @lines;
+    for my $file ( sort keys %$modules ) {
+        push @lines, 'm' . unpack( 'H*', $file ) unless grep { index( $file, "$_/" ) == 0 } keys %$core;
+    }
+    push @lines, map { unpack( 'H*', $_ ) } sort keys %paths;
+    $input_bytes = join "\n", @lines, q{.}, q{};
+    return;
+}
+
+sub _modules {
+    my ( $libraries, $paths ) = @_;
     my $observer = join( '/', split /::/, __PACKAGE__ ) . '.pm';
     my %modules;
     for my $name ( keys %INC ) {
         my $loaded = $INC{$name};
         next unless defined $loaded;
         return if ref $loaded;
+        next   if defined $path_dependency && $name eq $path_dependency;
         my $file = _absolute($loaded);
+        return unless defined $file;
         $modules{$file} = 1 if $name ne $observer;
-        next if grep { index( $file, "$_/" ) == 0 } @libraries;
+        next                if grep { index( $file, "$_/" ) == 0 } @$libraries;
         return unless -f $file;
-        $paths{$file} = 1;
+        $paths->{$file} = 1;
     }
-    require Config;
-    my @core = map { _absolute($_) } @Config::Config{qw(privlibexp archlibexp)};    ## no critic (Variables::ProhibitPackageVars)
-    my @lines;
-    for my $file ( sort keys %modules ) {
-        push @lines, 'm' . unpack( 'H*', $file ) unless grep { index( $file, "$_/" ) == 0 } @core;
-    }
-    push @lines, map { unpack( 'H*', $_ ) } sort keys %paths;
-    $input_bytes = join "\n", @lines, q{.}, q{};
-    return;
+    return \%modules;
 }
 
 sub _write_record {

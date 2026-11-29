@@ -7,6 +7,7 @@ our $VERSION = '0.001';
 
 my $IDENTITY_PERL;
 my $WINDOWS_CODE_PAGE;
+my $WINDOWS_PATH_FILE;
 my $WINDOWS_ENCODING;
 
 # The driver copies this file under a generation-specific package name and rewrites the next line.
@@ -148,20 +149,26 @@ sub _trace_main {
     return;
 }
 
+sub _load_windows_path {
+    if   ( defined $WINDOWS_PATH_FILE ) { require $WINDOWS_PATH_FILE }
+    else                                { require Test::Mutation::Windows::LexicalPath }
+    return;
+}
+
 sub _windows_encoding {
-    require Test::Mutation::Windows::LexicalPath;
+    _load_windows_path();
     return Test::Mutation::Windows::LexicalPath::encoding( \$WINDOWS_ENCODING, $WINDOWS_CODE_PAGE );
 }
 
 sub _windows_characters {
     my ($path) = @_;
-    require Test::Mutation::Windows::LexicalPath;
+    _load_windows_path();
     return Test::Mutation::Windows::LexicalPath::characters( $path, \&_windows_encoding );
 }
 
 sub _windows_bytes {
     my ($path) = @_;
-    require Test::Mutation::Windows::LexicalPath;
+    _load_windows_path();
     return Test::Mutation::Windows::LexicalPath::bytes( $path, \&_windows_encoding );
 }
 
@@ -178,7 +185,7 @@ sub _disk_path {
 
 sub _windows_include_path {
     my ($entry) = @_;
-    require Test::Mutation::Windows::LexicalPath;
+    _load_windows_path();
     return Test::Mutation::Windows::LexicalPath::absolute( $entry, \&_windows_encoding );
 }
 
