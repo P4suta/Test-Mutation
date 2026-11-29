@@ -44,6 +44,8 @@ our $VERSION = '0.001';
 
 my $SHIM_FILE     = 'Test/Mutation/Shim.pm';
 my $COMPILER_FILE = 'Test/Mutation/CompilerInputs.pm';
+my $PATH_FILE     = 'Test/Mutation/Windows/LexicalPath.pm';
+my $PATH_PACKAGE  = 'Test::Mutation::Windows::LexicalPath';
 my $DRIVER_LIB    = Test::Mutation::Tree::physical( Test::Mutation::Tree::parent(__FILE__) . '/../..' );
 my %UNDETECTED    = map { $_->name => 1 } grep { $_->role eq 'undetected' } Test::Mutation::Status::rows()->@*;
 my $CHANGES_NAMED = 5;
@@ -507,6 +509,7 @@ sub _measurement_digest ( $run, $selection ) {
         Test::Mutation::Store::Key::environment( \%ENV, $project ),
         _module_text($SHIM_FILE),
         _module_text($COMPILER_FILE),
+        $^O eq 'MSWin32' ? _module_text($PATH_FILE) : q{},
         _module_text('Test/Mutation/Witness.pm'),
         $config->mutant->@* ? 1 : 0,
         $config->coverage,
@@ -784,15 +787,23 @@ sub _prepare_work ($run) {
         'compiler/B/Test/Mutation/CompilerInputs',
         'mutants', 'records', 'tmp'
     );
-    my $shim = shim_text($generation);
+    my $shim     = shim_text($generation);
+    my $compiler = _generation_text( $COMPILER_FILE, $generation );
+    my $trace    = Test::Mutation::Witness::trace_package($work);
+    if ( $^O eq 'MSWin32' ) {
+        my $path    = "$work/shim/$PATH_FILE";
+        my $package = "${trace}::LexicalPath";
+        Test::Mutation::Tree::make( Test::Mutation::Tree::parent($path) );
+        _spew( $path, _module_text($PATH_FILE) =~ s/\Q$PATH_PACKAGE\E/$package/gr );
+        $shim     = _windows_probe_text( $shim,                              $path, $package );
+        $compiler = _windows_probe_text( _with_windows_code_page($compiler), $path, $package );
+    }
     _spew( "$work/shim/Test/Mutation/Shim/G$generation.pm", $shim );
 
     # A standalone target can load its own module under the name used for the preloaded shim.
-    my $trace = Test::Mutation::Witness::trace_package($work);
     $shim =~ s/^ \Qpackage Test::Mutation::Shim::G$generation;\E $/package $trace;/mx;
-    _spew( "$work/trace.pl", $shim );
-    _spew( "$work/compiler/B/Test/Mutation/CompilerInputs/G$generation.pm",
-        _generation_text( $COMPILER_FILE, $generation ) );
+    _spew( "$work/trace.pl",                                                $shim );
+    _spew( "$work/compiler/B/Test/Mutation/CompilerInputs/G$generation.pm", $compiler );
     $run->{generation} = $generation;
     return;
 }
@@ -805,14 +816,22 @@ sub shim_text ($generation) {
     utf8::encode($driver) if utf8::is_utf8($driver);
     my $hex = unpack 'H*', $driver;
     $text =~ s/^my \$IDENTITY_PERL;(?=\r?$)/my \$IDENTITY_PERL = pack 'H*', '$hex';/m;
-    if ( $^O eq 'MSWin32' ) {
-        require Win32;
-        my $page = 0 + Win32::GetACP();
-        $text =~ s/^my \$WINDOWS_CODE_PAGE;(?=\r?$)/my \$WINDOWS_CODE_PAGE = $page;/m;
-    }
+    $text = _with_windows_code_page($text) if $^O eq 'MSWin32';
     $text =~ s/^my \$GENERATION = 0;(?=\r?$)/my \$GENERATION = $generation;/m
       or die Test::Mutation::Message::text_of( 'shim-unprepared', generation => $generation ) . "\n";
     return $text;
+}
+
+sub _with_windows_code_page ($text) {
+    require Win32;
+    my $page = 0 + Win32::GetACP();
+    return $text =~ s/^my \$WINDOWS_CODE_PAGE;(?=\r?$)/my \$WINDOWS_CODE_PAGE = $page;/mr;
+}
+
+sub _windows_probe_text ( $text, $path, $package ) {
+    my $hex = unpack 'H*', $path;
+    $text =~ s/^my \$WINDOWS_PATH_FILE;(?=\r?$)/my \$WINDOWS_PATH_FILE = pack 'H*', '$hex';/m;
+    return $text =~ s/\Q$PATH_PACKAGE\E/$package/gr;
 }
 
 sub _generation_text ( $file, $generation ) {
@@ -825,11 +844,11 @@ sub _generation_text ( $file, $generation ) {
 }
 
 sub _module_text ($file) {
-    my $compiler = $file eq $COMPILER_FILE;
-    my @entries  = $compiler ? ( ( grep { ref } @INC ), $DRIVER_LIB ) : @INC;
+    my $probe   = $file eq $COMPILER_FILE || $file eq $PATH_FILE;
+    my @entries = $probe ? ( ( grep { ref } @INC ), $DRIVER_LIB ) : @INC;
 
     # The outer shim resolves the requested name in @INC before selecting the source to serve.
-    local @INC = ( $DRIVER_LIB, @INC ) if $compiler;
+    local @INC = ( $DRIVER_LIB, @INC ) if $probe;
     for my $entry (@entries) {
         if ( ref $entry eq 'CODE' ) {
             my @served = $entry->( $entry, $file );
@@ -1863,12 +1882,19 @@ sub _fingerprint ( $run, $baseline ) {
         @targets
     );
     return Test::Mutation::Store::Key::digest(
-        $VERSION,                                                    Test::Mutation::Store::format_version(),
-        Test::Mutation::Result::supported_compiler_input_protocol(), _module_text($SHIM_FILE),
-        _module_text($COMPILER_FILE),                                _module_text('Test/Mutation/Witness.pm'),
-        Test::Mutation::Store::Key::interpreter( $run->{perl} ),     Test::Mutation::Store::Key::digest(@libraries),
-        Test::Mutation::Store::Key::digest(@launch),                 Test::Mutation::Store::Key::environment( \%ENV ),
-        _cache_project( $run, \@targets ),                           _compiler_parser_versions(),
+        $VERSION,
+        Test::Mutation::Store::format_version(),
+        Test::Mutation::Result::supported_compiler_input_protocol(),
+        _module_text($SHIM_FILE),
+        _module_text($COMPILER_FILE),
+        _module_text('Test/Mutation/Witness.pm'),
+        $^O eq 'MSWin32' ? _module_text($PATH_FILE) : q{},
+        Test::Mutation::Store::Key::interpreter( $run->{perl} ),
+        Test::Mutation::Store::Key::digest(@libraries),
+        Test::Mutation::Store::Key::digest(@launch),
+        Test::Mutation::Store::Key::environment( \%ENV ),
+        _cache_project( $run, \@targets ),
+        _compiler_parser_versions(),
     );
 }
 

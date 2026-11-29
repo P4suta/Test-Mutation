@@ -72,29 +72,40 @@ subtest 'a Windows project keeps its full native name when resolving work paths'
 subtest 'generated Windows probes load the same private path module' => sub {
     my $workspace = Test::Mutation::Workspace::acquire($root);
     my $run       = { workspace => $workspace };
-    no warnings qw(once redefine);    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
-    local $^O              = 'MSWin32';
-    local $INC{'Win32.pm'} = 'fixture';
-    local *Win32::GetACP   = sub { return 932 };
-    Test::Mutation::Runner::_prepare_work($run);
+    {
+        no warnings qw(once redefine);    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+        local $^O              = 'MSWin32';
+        local $INC{'Win32.pm'} = 'fixture';
+        local *Win32::GetACP   = sub { return 932 };
+        Test::Mutation::Runner::_prepare_work($run);
+    }
 
     my $work       = $run->{work};
     my $generation = $run->{generation};
     my $helper     = "$work/shim/Test/Mutation/Windows/LexicalPath.pm";
     ok -f $helper, 'the generated probes have a path module in their own workspace' or return;
+    my $probe = <<'PERL';
+BEGIN {
+    my ($work, $generation, $package, $helper) = @ARGV;
+    local $^O = 'MSWin32';
+    local $INC{'Win32.pm'} = 'fixture';
     local *Win32::GetACP = sub { return };
-    local $INC{'Test/Mutation/Windows/LexicalPath.pm'};
-    delete $INC{'Test/Mutation/Windows/LexicalPath.pm'};
-    local @INC = ( sub ( $, $name ) { die "searched for $name\n" if $name =~ m{/LexicalPath\.pm\z}; return }, @INC );
+    local @INC = (sub { die "searched for $_[1]\n" if $_[1] =~ m{/LexicalPath\.pm\z}; return }, @INC);
     local $ENV{TEST_MUTATION_COMPILER_INPUTS} = q{};
     require "$work/trace.pl";
     require "$work/compiler/B/Test/Mutation/CompilerInputs/G$generation.pm";
-    my $trace    = Test::Mutation::Witness::trace_package($work)->can('_disk_path');
+    my $trace = $package->can('_disk_path');
     my $compiler = "B::Test::Mutation::CompilerInputs::G$generation"->can('_absolute');
-    my $native   = pack( 'H*', '835c' );
-    is $trace->("C:\\source\\$native.pm"),    "C:/source/$native.pm", 'the standalone witness uses the staged module';
-    is $compiler->("C:\\source\\$native.pm"), "C:/source/$native.pm", 'the compiler uses the same staged module';
-    ok $INC{$helper}, 'both probes use the exact workspace file';
+    my $native = pack('H*', '835c');
+    print join "\n", $trace->("C:\\source\\$native.pm"), $compiler->("C:\\source\\$native.pm"), $INC{$helper};
+}
+PERL
+    my $package = Test::Mutation::Witness::trace_package($work);
+    my $result  = run_bare( root => $root, args => [ '-e', $probe, $work, $generation, $package, $helper ] );
+    is $result->{status}, 0, 'the standalone probes need only their own path module' or diag $result->{stderr};
+    my $native = pack( 'H*', '835c' );
+    is [ split /\n/, $result->{stdout} ], [ "C:/source/$native.pm", "C:/source/$native.pm", $helper ],
+      'both probes preserve the filename and load the exact workspace file';
 };
 
 subtest 'compilation retains the selected interpreter, file and working tree' => sub {
