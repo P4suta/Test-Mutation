@@ -156,7 +156,6 @@ sub _load_windows_path {
 }
 
 sub _windows_encoding {
-    _load_windows_path();
     return Test::Mutation::Windows::LexicalPath::encoding( \$WINDOWS_ENCODING, $WINDOWS_CODE_PAGE );
 }
 
@@ -168,7 +167,6 @@ sub _windows_characters {
 
 sub _windows_bytes {
     my ($path) = @_;
-    _load_windows_path();
     return Test::Mutation::Windows::LexicalPath::bytes( $path, \&_windows_encoding );
 }
 
