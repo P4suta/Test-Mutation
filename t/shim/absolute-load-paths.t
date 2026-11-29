@@ -47,6 +47,17 @@ subtest 'Windows path normalization preserves the bytes of a multibyte file name
     is $disk_path->("C:\\lib\\$native.pm"),  "C:/lib/$native.pm",  'only native directory separators change';
     is $disk_path->("C:\\lib\\\x{30bd}.pm"), "C:/lib/\x{30bd}.pm", 'a character path stays a character path';
     is $disk_path->('C:\\lib\\plain.pm'),    'C:/lib/plain.pm',    'ASCII paths use forward slashes';
+    my $include_path = Test::Mutation::Shim->can('_windows_include_path');
+    ok $include_path, 'the shim resolves Windows include directories by character' or return;
+    local *Cwd::getcwd  = sub { return "C:\\source\\$native" };
+    local *Cwd::getdcwd = sub {
+        my ($volume) = @_;
+        return $volume eq 'D:' ? "D:\\source\\$native" : undef;
+    };
+    is $include_path->('lib'), "C:/source/$native/lib",         'a drive path keeps its multibyte parent component';
+    is $include_path->("C:\\libs\\$native"), "C:/libs/$native", 'an absolute include path keeps its multibyte leaf';
+    is $include_path->('D:lib'), "D:/source/$native/lib",       'a drive-relative include uses that drive directory';
+    is $include_path->("\\libs\\$native"), "C:/libs/$native",   'a rooted include uses the current drive';
     done_testing;
 };
 

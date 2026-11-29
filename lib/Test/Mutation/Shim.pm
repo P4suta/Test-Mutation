@@ -159,21 +159,61 @@ sub _windows_encoding {
     return $WINDOWS_ENCODING;
 }
 
+sub _windows_characters {
+    my ($path) = @_;
+    return unless defined $path;
+    return $path if utf8::is_utf8($path) || $path !~ /[^\x00-\x7f]/;
+    my $encoding = _windows_encoding() or return;
+    require Encode;
+    return eval { Encode::decode( $encoding, $path, Encode::FB_CROAK() ) };
+}
+
+sub _windows_bytes {
+    my ($path) = @_;
+    if ( $path !~ /[^\x00-\x7f]/ ) {
+        utf8::downgrade($path);
+        return $path;
+    }
+    my $encoding = _windows_encoding() or return;
+    require Encode;
+    return eval { Encode::encode( $encoding, $path, Encode::FB_CROAK() ) };
+}
+
 sub _disk_path {
     my ($path) = @_;
     return $path if $^O ne 'MSWin32' || $path !~ /\\/;
-    if ( utf8::is_utf8($path) || $path !~ /[^\x00-\x7f]/ ) {
-        $path =~ tr{\\}{/};
-        return $path;
-    }
-    my $encoding = _windows_encoding() or return $path;
-    require Encode;
-    my $native = $path;
-    my $text   = eval { Encode::decode( $encoding, $native, Encode::FB_CROAK() ) };
+    my $text = _windows_characters($path);
     return $path unless defined $text;
     $text =~ tr{\\}{/};
-    my $bytes = eval { Encode::encode( $encoding, $text, Encode::FB_CROAK() ) };
+    return $text if utf8::is_utf8($path);
+    my $bytes = _windows_bytes($text);
     return defined $bytes ? $bytes : $path;
+}
+
+sub _windows_include_path {
+    my ($entry) = @_;
+    require File::Spec::Win32;
+    my $path = _windows_characters($entry);
+    return unless defined $path;
+    my $kind = File::Spec::Win32->file_name_is_absolute($path);
+    if ( $kind != 2 ) {
+        require Cwd;
+        my ($volume) = File::Spec::Win32->splitpath($path);
+        my $cwd = !$kind && defined &Cwd::getdcwd ? Cwd::getdcwd($volume) : undef;
+        $cwd = Cwd::getcwd() unless defined $cwd;
+        my $base = _windows_characters($cwd);
+        return unless defined $base;
+        if ($kind) {
+            my ($drive) = File::Spec::Win32->splitpath($base);
+            $path = $drive . $path;
+        }
+        else {
+            $path = File::Spec::Win32->rel2abs( $path, $base );
+        }
+    }
+    $path = File::Spec::Win32->canonpath($path);
+    $path =~ tr{\\}{/};
+    return _windows_bytes($path);
 }
 
 sub _identity {
@@ -223,8 +263,11 @@ sub _include_directories {
         next if ref $entry;
         my $path;
         if ( $^O eq 'MSWin32' ) {
-            require File::Spec;
-            $path = _disk_path( File::Spec->rel2abs($entry) );
+            $path = _windows_include_path($entry);
+            unless ( defined $path ) {
+                _record( 'error', $dir, 'cannot resolve a Windows include directory' );
+                next;
+            }
         }
         else {
             $path = $entry =~ m{\A/} ? $entry : Cwd::getcwd() . "/$entry";
