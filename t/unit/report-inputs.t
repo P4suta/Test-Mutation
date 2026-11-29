@@ -373,9 +373,9 @@ subtest 'a socket at a former report path is never opened as a report' => sub {
     my $path      = write_file( "$directory/mutation.json", 'previous output' );
     Test::Mutation::Report::Publication::record( $directory, $directory,
         { 'mutation.json' => Digest::SHA::sha256_hex('previous output') } );
-    unlink $path or die "remove report: $!";
+    unlink $path               or die "remove report: $!";
     my $caller = Cwd::getcwd() or die "read the current directory: $!";
-    chdir $directory or die "enter the socket directory: $!";
+    chdir $directory           or die "enter the socket directory: $!";
     my $socket = eval { IO::Socket::UNIX->new( Type => Socket::SOCK_STREAM(), Local => 'mutation.json', Listen => 1 ) };
     my $reason = $@ || "$!";
     chdir $caller or die "return from the socket directory: $!";

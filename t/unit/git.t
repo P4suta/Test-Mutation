@@ -96,14 +96,14 @@ subtest 'all Git queries use the shared process supervisor' => sub {
 subtest 'Git can enter an explicit root when the caller directory has no name' => sub {
     my @locations;
     no warnings 'redefine';
-    local *Cwd::getcwd = sub { return };
+    local *Cwd::getcwd                   = sub { return };
     local *Test::Mutation::Pool::capture = sub ( $command, $cwd ) {
         push @locations, $cwd;
         my %output = ( 'rev-parse' => "commit\n", diff => q{}, 'ls-files' => "fresh.pm\0" );
         return { exit => 0, signal => 0, output => $output{ $command->[4] }, errors => q{} };
     };
-    is [ sort keys changed( $root, 'HEAD' )->%* ], ['fresh.pm'], 'the absolute Git root remains usable';
-    is \@locations, [ ($root) x 3 ], 'each query enters the available absolute root';
+    is [ sort keys changed( $root, 'HEAD' )->%* ], ['fresh.pm'],    'the absolute Git root remains usable';
+    is \@locations,                                [ ($root) x 3 ], 'each query enters the available absolute root';
 };
 
 {
