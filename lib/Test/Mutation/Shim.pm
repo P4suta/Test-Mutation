@@ -194,7 +194,7 @@ sub _identity {
     return @stat[ 0, 1 ] if $stat[1];
     if ( defined $IDENTITY_PERL ) {
         my $key = _native_lookup( $STATE{record_dir}, $IDENTITY_PERL, __FILE__, '--file-identity', _untainted($path) );
-        return length($key) ? split( /-/, $key, 2 ) : ();
+        return defined $key ? split( /-/, $key, 2 ) : ();
     }
     require Cwd;
     my $absolute = Cwd::abs_path($path) or return;
@@ -550,19 +550,19 @@ sub finish {
 sub native_record_directory {
     my ( $records, $perl, $script ) = @_;
     my $key = _native_lookup( $records, $perl, $script, '--native-record-directory', $records );
-    return length $key ? "$records/$key" : q{};
+    return defined $key ? "$records/$key" : q{};
 }
 
 sub _native_lookup {
     my ( $records, $perl, $script, $operation, $input ) = @_;
     local ( $!, $?, $@ );    ## no critic (Variables::RequireInitializationForLocalVars)
-    return q{} unless defined $records && length $records;
+    return unless defined $records && length $records;
     my $sequence = 0;
     my $reply;
     while (1) {
         $reply = "$records/lookup-$$-" . $sequence++;
         last if mkdir $reply;
-        return q{} unless -d $reply;
+        return unless -d $reply;
     }
     my $key;
     {
@@ -577,7 +577,7 @@ sub _native_lookup {
     }
     unlink "$reply/key";
     rmdir $reply;
-    return defined $key ? $key : q{};
+    return $key;
 }
 
 sub _write_native_record_directory {
