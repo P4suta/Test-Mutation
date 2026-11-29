@@ -56,16 +56,24 @@ $reject_reply_close = 0;
 
 for my $missing ( undef, q{} ) {
     @attempts = ();
+    my @warnings;
+    local $SIG{__WARN__} = sub { push @warnings, @_ };
     is Test::Mutation::Shim::native_record_directory( $missing, $^X, $helper ), q{},
       'an unspecified record directory supplies no witness';
     is_deeply \@attempts, [], 'a caller without a record directory creates no reply directory';
+    is_deeply \@warnings, [], 'an unspecified record directory does not warn';
 }
 
 my $first = "$records/lookup-$$-0";
 write_file( $first, 'a file belonging to another call' );
 @attempts = ();
-is Test::Mutation::Shim::native_record_directory( $records, $^X, $helper ), q{},
-  'an occupied filename stops the lookup';
+{
+    my @warnings;
+    local $SIG{__WARN__} = sub { push @warnings, @_ };
+    is Test::Mutation::Shim::native_record_directory( $records, $^X, $helper ), q{},
+      'an occupied filename stops the lookup';
+    is_deeply \@warnings, [], 'an occupied filename does not warn';
+}
 is_deeply \@attempts, [$first], 'a non-directory collision does not advance to a new reply';
 ok -f $first, 'the occupied file remains in place';
 unlink $first or die "remove collision: $!";
