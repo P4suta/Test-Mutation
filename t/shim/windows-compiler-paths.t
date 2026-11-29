@@ -42,11 +42,24 @@ for my $case ( [ "Q:\\checks\\$component\\lib", "Q:/checks/$component/lib" ], [ 
         ok scalar( grep { $_ eq unpack( 'H*', $expected ) } @lines ),
           'the record preserves the include directory in the system code page';
         my $helper = 'm' . unpack( 'H*', lib_dir() . '/Test/Mutation/Windows/LexicalPath.pm' );
-        ok !scalar( grep { $_ eq $helper } @lines ), 'the compiler does not record its path conversion code as a project input';
+        ok !scalar( grep { $_ eq $helper } @lines ),
+          'the compiler does not record its path conversion code as a project input';
         is $lines[-1], q{.}, 'the driver can read the complete observation';
     }
     else {
         ok !-e $record, 'an invalid directory cannot leave a reusable observation';
     }
+}
+{
+    require Cwd;
+    require Test::Mutation::Windows::LexicalPath;
+    no warnings qw(once redefine);
+    local *Cwd::getcwd  = sub { return 'C:/current' };
+    local *Cwd::getdcwd = sub { return };
+    my $encoding = sub { return 'cp932' };
+    is Test::Mutation::Windows::LexicalPath::absolute( 'D:relative', $encoding ), undef,
+      'unavailable drive context cannot attribute a read to the current drive';
+    is Test::Mutation::Windows::LexicalPath::absolute( 'c:relative', $encoding ), 'C:/current/relative',
+      'the current directory still resolves a relative name on the same drive';
 }
 done_testing;
