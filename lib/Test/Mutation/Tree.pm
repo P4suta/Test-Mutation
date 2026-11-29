@@ -37,6 +37,34 @@ sub physical ($path) {
     return defined $bytes && index( $bytes, '?' ) < 0 ? $bytes : undef;
 }
 
+signature_for absolute => ( positional => [ Str, Optional [ Maybe [Str] ] ], returns => Str );
+
+sub absolute ( $path, $base = undef ) {
+    return File::Spec->rel2abs( $path, $base ) unless $^O eq 'MSWin32';
+    require Test::Mutation::Windows::Path;
+    my $root = $base // Cwd::getcwd();
+    return Test::Mutation::Windows::Path::native(
+        File::Spec->rel2abs( map { Test::Mutation::Windows::Path::characters($_) } $path, $root ) );
+}
+
+signature_for parent => ( positional => [Str], returns => Str );
+
+sub parent ($path) {
+    return File::Basename::dirname($path) unless $^O eq 'MSWin32';
+    require Test::Mutation::Windows::Path;
+    return Test::Mutation::Windows::Path::native(
+        File::Basename::dirname( Test::Mutation::Windows::Path::characters($path) ) );
+}
+
+signature_for name => ( positional => [Str], returns => Str );
+
+sub name ($path) {
+    return File::Basename::basename($path) unless $^O eq 'MSWin32';
+    require Test::Mutation::Windows::Path;
+    return Test::Mutation::Windows::Path::native(
+        File::Basename::basename( Test::Mutation::Windows::Path::characters($path) ) );
+}
+
 signature_for relative => ( positional => [ Str, Str ], returns => Str );
 
 sub relative ( $root, $path ) {
@@ -68,7 +96,7 @@ sub make ($paths) {
 
 sub _make ($path) {
     return 0 if -d $path;
-    my $made = _make( File::Basename::dirname($path) );
+    my $made = _make( parent($path) );
     return $made + 1 if mkdir $path;
     my $reason = "$!";
     return $made if $!{EEXIST} && -d $path;
@@ -395,6 +423,18 @@ On Windows, the returned bytes use the system code page or an available short fi
 =head2 relative
 
 Returns the relative path using the forward slashes of the source inventory.
+
+=head2 absolute
+
+Resolves a path against the supplied directory or the current working directory and returns its filesystem spelling.
+
+=head2 parent
+
+Returns the containing directory in the spelling used for filesystem operations.
+
+=head2 name
+
+Returns the final filename component in the spelling used for filesystem operations.
 
 =head2 find_root
 

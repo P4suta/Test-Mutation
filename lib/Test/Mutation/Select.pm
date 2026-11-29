@@ -5,7 +5,6 @@ use File::Spec      ();
 use Types::Standard qw(ArrayRef Bool HashRef InstanceOf Maybe Optional Str Undef);
 use Type::Params    qw(signature_for);
 use Digest::SHA     ();
-use File::Basename  ();
 use Test::Mutation::Diff;
 use Test::Mutation::Git;
 use Test::Mutation::Mutator::Catalog;
@@ -55,8 +54,11 @@ sub _paths ( $root, $operands, $sources ) {
     my %selected;
     for my $operand ( $operands->@* ) {
         my ( $path, $lines ) = ($operand);
-        ( $path, $lines ) = ( $1, $2 ) if !-e File::Spec->rel2abs( $path, $root ) && $operand =~ /\A(.+):([^:]*)\z/;
-        my $absolute = File::Spec->rel2abs( $path, $root );
+        my $absolute = Test::Mutation::Tree::absolute( $path, $root );
+        if ( !-e $absolute && $operand =~ /\A(.+):([^:]*)\z/ ) {
+            ( $path, $lines ) = ( $1, $2 );
+            $absolute = Test::Mutation::Tree::absolute( $path, $root );
+        }
         _refuse( $operand, 'the path does not exist' ) if !length $path || !-e $absolute;
         my $physical = Test::Mutation::Tree::physical($absolute);
         _refuse( $operand, 'the path does not exist' ) unless defined $physical;
@@ -298,13 +300,19 @@ sub _files ( $config, $root, $name, $matches ) {
 }
 
 sub _interpreter ( $root, $name ) {
-    my ( $volume, $directory, $file ) = File::Spec->splitpath($name);
-    my $executable = $^O eq 'MSWin32' && $file !~ /[.]/ ? "$name.exe" : $name;
+    my $spelling = $name;
+    my @search   = File::Spec->path;
+    if ( $^O eq 'MSWin32' ) {
+        require Test::Mutation::Windows::Path;
+        ( $spelling, @search ) = map { Test::Mutation::Windows::Path::characters($_) } $name, @search;
+    }
+    my ( $volume, $directory, $file ) = File::Spec->splitpath($spelling);
+    my $executable = $^O eq 'MSWin32' && $file !~ /[.]/ ? "$spelling.exe" : $spelling;
     my @locations =
       length $volume || length $directory
       ? ($executable)
-      : map { File::Spec->catfile( $_, $executable ) } File::Spec->path;
-    my ($program) = grep { -f $_ && -x _ } map { File::Spec->rel2abs( $_, $root ) } @locations;
+      : map { File::Spec->catfile( $_, $executable ) } @search;
+    my ($program) = grep { -f $_ && -x _ } map { Test::Mutation::Tree::absolute( $_, $root ) } @locations;
     Test::Mutation::Error::raise( 'interpreter-invalid', program => $name ) if !defined $program;
     return ( $program, 0 + $] )                                             if $program eq $^X;
     delete local $ENV{PERL5OPT};
@@ -336,9 +344,9 @@ signature_for outputs => ( positional => [ InstanceOf ['Test::Mutation::Config']
 sub outputs ( $config, $summary ) {
     my %wanted = map { $_ => 1 } $config->format->@*;
     if ( $wanted{json} || $wanted{html} ) {
-        my $directory = File::Spec->rel2abs( $config->report_dir, $config->root );
+        my $directory = Test::Mutation::Tree::absolute( $config->report_dir, $config->root );
         my $parent    = $directory;
-        $parent = File::Basename::dirname($parent) while !lstat $parent;
+        $parent = Test::Mutation::Tree::parent($parent) while !lstat $parent;
         Test::Mutation::Error::raise(
             'directory-uncreatable',
             path   => $config->report_dir,
@@ -350,14 +358,14 @@ sub outputs ( $config, $summary ) {
         }
     }
     if ( $config->github && defined $summary && length $summary ) {
-        my $path = File::Spec->rel2abs( $summary, $config->root );
+        my $path = Test::Mutation::Tree::absolute( $summary, $config->root );
         _writable_file($path);
     }
     return;
 }
 
 sub _writable_file ($path) {
-    my $parent = File::Basename::dirname($path);
+    my $parent = Test::Mutation::Tree::parent($path);
     my $ok     = -e $path || -l $path ? -f $path && -w _ : -d $parent && -x _ && -w _;
     Test::Mutation::Error::raise( 'file-unwritable', path => $path, reason => 'expected a writable file' ) if !$ok;
     return;
