@@ -149,34 +149,20 @@ sub _trace_main {
 }
 
 sub _windows_encoding {
-    return $WINDOWS_ENCODING if defined $WINDOWS_ENCODING;
-    my $page = eval {
-        require Win32;
-        my $read = Win32->can('GetACP');
-        $read ? $read->() : 0;
-    } || $WINDOWS_CODE_PAGE;
-    $WINDOWS_ENCODING = !$page ? q{} : $page == 65001 ? 'UTF-8' : "cp$page";
-    return $WINDOWS_ENCODING;
+    require Test::Mutation::Windows::LexicalPath;
+    return Test::Mutation::Windows::LexicalPath::encoding( \$WINDOWS_ENCODING, $WINDOWS_CODE_PAGE );
 }
 
 sub _windows_characters {
     my ($path) = @_;
-    return unless defined $path;
-    return $path if utf8::is_utf8($path) || $path !~ /[^\x00-\x7f]/;
-    my $encoding = _windows_encoding() or return;
-    require Encode;
-    return eval { Encode::decode( $encoding, $path, Encode::FB_CROAK() ) };
+    require Test::Mutation::Windows::LexicalPath;
+    return Test::Mutation::Windows::LexicalPath::characters( $path, \&_windows_encoding );
 }
 
 sub _windows_bytes {
     my ($path) = @_;
-    if ( $path !~ /[^\x00-\x7f]/ ) {
-        utf8::downgrade($path);
-        return $path;
-    }
-    my $encoding = _windows_encoding() or return;
-    require Encode;
-    return eval { Encode::encode( $encoding, $path, Encode::FB_CROAK() ) };
+    require Test::Mutation::Windows::LexicalPath;
+    return Test::Mutation::Windows::LexicalPath::bytes( $path, \&_windows_encoding );
 }
 
 sub _disk_path {
@@ -192,28 +178,8 @@ sub _disk_path {
 
 sub _windows_include_path {
     my ($entry) = @_;
-    require File::Spec::Win32;
-    my $path = _windows_characters($entry);
-    return unless defined $path;
-    my $kind = File::Spec::Win32->file_name_is_absolute($path);
-    if ( $kind != 2 ) {
-        require Cwd;
-        my ($volume) = File::Spec::Win32->splitpath($path);
-        my $cwd = !$kind && defined &Cwd::getdcwd ? Cwd::getdcwd($volume) : undef;
-        $cwd = Cwd::getcwd() unless defined $cwd;
-        my $base = _windows_characters($cwd);
-        return unless defined $base;
-        if ($kind) {
-            my ($drive) = File::Spec::Win32->splitpath($base);
-            $path = $drive . $path;
-        }
-        else {
-            $path = File::Spec::Win32->rel2abs( $path, $base );
-        }
-    }
-    $path = File::Spec::Win32->canonpath($path);
-    $path =~ tr{\\}{/};
-    return _windows_bytes($path);
+    require Test::Mutation::Windows::LexicalPath;
+    return Test::Mutation::Windows::LexicalPath::absolute( $entry, \&_windows_encoding );
 }
 
 sub _identity {

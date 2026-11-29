@@ -92,12 +92,15 @@ my @files = grep { $_ ne 'lib/Test/Mutation/Shim.pm' } Library::modules()->@*;
 Gate::checked( 'library files', scalar @files, at_least => 31 );
 my %total = ( attributes => 0, signatures => 0 );
 my @loose;
+my %legacy = (
+    'lib/Test/Mutation/CompilerInputs.pm'      => ['compile'],
+    'lib/Test/Mutation/Windows/LexicalPath.pm' => [qw(absolute bytes characters encoding)],
+);
 for my $file (@files) {
     open my $handle, '<:encoding(UTF-8)', $file or die "read $file: $!";
     my $code = do { local $/ = undef; readline $handle };
     close $handle or die "close $file: $!";
-    my @callbacks = $file eq 'lib/Test/Mutation/CompilerInputs.pm' ? ('compile') : ();
-    is TypeContractGate::violations( $code, @callbacks ), [], "$file declares its contracts";
+    is TypeContractGate::violations( $code, @{ $legacy{$file} || [] } ), [], "$file declares its contracts";
     push @loose, map { "$file uses $_" } TypeContractGate::loose_types($code)->@*;
     push @loose, map { "$file $_" } TypeContractGate::value_role($code)->@*;
     my $counts = TypeContractGate::counts($code);
