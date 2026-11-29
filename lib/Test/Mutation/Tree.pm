@@ -42,9 +42,26 @@ signature_for absolute => ( positional => [ Str, Optional [ Maybe [Str] ] ], ret
 sub absolute ( $path, $base = undef ) {
     return File::Spec->rel2abs( $path, $base ) unless $^O eq 'MSWin32';
     require Test::Mutation::Windows::Path;
-    my $root = $base // Cwd::getcwd();
+    my $name = Test::Mutation::Windows::Path::characters($path);
+    return Test::Mutation::Windows::Path::native( File::Spec->canonpath($name) )
+      if File::Spec->file_name_is_absolute($name) == 2;
+    if ( !defined $base || !length $base ) {
+        $base = $name =~ m{\A([a-z]:)(?![/\\])}i ? _drive_directory($1) : Cwd::getcwd();
+    }
     return Test::Mutation::Windows::Path::native(
-        File::Spec->rel2abs( map { Test::Mutation::Windows::Path::characters($_) } $path, $root ) );
+        File::Spec->rel2abs( $name, Test::Mutation::Windows::Path::characters($base) ) );
+}
+
+sub _drive_directory ($drive) {
+    my $directory;
+    $directory = Cwd::getdcwd($drive) if defined &Cwd::getdcwd;
+    $directory //= Cwd::getcwd();
+    return $directory if defined $directory && lc( substr( $directory, 0, 2 ) ) eq lc $drive;
+    return Test::Mutation::Error::raise(
+        'directory-unopenable',
+        path   => $drive,
+        reason => 'the current directory of the drive is unavailable'
+    );
 }
 
 signature_for parent => ( positional => [Str], returns => Str );
@@ -427,6 +444,7 @@ Returns the relative path using the forward slashes of the source inventory.
 =head2 absolute
 
 Resolves a path against the supplied directory or the current working directory and returns its filesystem spelling.
+A drive-relative Windows path without a base uses the current directory of its named drive.
 
 =head2 parent
 

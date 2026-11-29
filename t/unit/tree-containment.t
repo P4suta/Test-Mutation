@@ -45,12 +45,17 @@ subtest 'the Windows relative path splits characters at real directory boundarie
         return "D:/sources/$name" if $volume eq 'D:';
         return;
     };
-    is Test::Mutation::Tree::absolute('D:project'), "D:\\sources\\$name\\project",
-      'a drive-relative project uses the current directory of its own drive';
+    my $relative = Test::Mutation::Tree::absolute('D:project');
+    is $relative, "D:\\sources\\$name\\project", 'a drive-relative project uses the current directory of its own drive';
+    @drives = ();
     is Test::Mutation::Tree::absolute( 'D:project', 'Q:/chosen' ), 'Q:\\chosen\\project',
       'an explicit base retains the native path resolution rules';
     is Test::Mutation::Tree::absolute('D:/fixed'), 'D:\\fixed', 'a full drive path needs no working directory';
-    is \@drives, ['D:'], 'only the drive-relative operand without a base queries the drive directory';
+    is \@drives, [], 'an explicit base and a full path never query the drive directory';
+    is Test::Mutation::Tree::absolute('Q:local'), "Q:\\work\\$name\\local",
+      'the current drive uses the process directory when the drive query is unavailable';
+    is dies { Test::Mutation::Tree::absolute('E:missing') }, object { call id => 'directory-unopenable' },
+      'an unavailable drive cannot select a different project on the current drive';
     is Test::Mutation::Tree::parent("Q:/work/$name/lib"), "Q:/work/$name",
       'the parent of a new directory retains the final character of its name';
     is Test::Mutation::Tree::name("Q:/work/$name"), $name,
