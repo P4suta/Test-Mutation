@@ -3,6 +3,7 @@ use Test2::V0;
 use Config     qw(%Config);
 use File::Temp ();
 use lib 't/lib', 't/e2e/lib';
+use Capability;
 use FileTimeFixture ();
 use Fixture         qw(write_file);
 use Raised;
@@ -95,6 +96,7 @@ subtest 'make compares whole seconds and never changes a linked recipe' => sub {
       )
     {
         my ( $recipe, $input, $makefile, $linked, $expected ) = @$case;
+        next if $linked && !Capability::has_file_symlinks();
         my $root   = directory();
         my $source = $linked ? directory() . '/recipe' : "$root/$recipe";
         write_file( $source, "1;\n" );
