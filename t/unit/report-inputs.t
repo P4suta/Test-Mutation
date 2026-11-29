@@ -20,15 +20,6 @@ sub tree ( $inside = $root ) {
     return Test::Mutation::Store::Key::tree( $inside, [], 1 );
 }
 
-sub has_file_symlinks () {
-    state $available = do {
-        my $directory = File::Temp->newdir;
-        my $target    = write_file( "$directory/target", 'input' );
-        eval { symlink $target, "$directory/alias" } ? 1 : 0;
-    };
-    return Capability::has( 'file-symlinks', $available, 'the account cannot create a file symbolic link' );
-}
-
 subtest 'publication operations validate the names and digests they accept' => sub {
     require Test::Mutation::Report::Publication;
     my $directory = File::Temp::tempdir( CLEANUP => 1 );
@@ -144,7 +135,7 @@ subtest 'only published bytes at their recorded paths leave the project input' =
         }
         chmod 0644, "$output/$name" or die "restore report mode: $!";
     }
-    if ( has_file_symlinks() ) {
+    if ( Capability::has_file_symlinks() ) {
         my $original = tree();
         write_file( "$root/original.json", $payload{'mutation.json'} );
         my $regular = tree();
@@ -189,7 +180,7 @@ subtest 'publishing preserves a user file with the metadata name and leaves exte
     Test::Mutation::Report::Publication::record( $root, $directory, $payload );
     is tree(), $before, 'an existing unrelated file stays unchanged';
     for my $name (qw(link directory)) {
-        next if $name eq 'link' && !has_file_symlinks();
+        next if $name eq 'link' && !Capability::has_file_symlinks();
         my $marker = "$root/$name/.test-mutation-outputs";
         write_file( "$root/$name/target", 'input' );
         if ( $name eq 'link' ) {
@@ -216,7 +207,7 @@ subtest 'a publication reports an error when its destination is a file' => sub {
 };
 
 subtest 'only a regular publication record in its own directory identifies generated files' => sub {
-    return unless has_file_symlinks();
+    return unless Capability::has_file_symlinks();
     my $name      = 'linked-record';
     my $directory = "$root/$name";
     write_file( "$directory/mutation.json", 'saved report' );
@@ -302,7 +293,7 @@ subtest 'a project copy keeps a relative link target and reports dangling links 
     write_file( "$directory/$_", $files{$_} ) for keys %files;
     my %keys = map { $_ => Digest::SHA::sha256_hex( $files{$_} ) } keys %files;
     Test::Mutation::Report::Publication::record( $project, $directory, \%keys );
-    if ( has_file_symlinks() ) {
+    if ( Capability::has_file_symlinks() ) {
         symlink 'history/mutation.json', "$project/input"    or die "link report: $!";
         symlink 'missing',               "$project/dangling" or die "link missing input: $!";
         my $view;
@@ -332,7 +323,7 @@ subtest 'finding published paths reads only files that could still match a publi
     chmod 0755, "$history/mutation.html" or die "set executable mode: $!";
     write_file( "$project/spec/mutation.json", 'project data' );
     write_file( "$project/share/operand",      'ordinary input' );
-    my $linked = has_file_symlinks();
+    my $linked = Capability::has_file_symlinks();
 
     if ($linked) {
         symlink 'history/mutation.html', "$project/command" or die "link the executable: $!";
