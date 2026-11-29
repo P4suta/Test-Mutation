@@ -86,7 +86,7 @@ subtest 'the staging file opens beside a report in a CP932 directory' => sub {
     my $name      = pack 'H*', 'c2835c';
     my $directory = "$root/$name";
     mkdir $directory or die "create report directory: $!";
-    my ( $expected, $staged, $failure );
+    my ( $expected, $staged, $stage_error );
     {
         local $^O                               = 'MSWin32';
         local $INC{'Win32.pm'}                  = __FILE__;
@@ -95,11 +95,12 @@ subtest 'the staging file opens beside a report in a CP932 directory' => sub {
         local *Win32::GetACP       = sub { return 932 };
         local *File::Spec::catfile = sub ( $class, @parts ) { return File::Spec::Win32->catfile(@parts) };
         my $output;
-        $failure = dies { $output = Test::Mutation::CLI->can('_stage_report')->( "$directory/mutation.json", 'json' ) };
-        $staged  = Test::Mutation::Windows::Path::forward_slashes( $output->{file}->filename ) if $output;
+        $stage_error =
+          dies { $output = Test::Mutation::CLI->can('_stage_report')->( "$directory/mutation.json", 'json' ) };
+        $staged   = Test::Mutation::Windows::Path::forward_slashes( $output->{file}->filename ) if $output;
         $expected = Test::Mutation::Windows::Path::forward_slashes($directory);
     }
-    is $failure, undef, 'the report publisher can open its staging file';
+    is $stage_error, undef, 'the report publisher can open its staging file';
     like $staged // q{}, qr{\A\Q$expected\E/[^/]+\z}, 'the staging file has the report directory as its parent';
 };
 
