@@ -137,6 +137,35 @@ subtest 'the POSIX handler reaches its checked recipient before relaying the sig
     }
 };
 
+subtest 'the command inherits blocked termination until it is ready' => sub {
+    my $block = <<'PERL';
+return [ 0, 0, 0 + $! ]
+      unless defined POSIX::sigprocmask( POSIX::SIG_BLOCK(), POSIX::SigSet->new( POSIX::SIGTERM() ), $previous );
+PERL
+    chomp $block;
+    my $restore = 'POSIX::_exit(127) unless defined POSIX::sigprocmask( POSIX::SIG_SETMASK(), $previous );';
+    for my $case (
+        [ $block,   'my $child = fork;',                                'after',  'blocking after the fork' ],
+        [ $restore, 'POSIX::_exit(127) if $linux && !setpgrp( 0, 0 );', 'before', 'unblocking before group setup' ],
+        [ $restore, q!local $SIG{TERM} = 'DEFAULT';!,                   'before', 'unblocking before the disposition' ],
+        [ $restore, '$command->();', 'after', 'unblocking after the command starts' ],
+      )
+    {
+        my ( $moved, $anchor, $where, $label ) = @$case;
+        my $changed = $source{'Pool/Posix'};
+        $changed =~ s/\Q$moved\E// or die 'missing signal mask operation';
+        my $unsafe = $where eq 'before' ? "$moved $anchor" : "$anchor $moved";
+        $changed =~ s/\Q$anchor\E/$unsafe/ or die "missing fork boundary: $anchor";
+        like dies { ProofRules::check_command_custody( PPI::Document->new( \$changed ) ) }, qr/command signal mask/,
+          "$label invalidates the source contract";
+    }
+
+    my $extra = $source{'Pool/Posix'};
+    $extra =~ s/my \$pid = PosixChildPid->assert_return\(\$child\);/$restore $&/ or die 'missing supervisor branch';
+    like dies { ProofRules::check_command_custody( PPI::Document->new( \$extra ) ) }, qr/command signal mask/,
+      'restoring the supervisor mask invalidates the source contract';
+};
+
 subtest 'new process operations in the driver must have a source-bound rule' => sub {
     for my $operation (
         q{kill 'TERM', $received},

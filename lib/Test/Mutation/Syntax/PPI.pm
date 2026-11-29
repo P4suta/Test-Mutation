@@ -875,8 +875,11 @@ sub _token_site ( $context, $token ) {
 }
 
 sub _literal_kind ($token) {
-    return 'word'   if $token->isa('PPI::Token::Word');
-    return          if $token->isa('PPI::Token::Prototype');
+    return 'word' if $token->isa('PPI::Token::Word');
+    return        if $token->isa('PPI::Token::Prototype');
+    return
+      if $token->isa('PPI::Token::Number::Version')
+      && _is_quoted_key( $token, scalar $token->sprevious_sibling, scalar $token->snext_sibling );
     return 'number' if $token->isa('PPI::Token::Number');
     return 'string' if $token->isa('PPI::Token::Quote');
     return;
@@ -1218,7 +1221,7 @@ sub _word_role ( $context, $token ) {
     my $next     = $token->snext_sibling;
     my $parent   = $token->parent;
 
-    return q{} if _is_data_word( $previous, $next, $parent );
+    return q{} if _is_data_word( $token, $previous, $next );
 
     my $segment = ref $parent eq 'PPI::Statement' ? $context->{segment_of}{ refaddr $token } : undef;
     my $heads   = $segment && refaddr( $segment->{children}[0] ) == refaddr $token;
@@ -1236,11 +1239,33 @@ sub _is_operator ( $element, @contents ) {
     return scalar grep { $element->content eq $_ } @contents;
 }
 
-sub _is_data_word ( $previous, $next, $parent ) {
-    return 1 if _is_operator( $next, '=>', '->' ) || _is_operator( $previous, '->' );
+sub _is_data_word ( $token, $previous, $next ) {
+    return 1 if _is_operator( $next, '->' ) || _is_operator( $previous, '->' );
     return 1 if $previous && $previous->isa('PPI::Token::Word') && $DECLARATOR{ $previous->content };
+    return _is_quoted_key( $token, $previous, $next );
+}
+
+sub _is_quoted_key ( $token, $previous, $next ) {
+    return 0 if $token->content =~ /\W/;
+    return 1 if _is_operator( $next, '=>' );
     return 0 if $previous || $next;
-    return $parent->isa('PPI::Statement::Expression') && $parent->parent->isa('PPI::Structure::Subscript') ? 1 : 0;
+    my $structure = $token->parent->parent;
+    return $structure->start->content eq '{' if $structure->isa('PPI::Structure::Subscript');
+
+    # PPI reads a key/value hash slice or a typeglob slot as a block after the symbol or braced dereference.
+    return 0 unless $structure->isa('PPI::Structure::Block');
+    my $target = $structure->sprevious_sibling or return 0;
+    my $sigil;
+    if ( $target->isa('PPI::Structure::Block') ) {
+        my $cast = $target->sprevious_sibling;
+        return 0 unless ref $cast eq 'PPI::Token::Cast';
+        $sigil = $cast->content;
+    }
+    else {
+        return 0 unless $target->isa('PPI::Token::Symbol');
+        $sigil = $target->raw_type;
+    }
+    return $sigil eq '%' || $sigil eq '*';
 }
 
 sub _is_name ($element) {
@@ -1367,14 +1392,15 @@ sub _body_site ( $context, $segment ) {
 
 sub _add_body ( $context, $block, $name, $head ) {
     my ( $start, $end ) = _inner_span( $context, $block ) or return;
-    my $scope = _scope_lines( $head, $block->finish ) or return;
+    my $scope   = _scope_lines( $head, $block->finish ) or return;
+    my $keyword = _is_word( $head, \%DECLARATION ) ? $head->snext_sibling : $head;
     _add(
         $context,
         kind  => 'sub_body',
         start => $start,
         end   => $end,
         scope => $scope,
-        facts => { name => $name, _anchors( $context, $head ) },
+        facts => { name => $name, _anchors( $context, $keyword ) },
     );
     return;
 }

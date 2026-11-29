@@ -37,6 +37,7 @@ sub import {
 
 sub read_spec {
     my ($path) = @_;
+    local $/ = "\n";
     open my $handle, '<', $path or die "mutation: cannot read spec $path: $!\n";
     my @lines = <$handle>;
     close $handle or die "mutation: cannot close spec $path: $!\n";
@@ -65,7 +66,7 @@ sub read_spec {
 sub activate {
     my ( $spec, $record_dir ) = @_;
     return if $STATE{active};
-    $STATE{record_dir} = _untainted($record_dir);
+    $STATE{record_dir} = _record_directory( _untainted($record_dir) );
 
     my ( %by_base, %disk_files );
     my $index = 0;
@@ -156,7 +157,6 @@ sub _load_windows_path {
 }
 
 sub _windows_encoding {
-    _load_windows_path();
     return Test::Mutation::Windows::LexicalPath::encoding( \$WINDOWS_ENCODING, $WINDOWS_CODE_PAGE );
 }
 
@@ -168,7 +168,6 @@ sub _windows_characters {
 
 sub _windows_bytes {
     my ($path) = @_;
-    _load_windows_path();
     return Test::Mutation::Windows::LexicalPath::bytes( $path, \&_windows_encoding );
 }
 
@@ -195,7 +194,7 @@ sub _identity {
     return @stat[ 0, 1 ] if $stat[1];
     if ( defined $IDENTITY_PERL ) {
         my $key = _native_lookup( $STATE{record_dir}, $IDENTITY_PERL, __FILE__, '--file-identity', _untainted($path) );
-        return length($key) ? split( /-/, $key, 2 ) : ();
+        return defined $key ? split( /-/, $key, 2 ) : ();
     }
     require Cwd;
     my $absolute = Cwd::abs_path($path) or return;
@@ -213,6 +212,11 @@ sub _untainted {
     return if !defined $value;
     my ($clean) = $value =~ /\A(.*)\z/s;
     return $clean;
+}
+
+sub _record_directory {
+    my ($directory) = @_;
+    return length( $directory // q{} ) ? $directory : undef;
 }
 
 sub _keep_hook_first {
@@ -251,6 +255,7 @@ sub _include_directories {
     }
     return unless @new;
     open my $list, '>>:raw', "$dir/$$.inc" or do { _record( 'error', $dir, "cannot record includes: $!" ); return };
+    local $\ = undef;
     print {$list} join( "\n", @new ) . "\n" or _record( 'error', $dir, "cannot write includes: $!" );
     close $list                             or _record( 'error', $dir, "cannot close includes: $!" );
     return;
@@ -346,6 +351,7 @@ sub _serve {
 sub trace_source {
     my ( $index, $path, $file, $directory, $shift ) = @_;
     if ( !$STATE{active} ) {
+        $directory    = _record_directory($directory);
         %STATE        = ( active => 1, targets => [], by_path => {}, record_dir => $directory, debug_flags => $^P );
         $STATE{trace} = _install_tracer();
         $STATE{blind} = !$STATE{trace};
@@ -455,7 +461,7 @@ sub _define_dispatcher {
 
 sub _record_handle {
     my $dir = $STATE{record_dir};
-    return unless defined $dir && length $dir;
+    return unless defined $dir;
     return $STATE{record_handle} if defined $STATE{pid} && $STATE{pid} == $$;
     $STATE{pid} = $$;
     delete $STATE{record_handle};
@@ -550,33 +556,34 @@ sub finish {
 sub native_record_directory {
     my ( $records, $perl, $script ) = @_;
     my $key = _native_lookup( $records, $perl, $script, '--native-record-directory', $records );
-    return length $key ? "$records/$key" : q{};
+    return defined $key ? "$records/$key" : q{};
 }
 
 sub _native_lookup {
     my ( $records, $perl, $script, $operation, $input ) = @_;
     local ( $!, $?, $@ );    ## no critic (Variables::RequireInitializationForLocalVars)
-    return q{} unless defined $records && length $records;
+    return unless defined $records && length $records;
     my $sequence = 0;
     my $reply;
     while (1) {
         $reply = "$records/lookup-$$-" . $sequence++;
         last if mkdir $reply;
-        return q{} unless -d $reply;
+        return unless -d $reply;
     }
     my $key;
     {
         local %ENV = ();
         my $status = system {$perl} $perl, '-f', $script, $operation, $input, "$reply/key";
         if ( $status == 0 && open my $result, '<:raw', "$reply/key" ) {
+            local $/ = undef;
             my $line = <$result>;
             ($key) = $line =~ /\A(\d+-\d+)\z/ if defined $line;
-            close $result;
+            close $result or undef $key;
         }
     }
     unlink "$reply/key";
     rmdir $reply;
-    return defined $key ? $key : q{};
+    return $key;
 }
 
 sub _write_native_record_directory {

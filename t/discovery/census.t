@@ -23,6 +23,43 @@ my $tied_handle = <<'CODE';
 sub handle { tied($_[0]) and tied($_[0])->can('TIEHANDLE') and return $_[0]; }
 CODE
 
+my $leading_file_calls = <<'CODE';
+sub next_character { getc($_[0]) }
+sub rewind_handle { seek($_[0], 0, 0) }
+CODE
+
+my $nested_file_calls = <<'CODE';
+sub read_and_rewind { my ($handle) = @_; return (getc($handle), seek($handle, 0, 0)); }
+CODE
+
+my $output_and_process_calls = <<'CODE';
+use feature 'say';
+sub write_record {
+    print $_[0];
+    printf '%s', $_[0];
+    say $_[0];
+}
+sub replace_program { exec @_ }
+sub run_program { system @_ }
+CODE
+
+my $leading_value_calls = <<'CODE';
+sub caller_package { caller }
+sub load_file { do $_[0] }
+sub evaluate_source { eval $_[0] }
+sub descriptor { fileno $_[0] }
+sub reset_iterator { my ($table) = @_; keys %$table; return each %$table; }
+sub size { length $_[0] }
+sub uppercase { map uc($_), @_ }
+sub octal { oct $_[0] }
+sub reference_type { ref $_[0] }
+sub fields { split /,/, $_[0] }
+sub formatted { sprintf '%s', $_[0] }
+sub clear { undef $_[0] }
+sub bytes { unpack 'C*', $_[0] }
+sub entries { my ($table) = @_; values %$table }
+CODE
+
 subtest 'a token has the key of its construct' => sub {
     my $code = <<'CODE';
 my $x = -$y + 3 - 1;
@@ -81,6 +118,30 @@ CODE
       'an operator and a keyword show their text, a sign shows its arity, and a name used as data is a plain word';
 };
 
+subtest 'the census counts builtins only in evaluated slice expressions' => sub {
+    my @quoted =
+      qw($h{length} @h{length} %h{length} %Local::h{length} %$ref{length} %{$ref}{length} $ref->%{length} %+{length} %-{length});
+    push @quoted, qw(@{$ref}{length} *Local::glob{length} *$ref{length} *{$ref}{length});
+    for my $slice (@quoted) {
+        my $counts = census_of("my \@items = $slice;")->{observed};
+        is [ $counts->{Word}, $counts->{'word length'} ], [ 1, undef ], "$slice reads the named key";
+    }
+    for my $expression (
+        '$a[length]',   '@a[length]',       '%a[length]',    '%h{+length}',
+        '%h{(length)}', '%h{length,}',      'do { length }', '%{length}',
+        '*{length}',    '*{$ref}{+length}', 'map { $_ } { length }'
+      )
+    {
+        my $counts = census_of("my \@items = $expression;")->{observed};
+        is [ $counts->{Word}, $counts->{'word length'} ], [ undef, 1 ], "$expression evaluates the builtin";
+    }
+    local $_ = 'a';
+    my %hash  = ( length => 'name', 1 => 'called' );
+    my @array = qw(zero one);
+    is [ %hash{length}, $array[length], %hash{ +length } ], [qw(length name one 1 called)],
+      'Perl reads the literal hash key and uses the builtin result in both value expressions';
+};
+
 subtest 'the census rejects a key that no token-level mutant covers' => sub {
     my $census = census_of("sub f { return \$_[0] + \$_[1] <=> 2 }\nsub g { my \$n = 1 + 2; return }\n1;\n");
     is $census->{observed}{'operator + (binary)'}, 2,     'both additions are observed';
@@ -110,6 +171,29 @@ subtest 'a change of a wider site claims the tokens that name its construct' => 
     is $handle->{observed}{'word tied'}, 2, 'the handle guard reads the tied object twice';
     is $handle->{claimed}{'word tied'},  1, 'statement removal claims the leading lookup';
     ok !exists Census::declined()->{'word tied'}, 'the guard already has a mutant';
+};
+
+subtest 'statement removal covers the leading character read and seek' => sub {
+    my $leading = census_of($leading_file_calls);
+    my $nested  = census_of($nested_file_calls);
+    for my $word (qw(getc seek)) {
+        my $key = "word $word";
+        is [ $leading->{observed}{$key}, $leading->{claimed}{$key} ], [ 1, 1 ],
+          "statement removal claims a leading $word";
+        is [ $nested->{observed}{$key}, $nested->{claimed}{$key} ], [ 1, undef ], "the nested $word has no replacement";
+        ok !exists Census::declined()->{$key}, "the leading $word already has a mutant";
+    }
+};
+
+subtest 'the installed census rejects a reason for a word that both corpora observe' => sub {
+    my $near    = census_of($nested_file_calls);
+    my $far     = census_of($leading_file_calls);
+    my %stale   = ( 'word seek' => 'a nested call has no replacement' );
+    my $finding = 'a mutant covers word seek, and a reason declines it';
+    is Census::installed_gaps( $far, $near, \%stale ), [$finding], 'a leading call exposes the stale reason';
+    is Census::installed_gaps( $far, $far, \%stale ), [$finding],
+      'a claim in the fast corpus also leaves the conflict visible';
+    is Census::installed_gaps( $near, $near, \%stale ), [], 'nested calls agree with the reason';
 };
 
 subtest 'the gate rejects an undecided key, a declined key with a mutant, and a declined key that never shows' => sub {
@@ -244,7 +328,14 @@ subtest 'the census rejects a pattern that the analysis leaves out without a cou
 };
 
 # The seed preserves language examples when the library stops using a particular form.
-my $SEED = $account_lookups . $tied_handle . <<'CODE';
+my $SEED =
+    $account_lookups
+  . $tied_handle
+  . $leading_file_calls
+  . $nested_file_calls
+  . $output_and_process_calls
+  . $leading_value_calls
+  . <<'CODE';
 my ( $x, @list ) = ( \&code, [ 1, 2 ] );
 print { $x->[0] } "@list$#list";
 LABEL: for my $item ( @{ $x }, $_ ) { next LABEL }
@@ -252,11 +343,11 @@ sub with($) { return }
 sub attributed :lvalue { $x }
 my @records = glob '*.rec';
 my $epoch = sub { time };
+my $record_marker = v65.66.67;
 my $encode = sub { pack 'H*', $_[0] };
 my $order = $x cmp 'limit';
 my @declined = ( 0b11, 1e3, +$x, `true`, qx{true}, getpgrp($x), chown( 0, 0, $x ), ioctl( $x, 0, $x ), each %$x, gethostbyname $x );
 my @valued = ( gmtime $x, localtime $x, log $x, lstat $x, ord $x, prototype $x, tell $x, telldir $x, tied $x, fc $x );
-my @file_operations = ( getc($x), seek($x, 0, 0) );
 my $counter;
 bless {}, 'Sample::Object';
 tie $counter, 'Sample::Counter';

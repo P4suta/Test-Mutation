@@ -64,9 +64,21 @@ sub already_reaped ( $pid, $flags ) {
 
 subtest 'the supervisor signals its own group and its unreaped command' => sub {
     posix_channels() or return;
+    my $mask                = POSIX->can('sigprocmask');
+    my $termination_blocked = sub {
+        my $current = POSIX::SigSet->new;
+        defined $mask->( POSIX::SIG_BLOCK(), POSIX::SigSet->new, $current ) or die "read signal mask: $!";
+        return $current->ismember( POSIX::SIGTERM() );
+    };
+    my $before = $termination_blocked->();
     local $PROCESS_ID = 42;
     local $kernel{fork} = 52;
     no warnings 'redefine';
+    local *POSIX::sigprocmask = sub ( $how, $signals, $previous ) {
+        die "unexpected simulated signal mask\n"
+          unless $how == POSIX::SIG_BLOCK() && $signals->ismember( POSIX::SIGTERM() );
+        return 0;
+    };
     local *POSIX::setsid = sub { return $PROCESS_ID };
     local *POSIX::_exit  = sub { die "unexpected exit from the simulated supervisor\n" };    ## no critic (Variables::ProtectPrivateVars)
     my $serve = Test::Mutation::Pool::Posix->can('_serve');
@@ -114,6 +126,7 @@ subtest 'the supervisor signals its own group and its unreaped command' => sub {
           'the channel retains the result and whether the supervisor acted before reaping';
         is \@requests, [ [ wait => 42, 0 ] ], 'reaping the supervisor sends no signal to its reassigned PID';
     }
+    is $termination_blocked->(), $before, 'simulating a supervisor preserves the real test process signal mask';
 };
 
 subtest 'shutting down while output drains respects completed and newly reaped children' => sub {

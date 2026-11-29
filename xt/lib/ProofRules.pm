@@ -187,15 +187,19 @@ sub check_command_custody ($posix) {
     my $force     = body( $posix, '_force' );
     my $wait      = body( $posix, '_wait' );
     my $pending   = 'while(1){my($waited,$status)=_observed($pid,$linux);';
+    my $block     = '{pipemy$wake,my$wokenorreturn[0,0,0+$!];my$previous=POSIX::SigSet->new;'
+      . 'return[0,0,0+$!]unlessdefinedPOSIX::sigprocmask(POSIX::SIG_BLOCK(),POSIX::SigSet->new(POSIX::SIGTERM()),$previous);';
+    my $fork = q!local$SIG{CHLD}=sub{syswrite$woken,q{.};return};local$SIG{TERM}=sub{return};my$child=fork;!
+      . 'return[0,0,0+$!]unlessdefined$child;if(!$child){close$_orPOSIX::_exit(127)for$channel,$wake,$woken;';
+    my $ready =
+        'POSIX::_exit(127)if$linux&&!setpgrp(0,0);'
+      . q!local$SIG{TERM}='DEFAULT';!
+      . 'POSIX::_exit(127)unlessdefinedPOSIX::sigprocmask(POSIX::SIG_SETMASK(),$previous);$command->();POSIX::_exit(127);}';
+    my @masks = grep { $_->isa('PPI::Token::Word') && $_->content eq 'POSIX::sigprocmask' } $posix->tokens;
+    die 'unknown command signal mask' unless @masks == 2 && index( $supervise, $block . $fork . $ready ) == 0;
     die 'unknown direct command custody'
       unless in_order(
-        $supervise,
-        q!local$SIG{CHLD}=sub{syswrite$woken,q{.};return};local$SIG{TERM}=sub{return};my$child=fork;!,
-        'unlessdefined$child;if(!$child){',
-        'POSIX::_exit(127)if$linux&&!setpgrp(0,0);',
-        '$command->();',
-        'POSIX::_exit(127);}',
-        'my$pid=PosixChildPid->assert_return($child);',
+        $supervise, 'my$pid=PosixChildPid->assert_return($child);',
         'setpgrp($pid,$pid)if$linux;',
         '_drive($channel,$wake,$pid,$linux)',
         'if(exists$attempt->{error}){_force($pid,$linux);'

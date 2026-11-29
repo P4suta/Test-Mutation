@@ -21,18 +21,11 @@ sub census_of (@paths) {
 subtest 'the census rejects a construct of real code that the fast gate never reads' => sub {
     my %near = ( observed => { 'operator +' => 9, 'word elsif' => 2 }, claimed => { 'operator +' => 9 } );
     my %far  = ( observed => { 'operator +' => 5, 'word elsif' => 4, 'word wantarray' => 1 }, claimed => {} );
-    is Census::beyond( \%far, \%near ),
-      {
-        observed   => { 'word wantarray' => 1 },
-        claimed    => {},
-        refused    => {},
-        statements => {},
-        files      => {},
-        unplaced   => 0
-      },
-      'a key of the far corpus alone stays, and a key that both show belongs to the near one';
-    is Census::undecided( Census::beyond( \%far, \%near ), {} ),
-      ['no mutant covers word wantarray, and no reason declines it'], 'and it is a finding of its own';
+    is Census::installed_gaps( \%far, \%near, {} ), ['no mutant covers word wantarray, and no reason declines it'],
+      'only the uncovered word absent from the fast corpus needs a reason here';
+    is Census::installed_gaps( \%far, \%near,
+        { 'word wantarray' => 'fixture reason', 'word absent' => 'fixture reason' } ),
+      [], 'a reason for the installed word covers it and an absent word belongs to the fast census';
 };
 
 my @files = Library::modules('local/lib/perl5')->@*;
@@ -49,13 +42,8 @@ note "$far->{unplaced} tokens stand where PPI does not place them";
 note
   "PPIx::Regexp read $far->{patterns} patterns and fails on $far->{unparsed}, and the analysis counts $far->{dropped} as left out";
 
-# A key that the fast gate decides has its finding there, so this gate holds the keys of the installed modules alone.
-# The fast gate shows every declined construct in a seed text, and here a reason counts for the keys that this corpus adds.
-my $added    = Census::beyond( $far, $near );
-my $declined = Census::declined();
-my %reason   = map { $_ => $declined->{$_} } grep { $added->{observed}{$_} } keys $declined->%*;
-is Census::undecided( $added, \%reason ), [],
-  'every construct that the installed modules add has a mutant or a reason in the declined table';
+is Census::installed_gaps( $far, $near, Census::declined() ), [],
+  'every new construct has a decision and each installed mutant agrees with the declined table';
 Gate::findings( 'mutants-statements-installed',
     [ map { "no mutant touches a statement of the class $_" } Census::bare_classes($far)->@* ] );
 Gate::findings(

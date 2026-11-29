@@ -20,7 +20,6 @@ my @DECLINED = (
     [ 'an attribute belongs to a declaration'                                              => 'Attribute' ],
     [ 'the end mark of the code holds no behavior'                                         => 'Separator' ],
     [ 'the text after the data mark is no code'                                            => 'Data' ],
-    [ 'a version number names a requirement'                                               => 'Number::Version' ],
     [
         'the text of a here-document stands on the lines after its introducer, outside the span of its token' =>
           'HereDoc'
@@ -41,10 +40,6 @@ my @DECLINED = (
           'operator ='
     ],
     [
-        'keys and values give the same count in scalar context, so a swap of the two survives there' => 'word keys',
-        'word values'
-    ],
-    [
         'a declaration names a variable for its scope and computes no value' => map { "word $_" }
           qw(my our state local)
     ],
@@ -52,8 +47,7 @@ my @DECLINED = (
         'the analysis leaves a pragma, an import, and the name of a package out, as they run while perl compiles' =>
           map { "word $_" } qw(use no package)
     ],
-    [ 'a removed require leaves the calls into its module without their code'       => 'word require' ],
-    [ 'a do or an eval block runs the statements inside it, which hold the mutants' => map { "word $_" } qw(do eval) ],
+    [ 'a removed require leaves the calls into its module without their code' => 'word require' ],
     [
         'an else block runs when every condition before it fails, and condition-negation changes those conditions' =>
           'word else'
@@ -66,8 +60,7 @@ my @DECLINED = (
         'a continue block runs after each pass of its loop, and the mutants of its statements measure it' =>
           'word continue'
     ],
-    [ 'a goto names its target, and no other target fits its place'                             => 'word goto' ],
-    [ 'a map gives what its block gives for each item, and the mutants of the block measure it' => 'word map' ],
+    [ 'a goto names its target, and no other target fits its place' => 'word goto' ],
     [
         'looking up an account by name has no counterpart that takes a name and returns its user ID or account record'
           => 'word getpwnam'
@@ -76,13 +69,12 @@ my @DECLINED = (
         'a function that acts on a handle, a file, the network, or a process has no counterpart, and statement-removal removes the statements that call it'
           => 'QuoteLike::Backtick',
         'QuoteLike::Command',
-        map { "word $_" } qw(chown exec fork getc gethostbyname getpgrp ioctl print printf say seek sysread system)
+        map { "word $_" } qw(chown fork gethostbyname getpgrp ioctl sysread)
     ],
     [
         'a function of a value has no counterpart that takes the same operands, and the mutants of its operands measure it'
           => map { "word $_" }
-          qw(caller each fc fileno glob gmtime length localtime log lstat oct ord prototype quotemeta rand readdir
-          readlink ref split sprintf sqrt stat tell telldir undef unpack)
+          qw(each fc glob gmtime localtime log lstat ord prototype quotemeta rand readdir readlink sqrt stat tell telldir)
     ],
 
     # The profile slice of the plan brings the mutators of these constructs, and the census then refuses each reason here.
