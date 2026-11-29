@@ -9,9 +9,9 @@ use ShimHarness qw(all_records lib_dir project record_files run_bare write_file)
 
 my $root = project() . '/load [inputs]';
 File::Path::mkpath("$root/records");
-my $target  = write_file( "$root/lib/Located.pm", "package Located; sub result { 43 } 1;\n" );
-my $library = File::Spec->canonpath("$root/lib");
-my $native  = File::Spec->canonpath($target);
+my $target        = write_file( "$root/lib/Located.pm", "package Located; sub result { 43 } 1;\n" );
+my $library       = File::Spec->canonpath("$root/lib");
+my $native_target = File::Spec->canonpath($target);
 write_file( "$root/spec",    "includes\t1\nobserve\t1\nplaced\t1\ntarget\t$target\t$target\n" );
 write_file( "$root/load.pl", <<'PERL' );
 my $path = shift;
@@ -20,7 +20,7 @@ print Located::result();
 PERL
 my $run = ShimHarness::run_bare(
     root => $root,
-    args => [ '-I' . lib_dir(), "-I$library", '-MTest::Mutation::Shim', 'load.pl', $native ],
+    args => [ '-I' . lib_dir(), "-I$library", '-MTest::Mutation::Shim', 'load.pl', $native_target ],
     env  => { TEST_MUTATION_SPEC => "$root/spec", TEST_MUTATION_RECORD => "$root/records" }
 );
 is $run->{status}, 0,    'Perl loads the module by its native absolute path' or diag $run->{stderr};

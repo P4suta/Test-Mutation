@@ -270,12 +270,10 @@ for my $target (@targets) {
         for my $kind (qw(file symlink)) {
             my $replacement = "$root/$name-$kind-replacement";
             if ( $kind eq 'symlink' ) {
+                my $linked = eval { symlink $literal, $replacement } ? 1 : 0;
                 next
-                  unless ShimHarness::has(
-                    'file-symlinks',
-                    eval { symlink $literal, $replacement },
-                    'the test account cannot create file symbolic links', 3
-                  );
+                  unless ShimHarness::has( 'file-symlinks', $linked,
+                    'the test account cannot create file symbolic links', 3 );
             }
             else {
                 write_file( $replacement, "literal\n" );
