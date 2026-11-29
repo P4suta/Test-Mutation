@@ -127,12 +127,13 @@ signature_for path =>
   ( positional => [ InstanceOf ['Test::Mutation::Config'], Bool, { default => 1 } ], returns => Str );
 
 sub path ( $config, $write ) {
-    return Test::Mutation::Tree::absolute( 'measurement.sqlite', "$private{$config}" ) if exists $private{$config};
+    return Test::Mutation::Tree::absolute( 'measurement.sqlite', $private{$config}->dirname )
+      if exists $private{$config};
     my $cache  = Test::Mutation::Tree::absolute( $config->cache_dir,   $config->root );
     my $stored = Test::Mutation::Tree::absolute( 'measurement.sqlite', $cache );
     return $stored if !$write || !$config->cache || exists $config->specified->{'cache-dir'} || -w $config->root;
-    my $directory = File::Temp->newdir;
-    my $copy      = Test::Mutation::Tree::absolute( 'measurement.sqlite', "$directory" );
+    my $directory = _private_directory();
+    my $copy      = Test::Mutation::Tree::absolute( 'measurement.sqlite', $directory->dirname );
     if ( my $db = read_database($stored) ) {
         $db->sqlite_backup_to_file( _sqlite_filename($copy) );
     }
@@ -142,6 +143,14 @@ sub path ( $config, $write ) {
     }
     $private{$config} = $directory;
     return $copy;
+}
+
+sub _private_directory () {
+    my $parent = Test::Mutation::Tree::configured_temporary_root();
+    return File::Temp->newdir unless defined $parent;
+    require Test::Mutation::Store::PrivateDirectory;
+    my $path = Test::Mutation::Tree::temporary( $parent, 'mutation-cache-' );
+    return Test::Mutation::Store::PrivateDirectory->new( dirname => $path );
 }
 
 sub _legacy_path ($database) {
