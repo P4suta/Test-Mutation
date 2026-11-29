@@ -875,8 +875,14 @@ sub _token_site ( $context, $token ) {
 }
 
 sub _literal_kind ($token) {
-    return 'word'   if $token->isa('PPI::Token::Word');
-    return          if $token->isa('PPI::Token::Prototype');
+    return 'word' if $token->isa('PPI::Token::Word');
+    return        if $token->isa('PPI::Token::Prototype');
+    if ( $token->isa('PPI::Token::Number::Version') && index( $token->content, q{.} ) < 0 ) {
+        my $next = $token->snext_sibling;
+        return
+          if _is_operator( $next, '=>' )
+          || _subscript_delimiter( scalar $token->sprevious_sibling, $next, $token->parent ) eq '{';
+    }
     return 'number' if $token->isa('PPI::Token::Number');
     return 'string' if $token->isa('PPI::Token::Quote');
     return;
@@ -1239,8 +1245,13 @@ sub _is_operator ( $element, @contents ) {
 sub _is_data_word ( $previous, $next, $parent ) {
     return 1 if _is_operator( $next, '=>', '->' ) || _is_operator( $previous, '->' );
     return 1 if $previous && $previous->isa('PPI::Token::Word') && $DECLARATOR{ $previous->content };
-    return 0 if $previous || $next;
-    return $parent->isa('PPI::Statement::Expression') && $parent->parent->isa('PPI::Structure::Subscript') ? 1 : 0;
+    return _subscript_delimiter( $previous, $next, $parent ) ne q{};
+}
+
+sub _subscript_delimiter ( $previous, $next, $parent ) {
+    return q{} if $previous || $next || !$parent->isa('PPI::Statement::Expression');
+    my $subscript = $parent->parent;
+    return $subscript->isa('PPI::Structure::Subscript') ? $subscript->start->content : q{};
 }
 
 sub _is_name ($element) {
