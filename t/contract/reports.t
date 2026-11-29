@@ -3,6 +3,7 @@ use Test2::V0;
 use lib 't/contract/lib', 't/e2e/lib', 't/lib';
 use Encode            ();
 use File::Spec::Win32 ();
+use File::Temp        ();
 use JSON::PP          ();
 use Fcntl             qw(LOCK_EX LOCK_NB);
 use Fixture           qw(write_file);
@@ -77,6 +78,28 @@ subtest 'the report publisher stages files in their CP932 directory' => sub {
       'the publisher requests its temporary file';
     is [ $created, $parent ], [ ("Q:\\project\\saved\\$label") x 2 ],
       'the output directory and the parent of the staged file both preserve the native name';
+};
+
+subtest 'the staging file opens beside a report in a CP932 directory' => sub {
+    my $root      = File::Temp::tempdir( 'mutation-report-XXXXXX', DIR => '.', CLEANUP => 1 );
+    my $name      = pack 'H*', 'c2835c';
+    my $directory = "$root/$name";
+    mkdir $directory or die "create report directory: $!";
+    my ( $expected, $staged, $failure );
+    {
+        local $^O                               = 'MSWin32';
+        local $INC{'Win32.pm'}                  = __FILE__;
+        local $File::Basename::Fileparse_fstype = 'MSWin32';    ## no critic (Variables::ProhibitPackageVars)
+        no warnings qw(once redefine);
+        local *Win32::GetACP       = sub { return 932 };
+        local *File::Spec::catfile = sub ( $class, @parts ) { return File::Spec::Win32->catfile(@parts) };
+        my $output;
+        $failure = dies { $output = Test::Mutation::CLI->can('_stage_report')->( "$directory/mutation.json", 'json' ) };
+        $staged  = Test::Mutation::Windows::Path::forward_slashes( $output->{file}->filename ) if $output;
+        $expected = Test::Mutation::Windows::Path::forward_slashes($directory);
+    }
+    is $failure, undef, 'the report publisher can open its staging file';
+    like $staged // q{}, qr{\A\Q$expected\E/[^/]+\z}, 'the staging file has the report directory as its parent';
 };
 
 subtest 'publishing an existing report through a file link updates its target' => sub {
