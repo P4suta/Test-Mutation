@@ -41,7 +41,7 @@ subtest 'a requirement must be a known capability' => sub {
 };
 
 subtest 'a job can require its process and filesystem features' => sub {
-    for my $name (qw(windows-native posix-processes perl-threads utf8-code-page directory-symlinks)) {
+    for my $name (qw(windows-native posix-processes perl-threads utf8-code-page directory-symlinks file-symlinks)) {
         is Capability::decision( $name, 1, $name ), 'run',  "$name runs when available";
         is Capability::decision( $name, 0, $name ), 'fail', "a job requiring $name rejects an absent feature";
     }
@@ -58,6 +58,19 @@ subtest 'directory link support follows the account that creates the link' => su
     is $probe->(), 1,                      'a successful directory link is available';
     is $probe->(), 0,                      'an account that cannot create the link lacks the capability';
     is \@checked,  [ [ 1, 0 ], [ 1, 0 ] ], 'each probe links an existing directory to a new path';
+};
+
+subtest 'file link support follows the account that creates the link' => sub {
+    my $probe = Capability->can('file_symlinks');
+    ok $probe, 'the test helper can probe file links' or return;
+    my @checked;
+    local $link_probe = sub ( $target, $alias ) {
+        push @checked, [ -f $target ? 1 : 0, -e $alias ? 1 : 0 ];
+        return scalar @checked == 1;
+    };
+    is $probe->(), 1,                      'a successful file link is available';
+    is $probe->(), 0,                      'an account that cannot create the link lacks the capability';
+    is \@checked,  [ [ 1, 0 ], [ 1, 0 ] ], 'each probe links an existing file to a new path';
 };
 
 subtest 'the helper of the shim tests names known capabilities alone' => sub {
