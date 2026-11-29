@@ -567,6 +567,7 @@ sub _native_lookup {
         local %ENV = ();
         my $status = system {$perl} $perl, '-f', $script, $operation, $input, "$reply/key";
         if ( $status == 0 && open my $result, '<:raw', "$reply/key" ) {
+            local $/ = undef;
             my $line = <$result>;
             ($key) = $line =~ /\A(\d+-\d+)\z/ if defined $line;
             close $result or undef $key;
