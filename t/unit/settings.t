@@ -1,8 +1,10 @@
 use v5.36;
 use Test2::V0;
-use Cwd        ();
-use File::Spec ();
-use File::Temp ();
+use Cwd               ();
+use Encode            ();
+use File::Spec        ();
+use File::Spec::Win32 ();
+use File::Temp        ();
 use lib 't/lib';
 use Raised;
 use Test::Mutation::Settings;
@@ -20,6 +22,27 @@ sub write_file ( $name, $text ) {
     close $handle         or die "close $name: $!";
     return;
 }
+
+subtest 'a library call loads its configuration below a CP932 project root' => sub {
+    my $component = pack 'H*', '835c';
+    my $project   = "Q:\\work\\$component\\lib";
+    write_file( 'cp932.toml', "jobs = 7\n" );
+    local $^O = 'MSWin32';
+    local $INC{'Win32.pm'} = __FILE__;
+    no warnings qw(once redefine);
+    local *Win32::GetACP                    = sub { return 932 };
+    local *Cwd::getcwd                      = sub { return 'Q:/work' };
+    local *Test::Mutation::Host::processors = sub { return { count => 1, source => 'online' } };
+    local *File::Spec::rel2abs              = sub ( $class, $path, $base = 'Q:/work' ) {
+        my $absolute = File::Spec::Win32->rel2abs( $path, $base );
+        return $absolute unless $path eq 'mutation.toml';
+        my $bytes = utf8::is_utf8($absolute) ? Encode::encode( 'cp932', $absolute ) : $absolute;
+        return $bytes eq "$project\\mutation.toml" ? "$root/cp932.toml" : "$root/missing.toml";
+    };
+    my $config = Test::Mutation::Settings::of_call( { root => "$component/lib" } );
+    is $config->root, $project, 'the configured root keeps the native component and separator';
+    is $config->jobs, 7,        'the default TOML file was found and read below the configured project';
+};
 
 sub entry ( $name, $value, $surface = 'line' ) {
     my $spelled = ( $surface eq 'file' ? 'mutation.toml: ' : q{} ) . $row{$name}->spelled($surface);
