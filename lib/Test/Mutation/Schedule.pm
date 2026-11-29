@@ -1,12 +1,12 @@
 package Test::Mutation::Schedule;
 use v5.36;
-use File::Spec             ();
 use TAP::Harness           ();
 use TAP::Parser::Scheduler ();
 use Types::Standard        qw(ArrayRef Bool InstanceOf Maybe Str);
 use Type::Params           qw(signature_for);
 use Type::Tiny             ();
 use Test::Mutation::Error;
+use Test::Mutation::Tree;
 use Test::Mutation::Try;
 
 our $VERSION = '0.001';
@@ -30,7 +30,7 @@ signature_for rules => ( positional => [Str], returns => $RULES );
 
 sub rules ($root) {
     my @files = defined $ENV{HARNESS_RULESFILE} ? ( $ENV{HARNESS_RULESFILE} ) : qw(testrules.yml t/testrules.yml);
-    my ($file) = grep { -r $_ } map { File::Spec->rel2abs( $_, $root ) } grep { length } @files;
+    my ($file) = grep { -r $_ } map { Test::Mutation::Tree::absolute( $_, $root ) } grep { length } @files;
     return unless defined $file;
     my $read = Test::Mutation::Try::attempt(
         sub {

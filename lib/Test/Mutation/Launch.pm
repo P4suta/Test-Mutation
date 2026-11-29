@@ -1,7 +1,6 @@
 package Test::Mutation::Launch;
 use v5.36;
 use Config           qw(%Config);
-use File::Spec       ();
 use Getopt::Long     ();
 use List::Util       qw(uniq);
 use Text::ParseWords ();
@@ -9,6 +8,7 @@ use Types::Standard  qw(ArrayRef Bool Dict HashRef Int Maybe Optional Str);
 use Type::Params     qw(signature_for);
 use Test::Mutation::Build;
 use Test::Mutation::Error;
+use Test::Mutation::Tree;
 use Test::Mutation::Try;
 
 our $VERSION = '0.001';
@@ -19,7 +19,7 @@ my $SHIM     = Dict [ generation => Int, directory => Str, spec => Str, record =
 signature_for defaults => ( positional => [Str], returns => $DEFAULTS );
 
 sub defaults ($root) {
-    my $file      = File::Spec->catfile( $root, '.proverc' );
+    my $file      = Test::Mutation::Tree::absolute( '.proverc', $root );
     my $native    = Test::Mutation::Build::native($root);
     my $libraries = $native->{sources}->@* || $native->{objects}->@* ? [qw(blib/lib blib/arch)] : ['lib'];
     return { lib => $libraries, switch => [] } if !-e $file;
@@ -88,8 +88,10 @@ sub test_command ($arg) {
     my @prior_lib = grep { defined && length } $inherited->{PERL5LIB};
     my @prior_opt = grep { defined && length } $inherited->{PERL5OPT};
     my %env = ( HARNESS_ACTIVE => 1, HARNESS_VERSION => $harness_version, PWD => $arg->root, TMPDIR => $arg->tmp );
-    $env{PERL_DL_NONLAZY} = 1
-      if grep { m{(?:\A|/)blib/(?:arch|lib)\z} } map { join '/', File::Spec->splitdir($_) } @lib;
+    $env{PERL_DL_NONLAZY} = 1 if grep {
+        Test::Mutation::Tree::name($_) =~ /\A(?:arch|lib)\z/
+          && Test::Mutation::Tree::name( Test::Mutation::Tree::parent($_) ) eq 'blib'
+    } @lib;
     my ( @extra_lib, @instrument );
 
     if ( my $shim = $arg->shim ) {
@@ -147,7 +149,7 @@ sub interpreter_options ( $root, $libraries, $switches ) {
         }
     }
     push @switch, '-I' if $takes_directory;
-    return { lib => [ uniq map { File::Spec->rel2abs( $_, $root ) } @lib ], switch => \@switch };
+    return { lib => [ uniq map { Test::Mutation::Tree::absolute( $_, $root ) } @lib ], switch => \@switch };
 }
 
 1;
