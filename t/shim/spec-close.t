@@ -1,6 +1,6 @@
 use strict;
 use warnings;
-use Test::More tests => 2;
+use Test::More tests => 6;
 use File::Temp ();
 
 # A spec that does not close may be incomplete, so the shim stops the process.
@@ -20,10 +20,17 @@ BEGIN {
 use Test::Mutation::Shim;
 
 my ( $handle, $path ) = File::Temp::tempfile( UNLINK => 1 );
-print {$handle} "trace\t1\n" or die "write: $!";
-close $handle                or die "close: $!";
+print {$handle} "trace\t1\nincludes\t1\n" or die "write: $!";
+close $handle                             or die "close: $!";
 
-is_deeply Test::Mutation::Shim::read_spec($path), { trace => 1, targets => [] }, 'a spec that closes is read';
+my $expected = { trace => 1, includes => 1, targets => [] };
+is_deeply Test::Mutation::Shim::read_spec($path), $expected, 'a spec that closes is read';
+
+for my $separator ( \1, undef ) {
+    local $/ = $separator;
+    is_deeply Test::Mutation::Shim::read_spec($path), $expected, 'the spec uses newline delimiters';
+    is $/, $separator, 'the application keeps its input record separator';
+}
 
 $failing = 1;
 my $read = eval { Test::Mutation::Shim::read_spec($path) };
