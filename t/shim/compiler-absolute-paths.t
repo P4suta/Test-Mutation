@@ -14,6 +14,7 @@ for my $case (
   )
 {
     my ( $flavor, $path, $expected ) = @$case;
+    local $^O              = $flavor eq 'File::Spec::Win32' ? 'MSWin32' : 'linux';
     local @File::Spec::ISA = ($flavor);
     is Test::Mutation::CompilerInputs::_absolute($path), $expected, "the compiler resolves $path";    ## no critic (Subroutines::ProtectPrivateSubs)
 }
