@@ -31,6 +31,16 @@ subtest 'the Windows relative path splits characters at real directory boundarie
     no warnings qw(once redefine);
     local *Win32::GetACP = sub { return 932 };
     my $name = "\x83\x5c";
+    local $File::Basename::Fileparse_fstype = 'MSWin32';    ## no critic (Variables::ProtectPrivateVars)
+    is Test::Mutation::Tree::absolute( "$name/lib", 'Q:/work' ), "Q:\\work\\$name\\lib",
+      'the absolute path keeps both the trailing multibyte character and its separator';
+    is Test::Mutation::Tree::absolute( $name, 'Q:/work' ), "Q:\\work\\$name",
+      'an absolute operand can end in a multibyte component';
+    local *Cwd::getcwd = sub { return "Q:/work/$name" };
+    is Test::Mutation::Tree::absolute('lib'), "Q:\\work\\$name\\lib",
+      'resolving against the current directory decodes its native bytes';
+    is Test::Mutation::Tree::parent("Q:/work/$name/lib"), "Q:/work/$name",
+      'the parent of a new directory retains the final character of its name';
     is Test::Mutation::Tree::relative( 'Q:/work', "Q:/work/$name/lib" ), "$name/lib",
       'the relative path retains the original bytes of each component';
     ok Test::Mutation::Tree::contains( "Q:/work/$name", "Q:/work/$name/lib" ), 'a directory contains its child';
