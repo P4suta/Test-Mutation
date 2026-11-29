@@ -181,12 +181,27 @@ subtest 'Perl interpreter threads do not share native process ownership' => sub 
     $process->end_job;
 };
 
+open my $child_script, '>', "$dir/record-child.pl" or die $!;
+print {$child_script} <<'PERL';
+%ENV=();
+my $name = $ARGV[0];
+open my $f, '>', "$name.tmp" or die $!;
+print {$f} $$;
+close $f or die $!;
+rename "$name.tmp", $name or die $!;
+sleep 60;
+PERL
+close $child_script or die $!;
+
 my $spawn_child = <<'PERL';
 use Time::HiRes ();
 my ($name, $hold) = @ARGV;
-my $child = q{%ENV=(); open my $f, '>', $ARGV[0] or die $!; print {$f} $$; close $f or die $!; sleep 30};
-system(1, $^X, '-e', $child, '--', $name) > 0 or die "spawn: $!";
-Time::HiRes::sleep(0.01) until -s $name;
+system(1, $^X, 'record-child.pl', $name) > 0 or die "spawn: $!";
+my $until = Time::HiRes::clock_gettime(Time::HiRes::CLOCK_MONOTONIC()) + 20;
+while (!-e "$name.observed") {
+    die "the descendant was not observed\n" if Time::HiRes::clock_gettime(Time::HiRes::CLOCK_MONOTONIC()) >= $until;
+    Time::HiRes::sleep(0.01);
+}
 $|=1; print "1..1\nok 1\n";
 sleep 30 if $hold;
 PERL
