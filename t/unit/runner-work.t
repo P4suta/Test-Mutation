@@ -8,7 +8,8 @@ use ManualClock;
 use lib 't/e2e/lib';
 use Fixture qw(copy_of);
 use lib 't/shim/lib';
-use ShimHarness qw(project write_file write_spec run_bare run_perl lib_dir);
+use ShimHarness qw(project write_file write_spec run_bare run_command run_perl lib_dir);
+use Test::Mutation::Launch;
 use Test::Mutation::Runner;
 use Test::Mutation::Select;
 use Test::Mutation::Settings;
@@ -82,7 +83,35 @@ subtest 'generated Windows probes load the same private path module' => sub {
 
     my $work       = $run->{work};
     my $generation = $run->{generation};
-    my $helper     = "$work/shim/Test/Mutation/Windows/LexicalPath.pm";
+    my $project    = project();
+    my $public     = 'Test/Mutation/Windows/LexicalPath.pm';
+    write_file( "$project/lib/$public", 'package Test::Mutation::Windows::LexicalPath; sub value { 17 } 1;' );
+    write_file( "$project/check.pl",
+        'use Test::Mutation::Windows::LexicalPath; print Test::Mutation::Windows::LexicalPath::value();' );
+    my $shim = {
+        generation => $generation,
+        directory  => "$work/shim",
+        spec       => write_spec( "$work/empty.spec", targets => [] ),
+        record     => "$work/records",
+    };
+
+    for my $options ( {}, { shim => $shim } ) {
+        my $command = Test::Mutation::Launch::test_command(
+            perl    => $^X,
+            root    => $project,
+            program => 'check.pl',
+            tmp     => "$work/tmp",
+            lib     => ['lib'],
+            switch  => [],
+            env     => {},
+            %$options
+        );
+        my $child = run_command( root => $project, %$command );
+        is [ $child->{status}, $child->{stdout} ], [ 0, '17' ],
+          'the test receives its project module with and without measurement'
+          or diag $child->{stderr};
+    }
+    my $helper = "$work/windows-path.pm";
     ok -f $helper, 'the generated probes have a path module in their own workspace' or return;
     my $probe = <<'PERL';
 BEGIN {
