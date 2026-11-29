@@ -26,8 +26,7 @@ BEGIN {
         return $absolute->($path) unless defined $path && $path =~ /\AQ:/;
         local $^O              = 'MSWin32';
         local @File::Spec::ISA = ('File::Spec::Win32');
-        local $INC{'Win32.pm'} = 'code page fixture';
-        local *Win32::GetACP   = sub { return 932 };
+        local *Test::Mutation::CompilerInputs::_windows_encoding = sub { return 'cp932' };
         return $absolute->($path);
     };
     push @INC, pack 'H*', $ENV{COMPILER_INCLUDES};
