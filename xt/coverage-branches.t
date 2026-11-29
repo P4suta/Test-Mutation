@@ -4,8 +4,9 @@ use Config     qw(%Config);
 use Cwd        ();
 use File::Path ();
 use File::Temp ();
-use lib 't/e2e/lib', 't/shim/lib';
+use lib 't/e2e/lib', 't/shim/lib', 't/lib';
 use Fixture     qw(write_file);
+use Gate;
 use ShimHarness qw(run_command);
 
 my $project = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
@@ -33,20 +34,21 @@ is Test::Mutation::BranchFixture::value(4), 4, 'a supplied value stays intact'
 done_testing;
 PERL
 
-for my $one_side ( 0, 1 ) {
-    my $result = run_command(
+my @runs = map {
+    run_command(
         root    => $project,
         command => [ $^X, $measure ],
-        env     => { PERL5LIB => $paths, TEST_MUTATION_BRANCH_FIXTURE_ONE_SIDE => $one_side },
+        env     => { PERL5LIB => $paths, TEST_MUTATION_BRANCH_FIXTURE_ONE_SIDE => $_ },
     );
-    if ($one_side) {
-        isnt $result->{status}, 0, 'observing one side of the guard fails the floor';
-        like $result->{stderr}, qr/^branch coverage 1\/2 is below 1\/1$/m, 'only one outcome was observed';
-    }
-    else {
-        is $result->{status}, 0, 'observing both sides of the guard passes the floor' or diag $result->{stderr};
-        like $result->{stdout},   qr/^branch coverage across 1 modules: 2\/2 /m, 'both outcomes count as branches';
-        unlike $result->{stdout}, qr/^condition coverage /m, 'the release result keeps its two criteria';
-    }
-}
+} 0, 1;
+my ( $complete, $partial ) = @runs;
+is $complete->{status}, 0, 'observing both sides of the guard passes the floor' or diag $complete->{stderr};
+like $complete->{stdout},   qr/^branch coverage across 1 modules: 2\/2 /m, 'both outcomes count as branches';
+unlike $complete->{stdout}, qr/^condition coverage /m,                     'the release result keeps its two criteria';
+
+subtest 'the coverage gate rejects an unobserved outcome' => sub {
+    isnt $partial->{status}, 0, 'observing one side of the guard fails the floor';
+    like $partial->{stderr}, qr/^branch coverage 1\/2 is below 1\/1$/m, 'only one outcome was observed';
+};
+Gate::checked( 'instrumented runs', scalar @runs, at_least => 2 );
 done_testing;
