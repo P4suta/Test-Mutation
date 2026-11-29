@@ -184,7 +184,8 @@ jobs:
             throw 'The downloaded CPAN archive has a different SHA-256'
           }
           $env:TEST_MUTATION_DISTRIBUTION = $archive
-          $env:TMPDIR = $env:RUNNER_TEMP
+          # DBD::SQLite needs short file names when it tests accented paths on Windows.
+          $env:TMPDIR = Join-Path $env:LOCALAPPDATA 'Temp'
           perl -S prove -lv xt/install
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
