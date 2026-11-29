@@ -58,6 +58,7 @@ sub absolute {
         return unless defined $base;
         my ($drive) = File::Spec::Win32->splitpath($base);
         return if length($volume) && uc($drive) ne uc($volume);
+
         if ($kind) {
             $path = $drive . $path;
         }
@@ -81,9 +82,27 @@ Test::Mutation::Windows::LexicalPath - resolve Windows paths in the target Perl
 =head1 DESCRIPTION
 
 The shim and the compiler observer run on Perl 5.10 and later.
-C<encoding> uses the driver's ANSI code page for interpreters without C<Win32::GetACP>.
-C<characters> decodes filesystem bytes and C<bytes> encodes characters using that code page.
-C<absolute> returns the absolute path as native bytes with forward slashes.
-An undefined result means the interpreter could not represent the path.
+
+=head1 FUNCTIONS
+
+=head2 encoding
+
+Reads the system ANSI code page once and stores the encoding name in the supplied scalar reference.
+The driver supplies a fallback code page for target interpreters without C<Win32::GetACP>.
+An empty name means the code page is unknown.
+
+=head2 characters
+
+Decodes filesystem bytes with the supplied encoding callback and preserves Perl character strings.
+Returns C<undef> when the decoder cannot consume the entire path.
+
+=head2 bytes
+
+Encodes a character path for the native filesystem and returns C<undef> when a character has no representation.
+
+=head2 absolute
+
+Returns the absolute path as native bytes with forward slashes.
+Returns C<undef> when the target interpreter cannot resolve the drive directory or represent the path.
 
 =cut
