@@ -457,7 +457,8 @@ subtest 'POSIX stream and wait failures report their system cause' => sub {
     {
         local $failing{waitpid} = $$;
         my $cause = do { local $! = Errno::ECHILD(); "$!" };
-        like pooled(), qr/\Acannot wait for a process: \Q$cause\E/, 'an unavailable command status gives its system cause';
+        like pooled(), qr/\Acannot wait for a process: \Q$cause\E/,
+          'an unavailable command status gives its system cause';
     }
 };
 {

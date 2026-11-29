@@ -33,7 +33,7 @@ sub changed ( $root, $revision ) {
 
 sub _git ( $root, $revision, @arguments ) {
     my @command = ( 'git', '--no-optional-locks', '-C', $root, @arguments );
-    my $cwd = Cwd::getcwd();
+    my $cwd     = Cwd::getcwd();
     $cwd = File::Spec->file_name_is_absolute($root) ? $root : q{.} if !defined $cwd;
     my $attempt = Test::Mutation::Try::attempt( sub { return Test::Mutation::Pool::capture( \@command, $cwd ) } );
     if ( exists $attempt->{error} ) {
