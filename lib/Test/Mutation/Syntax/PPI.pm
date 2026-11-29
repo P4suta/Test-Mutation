@@ -877,12 +877,9 @@ sub _token_site ( $context, $token ) {
 sub _literal_kind ($token) {
     return 'word' if $token->isa('PPI::Token::Word');
     return        if $token->isa('PPI::Token::Prototype');
-    if ( $token->isa('PPI::Token::Number::Version') && $token->content !~ /[.]/ ) {
-        my $next = $token->snext_sibling;
-        return
-          if _is_operator( $next, '=>' )
-          || _subscript_delimiter( scalar $token->sprevious_sibling, $next, $token->parent ) eq '{';
-    }
+    return
+      if $token->isa('PPI::Token::Number::Version')
+      && _is_quoted_key( $token, scalar $token->sprevious_sibling, scalar $token->snext_sibling );
     return 'number' if $token->isa('PPI::Token::Number');
     return 'string' if $token->isa('PPI::Token::Quote');
     return;
@@ -1224,7 +1221,7 @@ sub _word_role ( $context, $token ) {
     my $next     = $token->snext_sibling;
     my $parent   = $token->parent;
 
-    return q{} if _is_data_word( $previous, $next, $parent );
+    return q{} if _is_data_word( $token, $previous, $next );
 
     my $segment = ref $parent eq 'PPI::Statement' ? $context->{segment_of}{ refaddr $token } : undef;
     my $heads   = $segment && refaddr( $segment->{children}[0] ) == refaddr $token;
@@ -1242,16 +1239,26 @@ sub _is_operator ( $element, @contents ) {
     return scalar grep { $element->content eq $_ } @contents;
 }
 
-sub _is_data_word ( $previous, $next, $parent ) {
-    return 1 if _is_operator( $next, '=>', '->' ) || _is_operator( $previous, '->' );
+sub _is_data_word ( $token, $previous, $next ) {
+    return 1 if _is_operator( $next, '->' ) || _is_operator( $previous, '->' );
     return 1 if $previous && $previous->isa('PPI::Token::Word') && $DECLARATOR{ $previous->content };
-    return _subscript_delimiter( $previous, $next, $parent ) ne q{};
+    return _is_quoted_key( $token, $previous, $next );
 }
 
-sub _subscript_delimiter ( $previous, $next, $parent ) {
-    return q{} if $previous || $next || !$parent->isa('PPI::Statement::Expression');
-    my $subscript = $parent->parent;
-    return $subscript->isa('PPI::Structure::Subscript') ? $subscript->start->content : q{};
+sub _is_quoted_key ( $token, $previous, $next ) {
+    return 0 if $token->content =~ /\W/;
+    return 1 if _is_operator( $next, '=>' );
+    return 0 if $previous || $next;
+    my $structure = $token->parent->parent;
+    return $structure->start->content eq '{' if $structure->isa('PPI::Structure::Subscript');
+
+    # PPI reads the key/value slice of a hash symbol or a braced hash dereference as a block.
+    return 0 unless $structure->isa('PPI::Structure::Block');
+    my $hash = $structure->sprevious_sibling or return 0;
+    return $hash->raw_type eq '%' if $hash->isa('PPI::Token::Symbol');
+    return 0 unless $hash->isa('PPI::Structure::Block');
+    my $cast = $hash->sprevious_sibling;
+    return $cast && $cast->isa('PPI::Token::Cast') && $cast->content eq '%';
 }
 
 sub _is_name ($element) {
