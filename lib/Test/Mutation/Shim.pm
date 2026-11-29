@@ -66,7 +66,7 @@ sub read_spec {
 sub activate {
     my ( $spec, $record_dir ) = @_;
     return if $STATE{active};
-    $STATE{record_dir} = _untainted($record_dir);
+    $STATE{record_dir} = _record_directory( _untainted($record_dir) );
 
     my ( %by_base, %disk_files );
     my $index = 0;
@@ -214,6 +214,11 @@ sub _untainted {
     return $clean;
 }
 
+sub _record_directory {
+    my ($directory) = @_;
+    return length( $directory // q{} ) ? $directory : undef;
+}
+
 sub _keep_hook_first {
     my ($hook) = @_;
     require lib;
@@ -346,6 +351,7 @@ sub _serve {
 sub trace_source {
     my ( $index, $path, $file, $directory, $shift ) = @_;
     if ( !$STATE{active} ) {
+        $directory    = _record_directory($directory);
         %STATE        = ( active => 1, targets => [], by_path => {}, record_dir => $directory, debug_flags => $^P );
         $STATE{trace} = _install_tracer();
         $STATE{blind} = !$STATE{trace};
@@ -455,7 +461,7 @@ sub _define_dispatcher {
 
 sub _record_handle {
     my $dir = $STATE{record_dir};
-    return unless defined $dir && length $dir;
+    return unless defined $dir;
     return $STATE{record_handle} if defined $STATE{pid} && $STATE{pid} == $$;
     $STATE{pid} = $$;
     delete $STATE{record_handle};
