@@ -239,6 +239,28 @@ PERL
       'Perl evaluates array indexes and qualified calls and quotes the simple name before a fat comma';
 };
 
+sub slice_slot () { return 'CODE' }
+sub slice_pair () { return ( computed => 1 ) }
+
+subtest 'typeglob slots quote names while adjacent map blocks evaluate them' => sub {
+    my $code = <<'PERL';
+my @numbers = (*Local::glob{v1}, *$ref{v2}, *{$ref}{v3}, @{$ref}{v4}, *glob{v5.6}, *{$ref}{+v7}, map { $_ } { v8 });
+my @words = (*Local::glob{named}, *$ref{short}, *{$ref}{braced}, @{$ref}{hash_key}, *{glob_ref}{slot}, *{$ref}{+forced}, map { $_ } { body });
+PERL
+    is [ map { $_->text } sites_of( $code, 'number' )->@* ], [qw(v5.6 v7 v8)],
+      'dotted and signed slot expressions and the argument to map remain numeric sites';
+    is [ map { $_->text } sites_of( $code, 'word' )->@* ], [qw(map glob_ref forced map body)],
+      'the glob reference and the argument to map are evaluated';
+    my $glob = \*slice_index;
+    is [ *slice_index{slice_slot}, *{$glob}{slice_slot}, *{$glob}{ +slice_slot }, *{$glob}{v67.79.68.69} ],
+      [ undef, undef, \&slice_index, \&slice_index ], 'Perl looks up the literal slot or the result of the expression';
+    is [
+        map { $_ }
+        { slice_pair }
+      ],
+      [ { computed => 1 } ], 'Perl evaluates the hash constructor after the map block';
+};
+
 subtest 'excluded regions produce no sites' => sub {
     is analyze("use List::Util 1.45 qw(max);\nno warnings;\npackage Foo;\nour \$VERSION = '1.2' + 0;\n")->{sites},
       [], 'imports, pragmas, package declarations, and version assignments';

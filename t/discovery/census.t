@@ -121,13 +121,15 @@ CODE
 subtest 'the census counts builtins only in evaluated slice expressions' => sub {
     my @quoted =
       qw($h{length} @h{length} %h{length} %Local::h{length} %$ref{length} %{$ref}{length} $ref->%{length} %+{length} %-{length});
+    push @quoted, qw(@{$ref}{length} *Local::glob{length} *$ref{length} *{$ref}{length});
     for my $slice (@quoted) {
         my $counts = census_of("my \@items = $slice;")->{observed};
         is [ $counts->{Word}, $counts->{'word length'} ], [ 1, undef ], "$slice reads the named key";
     }
     for my $expression (
-        '$a[length]',   '@a[length]',  '%a[length]',    '%h{+length}',
-        '%h{(length)}', '%h{length,}', 'do { length }', '%{length}'
+        '$a[length]',   '@a[length]',       '%a[length]',    '%h{+length}',
+        '%h{(length)}', '%h{length,}',      'do { length }', '%{length}',
+        '*{length}',    '*{$ref}{+length}', 'map { $_ } { length }'
       )
     {
         my $counts = census_of("my \@items = $expression;")->{observed};
