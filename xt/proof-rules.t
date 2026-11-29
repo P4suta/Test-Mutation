@@ -145,10 +145,10 @@ PERL
     chomp $block;
     my $restore = 'POSIX::_exit(127) unless defined POSIX::sigprocmask( POSIX::SIG_SETMASK(), $previous );';
     for my $case (
-        [ $block,   'my $child = fork;',                             'after',  'blocking after the fork' ],
+        [ $block,   'my $child = fork;',                                'after',  'blocking after the fork' ],
         [ $restore, 'POSIX::_exit(127) if $linux && !setpgrp( 0, 0 );', 'before', 'unblocking before group setup' ],
-        [ $restore, q!local $SIG{TERM} = 'DEFAULT';!,                'before', 'unblocking before the disposition' ],
-        [ $restore, '$command->();',                                  'after',  'unblocking after the command starts' ],
+        [ $restore, q!local $SIG{TERM} = 'DEFAULT';!,                   'before', 'unblocking before the disposition' ],
+        [ $restore, '$command->();', 'after', 'unblocking after the command starts' ],
       )
     {
         my ( $moved, $anchor, $where, $label ) = @$case;
