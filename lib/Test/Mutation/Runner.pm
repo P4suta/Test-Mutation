@@ -791,9 +791,8 @@ sub _prepare_work ($run) {
     my $compiler = _generation_text( $COMPILER_FILE, $generation );
     my $trace    = Test::Mutation::Witness::trace_package($work);
     if ( $^O eq 'MSWin32' ) {
-        my $path    = "$work/shim/$PATH_FILE";
+        my $path    = "$work/windows-path.pm";
         my $package = "${trace}::LexicalPath";
-        Test::Mutation::Tree::make( Test::Mutation::Tree::parent($path) );
         _spew( $path, _module_text($PATH_FILE) =~ s/\Q$PATH_PACKAGE\E/$package/gr );
         $shim     = _windows_probe_text( $shim,                              $path, $package );
         $compiler = _windows_probe_text( _with_windows_code_page($compiler), $path, $package );
