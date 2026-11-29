@@ -43,6 +43,23 @@ sub replace_program { exec @_ }
 sub run_program { system @_ }
 CODE
 
+my $leading_value_calls = <<'CODE';
+sub caller_package { caller }
+sub load_file { do $_[0] }
+sub evaluate_source { eval $_[0] }
+sub descriptor { fileno $_[0] }
+sub reset_iterator { my ($table) = @_; keys %$table; return each %$table; }
+sub size { length $_[0] }
+sub uppercase { map uc($_), @_ }
+sub octal { oct $_[0] }
+sub reference_type { ref $_[0] }
+sub fields { split /,/, $_[0] }
+sub formatted { sprintf '%s', $_[0] }
+sub clear { undef $_[0] }
+sub bytes { unpack 'C*', $_[0] }
+sub entries { my ($table) = @_; values %$table }
+CODE
+
 subtest 'a token has the key of its construct' => sub {
     my $code = <<'CODE';
 my $x = -$y + 3 - 1;
@@ -288,7 +305,13 @@ subtest 'the census rejects a pattern that the analysis leaves out without a cou
 
 # The seed preserves language examples when the library stops using a particular form.
 my $SEED =
-  $account_lookups . $tied_handle . $leading_file_calls . $nested_file_calls . $output_and_process_calls . <<'CODE';
+    $account_lookups
+  . $tied_handle
+  . $leading_file_calls
+  . $nested_file_calls
+  . $output_and_process_calls
+  . $leading_value_calls
+  . <<'CODE';
 my ( $x, @list ) = ( \&code, [ 1, 2 ] );
 print { $x->[0] } "@list$#list";
 LABEL: for my $item ( @{ $x }, $_ ) { next LABEL }
