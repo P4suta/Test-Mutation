@@ -59,6 +59,48 @@ subtest 'the index refreshes ranges whose left operand starts with a method' => 
     is \@reads, [$path], 'the corrected index serves the next lookup without reparsing';
 };
 
+subtest 'a numeric mutation of an autoquoted key expires with the old analysis' => sub {
+    my $project = File::Temp::tempdir( CLEANUP => 1 );
+    my $path    = 'lib/Names.pm';
+    write_file( "$project/$path", "package Names;\nsub exports { return { v1 => 7 } }\n1;\n" );
+    my $settings = Test::Mutation::Settings::of_call( { root => $project } );
+    my $obsolete = Test::Mutation::Mutant->new(
+        id          => '3ee463eb7bca',
+        path        => $path,
+        mutator     => 'number-literal',
+        original    => 'v1',
+        replacement => 'v2',
+        description => 'replaced v1 with v2',
+        start       => 38,
+        end         => 40,
+        from        => [ 2, 24 ],
+        to          => [ 2, 26 ],
+        scope       => [ 2, 2 ],
+    );
+    {
+        local $Test::Mutation::Select::ANALYSIS_REVISION = 3;
+        my $old   = Test::Mutation::Select::resolve( config => $settings, read_only => 1 );
+        my $key   = Test::Mutation::Store::Key::digest( $old->analysis_rules_digest, $path, $old->digests->{$path} );
+        my $prior = { problem => undef, left_out => 0, refusals => [], rejected => [], mutants => [$obsolete] };
+        Test::Mutation::Store::Analysis::publish( Test::Mutation::Store::path($settings), [ [ $key, $prior ] ] );
+        my $indexed = Test::Mutation::Select::resolve( config => $settings, identifiers => [ $obsolete->id ] );
+        is [ map { $_->id } $indexed->mutants->@* ], [ $obsolete->id ],
+          'the old analysis contains the obsolete mutation';
+    }
+    my @reads;
+    no warnings 'redefine';
+    local *Test::Mutation::Syntax::PPI::analyze = sub ($source) {
+        push @reads, $source->path;
+        return $analyze->($source);
+    };
+    my $current = Test::Mutation::Select::resolve( config => $settings );
+    is \@reads, [$path], 'the new rules replace the stored analysis';
+    is [ map { $_->original } grep { $_->mutator eq 'number-literal' } $current->mutants->@* ], ['7'],
+      'the numeric value stays mutable and its autoquoted key is absent';
+    Test::Mutation::Select::resolve( config => $settings );
+    is \@reads, [$path], 'the refreshed analysis serves later lookups without parsing';
+};
+
 subtest 'a missing historical identifier names its previous file' => sub {
     my @refused;
     no warnings 'redefine';
