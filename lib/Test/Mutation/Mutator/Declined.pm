@@ -20,7 +20,6 @@ my @DECLINED = (
     [ 'an attribute belongs to a declaration'                                              => 'Attribute' ],
     [ 'the end mark of the code holds no behavior'                                         => 'Separator' ],
     [ 'the text after the data mark is no code'                                            => 'Data' ],
-    [ 'a version number names a requirement'                                               => 'Number::Version' ],
     [
         'the text of a here-document stands on the lines after its introducer, outside the span of its token' =>
           'HereDoc'
