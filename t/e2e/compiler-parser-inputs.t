@@ -67,4 +67,21 @@ rechecks_compiler_parser(
     }
 );
 
+subtest 'the Windows code page used by older target Perls is a measurement input' => sub {
+    my $page = 932;
+    no warnings qw(once redefine);
+    local *Test::Mutation::Runner::_windows_code_page = sub { return $page };    ## no critic (Variables::ProtectPrivateVars)
+    my $japanese = part(1);
+    part(2);
+    my $same_page = part(2)->{result};
+    is $same_page->stats->{baseline_tests}, 0, 'the same code page reuses passing original tests';
+    ok $same_page->reused, 'the same code page reuses measured verdicts';
+    $page = 1252;
+    my $western = part(2);
+    is $western->{result}->stats->{baseline_tests}, 1, 'changing the code page reruns the original test';
+    is $western->{result}->reused,                  0, 'changing the code page remeasures every selected mutant';
+    like dies { Test::Mutation::Merge::merge( [ $japanese, $western ] ) }, qr/measurement inputs differ/,
+      'shards measured under different code pages cannot merge';
+};
+
 done_testing;
