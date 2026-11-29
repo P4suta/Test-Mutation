@@ -2,12 +2,14 @@ use v5.36;
 use Test2::V0;
 use lib 't/lib';
 use Capability;
-use FixtureProcess qw(has_exited read_pid);
-use Config         qw(%Config);
-use Digest::SHA    ();
-use Encode         ();
-use File::Copy     ();
-use File::Temp     ();
+use FixtureProcess qw(observe_exit);
+use ManualClock;
+use Config      qw(%Config);
+use Digest::SHA ();
+use Encode      ();
+use File::Copy  ();
+use File::Temp  ();
+use Time::HiRes ();
 
 Capability::need( 'windows-native', $^O eq 'MSWin32', 'Windows job objects require native Windows' );
 require Test::Mutation::Pool;
@@ -206,30 +208,66 @@ $|=1; print "1..1\nok 1\n";
 sleep 30 if $hold;
 PERL
 
-sub child_running ($file) {
-    return !has_exited( read_pid($file) );
+sub observe_descendant ($file) {
+    my $wall  = Test::Mutation::Clock->new;
+    my $until = $wall->now + 15;
+    while ( !-s $file ) {
+        die "the descendant did not publish its PID in $file\n" if $wall->now >= $until;
+        Time::HiRes::sleep(0.01);
+    }
+    my $wait = observe_exit($file);
+    ok !$wait->(0), 'the descendant is running before the job is released';
+    return $wait;
+}
+
+sub observed_task ( $file, $hold ) {
+    my ( $wait, $result );
+    my $clock = ManualClock->new(
+        steps => [
+            sub ( $clock, @ ) {
+                $wait = observe_descendant($file);
+                open my $ack, '>', "$file.observed" or die $!;
+                close $ack or die $!;
+                $clock->move(2) if $hold;
+                return 1;
+            }
+        ]
+    );
+    my @queue = ( task( $spawn_child, [ $file, $hold ], timeout => 2 ) );
+    Test::Mutation::Pool::run(
+        jobs  => 1,
+        clock => $clock,
+        next  => sub { shift @queue },
+        done  => sub ( $task, $got ) { $result = $got; return }
+    );
+    return ( $result, $wait );
 }
 
 subtest 'the job reaps a grandchild after normal exit and timeout' => sub {
-    my $normal = "$dir/normal.pid";
-    is run_one( task( $spawn_child, [ $normal, 0 ] ) )->{passed}, 1, 'the root TAP result survives cleanup';
-    ok !child_running($normal), 'the descendant that cleared its environment has exited';
-    my $timed = "$dir/timed.pid";
-    is run_one( task( $spawn_child, [ $timed, 1 ], timeout => 2 ) )->{timed_out}, 1, 'the job reached its deadline';
-    ok !child_running($timed), 'the timed out job released its descendant';
+    my ( $normal, $normal_exit ) = observed_task( "$dir/normal.pid", 0 );
+    is $normal->{passed}, 1, 'the root TAP result survives cleanup';
+    ok $normal_exit->(1_000), 'the descendant that cleared its environment has exited';
+    my ( $timed, $timed_exit ) = observed_task( "$dir/timed.pid", 1 );
+    is $timed->{timed_out}, 1, 'the observed job reached its deadline';
+    ok $timed_exit->(1_000), 'the timed out job released its descendant';
 };
 
 subtest 'a failing completion callback releases the other job' => sub {
     my $marker      = "$dir/other.pid";
     my $until_ready = q{use Time::HiRes (); Time::HiRes::sleep(0.01) until -s $ARGV[0]; print "1..1\nok 1\n"};
+    my $wait;
     like dies {
         run_tasks(
-            sub { die "completion failed\n" },
+            sub ($result) {
+                die "the observer task failed\n" unless $result->{passed};
+                $wait = observe_descendant($marker);
+                die "completion failed\n";
+            },
             task( $spawn_child, [ $marker, 1 ] ),
             task( $until_ready, [$marker] )
         );
     }, qr/completion failed/, 'the exception reaches the caller';
-    ok !child_running($marker), 'an independent running job also released its descendant';
+    ok $wait && $wait->(1_000), 'an independent running job also released its descendant';
 };
 
 done_testing;
