@@ -87,9 +87,11 @@ subtest 'placement stays in the inspected directory when a link changes' => sub 
             return $result;
         };
         local *File::Temp::new = sub ( $class, %options ) {
-            push @temporary, $options{DIR};
-            die "unverified temporary directory\n" if $options{DIR} ne $where;
-            return $create->( $class, %options );
+            my $file      = $create->( $class, %options );
+            my $directory = $resolve->( Test::Mutation::Tree::parent( $file->filename ) );
+            push @temporary, $directory;
+            die "unverified temporary directory\n" unless defined $directory && $directory eq $where;
+            return $file;
         };
         my $installed = eval { Test::Mutation::Workspace::Slot::install( $slot, 'route/input.pm', 'placed', {} ) };
         is $installed, ['route/input.pm'], 'the inspected file is replaced after the link moves' or diag $@;

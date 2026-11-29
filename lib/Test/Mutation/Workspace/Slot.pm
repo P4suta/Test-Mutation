@@ -80,8 +80,7 @@ sub _replace ( $root, $relative, $bytes ) {
     my $target = "$real/" . Test::Mutation::Tree::name($path);
     my @stat   = stat $target;
     Test::Mutation::Error::raise( 'file-unreadable', path => $path, reason => "$!" ) unless @stat;
-    my $made =
-      Test::Mutation::Try::attempt( sub { File::Temp->new( TEMPLATE => '.mutation-XXXXXX', DIR => $real ) } );
+    my $made = Test::Mutation::Try::attempt( sub { File::Temp->new( TEMPLATE => "$real/.mutation-XXXXXX" ) } );
     Test::Mutation::Error::raise( 'file-unwritable', path => $path, reason => "$made->{error}" )
       if exists $made->{error};
     my $output = $made->{value};
