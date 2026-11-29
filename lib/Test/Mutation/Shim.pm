@@ -571,7 +571,7 @@ sub _native_lookup {
         if ( $status == 0 && open my $result, '<:raw', "$reply/key" ) {
             my $line = <$result>;
             ($key) = $line =~ /\A(\d+-\d+)\z/ if defined $line;
-            close $result;
+            close $result or undef $key;
         }
     }
     unlink "$reply/key";
