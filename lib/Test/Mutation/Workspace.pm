@@ -54,7 +54,8 @@ sub acquire ($project) {
 sub _temporary_parent ($project) {
     my $root = Test::Mutation::Tree::physical($project);
     Test::Mutation::Error::raise( 'directory-missing', path => $project ) if !defined $root;
-    my $selected = File::Spec->tmpdir;
+    my $selected = Test::Mutation::Tree::configured_temporary_root();
+    $selected = File::Spec->tmpdir unless defined $selected;
     local %ENV = %ENV;
     delete @ENV{qw(TMPDIR TMP TEMP)};
     for my $candidate ( $selected, File::Spec->tmpdir ) {

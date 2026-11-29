@@ -7,6 +7,7 @@ use File::Copy      ();
 use File::Find      ();
 use File::Spec      ();
 use List::Util      ();
+use Scalar::Util    ();
 use Time::HiRes     ();
 use Types::Standard qw(ArrayRef Bool CodeRef HashRef Int Maybe Optional Slurpy Str Undef);
 use Type::Params    qw(signature_for);
@@ -118,6 +119,16 @@ sub _make ($path) {
     my $reason = "$!";
     return $made if $!{EEXIST} && -d $path;
     return Test::Mutation::Error::raise( 'directory-uncreatable', path => $path, reason => $reason );
+}
+
+signature_for configured_temporary_root => ( positional => [], returns => Maybe [Str] );
+
+sub configured_temporary_root () {
+    return unless $^O eq 'MSWin32';
+    for my $path ( @ENV{qw(TMPDIR TEMP TMP)} ) {
+        return absolute($path) if defined $path && !Scalar::Util::tainted($path) && -d $path && -w _;
+    }
+    return;
 }
 
 signature_for temporary => ( positional => [ Str, Str ], returns => Str );
@@ -473,6 +484,11 @@ Callers resolve symbolic links before checking their destinations.
     my $made = Test::Mutation::Tree::make( "$root/.mutation", "$root/mutation-report" );
 
 Creates each directory with every parent that it lacks, and returns the number of new directories.
+
+=head2 configured_temporary_root
+
+Returns the first usable Windows directory named by C<TMPDIR>, C<TEMP>, or C<TMP> as an absolute native path.
+Returns C<undef> when the caller should use its default temporary directory selection.
 
 =head2 temporary
 
