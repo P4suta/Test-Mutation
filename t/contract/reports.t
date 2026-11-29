@@ -79,6 +79,28 @@ subtest 'the report publisher stages files in their CP932 directory' => sub {
       'the output directory and the parent of the staged file both preserve the native name';
 };
 
+subtest 'publishing an existing report through a file link updates its target' => sub {
+    my $scratch = Space::scratch();
+    my $name    = 'linked-report';
+    my $target  = write_file( "$scratch/$name/previous.json", qq[{"previous":true}\n] );
+    my $link    = "$scratch/$name/mutation.json";
+    my $linked  = eval { symlink 'previous.json', $link } ? 1 : 0;
+    return unless Capability::has( 'file-symlinks', $linked, 'the account cannot create a file symbolic link' );
+    my $config = Test::Mutation::Settings::of_call( { root => $scratch, report_dir => $name } );
+    my $sample = Samples::result( statuses => ['Survived'] );
+    Test::Mutation::CLI->can('_file_reports')->( $sample, $config, ['json'] );
+    is readlink($link), 'previous.json', 'the original relative link survives publication';
+    my $expected = Test::Mutation::Report::Json::render(
+        $sample,
+        high => $config->threshold_high,
+        low  => $config->threshold_low
+    );
+    my $json = JSON::PP->new->utf8;
+    is $json->decode( Test::Mutation::Source::read_bytes($target) ),
+      $json->decode( Encode::encode( 'UTF-8', $expected ) ),
+      'the target receives the complete replacement report';
+};
+
 sub violation ( $gate, $what, $one, $format ) {
     push $violations{$gate}->@*, [ $what, $one, $format ];
     return;
