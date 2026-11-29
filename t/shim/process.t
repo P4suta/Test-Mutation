@@ -39,12 +39,13 @@ subtest 'a child perl started through PERL5OPT gets the mutant' => sub {
 subtest 'a forked child that loads the target records the serve' => sub {
     my $root = prepare(<<'PERL');
 my $pid = fork;
+die "fork: $!" unless defined $pid;
 if ( !$pid ) {
     require Foo::Bar;
     print 'forked=', Foo::Bar::answer(), "\n";
     exit 0;
 }
-waitpid $pid, 0;
+waitpid($pid, 0) == $pid or die "wait for target child: $!";
 PERL
     my $run = run_perl(
         root => $root,

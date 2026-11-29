@@ -70,6 +70,38 @@ sub run_in_project (@command) {
 
 sub record () { return run_in_project( 'sh', $runner ) }
 
+sub run_mounts ($arguments) {
+    my ($options) = $arguments =~ /^run\n(.*?)^sha256:[a-f0-9]{64}\n/ms;
+    die 'missing Docker run image' unless defined $options;
+    my @options = split /\n/, $options;
+    my @mounts;
+    while (@options) {
+        my $option = shift @options;
+        if ( $option =~ /\A(?:--(?:mount|tmpfs|volume|volumes-from)|-v)\z/ ) {
+            die "missing Docker option value for $option" if !@options;
+            push @mounts, "$option=" . shift @options;
+        }
+        elsif ( $option =~ /\A(--(?:mount|tmpfs|volume|volumes-from))=(.*)\z/ || $option =~ /\A(-v)(.+)\z/ ) {
+            push @mounts, "$1=$2";
+        }
+    }
+    return \@mounts;
+}
+
+sub expected_mounts ($hints) {
+    return bag {
+        item('--tmpfs=/work:exec,size=3g,uid=1000,gid=1000,mode=0755');
+        item('--tmpfs=/tmp:exec,size=512m,mode=1777');
+        item(
+            match(
+                qr{\A--mount=type=bind,source=\Q$project\E/mutation-report/[.]self-measurement[.][^/,]+/candidate[.]bundle,target=/candidate[.]bundle,readonly\z}
+            )
+        );
+        item("--mount=type=bind,source=$hints,target=/hints,readonly") if defined $hints;
+        end;
+    };
+}
+
 my ( $status, $events ) = record()->@*;
 is $status, 0, 'the checked release can record success';
 my @events = split /\n/, $events;
@@ -119,31 +151,77 @@ subtest 'the pre-push gate checks the same clean commit on every interpreter' =>
 my $dirty = record();
 isnt $dirty->[0], 0,   'a dirty checkout is refused before testing';
 is $dirty->[1],   q{}, 'a dirty checkout starts no gate and changes no status';
-subtest 'the local release tasks run a cold measurement with optional reports' => sub {
+subtest 'the local release tasks run a cold measurement in a bounded container' => sub {
     my $config = TOML::Tiny::from_toml( Test::Mutation::Source::read_bytes('mise.toml') );
     my $tasks  = $config->{tasks};
     is $tasks->{'record-release-check'}{run}, 'sh xt/bin/record-release-check',
       'the recording task executes the checked release script';
+    my @release = $tasks->{'release-gate'}{run}->@*;
+    is $release[-1], 'mise run mutation-gate', 'the full inventory runs after compatibility and installation checks';
     my @steps = $tasks->{'mutation-gate'}{run}->@*;
-    is [ @steps[ 1, 2 ] ], [ 'prove -l xt/release', 'mise run discover-mutants' ],
-      'the local gate verifies the completed inventory and the installed corpus';
-    tool( 'perl', <<'SH' );
-test -z "${TEST_MUTATION_DETECTOR_DIR+x}"
-printf '%s\n' "$@" > "$CHECK_LOG"
+    is [ @steps[ 0, 2 ] ], [ 'mise run discover-mutants', 'prove -l xt/release' ],
+      'the corpus runs before the full inventory and the resulting report is verified';
+    is $steps[1], 'sh xt/bin/measure-self-in-container', 'self-measurement runs through the container launcher';
+    is $tasks->{mutation}{run},           $steps[1],                       'the developer task uses the same isolation';
+    is $tasks->{'discover-mutants'}{run}, "$steps[1] prove -l xt/mutants", 'the corpus also runs in isolation';
+    tool( 'docker', <<'SH' );
+printf '%s\n' "$@" >> "$CHECK_LOG"
+case "$1" in
+    build) printf 'sha256:%064d\n' 1 ;;
+    run)
+        if [ -z "${MISSING_REPORT:-}" ]; then printf '%s\n' '{}'; fi
+        exit "${MEASURE_EXIT:-0}" ;;
+    *) exit 2 ;;
+esac
 SH
     my $directory = "$scratch/prior reports";
     write_file( "$directory/one.json",      q{} );
     write_file( "$directory/two days.json", q{} );
-    local $ENV{PATH}                       = "$scratch/bin:$ENV{PATH}";
-    local $ENV{CHECK_LOG}                  = $log;
     local $ENV{TEST_MUTATION_DETECTOR_DIR} = $directory;
-    is system( 'sh', '-ec', $steps[0] ), 0, 'the scheduling input stays outside the measured environment';
-    is Test::Mutation::Source::read_bytes($log),
-      "xt/bin/confirm-self-measurement\n$directory/one.json\n$directory/two days.json\n",
-      'the measurement receives both filenames as separate arguments';
-    delete $ENV{TEST_MUTATION_DETECTOR_DIR};
-    is system( 'sh', '-ec', $steps[0] ), 0, 'the full measurement can run on a fresh machine';
-    is Test::Mutation::Source::read_bytes($log), "xt/bin/confirm-self-measurement\n",
-      'a fresh machine supplies no reports';
+    write_file( "$project/source", "tracked\n" );
+    my $script = Cwd::abs_path('xt/bin') . '/measure-self-in-container';
+    my ( $exit, $arguments ) = run_in_project( 'sh', $script )->@*;
+    is $exit, 0, 'the container supplies a report';
+
+    for my $setting (
+        '--pid=',                           '--network=none',
+        '--read-only',                      '--cap-drop=ALL',
+        '--security-opt=no-new-privileges', '--user=1000:1000',
+        '--cpus=3',                         '--memory=4g',
+        '--pids-limit=1024'
+      )
+    {
+        like $arguments, qr/^\Q$setting\E$/m, "self-measurement passes $setting to Docker";
+    }
+    is run_mounts($arguments), expected_mounts($directory),
+      'only the read-only bundle and detector hints come from the host';
+    for my $extra ( "--mount\ntype=bind,source=$scratch,target=/extra", "-v$scratch:/extra", '--volumes-from=extra' ) {
+        my $changed = $arguments =~ s/(?=^sha256:)/$extra\n/rm;
+        isnt run_mounts($changed), expected_mounts($directory), 'an additional mount fails the isolation check';
+    }
+    is Test::Mutation::Source::read_bytes("$project/mutation-report/mutation.json"), "{}\n",
+      'the release reads the new report from the container';
+
+    local $ENV{TEST_MUTATION_DETECTOR_DIR} = q{};
+    my $fresh = run_in_project( 'sh', $script );
+    is $fresh->[0],               0,                      'the full measurement can run without earlier reports';
+    is run_mounts( $fresh->[1] ), expected_mounts(undef), 'a fresh run mounts only the read-only bundle from the host';
+
+    {
+        local $ENV{MISSING_REPORT} = 1;
+        isnt run_in_project( 'sh', $script )->[0], 0, 'a missing report rejects the run despite an earlier report';
+        my $corpus = run_in_project( 'sh', $script, qw(prove -l xt/mutants) );
+        is $corpus->[0], 0, 'the corpus requires its own test exit and no self-measurement report';
+        is run_mounts( $corpus->[1] ), expected_mounts(undef),
+          'the corpus mounts only the read-only bundle from the host';
+        like $corpus->[1], qr/^prove\n-l\nxt\/mutants\n\z/m, 'the test command reaches the isolated runtime';
+        like $corpus->[1], qr/^--cpus=2\n--memory=8g\n--memory-swap=8g$/m,
+          'the corpus keeps its larger working set under a fixed memory limit';
+    }
+    my $unknown = run_in_project( 'sh', $script, 'unsupported' );
+    isnt $unknown->[0], 0,   'the launcher rejects an unsupported check';
+    is $unknown->[1],   q{}, 'the invalid check starts no container';
+    local $ENV{MEASURE_EXIT} = 19;
+    is run_in_project( 'sh', $script )->[0], 19, 'the gate rejects the container failure';
 };
 done_testing;

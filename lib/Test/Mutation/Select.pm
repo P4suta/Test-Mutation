@@ -5,16 +5,17 @@ use File::Spec      ();
 use Types::Standard qw(ArrayRef Bool HashRef InstanceOf Maybe Optional Str Undef);
 use Type::Params    qw(signature_for);
 use Digest::SHA     ();
-use File::Basename  ();
-use POSIX           ();
 use Test::Mutation::Diff;
 use Test::Mutation::Git;
 use Test::Mutation::Mutator::Catalog;
+use Test::Mutation::Pool;
 use Test::Mutation::Project;
 use Test::Mutation::Selection;
 use Test::Mutation::Signals;
 use Test::Mutation::Source;
 use Test::Mutation::Suppression;
+use Test::Mutation::Tree;
+use Test::Mutation::Try;
 use Test::Mutation::Error;
 use Test::Mutation::Types qw(PathSelection);
 use Test::Mutation::Store::Key;
@@ -45,19 +46,26 @@ sub _ranges ( $operand, $lines ) {
 signature_for paths => ( positional => [ Str, ArrayRef [Str], ArrayRef [Str] ], returns => PathSelection );
 
 sub paths ( $root, $operands, $sources ) {
+    return {} unless $operands->@*;
+    return _paths( _project_root($root), $operands, $sources );
+}
+
+sub _paths ( $root, $operands, $sources ) {
     my %selected;
     for my $operand ( $operands->@* ) {
         my ( $path, $lines ) = ($operand);
-        ( $path, $lines ) = ( $1, $2 ) if !-e File::Spec->rel2abs( $path, $root ) && $operand =~ /\A(.+):([^:]*)\z/;
-        my $absolute = File::Spec->rel2abs( $path, $root );
+        my $absolute = Test::Mutation::Tree::absolute( $path, $root );
+        if ( !-e $absolute && $operand =~ /\A(.+):([^:]*)\z/ ) {
+            ( $path, $lines ) = ( $1, $2 );
+            $absolute = Test::Mutation::Tree::absolute( $path, $root );
+        }
         _refuse( $operand, 'the path does not exist' ) if !length $path || !-e $absolute;
-        my $relative  = File::Spec->abs2rel( Cwd::abs_path($absolute), $root );
+        my $physical = Test::Mutation::Tree::physical($absolute);
+        _refuse( $operand, 'the path does not exist' ) unless defined $physical;
         my $directory = -d $absolute;
         _refuse( $operand, 'a line range needs a file' ) if defined $lines && ( $directory || !length $lines );
-        my $ranges = defined $lines ? _ranges( $operand, $lines ) : [];
-        my @matches =
-          grep { $_ eq $relative || ( $directory && ( $relative eq q{.} || index( $_, "$relative/" ) == 0 ) ) }
-          $sources->@*;
+        my $ranges  = defined $lines ? _ranges( $operand, $lines ) : [];
+        my @matches = _matching_sources( $root, $sources, $directory, $absolute, $physical );
         _refuse( $operand, 'no selected source matches the path' ) if !@matches;
 
         for my $file (@matches) {
@@ -67,6 +75,17 @@ sub paths ( $root, $operands, $sources ) {
         }
     }
     return \%selected;
+}
+
+sub _matching_sources ( $root, $sources, $directory, @paths ) {
+    for my $path (@paths) {
+        my $relative = Test::Mutation::Tree::relative( $root, $path );
+        my @matches =
+          grep { $_ eq $relative || ( $directory && ( $relative eq q{.} || index( $_, "$relative/" ) == 0 ) ) }
+          $sources->@*;
+        return @matches if @matches;
+    }
+    return;
 }
 
 signature_for resolve => (
@@ -96,7 +115,8 @@ signature_for operand_paths => (
 );
 
 sub operand_paths ( $config, $operands ) {
-    return paths( $config->root, $operands, _files( $config, $config->root, 'source', {} ) );
+    my $root = _project_root( $config->root );
+    return _paths( $root, $operands, _files( $config, $root, 'source', {} ) );
 }
 
 sub _rules_digest ( $config, $version, $mutators ) {
@@ -125,15 +145,19 @@ sub measurement_rules ( $config, $selection ) {
     return Test::Mutation::Store::Key::digest( $rules, $selection->catalog_digest );
 }
 
-sub resolve ($arg) {
-    my $config = $arg->config;
-    my $root   = $config->root;
+sub _project_root ($requested) {
+    my $root = Test::Mutation::Tree::physical($requested);
     Test::Mutation::Error::raise(
         'directory-closed',
-        directory => $root,
+        directory => $requested,
         reason    => 'expected an accessible directory'
-    ) if !-d $root || !-x $root;
-    $root = Cwd::abs_path($root);
+    ) if !defined $root || !-d $root || !-x $root;
+    return $root;
+}
+
+sub resolve ($arg) {
+    my $config   = $arg->config;
+    my $root     = _project_root( $config->root );
     my $mutators = Test::Mutation::Mutator::Catalog::choose(
         profile => $config->profile,
         enable  => $config->enable,
@@ -146,7 +170,7 @@ sub resolve ($arg) {
     my $tests   = _files( $config, $root, 'test',   \%matches );
     my $changed = $arg->changed
       // ( defined $config->since ? Test::Mutation::Git::changed( $root, $config->since ) : undef );
-    my $paths    = $arg->operands->@* ? paths( $root, $arg->operands, $files ) : $arg->paths;
+    my $paths    = $arg->operands->@* ? _paths( $root, $arg->operands, $files ) : $arg->paths;
     my $prefixes = $arg->identifiers || $config->mutant;
     my @pending;
     my $analysis = _analysis(
@@ -276,29 +300,31 @@ sub _files ( $config, $root, $name, $matches ) {
 }
 
 sub _interpreter ( $root, $name ) {
-    my @candidates =
-      $name =~ m{/}
-      ? ( File::Spec->rel2abs( $name, $root ) )
-      : map { File::Spec->rel2abs( File::Spec->catfile( $_, $name ), $root ) } File::Spec->path;
-    my ($program) = grep { -f $_ && -x _ } @candidates;
+    my $spelling = $name;
+    my @search   = File::Spec->path;
+    if ( $^O eq 'MSWin32' ) {
+        require Test::Mutation::Windows::Path;
+        ( $spelling, @search ) = map { Test::Mutation::Windows::Path::characters($_) } $name, @search;
+    }
+    my ( $volume, $directory, $file ) = File::Spec->splitpath($spelling);
+    my $executable = $^O eq 'MSWin32' && $file !~ /[.]/ ? "$spelling.exe" : $spelling;
+    my @locations =
+      length $volume || length $directory
+      ? ($executable)
+      : map { File::Spec->catfile( $_, $executable ) } @search;
+    my ($program) = grep { -f $_ && -x _ } map { Test::Mutation::Tree::absolute( $_, $root ) } @locations;
     Test::Mutation::Error::raise( 'interpreter-invalid', program => $name ) if !defined $program;
     return ( $program, 0 + $] )                                             if $program eq $^X;
-    my $pid = open my $answer, q{-|};
-    Test::Mutation::Error::raise( 'interpreter-invalid', program => $name ) if !defined $pid;
-    _print_version($program)                                                if !$pid;
-    my $version = join q{}, readline $answer;
-    my $ok      = close $answer;
+    delete local $ENV{PERL5OPT};
+    my $attempt = Test::Mutation::Try::attempt(
+        sub { return Test::Mutation::Pool::capture( [ $program, '-e', 'print $]' ], Cwd::getcwd() ) } );
+    my $result = $attempt->{value};
     Test::Mutation::Error::raise( 'interpreter-invalid', program => $name )
-      if !$ok || $version !~ /\A[0-9]+(?:[.][0-9]+)?\z/ || $version < 5.010;
+      if !$result || $result->{exit} || $result->{signal};
+    my $version = $result->{output};
+    Test::Mutation::Error::raise( 'interpreter-invalid', program => $name )
+      if $version !~ /\A[0-9]+(?:[.][0-9]+)?\z/ || $version < 5.010;
     return ( $program, 0 + $version );
-}
-
-sub _print_version ($program) {
-    delete $ENV{PERL5OPT};
-    open STDERR, '>', File::Spec->devnull or POSIX::_exit(126);
-    no warnings 'exec';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
-    exec {$program} $program, '-e', 'print $]';
-    return POSIX::_exit(127);
 }
 
 signature_for by_id => (
@@ -318,9 +344,9 @@ signature_for outputs => ( positional => [ InstanceOf ['Test::Mutation::Config']
 sub outputs ( $config, $summary ) {
     my %wanted = map { $_ => 1 } $config->format->@*;
     if ( $wanted{json} || $wanted{html} ) {
-        my $directory = File::Spec->rel2abs( $config->report_dir, $config->root );
+        my $directory = Test::Mutation::Tree::absolute( $config->report_dir, $config->root );
         my $parent    = $directory;
-        $parent = File::Basename::dirname($parent) while !lstat $parent;
+        $parent = Test::Mutation::Tree::parent($parent) while !lstat $parent;
         Test::Mutation::Error::raise(
             'directory-uncreatable',
             path   => $config->report_dir,
@@ -332,14 +358,14 @@ sub outputs ( $config, $summary ) {
         }
     }
     if ( $config->github && defined $summary && length $summary ) {
-        my $path = File::Spec->rel2abs( $summary, $config->root );
+        my $path = Test::Mutation::Tree::absolute( $summary, $config->root );
         _writable_file($path);
     }
     return;
 }
 
 sub _writable_file ($path) {
-    my $parent = File::Basename::dirname($path);
+    my $parent = Test::Mutation::Tree::parent($path);
     my $ok     = -e $path || -l $path ? -f $path && -w _ : -d $parent && -x _ && -w _;
     Test::Mutation::Error::raise( 'file-unwritable', path => $path, reason => 'expected a writable file' ) if !$ok;
     return;

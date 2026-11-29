@@ -6,6 +6,7 @@ use File::Spec  ();
 use JSON::PP    ();
 use POSIX       ();
 use Time::HiRes ();
+use Discovery::Child;
 use Discovery::Project;
 
 # The one place that starts the tool and reads what it reports.
@@ -121,20 +122,27 @@ sub _become ( $root, $environment, $files, $command ) {
 
 # The tool ends its tests when a signal asks it to end, so the request comes before the force.
 sub _end ($pid) {
-    kill 'TERM', $pid;
+    my ( $waited, $status ) = Discovery::Child::signal_if_running( 'TERM', $pid );
+    die "cannot wait for the discovery child: $!\n" if $waited < 0;
+    return $status                                  if $waited;
     my $deadline = Time::HiRes::time() + $END_SECONDS;
     while ( Time::HiRes::time() < $deadline ) {
-        return $? if waitpid( $pid, POSIX::WNOHANG ) == $pid;
+        ( $waited, $status ) = Discovery::Child::observe( $pid, POSIX::WNOHANG() );
+        die "cannot wait for the discovery child: $!\n" if $waited < 0;
+        return $status                                  if $waited;
         Time::HiRes::sleep($POLL_SECONDS);
     }
-    kill 'KILL', -$pid, $pid;
-    waitpid $pid, 0;
-    return $?;
+    ( $waited, $status ) = Discovery::Child::signal_if_running( 'KILL', $pid, 1 );
+    ( $waited, $status ) = Discovery::Child::observe( $pid, 0 ) unless $waited;
+    die "cannot wait for the discovery child: $!\n" if $waited < 0;
+    return $status;
 }
 
 sub _await ( $pid, $limit, $poll, $tick ) {
     while (1) {
-        return ( $?,         0 ) if waitpid( $pid, POSIX::WNOHANG ) == $pid;
+        my ( $waited, $status ) = Discovery::Child::observe( $pid, POSIX::WNOHANG() );
+        die "cannot wait for the discovery child: $!\n" if $waited < 0;
+        return ( $status,    0 ) if $waited;
         return ( _end($pid), 1 ) if Time::HiRes::time() > $limit;
         $tick->();
         Time::HiRes::sleep($poll);
@@ -154,7 +162,7 @@ sub execute ( $self, $project, $temporary, %settings ) {
     my $pid     = fork;
     die "fork: $!"                                              if !defined $pid;
     _become( $project->root, \%environment, $files, \@command ) if !$pid;
-    $RUNNING{$pid} = 1;
+    $RUNNING{$pid} = $$;
 
     my %at   = ( pid => $pid, temporary => $temporary, root => $project->root, stderr => "$files/stderr" );
     my $tick = sub {
@@ -314,8 +322,9 @@ $SIG{TERM} = sub { exit 143 };
 END {
     my $status = $?;
     for my $pid ( keys %RUNNING ) {
-        kill 'KILL', -$pid, $pid;
-        waitpid $pid, 0;
+        next if $RUNNING{$pid} != $$;
+        my ($waited) = Discovery::Child::signal_if_running( 'KILL', $pid, 1 );
+        Discovery::Child::observe( $pid, 0 ) unless $waited;
     }
     $? = $status;    ## no critic (Variables::RequireLocalizedPunctuationVars)
 }

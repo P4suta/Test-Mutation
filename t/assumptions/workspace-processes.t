@@ -1,10 +1,21 @@
 use v5.36;
 use Test2::V0;
 use Fcntl      qw(:flock F_GETFD FD_CLOEXEC);
-use File::Path qw(make_path);
 use File::Temp ();
 use POSIX      ();
+use lib 't/lib';
+use Capability;
+my @signals;
+
+BEGIN {
+    *CORE::GLOBAL::kill = sub {
+        push @signals, [@_];
+        return 0;
+    };
+}
 use Test::Mutation::Workspace::Processes;
+
+Capability::need( 'posix-processes', $^O ne 'MSWin32', 'workspace leases use inherited POSIX file descriptors' );
 
 my $root  = File::Temp::tempdir( CLEANUP => 1 );
 my $lease = "$root/processes";
@@ -34,63 +45,75 @@ subtest 'the lease survives exec and blocks an exclusive cleanup lock' => sub {
       'a missing lease cannot prove that cleanup finished';
 };
 
-subtest 'proc identifies an eligible process once by device and inode' => sub {
-    my $holders = \&Test::Mutation::Workspace::Processes::_proc_holders;    ## no critic (Variables::ProtectPrivateVars)
-    my $holds   = \&Test::Mutation::Workspace::Processes::_holds_lease;     ## no critic (Variables::ProtectPrivateVars)
-    my $proc    = "$root/proc";
-    my ( $holder, $decoy, $gone ) = map { $$ + $_ } 1 .. 3;
-    make_path( "$proc/$holder/fd", "$proc/$decoy/fd", "$proc/$gone", "$proc/$$/fd", "$proc/notes/fd" );
-    for my $path ( "$holder/fd/4", "$holder/fd/9", "$decoy/fd/non_numeric", "$$/fd/5", 'notes/fd/6' ) {
-        symlink $lease, "$proc/$path" or die $!;
+subtest 'the marker records the device and inode of the opened POSIX lease' => sub {
+    open my $file, '<', $lease or die "open lease: $!";
+    my ( $device, $inode ) = ( stat $file )[ 0, 1 ];
+    my $header = "Test::Mutation workspace\n";
+    my $marker = Test::Mutation::Workspace::Processes::marker($file);
+    is $marker, "$header$device:$inode\n", 'the marker identifies the opened file';
+    ok Test::Mutation::Workspace::Processes::finish( $lease, $marker ), 'the original unlocked lease can finish';
+    for my $identity ( [ $device + 1, $inode ], [ $device, $inode + 1 ] ) {
+        my $other = $header . join( q{:}, @$identity ) . "\n";
+        ok !Test::Mutation::Workspace::Processes::finish( $lease, $other ), 'a different lease cannot finish the run';
     }
-    symlink "$root",         "$proc/$decoy/fd/2" or die $!;
-    symlink "$root/deleted", "$proc/$decoy/fd/3" or die $!;
-    my ( $dev, $ino ) = ( stat $lease )[ 0, 1 ];
-    ok !$holds->( "$proc/absent", [ $dev, $ino ] ), 'an absent process cannot hold a lease';
-    local $SIG{__WARN__} = sub { die @_ };
-    is [ $holders->( [ $dev, $ino ], $proc ) ], ["$holder"],
-      'only another process with a matching numbered descriptor is selected';
-    for my $other ( [ $dev + 1, $ino ], [ $dev, $ino + 5000 ] ) {
-        is [ $holders->( $other, $proc ) ], [], 'both fields of the file identity must match';
+    {
+        local $^O = 'MSWin32';
+        is Test::Mutation::Workspace::Processes::marker($file), $header, 'Windows retains its Job Object marker';
+        ok Test::Mutation::Workspace::Processes::finish( $lease,  $header ), 'Windows accepts its original marker';
+        ok !Test::Mutation::Workspace::Processes::finish( $lease, $marker ), 'Windows rejects an unrelated marker';
     }
-    is [ $holders->( [ $dev, $ino ], "$proc/absent" ) ], [],
-      'an unavailable process list supplies no process identifiers';
 };
 
-subtest 'lsof output is accepted only after a successful lookup for the current user and lease' => sub {
-    my $holders = \&Test::Mutation::Workspace::Processes::_lsof_holders;    ## no critic (Variables::ProtectPrivateVars)
-    my $bin     = "$root/bin";
-    make_path($bin);
-    open my $program, '>', "$bin/lsof" or die $!;
-    print {$program} "#!$^X\n", <<'PROGRAM' or die $!;
-use strict;
-use warnings;
-my $path = pop @ARGV;
-exit 2 unless join(' ', @ARGV) eq "-nP -w -a -u $< -t --";
-my $parent = getppid;
-print "$parent\n0\n-2\nbad\n", $parent + 1, "\n";
-exit($path eq 'lease with spaces' ? 0 : 1);
-PROGRAM
-    close $program or die $!;
-    chmod 0755, "$bin/lsof" or die $!;
-    local $ENV{PATH} = $bin;
-    is [ $holders->('lease with spaces') ], [ $$ + 1 ],
-      'the fallback excludes the driver and malformed process identifiers';
-    is [ $holders->('lookup failed') ], [], 'a failed listing cannot authorize ending any process';
-    unlink "$bin/lsof" or die $!;
-    local $SIG{__WARN__} = sub { die @_ };
-    is [ $holders->('missing executable') ], [], 'an unavailable process-listing command gives no holders';
+subtest 'a process reading the lease stays independent of workspace cleanup' => sub {
+    pipe my $ready, my $started or die "pipe: $!";
+    pipe my $until, my $finish  or die "pipe: $!";
+    my $reader = fork;
+    die "fork: $!" unless defined $reader;
+    if ( !$reader ) {
+        close $ready  or POSIX::_exit(1);
+        close $finish or POSIX::_exit(1);
+        alarm 30;
+        open my $ordinary, '<', $lease or POSIX::_exit(1);
+        syswrite( $started, 'R' ) == 1 or POSIX::_exit(1);
+        my $count = sysread $until, my $message, 1;
+        POSIX::_exit( defined $count && $count == 0 ? 0 : 1 );
+    }
+    close $started or die "close ready pipe: $!";
+    close $until   or die "close finish pipe: $!";
+    is sysread( $ready, my $byte, 1 ), 1, 'the other process has the file open';
+    my $held = Test::Mutation::Workspace::Processes::inherit($lease);
+    ok !Test::Mutation::Workspace::Processes::finish($lease), 'a shared lock keeps the workspace active';
+    is \@signals, [], 'finishing the workspace sends no signal to an ordinary reader';
+    close $held or die "close lease: $!";
+    ok Test::Mutation::Workspace::Processes::finish($lease), 'an ordinary open does not hold the lease';
+    close $finish or die "release reader: $!";
+    is waitpid( $reader, 0 ), $reader, 'the reader exits on request';
+    is $?,                    0,       'the reader completes normally';
+};
+
+subtest 'a rename during the lock wait leaves the workspace unconfirmed' => sub {
+    for my $entry (qw(missing regular symlink)) {
+        my ( $held, $path ) = File::Temp::tempfile( DIR => $root );
+        my $marker = Test::Mutation::Workspace::Processes::marker($held);
+        flock $held, LOCK_SH or die "hold lease: $!";
+        no warnings 'redefine';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+        local *Time::HiRes::sleep = sub ($seconds) {
+            return unless defined fileno $held;
+            rename $path, "$path.original" or die "move lease: $!";
+            if ( $entry eq 'regular' ) {
+                open my $replacement, '>', $path or die "open replacement: $!";
+                close $replacement or die "close replacement: $!";
+            }
+            symlink "$path.original", $path or die "link original: $!" if $entry eq 'symlink';
+            close $held or die "close original: $!";
+        };
+        ok !Test::Mutation::Workspace::Processes::finish( $path, $marker ), "a $entry entry cannot certify cleanup";
+    }
 };
 
 subtest 'cleanup waits for the lock and observes its deadline' => sub {
-    no warnings 'redefine';                                                         ## no critic (TestingAndDebugging::ProhibitNoWarnings)
-    local *Test::Mutation::Workspace::Processes::_proc_holders = sub { return };    ## no critic (Variables::ProtectPrivateVars)
-    local *Test::Mutation::Workspace::Processes::_lsof_holders = sub { return };    ## no critic (Variables::ProtectPrivateVars)
-    {
-        local *Test::Mutation::Workspace::Processes::_proc_holders = sub { die 'unexpected process lookup' };    ## no critic (Variables::ProtectPrivateVars)
-        local *Test::Mutation::Workspace::Processes::_lsof_holders = sub { die 'unexpected process lookup' };    ## no critic (Variables::ProtectPrivateVars)
-        ok Test::Mutation::Workspace::Processes::finish($lease), 'a free lease requires no process lookup';
-    }
+    no warnings 'redefine';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+    ok Test::Mutation::Workspace::Processes::finish($lease), 'a free lease can be acquired immediately';
     for my $release ( 0, 1 ) {
         my $held = Test::Mutation::Workspace::Processes::inherit($lease);
         my ( $clock, @sleeps ) = (0);

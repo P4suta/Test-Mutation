@@ -3,12 +3,15 @@ use Test2::V0;
 use File::Temp  ();
 use POSIX       ();
 use Time::HiRes ();
+use lib 't/lib';
+use Capability;
+use FixtureProcess qw(has_exited read_pid release_script);
 use Test::Mutation::Pool;
 
 my $dir = File::Temp::tempdir( CLEANUP => 1 );
 
 # A broken pool may leave a test script behind, so each script ends on its own after a while.
-my $OWN_END = "alarm 90;\n";
+my $OWN_END = "alarm 90;\nbinmode STDOUT;\nbinmode STDERR;\n";
 
 sub script ( $name, $code ) {
     my $path = "$dir/$name";
@@ -40,12 +43,6 @@ sub run_all ( $jobs, @tasks ) {
     return \%result;
 }
 
-sub text_of ($path) {
-    open my $handle, '<', $path or return;
-    local $/ = undef;
-    return scalar readline $handle;
-}
-
 sub wait_for (@paths) {
     for ( 1 .. 100 ) {
         return 1 if !grep { !-s } @paths;
@@ -56,8 +53,7 @@ sub wait_for (@paths) {
 
 sub gone ($pid) {
     for ( 1 .. 60 ) {
-        return 1 if !kill 0, $pid;
-        return 1 if qx{ps -o stat= -p $pid 2>/dev/null} =~ /\A\s*Z/;
+        return 1 if has_exited($pid);
         Time::HiRes::sleep(0.05);
     }
     return 0;
@@ -82,7 +78,7 @@ subtest 'an error of a callback ends the tests that still run' => sub {
             done => sub ( $task, $result ) { wait_for("$sleeper.pid"); die "the callback broke\n" },
         )
     }, qr/\Athe callback broke\n\z/, 'the error passes through';
-    ok gone( text_of("$sleeper.pid") ), 'and no test is left behind';
+    ok gone( read_pid("$sleeper.pid") ), 'and no test is left behind';
 };
 
 subtest 'a test gets no descriptor beyond the standard three' => sub {
@@ -94,11 +90,18 @@ subtest 'a test gets no descriptor beyond the standard three' => sub {
     is $pooled, $alone, 'the open descriptors match a run from a shell';
 };
 
-subtest 'a test that moved into the process group of the pool is ended at its time limit' => sub {
-    my $path = script( 'joined.t', <<'PERL' );
+subtest 'a test stays outside the group of the pool and can leave the group of its supervisor' => sub {
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'POSIX lets a child choose a group in its own session' )
+      or return;
+    my $parent_group = getpgrp 0;
+    my $path         = script( 'joined.t', "my \$parent_group = $parent_group;\n" . <<'PERL' );
 $| = 1;
-setpgrp 0, getpgrp getppid;
-print "1..1\n";
+die "joined the driver group\n" if setpgrp 0, $parent_group;
+my $supervisor_group = getpgrp getppid;
+my $other_group = getpgrp(0) == $supervisor_group ? 0 : $supervisor_group;
+setpgrp 0, $other_group or die "cannot change group: $!\n";
+$SIG{TERM} = 'IGNORE';
+print "1..1\n# changed group\n";
 sleep 30;
 PERL
     my $result = do {
@@ -108,14 +111,26 @@ PERL
         alarm 0;
         $got;
     };
-    is [ $result->@{qw(timed_out passed)} ], [ 1, 0 ], 'the signal reaches the process itself';
+    is [ $result->@{qw(timed_out passed signal errors)} ], [ 1, 0, 9, q{} ],
+      'the supervisor can still kill its own unreaped child';
+    like $result->{output}, qr/# changed group/, 'the child changed its group inside the session';
     ok $result->{duration} < 10, 'without a wait for the end of its sleep';
 };
 
 subtest 'a test that leaves a child behind does not hide the output of another test' => sub {
     my $detached = script( 'leaves.t', <<'PERL' );
 $| = 1;
-if ( !fork ) { setpgrp 0, 0; open my $out, '>', "$0.child"; print {$out} $$; close $out; sleep 8; exit 0 }
+sub hold_pipe {
+    open my $out, '>', "$0.child" or die $!;
+    print {$out} $$;
+    close $out or die $!;
+    alarm 30;
+    select undef, undef, undef, 0.01 while -e $0;
+    exit 0;
+}
+hold_pipe() if @ARGV;
+if ( $^O eq 'MSWin32' ) { system(1, $^X, $0, 'child') > 0 or die "spawn: $!" }
+elsif ( !fork )         { setpgrp 0, 0; hold_pipe() }
 sleep 1 while !-s "$0.child";
 print "1..1\nok 1\n";
 PERL
@@ -123,7 +138,7 @@ PERL
     my $result = run_all( 2, task($detached), task($slow) );
     is $result->{$slow}, hash { field passed => 1; field output => "1..2\nok 1\nok 2\n"; etc },
       'the slower test is read to its end';
-    kill 'KILL', text_of("$detached.child");
+    release_script($detached);
 };
 
 subtest 'standard input of a test is empty' => sub {
@@ -176,32 +191,13 @@ subtest 'a line that arrives in two pieces is one line' => sub {
     ok Time::HiRes::time() - $started < 4, 'at once';
 };
 
-subtest 'ending an escaped group reaches a member absent from the process listing' => sub {
-    my @children;
-    for ( 1 .. 2 ) {
-        my $child = fork;
-        die "fork: $!" unless defined $child;
-        if ( !$child ) {
-            sleep 20;
-            POSIX::_exit(0);
-        }
-        push @children, $child;
-        setpgrp $child, $children[0] or die "setpgrp: $!";
-    }
-    my ( $leader, $member ) = @children;
-    my $end = Test::Mutation::Pool->can('_end_escaped');
-    $end->($leader);
-    my $ended = gone($member);
-    kill 'KILL', @children;
-    waitpid $_, 0 for @children;
-    ok $ended, 'the unlisted member of the escaped group ended with its leader';
-};
-
-subtest 'a grandchild that left the process group is ended at the time limit' => sub {
+subtest 'a grandchild in the session group is ended at the time limit' => sub {
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'POSIX process groups keep a grandchild with its test' )
+      or return;
     my $path = script( 'grand.t', <<'PERL' );
 $| = 1;
 if ( !fork ) {
-    if ( !fork ) { setpgrp 0, 0; open my $out, '>', "$0.grandchild"; print {$out} $$; close $out; sleep 30; exit 0 }
+    if ( !fork ) { open my $out, '>', "$0.grandchild"; print {$out} $$; close $out; sleep 30; exit 0 }
     sleep 30;
     exit 0;
 }
@@ -210,7 +206,7 @@ print "1..1\n";
 sleep 30;
 PERL
     is run_all( 1, task( $path, timeout => 2 ) )->{$path}{timed_out}, 1, 'the test runs into its time limit';
-    ok gone( text_of("$path.grandchild") ), 'the grandchild is ended';
+    ok gone( read_pid("$path.grandchild") ), 'the grandchild is ended';
 };
 
 sub interrupted (%setup) {
@@ -238,6 +234,8 @@ sub interrupted (%setup) {
 }
 
 subtest 'each signal that asks a program to end stops the pool under its name' => sub {
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'POSIX signals are delivered to the forked driver' )
+      or return;
     for my $signal (qw(HUP INT QUIT PIPE TERM)) {
         my $short = script( "short-$signal.t",
                 q{open my $out, '>', "$0.pid"; print {$out} $$; close $out; sleep 3; print "1..1\nok 1\n";}
@@ -249,6 +247,7 @@ subtest 'each signal that asks a program to end stops the pool under its name' =
 };
 
 subtest 'a signal leaves a test the time to clean up' => sub {
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'POSIX TERM provides the cleanup interval' ) or return;
     my $patient = script( 'patient.t', <<'PERL' );
 $SIG{TERM} = sub {
     select undef, undef, undef, 0.25;
@@ -267,6 +266,8 @@ PERL
 };
 
 subtest 'a signal ends a child that ignores it, with or without the ps command' => sub {
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'POSIX process groups contain the interrupted family' )
+      or return;
     my $code = <<'PERL';
 if ( !fork ) { $SIG{TERM} = 'IGNORE'; open my $out, '>', "$0.child"; print {$out} $$; close $out; sleep 30; exit 0 }
 $SIG{TERM} = sub { exit 0 };
@@ -274,13 +275,13 @@ sleep 30;
 PERL
     my $with = script( 'deaf-child.t', $code );
     interrupted( tasks => [$with], started => ["$with.child"] );
-    ok gone( text_of("$with.child") ), 'the child is ended';
+    ok gone( read_pid("$with.child") ), 'the child is ended';
 
     my $empty = "$dir/empty";
     mkdir $empty or die "mkdir: $!";
     my $without = script( 'deaf-child-no-ps.t', $code );
     interrupted( tasks => [$without], started => ["$without.child"], path => $empty );
-    ok gone( text_of("$without.child") ), 'the child in the group of its test is ended without ps too';
+    ok gone( read_pid("$without.child") ), 'the child in the group of its test is ended without ps too';
 };
 
 done_testing;

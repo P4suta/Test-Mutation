@@ -1,0 +1,419 @@
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#endif
+#include <windows.h>
+#include <wchar.h>
+#include "EXTERN.h"
+#include "perl.h"
+#include "XSUB.h"
+#ifndef PROC_THREAD_ATTRIBUTE_JOB_LIST
+#define PROC_THREAD_ATTRIBUTE_JOB_LIST ProcThreadAttributeValue(13, FALSE, TRUE, FALSE)
+#endif
+#ifndef FILE_RENAME_FLAG_IGNORE_READONLY_ATTRIBUTE
+#define FILE_RENAME_FLAG_IGNORE_READONLY_ATTRIBUTE 0x00000040
+#define FileRenameInfoEx ((FILE_INFO_BY_HANDLE_CLASS)22)
+#endif
+#include "native/job.h"
+
+static DWORD
+tm_replace_readonly(const WCHAR *source, const WCHAR *target)
+{
+    HANDLE file;
+    FILE_RENAME_INFO *rename;
+    DWORD capacity, bytes, length, error;
+
+    capacity = GetFullPathNameW(target, 0, NULL, NULL);
+    if (!capacity)
+        return GetLastError();
+    bytes = FIELD_OFFSET(FILE_RENAME_INFO, FileName) + capacity * sizeof(WCHAR);
+    rename = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, bytes);
+    if (!rename)
+        return ERROR_NOT_ENOUGH_MEMORY;
+    length = GetFullPathNameW(target, capacity, rename->FileName, NULL);
+    if (!length || length >= capacity) {
+        error = length ? ERROR_INSUFFICIENT_BUFFER : GetLastError();
+    } else {
+        rename->Flags = FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_IGNORE_READONLY_ATTRIBUTE;
+        rename->FileNameLength = length * sizeof(WCHAR);
+        file = CreateFileW(source, DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+        if (file == INVALID_HANDLE_VALUE) {
+            error = GetLastError();
+        } else {
+            error = SetFileInformationByHandle(file, FileRenameInfoEx, rename, bytes) ? ERROR_SUCCESS : GetLastError();
+            CloseHandle(file);
+        }
+    }
+    HeapFree(GetProcessHeap(), 0, rename);
+    return error;
+}
+
+static DWORD
+tm_private_directory(const WCHAR *parent, const WCHAR *path)
+{
+    HANDLE directory, token;
+    DWORD flags, length, error;
+    union { TOKEN_USER user; BYTE bytes[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]; } account;
+    union { ACL acl; BYTE bytes[sizeof(ACL) + sizeof(ACCESS_ALLOWED_ACE) + SECURITY_MAX_SID_SIZE]; } access;
+    SECURITY_DESCRIPTOR descriptor;
+    SECURITY_ATTRIBUTES attributes = { sizeof(SECURITY_ATTRIBUTES), &descriptor, FALSE };
+
+    directory = CreateFileW(parent, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (directory == INVALID_HANDLE_VALUE)
+        return GetLastError();
+    error = GetVolumeInformationByHandleW(directory, NULL, 0, NULL, NULL, &flags, NULL, 0) ?
+            ERROR_SUCCESS : GetLastError();
+    CloseHandle(directory);
+    if (error)
+        return error;
+    if (!(flags & FILE_PERSISTENT_ACLS))
+        return ERROR_NOT_SUPPORTED;
+
+    if (!OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token)) {
+        error = GetLastError();
+        if (error != ERROR_NO_TOKEN)
+            return error;
+        if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+            return GetLastError();
+    }
+    error = GetTokenInformation(token, TokenUser, &account, sizeof(account), &length) ?
+            ERROR_SUCCESS : GetLastError();
+    CloseHandle(token);
+    if (error)
+        return error;
+
+    if (!InitializeAcl(&access.acl, sizeof(access), ACL_REVISION)
+        || !AddAccessAllowedAceEx(&access.acl, ACL_REVISION, CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE,
+                                  FILE_ALL_ACCESS, account.user.User.Sid)
+        || !InitializeSecurityDescriptor(&descriptor, SECURITY_DESCRIPTOR_REVISION)
+        || !SetSecurityDescriptorOwner(&descriptor, account.user.User.Sid, FALSE)
+        || !SetSecurityDescriptorDacl(&descriptor, TRUE, &access.acl, FALSE)
+        || !SetSecurityDescriptorControl(&descriptor, SE_DACL_PROTECTED, SE_DACL_PROTECTED)
+        || !CreateDirectoryW(path, &attributes))
+        return GetLastError();
+    return ERROR_SUCCESS;
+}
+
+static void *
+tm_pointer(SV *object, const char *type)
+{
+    if (!sv_derived_from(object, type) || !SvROK(object))
+        croak("Expected %s", type);
+    return INT2PTR(void *, SvIV(SvRV(object)));
+}
+
+static void
+tm_error(const char *operation, DWORD error)
+{
+    croak("%s failed with Windows error %lu", operation, (unsigned long)error);
+}
+
+static void
+tm_file_id(HANDLE file, const BY_HANDLE_FILE_INFORMATION *info, FILE_ID_INFO *id)
+{
+    if (!GetFileInformationByHandleEx(file, FileIdInfo, id, sizeof(*id))) {
+        ZeroMemory(id, sizeof(*id));
+        id->VolumeSerialNumber = info->dwVolumeSerialNumber;
+        CopyMemory(id->FileId.Identifier, &info->nFileIndexHigh, sizeof(DWORD));
+        CopyMemory(id->FileId.Identifier + sizeof(DWORD), &info->nFileIndexLow, sizeof(DWORD));
+    }
+}
+
+#define TM_FILE_SNAPSHOT_SIZE 60
+
+static SV *
+tm_file_snapshot(HANDLE file)
+{
+    FILE_BASIC_INFO basic;
+    BY_HANDLE_FILE_INFORMATION info;
+    FILE_ID_INFO id;
+    char bytes[TM_FILE_SNAPSHOT_SIZE];
+
+    if (!GetFileInformationByHandleEx(file, FileBasicInfo, &basic, sizeof(basic))
+        || !GetFileInformationByHandle(file, &info))
+        return NULL;
+    tm_file_id(file, &info, &id);
+    CopyMemory(bytes, &basic.LastAccessTime, 8);
+    CopyMemory(bytes + 8, &basic.LastWriteTime, 8);
+    CopyMemory(bytes + 16, &basic.ChangeTime, 8);
+    CopyMemory(bytes + 24, &id, 24);
+    CopyMemory(bytes + 48, &info.nFileSizeLow, sizeof(DWORD));
+    CopyMemory(bytes + 52, &info.nFileSizeHigh, sizeof(DWORD));
+    CopyMemory(bytes + 56, &basic.FileAttributes, sizeof(DWORD));
+    return newSVpvn(bytes, sizeof(bytes));
+}
+
+#define TM_PORT "Test::Mutation::Pool::Windows::Port"
+#define TM_PROCESS "Test::Mutation::Pool::Windows::Process"
+
+MODULE = Test::Mutation  PACKAGE = Test::Mutation::Pool::Windows
+
+PROTOTYPES: DISABLE
+
+SV *
+_new_port()
+    PREINIT:
+        HANDLE port;
+    CODE:
+        port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, 1);
+        if (!port)
+            tm_error("CreateIoCompletionPort", GetLastError());
+        RETVAL = sv_setref_pv(newSV(0), TM_PORT, port);
+    OUTPUT:
+        RETVAL
+
+void
+_wait(port, milliseconds)
+        SV *port
+        unsigned long milliseconds
+    PREINIT:
+        HANDLE handle;
+        DWORD transferred, error;
+        ULONG_PTR key;
+        OVERLAPPED *completion;
+    CODE:
+        handle = tm_pointer(port, TM_PORT);
+        for (;;) {
+            completion = NULL;
+            if (!GetQueuedCompletionStatus(handle, &transferred, &key, &completion, milliseconds)
+                && !completion) {
+                error = GetLastError();
+                if (error != WAIT_TIMEOUT)
+                    tm_error("GetQueuedCompletionStatus", error);
+                break;
+            }
+            milliseconds = 0;
+        }
+
+void
+_launch(port, program, search, command, environment, cwd, witness, relay = 0)
+        SV *port
+        SV *program
+        SV *search
+        SV *command
+        SV *environment
+        SV *cwd
+        UV witness
+        int relay
+    PREINIT:
+        tm_process *process;
+        HANDLE handle;
+        DWORD error;
+        BOOL command_failed = FALSE;
+    PPCODE:
+        handle = tm_pointer(port, TM_PORT);
+        process = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*process));
+        if (!process)
+            tm_error("HeapAlloc", ERROR_NOT_ENOUGH_MEMORY);
+        error = tm_spawn(process, handle, (WCHAR *)SvPVbyte_nolen(program), (WCHAR *)SvPVbyte_nolen(search),
+                         (WCHAR *)SvPVbyte_nolen(command),
+                         (WCHAR *)SvPVbyte_nolen(environment), (WCHAR *)SvPVbyte_nolen(cwd),
+                         INT2PTR(HANDLE, witness), relay, &command_failed);
+        if (error) {
+            tm_release(process);
+            if (!command_failed)
+                tm_error("Starting test job", error);
+            PostQueuedCompletionStatus(handle, 0, 0, NULL);
+            XPUSHs(&PL_sv_undef);
+            mXPUSHu(error);
+        } else {
+            XPUSHs(sv_2mortal(sv_setref_pv(newSV(0), TM_PROCESS, process)));
+            mXPUSHu(process->pid);
+        }
+
+MODULE = Test::Mutation  PACKAGE = Test::Mutation::Pool::Windows::Process
+
+int
+CLONE_SKIP(class)
+        SV *class
+    ALIAS:
+        Test::Mutation::Pool::Windows::Port::CLONE_SKIP = 1
+    CODE:
+        PERL_UNUSED_ARG(class);
+        PERL_UNUSED_VAR(ix);
+        RETVAL = 1;
+    OUTPUT:
+        RETVAL
+
+void
+read_stream(object, index)
+        SV *object
+        unsigned int index
+    PREINIT:
+        tm_process *process;
+        tm_stream *stream;
+        DWORD size, error;
+    PPCODE:
+        process = tm_pointer(object, TM_PROCESS);
+        if (index >= 2)
+            croak("Invalid test output stream");
+        stream = &process->streams[index];
+        if (stream->ended) {
+            stream->ended = FALSE;
+            XSRETURN_UNDEF;
+        }
+        if (!stream->pending)
+            XSRETURN_EMPTY;
+        if (!GetOverlappedResult(stream->pipe, &stream->read, &size, FALSE)) {
+            error = GetLastError();
+            if (error == ERROR_IO_INCOMPLETE)
+                XSRETURN_EMPTY;
+            stream->pending = FALSE;
+            if (error != ERROR_BROKEN_PIPE && error != ERROR_PIPE_NOT_CONNECTED)
+                tm_error("GetOverlappedResult", error);
+            XSRETURN_UNDEF;
+        }
+        stream->pending = FALSE;
+        if (!size)
+            XSRETURN_UNDEF;
+        XPUSHs(sv_2mortal(newSVpvn(stream->bytes, size)));
+        error = tm_arm(process, stream);
+        if (error)
+            tm_error("ReadFile", error);
+
+SV *
+exit_code(object)
+        SV *object
+    PREINIT:
+        tm_process *process;
+        DWORD wait, code;
+    CODE:
+        process = tm_pointer(object, TM_PROCESS);
+        wait = WaitForSingleObject(process->root, 0);
+        if (wait == WAIT_TIMEOUT)
+            XSRETURN_UNDEF;
+        if (wait == WAIT_FAILED || !GetExitCodeProcess(process->root, &code))
+            tm_error("Reading test exit code", GetLastError());
+        RETVAL = newSVuv(code);
+    OUTPUT:
+        RETVAL
+
+void
+end_job(object)
+        SV *object
+    PREINIT:
+        DWORD error;
+    CODE:
+        error = tm_stop(tm_pointer(object, TM_PROCESS));
+        if (error)
+            tm_error("Ending test job", error);
+
+void
+DESTROY(object)
+        SV *object
+    CODE:
+        tm_release(tm_pointer(object, TM_PROCESS));
+        sv_setiv(SvRV(object), 0);
+
+MODULE = Test::Mutation  PACKAGE = Test::Mutation::Pool::Windows::Port
+
+void
+DESTROY(object)
+        SV *object
+    CODE:
+        tm_close(tm_pointer(object, TM_PORT));
+        sv_setiv(SvRV(object), 0);
+
+INCLUDE: report.xsi
+
+MODULE = Test::Mutation  PACKAGE = Test::Mutation::Windows::FileTime
+
+SV *
+_times(path, stamp)
+        SV *path
+        SV *stamp
+    PREINIT:
+        HANDLE file;
+        FILETIME saved[2];
+        DWORD error, access;
+        STRLEN length;
+        const char *bytes;
+    CODE:
+        access = FILE_READ_ATTRIBUTES;
+        if (SvOK(stamp)) {
+            bytes = SvPVbyte(stamp, length);
+            if (length != TM_FILE_SNAPSHOT_SIZE)
+                croak("Expected a native file snapshot");
+            CopyMemory(saved, bytes, sizeof(saved));
+            access = FILE_WRITE_ATTRIBUTES;
+        }
+        file = CreateFileW((const WCHAR *)SvPVbyte_nolen(path), access,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+            OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+        if (file == INVALID_HANDLE_VALUE)
+            XSRETURN_UNDEF;
+        if (SvOK(stamp))
+            RETVAL = SetFileTime(file, NULL, &saved[0], &saved[1]) ? newSViv(1) : NULL;
+        else
+            RETVAL = tm_file_snapshot(file);
+        error = GetLastError();
+        CloseHandle(file);
+        if (!RETVAL) {
+            SetLastError(error);
+            XSRETURN_UNDEF;
+        }
+    OUTPUT:
+        RETVAL
+
+SV *
+_handle_snapshot(handle)
+        UV handle
+    CODE:
+        RETVAL = tm_file_snapshot(INT2PTR(HANDLE, handle));
+        if (!RETVAL)
+            XSRETURN_UNDEF;
+    OUTPUT:
+        RETVAL
+
+MODULE = Test::Mutation  PACKAGE = Test::Mutation::Workspace::Slot
+
+unsigned long
+_replace_readonly(source, target)
+        SV *source
+        SV *target
+    CODE:
+        RETVAL = tm_replace_readonly((const WCHAR *)SvPVbyte_nolen(source), (const WCHAR *)SvPVbyte_nolen(target));
+    OUTPUT:
+        RETVAL
+
+MODULE = Test::Mutation  PACKAGE = Test::Mutation::Windows::Path
+
+int
+_make_private_directory(parent, path)
+        SV *parent
+        SV *path
+    PREINIT:
+        DWORD error;
+    CODE:
+        error = tm_private_directory((const WCHAR *)SvPVbyte_nolen(parent), (const WCHAR *)SvPVbyte_nolen(path));
+        RETVAL = error == ERROR_SUCCESS;
+        if (error)
+            SetLastError(error);
+    OUTPUT:
+        RETVAL
+
+SV *
+_final_path(path)
+        SV *path
+    PREINIT:
+        HANDLE file;
+        WCHAR *buffer;
+        DWORD capacity, length;
+    CODE:
+        file = CreateFileW((const WCHAR *)SvPVbyte_nolen(path), 0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+            OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+        if (file == INVALID_HANDLE_VALUE)
+            XSRETURN_UNDEF;
+        capacity = GetFinalPathNameByHandleW(file, NULL, 0, VOLUME_NAME_DOS);
+        buffer = capacity ? HeapAlloc(GetProcessHeap(), 0, (SIZE_T)capacity * sizeof(WCHAR)) : NULL;
+        length = buffer ? GetFinalPathNameByHandleW(file, buffer, capacity, VOLUME_NAME_DOS) : 0;
+        CloseHandle(file);
+        RETVAL = length && length < capacity ? newSVpvn((const char *)buffer, length * sizeof(WCHAR)) : NULL;
+        if (buffer)
+            HeapFree(GetProcessHeap(), 0, buffer);
+        if (!RETVAL)
+            XSRETURN_UNDEF;
+    OUTPUT:
+        RETVAL

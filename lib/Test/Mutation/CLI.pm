@@ -1,16 +1,15 @@
 package Test::Mutation::CLI;
 use v5.36;
-use Cwd            ();
-use Errno          ();
-use File::Spec     ();
-use File::Basename ();
-use File::Temp     ();
-use Fcntl          qw(O_RDONLY LOCK_EX SEEK_END S_ISREG);
-use List::Util     ();
-use Scalar::Util   ();
-use Time::HiRes    ();
-use IO::File       ();
-use IO::Handle     ();
+use Cwd          ();
+use Errno        ();
+use File::Spec   ();
+use File::Temp   ();
+use Fcntl        qw(LOCK_EX SEEK_END S_ISREG);
+use List::Util   ();
+use Scalar::Util ();
+use Time::HiRes  ();
+use IO::File     ();
+use IO::Handle   ();
 use Types::Standard
   qw(ArrayRef Bool CodeRef Dict Enum FileHandle GlobRef HashRef InstanceOf Int Maybe Optional Slurpy Str);
 use Types::Common::Numeric qw(PositiveInt);
@@ -227,7 +226,7 @@ sub _planned ( $argv, $world ) {
         Test::Mutation::Error::raise('working-directory-gone') if !defined $inside;
         $plan{processors} = $world->{processors}->();
         $plan{config}     = Test::Mutation::Settings::configure(
-            root  => Cwd::abs_path($inside),
+            root  => Test::Mutation::Tree::physical($inside),
             given => $given,
             facts => {
                 processors => $plan{processors}{count},
@@ -255,7 +254,7 @@ sub _planned ( $argv, $world ) {
 # A path as the command reads it once it stands in the directory.
 # A process whose directory is gone has none, and an empty path names no file.
 sub _under ( $directory, $path ) {
-    return defined $directory && length $path ? File::Spec->rel2abs( $path, $directory ) : $path;
+    return defined $directory && length $path ? Test::Mutation::Tree::absolute( $path, $directory ) : $path;
 }
 
 # The plan changes no directory, so it asks what a change of directory would answer.
@@ -392,11 +391,9 @@ sub _report ( $result, $config, $world, $listener = sub { return } ) {
 sub _file_reports ( $result, $config, $formats ) {
     require Test::Mutation::Report::Publication;
     my $directory = $config->report_dir;
-    my $target    = File::Spec->rel2abs( $directory, $config->root );
+    my $target    = Test::Mutation::Tree::absolute( $directory, $config->root );
     Test::Mutation::Tree::make($target);
-    sysopen my $lock, $target, O_RDONLY
-      or Test::Mutation::Error::raise( 'directory-unopenable', path => $directory, reason => "$!" );
-    flock $lock, LOCK_EX or Test::Mutation::Error::raise( 'file-unwritable', path => $directory, reason => "$!" );
+    my $lock = Test::Mutation::Report::Publication::directory_lock( $target, LOCK_EX, $directory );
     my %output;
     for my $format (@$formats) {
         my $name = $FILE_REPORT{$format};
@@ -449,27 +446,35 @@ sub _previous_report ( $directory, $select ) {
     return;
 }
 
-sub _summary_separator ( $path, $used ) {
-    return q{} unless $used;
-    my $previous = IO::File->new( $path, '<:raw' ) or return "\n";
-    my $last     = seek( $previous, -1, SEEK_END ) ? getc $previous : undef;
-    return defined $last && $last =~ /[\r\n]/ ? q{} : "\n";
+sub _summary_separator ( $file, $used, $readable ) {
+    return q{}  unless $used;
+    return "\n" unless $readable && sysseek( $file, -1, SEEK_END );
+    my $read = sysread $file, my $last, 1;
+    return $read && $last =~ /[\r\n]/ ? q{} : "\n";
 }
 
 sub _report_to_github ( $result, $world, $config ) {
     my $path = $world->{env}{GITHUB_STEP_SUMMARY};
     if ( defined $path && length $path ) {
-        my @reports = map { File::Spec->catfile( $config->report_dir, $FILE_REPORT{$_} ) }
+        require Encode;
+        my $directory = $config->report_dir;
+        if ( $^O eq 'MSWin32' ) {
+            require Test::Mutation::Windows::Path;
+            $directory = Test::Mutation::Windows::Path::characters($directory);
+        }
+        my @reports = map { File::Spec->catfile( $directory, $FILE_REPORT{$_} ) }
           grep { exists $FILE_REPORT{$_} } $config->format->@*;
-        my $target = File::Spec->rel2abs( $path, $config->root );
-        open my $file, '>>:raw:encoding(UTF-8)', $target
+        @reports = map { Test::Mutation::Windows::Path::forward_slashes($_) } @reports if $^O eq 'MSWin32';
+        my $target   = Test::Mutation::Tree::absolute( $path, $config->root );
+        my $readable = IO::File->new( $target, '+>>:raw' );
+        my $file     = $readable || IO::File->new( $target, '>>:raw' )
           or Test::Mutation::Error::raise( 'file-unwritable', path => $path, reason => "$!" );
         flock $file, LOCK_EX or Test::Mutation::Error::raise( 'file-unwritable', path => $path, reason => "$!" );
         my $used      = -s $file;
-        my $separator = _summary_separator( $target, $used );
+        my $separator = _summary_separator( $file, $used, $readable );
         my $markdown =
           Test::Mutation::Report::GitHub::summary( $result, $result->min_score, \@reports, $used + length $separator );
-        print {$file} ( length $markdown ? $separator . $markdown : q{} )
+        print {$file} Encode::encode( 'UTF-8', length $markdown ? $separator . $markdown : q{} )
           or Test::Mutation::Error::raise( 'file-unwritable', path => $path, reason => "$!" );
         close $file or Test::Mutation::Error::raise( 'file-unclosable', path => $path, reason => "$!" );
     }
@@ -481,7 +486,8 @@ sub _stage_report ( $path, $name ) {
     require Digest::SHA;
     require Encode;
     $path = Cwd::abs_path($path) if -l $path;
-    my $temporary = File::Temp->new( DIR => File::Basename::dirname($path), PERMS => oct '666' );
+    my $parent    = Test::Mutation::Tree::parent($path);
+    my $temporary = File::Temp->new( TEMPLATE => "$parent/.mutation-report-XXXXXXXXXX", PERMS => oct '666' );
     if ( -f $path ) {
         chmod( ( stat $path )[2] & oct('777'), $temporary->filename )
           or Test::Mutation::Error::raise( 'file-unwritable', path => $name, reason => "$!" );
@@ -542,7 +548,7 @@ sub _previous_entries ( $config, $sources, $mutants ) {
     my %entries = %{ $indexed || {} };
     my %wanted  = map { $_->id => 1 } grep { !exists $entries{ $_->id } } @$mutants;
     return \%entries unless keys %wanted;
-    my $directory = File::Spec->rel2abs( $config->report_dir, $config->root );
+    my $directory = Test::Mutation::Tree::absolute( $config->report_dir, $config->root );
     _previous_report(
         $directory,
         sub ($prior) {
@@ -610,7 +616,7 @@ sub _exec ( $invocation, $world ) {
 
 sub _read_report ( $path, $root ) {
     require Test::Mutation::Report::Json;
-    open my $handle, '<:encoding(UTF-8)', File::Spec->rel2abs( $path, $root )
+    open my $handle, '<:encoding(UTF-8)', Test::Mutation::Tree::absolute( $path, $root )
       or Test::Mutation::Error::raise( 'input-unreadable', path => $path, reason => "$!" );
     local $/ = undef;
     my $text = readline $handle;

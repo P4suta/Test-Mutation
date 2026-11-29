@@ -1,6 +1,5 @@
 use v5.36;
 use Test2::V0;
-use Config qw(%Config);
 use Test::Mutation::Exit;
 
 # The table is the one place that gives an outcome of the command its number.
@@ -34,14 +33,10 @@ subtest 'a name gives its status' => sub {
       'a name outside the table is refused';
 };
 
-subtest 'a signal gives 128 plus its number on this platform' => sub {
-    my @names = split q{ }, $Config{sig_name};
-    my %number;
-    @number{@names} = split q{ }, $Config{sig_num};
+subtest 'the signal exit statuses use the same numbers on every platform' => sub {
     is Test::Mutation::Exit::signals(), [qw(HUP INT QUIT PIPE TERM)], 'the signals that end a run with a status';
-    for my $signal ( Test::Mutation::Exit::signals()->@* ) {
-        is Test::Mutation::Exit::of_signal($signal), 128 + $number{$signal}, "the status of $signal";
-    }
+    is [ map { Test::Mutation::Exit::of_signal($_) } qw(HUP INT QUIT PIPE TERM) ],
+      [ 129, 130, 131, 141, 143 ], 'the statuses use the POSIX signal numbers';
     is [ map { $_->signal } grep { defined $_->signal } @rows ], Test::Mutation::Exit::signals(),
       'the rows of the signals name them';
     is [ grep { defined $_->signal } @rows[ 0 .. 9 ] ], [], 'and no other row names a signal';

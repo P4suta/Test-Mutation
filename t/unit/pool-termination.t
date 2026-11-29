@@ -3,10 +3,12 @@ use Test2::V0;
 use File::Temp ();
 use POSIX      ();
 use lib 't/lib';
+use Capability;
 use ManualClock;
+use FixtureProcess qw(deliver_signal release_script);
 use Test::Mutation::Pool;
 
-# Every way through the loop of the pool ends by itself, and the pool counts the processes that it started and listed.
+# Every way through the loop of the pool ends by itself, and the pool counts the commands that it started.
 # The clock moves by hand, so no case waits for a deadline, and the cases together take less than a second.
 # A pool that never ends meets the limit of the waits of the clock or the alarm, and either ends this file at once.
 # A pool that loops forever therefore fails here long before the time limit of a mutation run would call it a timeout.
@@ -122,7 +124,7 @@ subtest 'each cause ends a test that would not end' => sub {
     my %cause = map { $_ => [ $run->{results}{$_}->@{qw(stopped overflowed timed_out)} ] } $failing, $chatty, $sleeping;
     is \%cause, { $failing => [ 1, 0, 0 ], $chatty => [ 0, 1, 0 ], $sleeping => [ 0, 0, 1 ] },
       'the first failure, the output limit, and the time limit';
-    is $run->{work}, { spawns => 3, listings => 3 }, 'and the pool lists the processes once for each';
+    is $run->{work}, { spawns => 3 }, 'each task uses its platform process supervisor';
 };
 
 subtest 'a test that ignores the request to end is killed' => sub {
@@ -135,24 +137,34 @@ subtest 'a test that ignores the request to end is killed' => sub {
             sub ( $clock, @ ) { $clock->move(0.5) }
         ]
     );
-    is pooled( $clock, 1, [ task($deaf) ] )->{results}{$deaf}{signal}, 9, 'by force';
+    my $result = pooled( $clock, 1, [ task($deaf) ] )->{results}{$deaf};
+    is [ $result->@{qw(timed_out exit signal)} ], $^O eq 'MSWin32' ? [ 1, 1, 0 ] : [ 1, 0, 9 ],
+      'the deadline ends the process with its platform termination status';
 };
 
 subtest 'a pipe that a process outside the group holds stops the pool for a second at most' => sub {
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'a POSIX descendant can leave its process group' ) or return;
     my $held = script( 'held.t', <<'PERL' );
-if ( !fork ) { setpgrp 0, 0; open my $out, '>', "$0.child"; print {$out} $$; close $out; sleep 30; exit 0 }
+if ( !fork ) {
+    setpgrp 0, 0;
+    open my $out, '>', "$0.child" or die $!;
+    print {$out} $$;
+    close $out or die $!;
+    alarm 30;
+    select undef, undef, undef, 0.01 while -e $0;
+    exit 0;
+}
 select undef, undef, undef, 0.01 until -s "$0.child";
 print "1..1\nok 1\n";
 PERL
     my $clock = ManualClock->new( steps => [ sub ( $clock, $seconds, @ ) { $seconds == 1 && $clock->move(1) } ] );
     is pooled( $clock, 1, [ task( $held, timeout => 20 ) ] )->{results}{$held}{passed}, 1, 'the test passes';
-    open my $handle, '<', "$held.child" or die "open: $!";
-    kill 'KILL', readline $handle;
+    release_script($held);
 };
 
 subtest 'a signal ends the pool and the tests that still run' => sub {
     my $sleeping = script( 'interrupted.t', $GATE );
-    my $clock    = ManualClock->new( steps => [ sub (@) { kill 'TERM', $$; return 1 } ] );
+    my $clock    = ManualClock->new( steps => [ sub (@) { deliver_signal('TERM'); return 1 } ] );
     my $error    = dies { pooled( $clock, 1, [ task($sleeping) ] ) };
     is $error && $error->can('signal') ? $error->signal : $error, 'TERM', 'under the name of the signal';
 };

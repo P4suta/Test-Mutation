@@ -1,7 +1,9 @@
 use v5.36;
 use Test2::V0;
-use File::Temp ();
-use POSIX      ();
+use lib 't/lib';
+use FixtureProcess qw(deliver_signal);
+use File::Temp     ();
+use POSIX          ();
 use Test::Mutation::Interrupted;
 use Test::Mutation::Signals;
 use Test::Mutation::Try;
@@ -65,7 +67,7 @@ subtest 'the cleanup ends before a signal ends the run' => sub {
         Test::Mutation::Signals::watch(
             sub {
                 Test::Mutation::Try::with_cleanup( sub { 7 },
-                    sub { kill 'TERM', $$; push @order, 'the cleanup ended'; return } );
+                    sub { deliver_signal('TERM'); push @order, 'the cleanup ended'; return } );
                 push @order, 'the code went on';
                 return 1;
             }
@@ -76,7 +78,8 @@ subtest 'the cleanup ends before a signal ends the run' => sub {
 };
 
 subtest 'a process that the code started runs no cleanup of its parent' => sub {
-    my $marker = File::Temp->new;
+    my $directory = File::Temp->newdir;
+    my $marker    = File::Temp->new( DIR => "$directory" );
     my $pid;
     my $lived = eval {
         Test::Mutation::Try::with_cleanup(
@@ -95,7 +98,11 @@ subtest 'a process that the code started runs no cleanup of its parent' => sub {
         );
         1;
     };
-    POSIX::_exit( $lived ? 1 : 0 ) if !$pid;
+    die $@ unless defined $pid;
+    if ( !$pid ) {
+        exit( $lived         ? 1 : 0 ) if $^O eq 'MSWin32';
+        POSIX::_exit( $lived ? 1 : 0 );
+    }
     waitpid $pid, 0;
     is $?, 0, 'the error went on in the child';
     open my $in, '<', $marker->filename or die "open: $!";

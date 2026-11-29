@@ -142,22 +142,22 @@ subtest 'a replacement that cannot be opened leaves the original and an error re
 subtest 'a compiled target records file coverage when tracing is unavailable' => sub {
     require POSIX;
     require Test::Mutation::Shim;
-    my $root = project();
-    my $path = write_file( "$root/lib/One.pm", module( 'One', 1 ) );
-    my $pid  = fork;
-    die "fork: $!" unless defined $pid;
-    if ( !$pid ) {
-        {
-            no warnings qw(once redefine);
-            local *DB::DB = sub { return };
-            Test::Mutation::Shim::activate( { trace => 1, targets => [ { original => $path, serve => $path } ] },
-                "$root/records" );
-        }
-        Test::Mutation::Shim::mark_compiled(0);
-        POSIX::_exit(0);
-    }
-    waitpid $pid, 0;
-    is $?, 0, 'the process completed before END';
+    my $root   = project();
+    my $path   = write_file( "$root/lib/One.pm",   module( 'One', 1 ) );
+    my $script = write_file( "$root/no-tracer.pl", <<'PERL' );
+use POSIX ();
+use Test::Mutation::Shim ();
+my ($target, $records) = @ARGV;
+{
+    no warnings qw(once redefine);
+    local *DB::DB = sub { return };
+    Test::Mutation::Shim::activate( { trace => 1, targets => [ { original => $target, serve => $target } ] }, $records );
+}
+Test::Mutation::Shim::mark_compiled(0);
+POSIX::_exit(0);
+PERL
+    my $run = run_perl( root => $root, args => [ '-I' . lib_dir(), $script, $path, "$root/records" ] );
+    is $run->{status}, 0, 'the process completed before END' or diag $run->{stderr};
     is_deeply [ grep { $_->[0] eq 'blind' } @{ all_records($root) } ], [ [ 'blind', $path ] ],
       'the unavailable tracer leaves a file witness before normal shutdown';
 };
@@ -259,44 +259,46 @@ subtest 'a child whose record cannot be opened leaves the parent record intact' 
     my $root   = project();
     my $module = write_file( "$root/lib/One.pm", module( 'One', 1 ) );
     write_spec( "$root/spec", targets => [ [ $module, $module ] ] );
-    write_file( "$root/script.pl", <<'PERL' );
-my $child = fork;
-die "fork: $!" unless defined $child;
-if (!$child) {
-    rename 'records', 'closed' or die "rename: $!";
-    require One;
-    print One::value();
-    exit 0;
-}
-waitpid $child, 0;
-rename 'closed', 'records' or die "restore: $!";
+    write_file( "$root/unavailable", q{} );
+    write_file( "$root/child.pl",    "require One; print One::value();\n" );
+    write_file( "$root/script.pl",   <<'PERL' );
+my ($shim) = @ARGV;
+local $ENV{TEST_MUTATION_RECORD} = 'unavailable';
+system { $^X } $^X, "-I$shim", '-MTest::Mutation::Shim', '-Ilib', 'child.pl';
+die "child failed: $?\n" if $?;
 PERL
-    my $run = shim_run($root);
+    my $run = run_perl(
+        root => $root,
+        env  => { TEST_MUTATION_SPEC => "$root/spec", TEST_MUTATION_RECORD => "$root/records" },
+        args => [ '-I' . lib_dir(), '-MTest::Mutation::Shim', '-Ilib', 'script.pl', lib_dir() ],
+    );
+    is $run->{status}, 0,   'the child finishes independently' or diag $run->{stderr};
     is $run->{stdout}, '1', 'the child still loads the module';
     like $run->{stderr}, qr/cannot open record/, 'the failed write is diagnosed';
     is_deeply [ map { $_->[0] } @{ all_records($root) } ], [ 'begin', 'end' ],
       'the child did not append target observations to the parent record';
 };
 
-subtest 'a tab in a path stays inside its field' => sub {
-    my $root = project();
-    write_file( "$root/lib/Odd\tName.pm", module( 'Odd', 1 ) );
-    write_file( "$root/script.pl",        "require \"Odd\\tName.pm\";\nprint Odd::value();\n" );
-    write_file( "$root/spec",             "trace\t0\n" );
+subtest 'a path with whitespace stays inside its record field' => sub {
+    my $root   = project();
+    my $name   = $^O eq 'MSWin32' ? 'Odd Name.pm' : "Odd\tName.pm";
+    my $path   = write_file( "$root/lib/$name", module( 'Odd', 1 ) );
+    my $script = write_file( "$root/script.pl", <<'PERL' );
+use Test::Mutation::Shim ();
+my ($module, $path) = @ARGV;
+Test::Mutation::Shim::activate( { trace => 0, targets => [ { original => $path, serve => $path } ] },
+    $ENV{TEST_MUTATION_RECORD} );
+require $module;
+print Odd::value();
+PERL
     my $run = run_perl(
         root => $root,
         env  => { TEST_MUTATION_RECORD => "$root/records" },
-        args => [
-            '-I' . lib_dir(),
-            '-MTest::Mutation::Shim',
-            '-Ilib',
-            '-e',
-            "Test::Mutation::Shim::activate( { trace => 0, targets => [ { original => qq{$root/lib/Odd\\tName.pm}, serve => qq{$root/lib/Odd\\tName.pm} } ] }, \$ENV{TEST_MUTATION_RECORD} ); do './script.pl' or die \$@;",
-        ],
+        args => [ '-I' . lib_dir(), '-Ilib', $script, $name, $path ],
     );
     is $run->{stdout}, '1', 'the program runs' or diag $run->{stderr};
     my ($served) = grep { $_->[0] eq 'seen' && !defined $_->[2] } @{ records($root) };
-    is_deeply $served, [ 'seen', "$root/lib/Odd Name.pm" ], 'the tab becomes a space and the record has two fields';
+    is_deeply $served, [ 'seen', "$root/lib/Odd Name.pm" ], 'the record keeps the whitespace within two fields';
 };
 
 subtest 'a failed load of another module raises no warning at the end' => sub {

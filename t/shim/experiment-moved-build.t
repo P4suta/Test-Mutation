@@ -84,8 +84,12 @@ sub copy_tree {
                 return File::Path::mkpath($target) if -d $source;
                 File::Copy::copy( $source, $target ) or die "copy $source: $!";
                 my @status = Time::HiRes::stat($source);
-                chmod $status[2] & oct '7777', $target or die "chmod $target: $!";
+                my $mode   = $status[2] & oct '7777';
+                if ( $^O eq 'MSWin32' && !( $mode & oct '200' ) ) {
+                    chmod $mode | oct '200', $target or die "chmod $target: $!";
+                }
                 $stamp->( @status[ 8, 9 ], $target ) or die "time $target: $!";
+                chmod $mode, $target or die "chmod $target: $!";
             },
         },
         $from
@@ -99,6 +103,9 @@ sub place {
     my $mode = ( stat $path )[2] & oct '7777';
     write_file( "$path.new", $text );
     chmod $mode, "$path.new" or die "chmod: $!";
+    if ( $^O eq 'MSWin32' && !( $mode & oct '200' ) ) {
+        chmod $mode | oct '200', $path or die "chmod $path: $!";
+    }
     rename "$path.new", $path or die "rename: $!";
     return;
 }
@@ -161,18 +168,19 @@ is -e "$root/pure/original/$page" ? 1 : 0, $pages,
 ok -f "$root/pure/original/blib/lib/Moved/Pure.pm", 'the distribution without compiled code builds its copy under blib';
 ok -f "$root/fast/original/$object",                'the distribution with compiled code builds its object';
 
-# The copy of the driver sets fractional times, which the Time::HiRes of an older interpreter cannot do.
-my $fine = Time::HiRes->can('utime');
-my %copy = (
-    'cp -Rp'        => sub { my ( $from, $to ) = @_; return in_tree( $root, 'cp', '-Rp', $from, $to )->{status} == 0 },
+# The fractional copy requires a platform that implements Time::HiRes::utime.
+my $hires_utime = Time::HiRes->can('d_hires_utime');
+my %copy        = (
     'whole seconds' => sub {
         return copy_tree( @_, sub { return utime int $_[0], int $_[1], $_[2] } );
     },
 );
+$copy{'cp -Rp'} = sub { my ( $from, $to ) = @_; return in_tree( $root, 'cp', '-Rp', $from, $to )->{status} == 0 }
+  if $^O ne 'MSWin32';
 $copy{'fractional seconds'} = sub {
-    return copy_tree( @_, sub { return $fine->( $_[0], $_[1], $_[2] ) } );
+    return copy_tree( @_, sub { return Time::HiRes::utime( $_[0], $_[1], $_[2] ) } );
   }
-  if $fine;
+  if $hires_utime && $hires_utime->();
 
 # The generated Makefile names the MakeMaker that configured the child, even when the test has another one in PERL5LIB.
 # The builds used 6.5705, 6.6302, 6.66, 6.98, 7.0402, 7.1002, 7.24, 7.34, 7.44, 7.62, 7.64, 7.70, 7.76, and 7.78.
@@ -287,10 +295,16 @@ is mode_of($built_copy), '0444', 'E14: a placement by rename replaces that copy 
 is in_tree( "$root/pure/original", $^X, '-Iblib/lib', 'bin/moved' )->{stdout}, "39\n",
   'E14: and a program loads the placed text';
 
-# The script under blib is a copy with another first line, which the build writes for the interpreter that ran it.
+# The build leaves the Perl script for the Windows launcher or writes a first line for a Unix interpreter.
 my @script = split /^/m, slurp("$root/pure/original/bin/moved");
 my @copied = split /^/m, slurp("$root/pure/original/blib/script/moved");
-isnt $copied[0], $script[0], 'E15: the build rewrites the first line of a script for its copy under blib';
+if ( $^O eq 'MSWin32' ) {
+    is $copied[0], $script[0], 'E15: the build preserves the first line of the script on Windows';
+    ok -f "$root/pure/original/blib/script/moved.bat", 'E15: the build supplies a Windows launcher';
+}
+else {
+    isnt $copied[0], $script[0], 'E15: the build rewrites the first line of a script for its copy under blib';
+}
 is_deeply [ @copied[ -2, -1 ] ], [ @script[ -2, -1 ] ], 'E15: and it keeps the lines of the program';
 
 # MakeMaker 6.57_05 and 6.6302 to 6.98 add three lines that start the interpreter from a shell.
@@ -306,7 +320,8 @@ is_by_version(
 write_file( "$root/fast/loaded.pl",
     "use Moved::Fast;\nprint Moved::Fast::twice(), q{ }, join( q{,}, grep { /Fast/ } \@DynaLoader::dl_shared_objects ), \"\\n\";\n"
 );
-for my $name (qw(original moved-by-cp--Rp)) {
+my $moved = $^O eq 'MSWin32' ? 'moved-by-whole-seconds' : 'moved-by-cp--Rp';
+for my $name ( 'original', $moved ) {
     my $tree = "$root/fast/$name";
     is in_tree( $tree, $^X, "-I$tree/blib/lib", "-I$tree/blib/arch", "$root/fast/loaded.pl" )->{stdout},
       "42 $tree/$object\n",

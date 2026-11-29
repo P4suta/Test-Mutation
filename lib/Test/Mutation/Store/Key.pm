@@ -4,13 +4,14 @@ use Config          qw(%Config);
 use Cwd             ();
 use Digest::SHA     ();
 use Encode          ();
-use Fcntl           qw(LOCK_SH O_RDONLY);
+use Fcntl           qw(LOCK_SH);
 use File::Basename  ();
 use File::Spec      ();
 use Time::HiRes     ();
 use Types::Standard qw(ArrayRef Bool Dict HashRef Maybe Optional Slurpy Str);
 use Type::Params    qw(signature_for);
 use Test::Mutation::Error;
+use Test::Mutation::Tree;
 
 our $VERSION = '0.001';
 
@@ -42,7 +43,8 @@ sub environment ( $env, $project = undef ) {
     my %values = %$env;
     if ( defined $project ) {
         my $separator = $Config{path_sep};
-        my $root      = Cwd::abs_path($project) || $project;
+        my $root      = Test::Mutation::Tree::physical($project)
+          || ( $^O eq 'MSWin32' ? Test::Mutation::Tree::absolute($project) : $project );
         for my $name ( grep { defined $values{$_} } qw(PATH PERL5LIB PERLLIB) ) {
             $values{$name} =
               digest( map { _search_path( $project, $root, $_ ) } split /\Q$separator\E/, $values{$name}, -1 );
@@ -52,26 +54,43 @@ sub environment ( $env, $project = undef ) {
 }
 
 sub _location ( $root, $path ) {
-    return ( 'project', q{} ) if $path eq $root;
-    my $prefix = $root eq '/' ? '/' : "$root/";
-    return ( 'project', '/' . substr( $path, length($prefix) ) ) if index( $path, $prefix ) == 0;
+    my $comparison = $path;
+    if ( $^O eq 'MSWin32' ) {
+        require Test::Mutation::Windows::Path;
+        ( $root, $path ) = map { Test::Mutation::Windows::Path::characters($_) } $root, $path;
+        $root =~ tr{\\}{/};
+        $comparison = $path =~ tr{\\}{/}r;
+    }
+    return ( 'project', q{} ) if $comparison eq $root;
+    my $prefix = $root =~ m{/\z} ? $root : "$root/";
+    return ( 'project', substr( $path, length($prefix) - 1 ) ) if index( $comparison, $prefix ) == 0;
     return ( 'path',    $path );
+}
+
+sub _comparison_path ($path) {
+    return $path unless $^O eq 'MSWin32';
+    require Test::Mutation::Windows::Path;
+    return Test::Mutation::Windows::Path::forward_slashes($path);
 }
 
 sub _search_path ( $project, $root, $entry ) {
     my ( $kind, $spelling ) = _location( $project, $entry );
+    if ( $^O eq 'MSWin32' ) {
+        ( $project, $entry ) = map { Test::Mutation::Windows::Path::characters($_) } $project, $entry;
+    }
     my $path = File::Spec->rel2abs( $entry, $project );
     my ( $directory, @missing ) = $path;
     my $resolved;
-    while ( !defined( $resolved = Cwd::abs_path($directory) ) ) {
+    while ( !defined( $resolved = Test::Mutation::Tree::physical($directory) ) ) {
         my $parent = File::Basename::dirname($directory);
+        my $native = $^O eq 'MSWin32' ? Test::Mutation::Windows::Path::native($directory) : $directory;
         return ( 'unresolved', digest( $kind, $spelling, $path ) )
-          if $parent eq $directory || -l $directory || $directory =~ m{(?:\A|/)\.\.(?:/|\z)};
+          if $parent eq $directory || -e $native || -l $native || $directory =~ m{(?:\A|/)\.\.(?:/|\z)};
         unshift @missing, File::Basename::basename($directory);
         $directory = $parent;
     }
-    $resolved = File::Spec->catdir( $resolved, @missing ) if @missing;
-    my ( $location, $target ) = _location( $root, $resolved );
+    $resolved = File::Spec->catdir( _comparison_path($resolved), @missing ) if @missing;
+    my ( $location, $target ) = _location( $root, _comparison_path($resolved) );
     return ( $kind,    $spelling ) if $kind eq $location && $spelling eq $target;
     return ( 'mapped', digest( $kind, $spelling, $location, $target ) );
 }
@@ -79,17 +98,41 @@ sub _search_path ( $project, $root, $entry ) {
 signature_for file => ( positional => [Str], returns => Str );
 
 sub file ($path) {
-    my @stat     = Time::HiRes::stat($path);
-    my $identity = @stat ? join( q{/}, @stat[ 0, 1, 2, 7, 9, 10 ] ) : undef;
+    my ( $identity, $changed ) = _file_identity($path);
     my $previous = $last_file{$path};
     return $previous->[1]
-      if $previous && defined $identity && $previous->[0] eq $identity && $stat[10] < Time::HiRes::time() - 2;
-    open my $input, '<:raw', $path
-      or Test::Mutation::Error::raise( 'file-unreadable', path => $path, reason => "$!" );
-    my $value = Digest::SHA->new(256)->addfile($input)->hexdigest;
-    close $input or Test::Mutation::Error::raise( 'file-unclosable', path => $path, reason => "$!" );
-    $last_file{$path} = [ $identity, $value ] if defined $identity;
-    return $value;
+      if $previous && defined $identity && $previous->[0] eq $identity && $changed < Time::HiRes::time() - 2;
+    for ( 1 .. 2 ) {
+        open my $input, '<:raw', $path
+          or Test::Mutation::Error::raise( 'file-unreadable', path => $path, reason => "$!" );
+        my ($opened) = _file_identity($input);
+        my $value    = Digest::SHA->new(256)->addfile($input)->hexdigest;
+        my ($read)   = _file_identity($input);
+        close $input or Test::Mutation::Error::raise( 'file-unclosable', path => $path, reason => "$!" );
+        return $value unless defined $opened;
+        my ($current) = _file_identity($path);
+        next unless defined $read && defined $current && $opened eq $read && $current eq $read;
+        $last_file{$path} = [ $read, $value ];
+        return $value;
+    }
+    return Test::Mutation::Error::raise( 'measurement-inputs-changed', path => $path );
+}
+
+sub _file_identity ($source) {
+    if ( $^O eq 'MSWin32' ) {
+        require Test::Mutation::Windows::FileTime;
+        my $stamp =
+          ref $source
+          ? Test::Mutation::Windows::FileTime::snapshot_handle($source)
+          : Test::Mutation::Windows::FileTime::snapshot($source);
+        return unless defined $stamp;
+        return (
+            Test::Mutation::Windows::FileTime::fingerprint($stamp),
+            Test::Mutation::Windows::FileTime::changed($stamp)
+        );
+    }
+    my @stat = Time::HiRes::stat($source) or return;
+    return ( join( q{/}, @stat[ 0, 1, 2, 7, 9, 10 ] ), $stat[10] );
 }
 
 signature_for tree => ( positional => [ Str, ArrayRef [Str], Bool, { default => 0 } ], returns => Str );
@@ -120,8 +163,8 @@ sub _project ( $root, $skip, $links, $outputs_only ) {
     $reports->{candidates} = { map { $_ => 1 } Test::Mutation::Report::Publication::names()->@* };
     my $digest  = _tree( $root, $skip, $reports, $links );
     my @targets = keys $reports->{targets}->%*;
-    my @outputs = grep {
-        my $path = "$_/";
+    my @outputs = $reports->{unresolved} ? () : grep {
+        my $path = _comparison_path($_) . '/';
         !grep { index( "$_/", $path ) == 0 || index( $path, "$_/" ) == 0 } @targets;
     } $reports->{names}->@*;
     $digest = _tree( $root, [ @$skip, @outputs ], undef, $links )
@@ -139,8 +182,9 @@ sub workspace ( $root, $skip, $links, $original ) {
 sub _tree ( $root, $skip, $reports, $links = [], $original = undef ) {
     return digest('absent') unless -d $root;
     my $state = { root => $root, files => [], skip => { map { $_ => 1 } @$skip }, parents => {} };
-    $state->{links}    = { map { $_ => 1 } @$links };
-    $state->{original} = $original;
+    $state->{physical_root} = Test::Mutation::Tree::physical($root) if $reports;
+    $state->{links}         = { map { $_ => 1 } @$links };
+    $state->{original}      = $original;
     _walk( $state, q{}, $reports );
     return digest( $state->{files}->@* );
 }
@@ -164,12 +208,8 @@ sub _walk ( $state, $relative, $reports ) {
 }
 
 sub _directory_files ( $directory, $relative, $reports, $skip ) {
-    my $lock;
-    if ($reports) {
-        sysopen $lock, $directory, O_RDONLY
-          or Test::Mutation::Error::raise( 'directory-unopenable', path => $directory, reason => "$!" );
-        flock $lock, LOCK_SH or Test::Mutation::Error::raise( 'file-unreadable', path => $directory, reason => "$!" );
-    }
+    my $lock =
+      $reports ? Test::Mutation::Report::Publication::directory_lock( $directory, LOCK_SH, $directory ) : undef;
     opendir my $dir, $directory
       or Test::Mutation::Error::raise( 'directory-unopenable', path => $directory, reason => "$!" );
     my @names = sort grep { $_ ne q{.} && $_ ne q{..} } readdir $dir;
@@ -205,7 +245,8 @@ sub _node ( $state, $path, $observed, $reports ) {
     my $files    = $state->{files};
     my $linked   = $state->{links}{$path};
     if ( $linked && defined $state->{original} ) {
-        my $expected = "$state->{original}/$path";
+        my $expected = File::Spec->catfile( _comparison_path( $state->{original} ), _comparison_path($path) );
+        $expected = Test::Mutation::Windows::Path::native($expected) if $^O eq 'MSWin32';
         Test::Mutation::Error::raise( 'measurement-inputs-changed', path => $path )
           unless -l $absolute && readlink($absolute) eq $expected;
         $absolute = $expected;
@@ -239,11 +280,15 @@ sub _node ( $state, $path, $observed, $reports ) {
 }
 
 sub _link_target ( $state, $reports, $absolute ) {
-    my $target = Cwd::abs_path($absolute);
-    my $root   = $state->{root};
-    return if !defined $target || index( $target, "$root/" ) != 0;
+    my $target = Test::Mutation::Tree::physical($absolute);
+    if ( !defined $target || !defined $state->{physical_root} ) {
+        $reports->{unresolved} = 1 if -e $absolute;
+        return;
+    }
+    my ( $kind, $relative ) = _location( $state->{physical_root}, $target );
+    return unless $kind eq 'project' && length $relative;
     my $identity = join q{/}, ( stat $absolute )[ 0, 1 ];
-    $reports->{targets}{ substr $target, 1 + length $root } = 1 unless $state->{parents}{$identity};
+    $reports->{targets}{ _comparison_path( substr $relative, 1 ) } = 1 unless $state->{parents}{$identity};
     return;
 }
 
@@ -269,11 +314,15 @@ sub _interpreter ($program) {
     }
     else {
         delete local $ENV{PERL5OPT};
-        open my $child, q{-|}, $path, '-MConfig', '-e', 'print $^X, "\0", Config::config_sh()'
-          or Test::Mutation::Error::raise( 'interpreter-invalid', program => $program );
-        my $data = do { local $/ = undef; readline $child };
-        close $child or Test::Mutation::Error::raise( 'interpreter-invalid', program => $program );
-        ( $actual, $configuration ) = split /\0/, $data, 2 if defined $data;
+        require Test::Mutation::Pool;
+        require Test::Mutation::Try;
+        my $command = [ $path, '-MConfig', '-e', 'print $^X, "\0", Config::config_sh()' ];
+        my $attempt =
+          Test::Mutation::Try::attempt( sub { return Test::Mutation::Pool::capture( $command, Cwd::getcwd() ) } );
+        my $result = $attempt->{value};
+        Test::Mutation::Error::raise( 'interpreter-invalid', program => $program )
+          if !$result || $result->{exit} || $result->{signal};
+        ( $actual, $configuration ) = split /\0/, $result->{output}, 2;
         Test::Mutation::Error::raise( 'interpreter-invalid', program => $program )
           unless length($configuration) && -f $actual;
     }

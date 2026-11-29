@@ -5,6 +5,7 @@ use Type::Params    qw(signature_for);
 use Test::Mutation::Event;
 use Test::Mutation::Exit;
 use Test::Mutation::Interrupted;
+use Test::Mutation::Types qw(PosixChildPid);
 
 our $VERSION = '0.001';
 
@@ -26,6 +27,12 @@ sub due ($state) {
     return defined $state->{signal} && !$state->{raised} && !$state->{deferred} ? 1 : 0;
 }
 
+sub _owned_watch () {
+    my $watch = $HELD{watch};
+    return unless $watch && $watch->{owner} == $$;
+    return $watch;
+}
+
 # A handler that died where the signal met the code would die inside a library that catches every error.
 # It notes the signal, and the work ends at a check of its own.
 sub _arrived ($signal) {
@@ -33,21 +40,32 @@ sub _arrived ($signal) {
     if ( decide( $watch, $$ ) eq 'default' ) {
 
         # A process that the owner started holds nothing of the run, so the signal ends it as it ends any program.
+        my $pid = _recipient();
         $SIG{$signal} = 'DEFAULT';    ## no critic (Variables::RequireLocalizedPunctuationVars)
-        kill $signal, $$;
+        kill $signal, $pid;
         return;
     }
     $watch->{signal} = $signal if !defined $watch->{signal};
 
     # A full pipe already wakes the reader, so a write that fails loses nothing.
-    syswrite $HELD{wake}, q{.} if $HELD{wake};
+    my $wake = $HELD{wake};
+    syswrite $wake->{handle}, q{.} if $wake && $wake->{owner} == $$;
     return;
+}
+
+sub _recipient () {
+    return PosixChildPid->assert_return($$) unless $^O eq 'MSWin32';
+    require Win32;
+    my $process = PosixChildPid->assert_return( Win32::GetCurrentProcessId() );
+    my $thread  = PosixChildPid->assert_return( Win32::GetCurrentThreadId() );
+    my $current = Enum [ $process, -$thread ];
+    return $current->assert_return($$);
 }
 
 signature_for watch => ( positional => [CodeRef], returns => Defined );
 
 sub watch ($code) {
-    return $code->() if $HELD{watch};
+    return $code->() if _owned_watch();
     local $HELD{watch} = { owner => $$, signal => undef, raised => 0, deferred => 0 };
     local @SIG{@SIGNALS} = ( \&_arrived ) x @SIGNALS;
     return $code->();
@@ -58,14 +76,14 @@ signature_for waking => ( positional => [ FileHandle, CodeRef ], returns => Defi
 # Perl runs a handler after the system call that the signal met, so a signal just before a wait would wait with it.
 # The byte on the handle ends such a wait at once.
 sub waking ( $handle, $code ) {
-    local $HELD{wake} = $handle;
+    local $HELD{wake} = { handle => $handle, owner => $$ };
     return $code->();
 }
 
 signature_for deferred => ( positional => [CodeRef], returns => Defined );
 
 sub deferred ($code) {
-    my $watch = $HELD{watch} or return $code->();
+    my $watch = _owned_watch() or return $code->();
     my $value = do {
         local $watch->{deferred} = 1;
         $code->();
@@ -74,12 +92,19 @@ sub deferred ($code) {
     return $value;
 }
 
+signature_for pending => ( positional => [], returns => Bool );
+
+sub pending () {
+    my $watch = _owned_watch();
+    return $watch ? due($watch) : 0;
+}
+
 signature_for check => ( positional => [], returns => Undef );
 
 sub check () {
     Test::Mutation::Event::checkpoint();
+    return unless pending();
     my $watch = $HELD{watch};
-    return if !$watch || !due($watch);
     $watch->{raised} = 1;
     die Test::Mutation::Interrupted->new( signal => $watch->{signal} );    ## no critic (ErrorHandling::RequireCarping)
 }
@@ -119,7 +144,13 @@ A process that the watching one started holds nothing of the run, and a signal e
 
 Runs the code with a handler for each of the signals and returns its value.
 The process that calls it owns the watch.
-A watch inside a watch runs its code and leaves the signals to the outer one.
+A nested watch in the same process leaves the signals to the outer watch.
+A forked child can start its own watch.
+
+=head2 pending
+
+Returns true when the current watch has an interruption ready for the next checkpoint.
+The interruption stays pending until C<check> delivers it.
 
 =head2 check
 
@@ -131,7 +162,8 @@ Without a watch the function returns.
 
     my $value = Test::Mutation::Signals::waking( $pipe, sub { return wait_for_events() } );
 
-Runs the code and returns its value, and a signal that the watch notes meanwhile writes one byte to the handle.
+Runs the code and returns its value.
+A signal that the watch notes meanwhile writes one byte to a handle registered by the same process.
 Code that waits in C<select> includes the other end of the pipe, so the signal ends the wait at once.
 
 =head2 deferred

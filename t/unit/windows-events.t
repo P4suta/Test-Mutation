@@ -1,0 +1,483 @@
+use v5.36;
+use Test2::V0;
+use Digest::SHA  ();
+use Encode       ();
+use Scalar::Util ();
+
+# A simulated Windows job must never reach the machine's POSIX process operations.
+BEGIN {
+    no warnings 'once';
+    *CORE::GLOBAL::kill    = sub { die "unexpected POSIX signal in a Windows event test\n" };
+    *CORE::GLOBAL::waitpid = sub { die "unexpected POSIX wait in a Windows event test\n" };
+    *CORE::GLOBAL::fork    = sub { die "unexpected fork in a Windows event test\n" };
+    *CORE::GLOBAL::pipe    = sub { die "unexpected POSIX pipe in a Windows event test\n" };
+}
+use Test::Mutation::Pool;
+use Test::Mutation::Pool::Windows;
+use lib 't/lib';
+use WindowsEvents::Job;
+use WindowsEvents::Clock;
+
+sub wide_text ($bytes) {
+    return Encode::decode( 'UTF-16LE', $bytes );
+}
+
+sub exercise ( $execute, @results ) {
+    my ( @launch, @wait );
+    my $port  = bless {}, 'WindowsEvents::Port';
+    my $clock = bless { now => 10, step => 0, counts => [] }, 'WindowsEvents::Clock';
+    no warnings qw(once redefine);
+    ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Windows::_new_port = sub { return $port };
+    local *Test::Mutation::Pool::Windows::_wait     = sub ( $got, $ms ) {
+        die 'wrong completion port' if $got != $port;
+        die 'too many waits'        if @wait > 15;
+        push @wait, $ms;
+        return;
+    };
+    local *Test::Mutation::Pool::Windows::_launch = sub ( $got, $program, $path, $line, $env, $cwd, $witness, $relay ) {
+        die 'wrong launch port' if $got != $port;
+        push @launch, [ ( map { wide_text($_) } $program, $path, $line, $env, $cwd ), $witness, $relay ];
+        die 'unexpected launch' unless @results;
+        my $next = shift @results;
+        return ref($next) eq 'CODE' ? $next->() : @$next;
+    };
+    ## use critic
+    local $^O  = 'MSWin32';
+    local %ENV = ( PATH => 'tools;C:\other', TM_REMOVE => 'present' );
+    my $got = $execute->($clock);
+    return { result => $got, launched => \@launch, waits => \@wait, counts => $clock->{counts} };
+}
+
+sub job ( $exit, $pending, $out, $err ) {
+    return bless { exit => $exit, pending => [ (1) x $pending ], streams => [ $out, $err ] }, 'WindowsEvents::Job';
+}
+
+sub task (%more) {
+    return {
+        command         => [ 'bin/prog.exe', 'a b' ],
+        env             => { tm_remove => undef, Added => 'set' },
+        cwd             => 'C:\work',
+        timeout         => 2,
+        output_limit    => 1000,
+        stop_on_failure => 0,
+        %more,
+    };
+}
+
+sub run_tasks ( $clock, $done, @tasks ) {
+    my ( @got, %work );
+    my $count = Test::Mutation::Pool::run(
+        jobs  => 2,
+        work  => \%work,
+        clock => $clock,
+        next  => sub { return shift @tasks },
+        done  => sub ( $task, $result ) { push @got, $result; $done->( $task, $result ); return },
+    );
+    return [ $count, \@got, \%work ];
+}
+
+subtest 'raw Windows commands need only native launch inputs' => sub {
+    my $p = job( 23, 0, [ ["a\0b"], [undef] ], [ ['diagnostic'], [undef] ] );
+    my $r = exercise( sub ($clock) { Test::Mutation::Pool::capture( ['bin/tool.exe'], 'C:\\work' ) }, [ $p, 21 ], );
+    is $r->{result}, { exit => 23, signal => 0, output => "a\0b", errors => 'diagnostic' },
+      'a command with no test deadlines returns its complete result';
+    is $p->{ended}, 1, 'the raw command uses the same job ownership';
+};
+
+subtest 'kernel readiness feeds complete stdout and stderr to the common pool' => sub {
+    my $p = job( 0, 1, [ ['1..'], ["1\nok 1\n"], [undef] ], [ [], ['error'], [undef] ] );
+    my $r = exercise(
+        sub ($clock) {
+            run_tasks( $clock, sub { }, task() );
+        },
+        [ $p, 21 ]
+    );
+    my $stdout = "1..1\nok 1\n";
+    is $r->{result}, [
+        1,
+        [
+            hash {
+                field output => $stdout;
+                field errors => 'error';
+                field passed => 1;
+                field early  => 0;
+                field exit   => 0;
+                field digest => Digest::SHA::sha256_hex($stdout);
+                etc
+            }
+        ],
+        { spawns => 1 },
+      ],
+      'EOF, pending input, and data are distinct events';
+    is $r->{launched},
+      [
+        [
+            "C:\\work\\bin\\prog.exe\0", "C:\\work;C:\\work\\tools;C:\\other\0",
+            qq{bin/prog.exe "a b"\0},    "ADDED=set\0PATH=tools;C:\\other\0\0",
+            "C:\\work\0",                0,
+            0
+        ]
+      ],
+      'the native call receives the task directory, sorted environment, program, and capture mode';
+    is $r->{counts}, [ 3, 3, 3 ],         'each pending stream contributes to the wait set until EOF';
+    is $r->{waits}, [ 2000, 2000, 1000 ], 'the completion port waits for the task deadline and then the drain deadline';
+    is $p->{ended}, 1, 'the completed root releases its job';
+};
+
+subtest 'each failed launch completes independently' => sub {
+    my %failures;
+    my $r = exercise(
+        sub ($clock) {
+            run_tasks(
+                $clock,
+                sub ( $task, $result ) { $failures{ $task->{command}[0] } = $result->{errors} },
+                task( command => ['absent.exe'] ),
+                task( command => ['denied.exe'] )
+            );
+        },
+        [ undef, 2 ],
+        [ undef, 5 ]
+    );
+    my ( $count, $results, $work ) = $r->{result}->@*;
+    is $count,                                2, 'two failed starts occupy distinct slots';
+    is [ sort map { $_->{exit} } @$results ], [ 127, 127 ], 'both absent processes failed to start';
+    is [ map { $_->{duration} } @$results ],  [ 0,   0 ],   'a launch failure did not run a child';
+    is \%failures, { 'absent.exe' => match(qr/Windows error 2\b/), 'denied.exe' => match(qr/Windows error 5\b/) },
+      'the missing and inaccessible programs keep their own native errors';
+    is $work, { spawns => 2 }, 'both attempts count';
+    is $r->{counts}, [1], 'a failed launch opens no streams';
+};
+
+subtest 'an enumerated environment name without a value is absent in the child' => sub {
+    my $r = exercise(
+        sub ($clock) {
+            local $ENV{REMOVED} = undef;
+            local $ENV{EMPTY}   = q{};
+            run_tasks( $clock, sub { }, task() );
+        },
+        [ undef, 2 ]
+    );
+    my $block = $r->{launched}[0][3];
+    unlike $block, qr/REMOVED=/, 'a missing value does not create an environment entry';
+    like $block,   qr/EMPTY=\0/, 'a defined empty value survives';
+};
+
+subtest 'native bytes are decoded before paths and environment blocks are joined' => sub {
+    no warnings qw(once redefine);
+    local $INC{'Win32.pm'} = __FILE__;
+    local *Win32::GetACP = sub { return 65001 };
+    my $day = "\x{65e5}";
+    my $raw = Encode::encode_utf8($day);
+    my $r   = exercise(
+        sub ($clock) {
+            local $ENV{"RAW_$raw"} = $raw;
+            run_tasks(
+                $clock,
+                sub { },
+                task(
+                    command => [ "tools/$raw.exe", $raw, "\x{672c}" ],
+                    env     => { "ADD_$raw" => $raw },
+                    cwd     => "C:\\$raw"
+                )
+            );
+        },
+        [ undef, 2 ]
+    );
+    my ( $program, $path, $line, $environment, $cwd ) = $r->{launched}[0]->@*;
+    is $program, "C:\\$day\\tools\\$day.exe\0",    'the executable path joins decoded components';
+    is $cwd,     "C:\\$day\0",                     'the directory keeps its native spelling';
+    is $line,    "tools/$day.exe $day \x{672c}\0", 'native and character arguments coexist';
+    like $environment, qr/ADD_$day=$day\0/, 'task environment names and values retain their native spelling';
+    like $environment, qr/RAW_$day=$day\0/, 'inherited environment names and values retain their native spelling';
+};
+
+subtest 'Windows launches never hold a POSIX process identifier' => sub {
+    my $p     = job( 0, 0, [], [] );
+    my $start = Test::Mutation::Pool->can('_start');
+    exercise(
+        sub ($clock) {
+            my $windows = Test::Mutation::Pool::Windows::selector();
+            my $pool    = { windows => $windows, select => $windows, slots => {}, clock => $clock, work => {} };
+            $start->( $pool, task() ) for 1 .. 2;
+            is scalar keys $pool->{slots}->%*, 2, 'a process and a start failure have distinct result slots';
+            is [ grep { exists $_->{pid} } values $pool->{slots}->%* ], [],
+              'neither the Windows process nor the launch error can be mistaken for a POSIX child';
+            return 1;
+        },
+        [ $p,    21 ],
+        [ undef, 2 ]
+    );
+};
+
+subtest 'a deadline terminates only the active job' => sub {
+    my $p    = job( 1, 5, [ [], [undef] ], [ [], [undef] ] );
+    my $long = job( 0, 6, [ ["1..1\nok 1\n"], [undef] ], [ [undef] ] );
+    my %result;
+    my $r = exercise(
+        sub ($clock) {
+            $clock->{step} = 2;
+            run_tasks(
+                $clock,
+                sub ( $task, $got ) {
+                    my $name = $task->{command}[0];
+                    $result{$name} = $got;
+                    ok !$long->{ended}, 'the second job is still running when the first deadline completes'
+                      if $name eq 'short.exe';
+                },
+                task( command => ['short.exe'] ),
+                task( command => ['long.exe'], timeout => 20 )
+            );
+        },
+        [ $p,    11 ],
+        [ $long, 12 ]
+    );
+    is $r->{result}[0], 2, 'both jobs returned a result';
+    is $result{'short.exe'}, hash {
+        field timed_out  => 1;
+        field overflowed => 0;
+        field stopped    => 0;
+        field passed     => 0;
+        field duration   => 2;
+        field exit       => 1;
+        etc
+    }, 'the kernel confirmed termination at the deadline before the last pipe read';
+    ok $p->{ended}, 'the native job received the termination request';
+    is $result{'long.exe'}, hash { field passed => 1; field timed_out => 0; field exit => 0; etc },
+      'the job with time remaining finishes its own TAP normally';
+};
+
+subtest 'pending standard output does not delay standard error' => sub {
+    my $p = job( 0, 3, [ [], [], [undef] ], [ ['large'], [undef] ] );
+    my $r = exercise(
+        sub ($clock) {
+            run_tasks( $clock, sub { }, task( output_limit => 3 ) );
+        },
+        [ $p, 11 ]
+    );
+    is $r->{result}[1][0]{errors},     'large',     'the ready diagnostic reached the result';
+    is $r->{result}[1][0]{overflowed}, 1,           'the diagnostic ended the job before normal exit';
+    is $r->{counts},                   [ 3, 3, 2 ], 'the closed error stream leaves the wait set before output closes';
+};
+
+subtest 'an already exited root keeps its status when the deadline also arrives' => sub {
+    my $p = job( 0, 0, [ ["1..1\nok 1\n"], [undef] ], [ [undef] ] );
+    my $r = exercise(
+        sub ($clock) {
+            $clock->{step} = 2;
+            run_tasks( $clock, sub { }, task() );
+        },
+        [ $p, 11 ]
+    );
+    is $r->{result}[1][0], hash { field passed => 1; field timed_out => 0; field exit => 0; etc },
+      'a completed process takes precedence over elapsed time';
+    my $failed = exercise(
+        sub ($clock) {
+            run_tasks( $clock, sub { }, task() );
+        },
+        [ job( 37, 0, [ ["1..1\nok 1\n"], [undef] ], [ [undef] ] ), 12 ]
+    );
+    is $failed->{result}[1][0], hash { field exit => 37; field passed => 0; etc },
+      'the native root exit code decides the result even when all assertions passed';
+};
+
+subtest 'the drain deadline releases native handles before starting another task' => sub {
+    my $weak;
+    my $next_job = sub {
+        my $p = job( 0, 0, [ ["1..1\nok 1\n"] ], [ [] ] );
+        $weak = $p;
+        Scalar::Util::weaken($weak);
+        return ( $p, 12 );
+    };
+    my $r = exercise(
+        sub ($clock) {
+            $clock->{step} = 1;
+            my @queue = ( task(), task() );
+            return Test::Mutation::Pool::run(
+                jobs  => 1,
+                clock => $clock,
+                next  => sub { shift @queue },
+                done  => sub (@) { ok !defined $weak, 'the completed job was released before its callback'; return }
+            );
+        },
+        $next_job,
+        [ job( 0, 0, [ [undef] ], [ [undef] ] ), 13 ]
+    );
+    is $r->{result}, 2,           'both tasks completed';
+    is $r->{counts}, [ 3, 3, 3 ], 'undrained streams leave the set before the second task starts';
+};
+
+subtest 'a callback failure releases every remaining native job' => sub {
+    my $ready = job( 0, 0, [ [undef] ], [ [undef] ] );
+    my $busy  = job( 1, 8, [ [] ],      [ [] ] );
+    my $observed;
+    like dies {
+        exercise(
+            sub ($clock) {
+                $observed = $clock;
+                run_tasks( $clock, sub { die "callback failed\n" }, task(), task() );
+            },
+            [ $ready, 10 ],
+            [ $busy,  20 ]
+        )
+    }, qr/callback failed/, 'the callback exception reaches the caller';
+    is $busy->{ended},               1, 'the other job ended';
+    is $observed->{selector}->count, 1, 'the retained selector has released every stream';
+};
+
+subtest 'an interruption polls for completed jobs before ending the turn' => sub {
+    my @order;
+    my $ready    = job( 0, 0, [ [undef] ], [ [undef] ] );
+    my $observed = exercise(
+        sub ($clock) {
+            my $wait = $clock->can('wait_for');
+            no warnings 'redefine';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+            local *WindowsEvents::Clock::wait_for = sub ( $timer, $select, $seconds ) {
+                $SIG{TERM}->('TERM');
+                return $wait->( $timer, $select, $seconds );
+            };
+            my $error = dies {
+                run_tasks( $clock, sub ( $task, $result ) { push @order, $result->{exit} }, task() )
+            };
+            isa_ok $error, ['Test::Mutation::Interrupted'];
+            push @order, $error->signal if ref $error;
+            return 1;
+        },
+        [ $ready, 10 ]
+    );
+    is $observed->{waits}, [0], 'the existing interruption never waits for a new kernel event';
+    is \@order, [ 0, 'TERM' ],  'the finished job reaches its callback before the interruption reaches the caller';
+};
+
+subtest 'a deferred or delivered interruption leaves the native wait intact' => sub {
+    my $observed = exercise(
+        sub ($clock) {
+            my $selector = Test::Mutation::Pool::Windows::selector();
+            return Test::Mutation::Signals::watch(
+                sub {
+                    my $error = dies {
+                        Test::Mutation::Signals::deferred(
+                            sub { $SIG{TERM}->('TERM'); $selector->can_read(0.25); return 1 } );
+                    };
+                    isa_ok $error, ['Test::Mutation::Interrupted'];
+                    $selector->can_read(0.5);
+                    return 1;
+                }
+            );
+        }
+    );
+    is $observed->{waits}, [ 250, 500 ], 'both protected work and cleanup keep their requested waiting time';
+};
+
+subtest 'direct commands preserve status and wait for the root' => sub {
+    my $p   = job( 259, 1, [], [] );
+    my $run = sub ($clock) { return Test::Mutation::Pool::Windows::run_command( ['p'], 'C:\work' ) };
+    my $r   = exercise( $run, [ $p, 9 ] );
+    is $r->{result},          [ 259 << 8, 0, q{} ], 'a completed Windows exit code is preserved';
+    is $r->{waits},           [1000],               'a running direct command waits';
+    is $r->{launched}[0][-1], 1,                    'the command inherits its three standard handles';
+    is $p->{ended},           1,                    'the direct command reclaimed its descendants';
+    for my $case ( [ 2, 1 ], [ 3, 1 ], [ 5, 0 ] ) {
+        is exercise( $run, [ undef, $case->[0] ] )->{result}, [ -1, $case->[1], "Windows error $case->[0]" ],
+          'file, directory, and access errors preserve their classification';
+    }
+};
+
+subtest 'sub-millisecond waits round up and an elapsed deadline does not block' => sub {
+    my $r = exercise(
+        sub ($clock) {
+            my $selector = Test::Mutation::Pool::Windows::selector();
+            $selector->can_read(0.0001);
+            $selector->can_read(0);
+            return $selector->count;
+        }
+    );
+    is $r->{waits},  [ 1, 0 ], 'fractional seconds become whole milliseconds without losing a live deadline';
+    is $r->{result}, 1,        'the empty pool still waits for its own completion port';
+};
+
+subtest 'each observation stays owned until its native launch has returned' => sub {
+    my ( $held, @directories );
+    no warnings qw(once redefine);
+    local *Test::Mutation::Witness::native_handle = sub ($directory) {
+        push @directories, $directory;
+        my $owner = bless {}, 'WindowsEvents::Observation';
+        $held = $owner;
+        Scalar::Util::weaken($held);
+        return ( $owner, 73 );
+    };
+    my $p = job( 0, 0, [ [undef] ], [ [undef] ] );
+    my $r = exercise(
+        sub ($clock) {
+            run_tasks( $clock, sub { }, task( observation => { directory => 'C:\work\abc', descriptor => 17 } ) );
+        },
+        sub { ok $held, 'the observation remains open inside the native call'; return ( $p, 100 ) }
+    );
+    is \@directories,         ['C:\work\abc'], 'the observation belongs to the requested task directory';
+    is $r->{launched}[0][-2], 73,              'the Windows handle reaches the kernel';
+    ok !defined $held, 'the parent releases its observation after launch';
+};
+
+subtest 'the first native pool loads the XS module once' => sub {
+    my @loaded;
+    my $load = XSLoader->can('load');
+    no warnings qw(once redefine);
+    ## no critic (Variables::ProtectPrivateVars, Variables::RequireInitializationForLocalVars)
+    local *Test::Mutation::Pool::Windows::_new_port;
+    local *XSLoader::load = sub (@arguments) {
+        return $load->(@arguments) if $arguments[0] ne 'Test::Mutation';
+        push @loaded, [@arguments];
+        *Test::Mutation::Pool::Windows::_new_port = sub { return bless {}, 'WindowsEvents::Port' };
+        return;
+    };
+    ## use critic
+    Test::Mutation::Pool::Windows::selector();
+    Test::Mutation::Pool::Windows::selector();
+    is \@loaded, [ [ 'Test::Mutation', $Test::Mutation::Pool::Windows::VERSION ] ],
+      'the installed distribution and its version identify the XS boot symbol';
+};
+
+subtest 'invalid Windows command arguments raise typed API errors before launch' => sub {
+    exercise(
+        sub ($clock) {
+            my $s       = Test::Mutation::Pool::Windows::selector();
+            my @invalid = (
+                sub { Test::Mutation::Pool::Windows::selector('extra') },
+                sub { $s->can_read(-1) },
+                sub { $s->count('extra') },
+                sub { Test::Mutation::Pool::Windows::command_line( [ [] ] ) },
+            );
+            for my $invalid (@invalid) {
+                my $err = dies { $invalid->() };
+                isa_ok $err, ['Error::TypeTiny'], 'the caller gets a typed exception';
+            }
+            like dies { $s->spawn( { command => undef, cwd => 'C:\\work', env => {} } ) },
+              qr/type constraint "Dict\[command=>ArrayRef\[Str\]/, 'spawn validates the native launch inputs';
+            like dies { $s->spawn( { command => ['tool'], cwd => 'C:\\work', env => {}, timeout => 2 } ) },
+              qr/does not allow key "timeout"/, 'the scheduler keeps its deadlines out of the native launch record';
+            like dies { Test::Mutation::Pool::Windows::run_command( [], [] ) },
+              qr/type constraint "Str" [(]in \$_\[1\][)]/,
+              'run_command identifies its invalid working directory argument';
+            return 1;
+        }
+    );
+};
+
+subtest 'a waiting direct command reaches the caller progress check' => sub {
+    my $p    = job( 0, 1, [], [] );
+    my $time = 0;
+    like dies {
+        exercise(
+            sub ($clock) {
+                Test::Mutation::Event::during(
+                    sub { die "cancel from progress callback\n" },
+                    sub { Test::Mutation::Pool::Windows::run_command( ['p'], 'C:\work' ) },
+                    sub { $time += 20 }
+                );
+            },
+            [ $p, 20 ]
+        );
+    }, qr/cancel from progress callback/, 'the caller can interrupt while the native process is active';
+};
+
+done_testing;

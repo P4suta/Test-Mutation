@@ -10,12 +10,16 @@ It compares the bytes on the Comprehensive Perl Archive Network (CPAN) with the 
 
 From a clean checkout, run `mise run check-ci`.
 The command runs the fast checks on the pinned Perl and repeats the pull request's driver and shim tests in Linux containers.
+The release also checks the [measurement proofs and test assertions](measurement-proofs.md).
 
 ## Check the candidate before merging
 
 Use a separate checkout for the release proposal so you can continue working during the local checks.
 The local release gate checks the whole mutation inventory, test coverage, supported interpreters, and real Perl distributions.
+The self-measurement runs in a Linux container with a private PID namespace, no network, and a read-only source bundle.
+Run `mise run mutation` for an isolated measurement of the committed source or `mise run discover-mutants` for the isolated corpus checks.
 The gate builds the archive, runs `make disttest`, and tests a fresh installation.
+The full self-measurement starts after the compatibility, installation, and corpus checks pass.
 
 ```sh
 git fetch origin release-please--branches--main
@@ -35,7 +39,9 @@ If an edit moves a mutant, the gate matches its span, mutator, and replacement w
 The matching text includes up to two lines on each side and must occur once in each version of the same file.
 
 The recording task sets the `release/local` commit status using your GitHub CLI account.
-GitHub verifies that the repository account recorded the status and installs the archive on Linux and macOS.
+GitHub verifies that the repository account recorded the status.
+The release gate builds and installs the distribution on Linux and macOS.
+Windows verifies the Linux archive's SHA-256, installs those bytes, and runs the installed command and Perl API.
 A release proposal with changed content needs a fresh local check.
 Run the hosted checks with the candidate commit and its expected Perl version before merging.
 

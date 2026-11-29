@@ -243,7 +243,7 @@ subtest 'the census rejects a pattern that the analysis leaves out without a cou
       'a pattern without a count is a finding';
 };
 
-# The seed shows each declined construct that the corpus lacks, in a declaration that no mutator changes.
+# The seed preserves language examples when the library stops using a particular form.
 my $SEED = $account_lookups . $tied_handle . <<'CODE';
 my ( $x, @list ) = ( \&code, [ 1, 2 ] );
 print { $x->[0] } "@list$#list";
@@ -256,6 +256,11 @@ my $encode = sub { pack 'H*', $_[0] };
 my $order = $x cmp 'limit';
 my @declined = ( 0b11, 1e3, +$x, `true`, qx{true}, getpgrp($x), chown( 0, 0, $x ), ioctl( $x, 0, $x ), each %$x, gethostbyname $x );
 my @valued = ( gmtime $x, localtime $x, log $x, lstat $x, ord $x, prototype $x, tell $x, telldir $x, tied $x, fc $x );
+my @file_operations = ( getc($x), seek($x, 0, 0) );
+my $counter;
+bless {}, 'Sample::Object';
+tie $counter, 'Sample::Counter';
+waitpid $x, 0;
 foreach my $item (@list) { } continue { }
 sub counted { state $count; goto &code }
 __END__

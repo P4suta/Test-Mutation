@@ -29,6 +29,15 @@ PERL
     is TypeContractGate::violations($code), [], 'no violation';
 };
 
+subtest 'the core-only compiler backend exposes the callback required by Perl' => sub {
+    my $backend = "sub compile { return sub {} }\nsub other { return 1 }\n";
+    is TypeContractGate::violations( $backend, 'compile' ), ['other has no signature_for declaration'],
+      'the backend exception applies to the Perl callback alone';
+    is TypeContractGate::violations($backend),
+      [ 'compile has no signature_for declaration', 'other has no signature_for declaration' ],
+      'ordinary driver modules declare a contract for both functions';
+};
+
 subtest 'the gate rejects a type without a shape' => sub {
     is TypeContractGate::loose_types("has facts => ( is => 'ro', isa => HashRef, default => sub { {} } );\n"),
       ['1 bare HashRef'], 'a hash that names no type for its values';
@@ -83,11 +92,15 @@ my @files = grep { $_ ne 'lib/Test/Mutation/Shim.pm' } Library::modules()->@*;
 Gate::checked( 'library files', scalar @files, at_least => 31 );
 my %total = ( attributes => 0, signatures => 0 );
 my @loose;
+my %legacy = (
+    'lib/Test/Mutation/CompilerInputs.pm'      => ['compile'],
+    'lib/Test/Mutation/Windows/LexicalPath.pm' => [qw(absolute bytes characters encoding)],
+);
 for my $file (@files) {
     open my $handle, '<:encoding(UTF-8)', $file or die "read $file: $!";
     my $code = do { local $/ = undef; readline $handle };
     close $handle or die "close $file: $!";
-    is TypeContractGate::violations($code), [], "$file declares its contracts";
+    is TypeContractGate::violations( $code, @{ $legacy{$file} || [] } ), [], "$file declares its contracts";
     push @loose, map { "$file uses $_" } TypeContractGate::loose_types($code)->@*;
     push @loose, map { "$file $_" } TypeContractGate::value_role($code)->@*;
     my $counts = TypeContractGate::counts($code);

@@ -1,8 +1,34 @@
 package Capability;
 use v5.36;
+use File::Temp ();
 use Test2::API qw(context);
 
-my %KNOWN = map { $_ => 1 } qw(git class second-perl processor-count unprivileged toolchain);
+my %KNOWN = map { $_ => 1 } qw(
+  git class second-perl processor-count unprivileged toolchain
+  windows-native darwin posix-processes linux-subreaper perl-threads utf8-code-page directory-symlinks
+  unix-domain-sockets file-symlinks
+);
+
+sub directory_symlinks () {
+    my $scratch = File::Temp->newdir;
+    my $target  = "$scratch/directory";
+    mkdir $target or die "create link probe target: $!";
+    return eval { symlink $target, "$scratch/alias" } ? 1 : 0;
+}
+
+sub file_symlinks () {
+    my $scratch = File::Temp->newdir;
+    my $target  = File::Temp->new( DIR => "$scratch" );
+    return eval { symlink $target->filename, "$scratch/alias" } ? 1 : 0;
+}
+
+sub has_file_symlinks () {
+    return has( 'file-symlinks', file_symlinks(), 'the account cannot create a file symbolic link' );
+}
+
+sub has_directory_symlinks () {
+    return has( 'directory-symlinks', directory_symlinks(), 'the account cannot create a directory symbolic link' );
+}
 
 sub decision ( $name, $present, $required ) {
     die "no capability is named $name\n" if !$KNOWN{$name};

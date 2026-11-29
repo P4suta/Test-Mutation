@@ -24,6 +24,7 @@ It leaves the usual installation path of Perl tools and closes extension in Perl
 
 A project on an older Perl needs a second interpreter for the driver.
 Linux and macOS are the supported platforms, because the pool relies on `fork` and process groups.
+The [Windows process supervision decision](supervise-native-windows-tests-with-job-objects.md) extends the driver to native Windows.
 
 ## Confirmation
 

@@ -1,5 +1,6 @@
 use v5.36;
 use Test2::V0;
+use Config     qw(%Config);
 use File::Temp ();
 use lib 't/e2e/lib';
 use Fixture qw(copy_of ran write_file);
@@ -48,7 +49,7 @@ subtest 'a reproduction command inherits its Perl switches and library path in i
     write_file( "$library/InheritedOption.pm",  "package InheritedOption; sub marker { 'switch' } 1;\n" );
     write_file( "$library/InheritedLibrary.pm", "package InheritedLibrary; sub marker { 'library' } 1;\n" );
     local $ENV{PERL5OPT} = join q{ }, grep { defined && length } $ENV{PERL5OPT}, '-MInheritedOption';
-    local $ENV{PERL5LIB} = join q{:}, grep { defined && length } $library, $ENV{PERL5LIB};
+    local $ENV{PERL5LIB} = join $Config{path_sep}, grep { defined && length } $library, $ENV{PERL5LIB};
     my $observed = ran( 0, $root, 'exec', $id, '--in-place', '--', $^X, '-Ilib', '-MCalc', '-MInheritedLibrary', '-e',
         'mkdir q{exec-marker} or die $!; print join q{|}, InheritedOption::marker(), InheritedLibrary::marker(), Calc::add(5, 2)'
     );

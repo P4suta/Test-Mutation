@@ -217,7 +217,8 @@ An absolute path, a link that points out of the project, and a linked directory 
 With C<--in-place>, a mutant may create, change, or remove a file of the project.
 The run then reports such a change and gives no verdict to a mutant that a test broken by the change detected.
 C<mutation exec> runs its command in the project copy by default.
-Linux and macOS are supported.
+The driver supports Linux, macOS, Windows 10 and later, and Windows Server 2016 and later.
+Installing on Windows requires a C compiler, such as the one included with Strawberry Perl.
 
 =head1 AUTHOR
 

@@ -1,10 +1,12 @@
 use v5.36;
 use Test2::V0;
 use lib 't/contract/lib', 't/e2e/lib', 't/lib';
-use Encode   ();
-use JSON::PP ();
-use Fcntl    qw(:flock O_RDONLY);
-use Fixture  qw(write_file);
+use Encode            ();
+use File::Spec::Win32 ();
+use File::Temp        ();
+use JSON::PP          ();
+use Fcntl             qw(LOCK_EX LOCK_NB);
+use Fixture           qw(write_file);
 use Capability;
 use Gate;
 use Invariants;
@@ -31,6 +33,98 @@ my @sets      = Space::result_sets()->@*;
 my @shapes    = Space::shapes()->@*;
 my $failure   = [ { test => 't/sample.t', output => "not ok 1\n", errors => q{} } ];
 my %violations;
+
+subtest 'GitHub reports preserve multibyte Windows file names' => sub {
+    my $root   = Space::scratch();
+    my $path   = "$root/windows-summary.md";
+    my $bytes  = "saved\\" . pack( 'H*', '835c' );
+    my $config = Test::Mutation::Settings::of_call( { root => $root, report_dir => $bytes, format => ['json'] } );
+    my $sample = Samples::result( statuses => ['Survived'] );
+    my $errors = q{};
+    open my $warnings, '>', \$errors or die "open report warnings: $!";
+    {
+        no warnings qw(once redefine);
+        local $^O                  = 'MSWin32';
+        local $INC{'Win32.pm'}     = 'fixture';
+        local *Win32::GetACP       = sub { return 932 };
+        local *File::Spec::catfile = sub ( $class, @parts ) { return File::Spec::Win32->catfile(@parts) };
+        Test::Mutation::CLI->can('_report_to_github')
+          ->( $sample, { env => { GITHUB_STEP_SUMMARY => $path }, err => $warnings }, $config );
+    }
+    close $warnings or die "close report warnings: $!";
+    my $markdown = Encode::decode( 'UTF-8', Test::Mutation::Source::read_bytes($path) );
+    like $markdown, qr{saved/\x{30bd}/mutation\.json}, 'only the directory separator becomes a slash';
+};
+
+subtest 'the report publisher stages files in their CP932 directory' => sub {
+    my $label  = pack 'H*', '835c';
+    my $config = Test::Mutation::Settings::of_call( { root => Space::scratch(), report_dir => "saved/$label" } );
+    my $sample = Samples::result( statuses => ['Survived'] );
+    my ( $created, $template );
+    require Test::Mutation::Report::Publication;
+    local $^O                               = 'MSWin32';
+    local $INC{'Win32.pm'}                  = __FILE__;
+    local $File::Basename::Fileparse_fstype = 'MSWin32';    ## no critic (Variables::ProhibitPackageVars)
+    no warnings qw(once redefine);
+    local *Win32::GetACP = sub { return 932 };
+    local *File::Spec::rel2abs =
+      sub ( $class, $path, $base ) { return File::Spec::Win32->rel2abs( $path, 'Q:/project' ) };
+    local *Test::Mutation::Tree::make                          = sub ($directory) { $created = $directory; return 1 };
+    local *Test::Mutation::Report::Publication::directory_lock = sub (@) { return 1 };
+    local *File::Temp::new =
+      sub ( $class, %options ) { $template = $options{TEMPLATE}; die "reached temporary file creation\n" };
+    like dies { Test::Mutation::CLI->can('_file_reports')->( $sample, $config, ['json'] ) },
+      qr/reached temporary file creation/,
+      'the publisher requests its temporary file';
+    my $directory = "Q:\\project\\saved\\$label";
+    is $created, $directory, 'the output directory preserves the native name';
+    like $template, qr{\A\Q$directory\E/[^/]+\z}, 'the staging template preserves the same native name';
+};
+
+subtest 'the staging file opens beside a report in a CP932 directory' => sub {
+    my $root      = File::Temp::tempdir( 'mutation-report-XXXXXX', DIR => '.', CLEANUP => 1 );
+    my $name      = pack 'H*', 'c2835c';
+    my $directory = "$root/$name";
+    mkdir $directory or die "create report directory: $!";
+    my ( $expected, $staged, $stage_error );
+    {
+        local $^O                               = 'MSWin32';
+        local $INC{'Win32.pm'}                  = __FILE__;
+        local $File::Basename::Fileparse_fstype = 'MSWin32';    ## no critic (Variables::ProhibitPackageVars)
+        no warnings qw(once redefine);
+        local *Win32::GetACP       = sub { return 932 };
+        local *File::Spec::catfile = sub ( $class, @parts ) { return File::Spec::Win32->catfile(@parts) };
+        my $output;
+        $stage_error =
+          dies { $output = Test::Mutation::CLI->can('_stage_report')->( "$directory/mutation.json", 'json' ) };
+        $staged   = Test::Mutation::Windows::Path::forward_slashes( $output->{file}->filename ) if $output;
+        $expected = Test::Mutation::Windows::Path::forward_slashes($directory);
+    }
+    is $stage_error, undef, 'the report publisher can open its staging file';
+    like $staged // q{}, qr{\A\Q$expected\E/[^/]+\z}, 'the staging file has the report directory as its parent';
+};
+
+subtest 'publishing an existing report through a file link updates its target' => sub {
+    my $scratch = Space::scratch();
+    my $name    = 'linked-report';
+    my $target  = write_file( "$scratch/$name/previous.json", qq[{"previous":true}\n] );
+    my $link    = "$scratch/$name/mutation.json";
+    my $linked  = eval { symlink 'previous.json', $link } ? 1 : 0;
+    return unless Capability::has( 'file-symlinks', $linked, 'the account cannot create a file symbolic link' );
+    my $config = Test::Mutation::Settings::of_call( { root => $scratch, report_dir => $name } );
+    my $sample = Samples::result( statuses => ['Survived'] );
+    Test::Mutation::CLI->can('_file_reports')->( $sample, $config, ['json'] );
+    is readlink($link), 'previous.json', 'the original relative link survives publication';
+    my $expected = Test::Mutation::Report::Json::render(
+        $sample,
+        high => $config->threshold_high,
+        low  => $config->threshold_low
+    );
+    my $json = JSON::PP->new->utf8;
+    is $json->decode( Test::Mutation::Source::read_bytes($target) ),
+      $json->decode( Encode::encode( 'UTF-8', $expected ) ),
+      'the target receives the complete replacement report';
+};
 
 sub violation ( $gate, $what, $one, $format ) {
     push $violations{$gate}->@*, [ $what, $one, $format ];
@@ -111,10 +205,8 @@ subtest 'a report update excludes a second writer until both formats are saved' 
     my $root      = Space::scratch();
     my $directory = "$root/locked-reports";
     my $available = sub {
-        sysopen my $writer, $directory, O_RDONLY or die "open the report directory: $!";
-        return 1 if flock $writer, LOCK_EX | LOCK_NB;
-        die "lock the report directory: $!" unless $!{EWOULDBLOCK} || $!{EAGAIN};
-        return 0;
+        my $writer = Test::Mutation::Report::Publication::directory_lock( $directory, LOCK_EX | LOCK_NB, $directory );
+        return $writer ? 1 : 0;
     };
     my $sample      = Samples::result( statuses => ['Killed'], letters => 'latin1' );
     my $stage       = Test::Mutation::CLI->can('_stage_report');

@@ -126,22 +126,79 @@ subtest 'a binding without a reserved descriptor writes only to the directory of
     my $fallback = File::Temp::tempdir( CLEANUP => 1 );
     my $observed = File::Temp::tempdir( CLEANUP => 1 );
     my $probe    = Test::Mutation::Witness::binding( $name, 9, $path, $fallback, undef );
+    my $script   = write_file( "$fallback/check.pl", $probe . '1;' );
     {
         delete local $ENV{TEST_MUTATION_RECORD_G9};
-        is system( $^X, '-e', $probe . '1;' ), 0,  'a program without observation settings compiles normally';
-        is [ glob "$fallback/call-*.rec" ],    [], 'the program never guesses a fallback record destination';
+        is system( {$^X} $^X, $script ),         0,  'a program without observation settings compiles normally';
+        is [ bsd_glob("$fallback/call-*.rec") ], [], 'the program never guesses a fallback record destination';
     }
     {
         local $ENV{TEST_MUTATION_RECORD_G9} = $observed;
-        is system( $^X, '-e', $probe . '1;' ), 0, 'the program runs with a generation-specific record directory';
+        is system( {$^X} $^X, $script ), 0, 'the program runs with a generation-specific record directory';
         my @records = bsd_glob("$observed/call-*.rec");
-        is scalar @records, 1, 'both observations belong to the same process';
-        is Test::Mutation::Source::read_bytes( $records[0] ),
-          "seen\t$path\tunresolved\nseen\t$path\tunresolved-at-exit\n", 'the missing name was checked at both phases';
+        is [ map { Test::Mutation::Source::read_bytes($_) } @records ],
+          ["seen\t$path\tunresolved\nseen\t$path\tunresolved-at-exit\n"],
+          'both observations belong to the same process';
     }
     isa_ok dies { Test::Mutation::Witness::binding( 'not a Perl name', 9, $path, $fallback, undef ) },
       ['Error::TypeTiny'], 'the public binding probe requires a qualified Perl name';
 };
 
-ok $workspace->release(0), 'the measurement releases its records and descriptor';
+subtest 'native witnesses load the resolver from a CP932 workspace' => sub {
+    my $work     = 'project/' . pack( 'H*', '835c' );
+    my $resolver = Test::Mutation::Witness::trace_package($work);
+    local $^O                               = 'MSWin32';
+    local $INC{'Win32.pm'}                  = __FILE__;
+    local $File::Basename::Fileparse_fstype = 'MSWin32';    ## no critic (Variables::ProhibitPackageVars)
+    no warnings qw(once redefine);
+    local *Win32::GetACP = sub { return 932 };
+    my $native_records = "$work/records";
+    my $inserted       = Test::Mutation::Witness::insert( '1;', 0, 9, 3, $native_records, 8 );
+    my $bound          = Test::Mutation::Witness::binding( $name, 9, $path, $native_records, 8 );
+
+    for my $probe ( $inserted, $bound ) {
+        my %resolvers = map { $_ => 1 }
+          grep { m{/trace[.]pl\z} } map { pack 'H*', $_ } $probe =~ /CORE::pack\(q\{H\*\},q\{([0-9a-f]+)\}\)/g;
+        is [ keys %resolvers ], ["$work/trace.pl"], 'every embedded resolver path retains the native workspace bytes';
+        like $probe, qr/\Q${resolver}::native_record_directory\E/, 'the resolver package belongs to the same workspace';
+    }
+};
+
+subtest 'a native witness can find its task when the direct environment record is absent' => sub {
+    my $project      = File::Temp::tempdir( CLEANUP => 1 );
+    my $task_records = "$project/records";
+    mkdir $task_records or die "create record directory: $!";
+    my $resolver = Test::Mutation::Witness::trace_package($project);
+    write_file( "$project/trace.pl", "package $resolver; sub native_record_directory { \$ENV{WITNESS_RECORD} } 1;" );
+    delete local $ENV{TEST_MUTATION_RECORD_G9};
+    local $ENV{WITNESS_RECORD} = $task_records;
+
+    my ( $compiled, $checked );
+    {
+        local $^O = 'MSWin32';
+        $compiled = Test::Mutation::Witness::insert( '1;', 0, 9, 3, $task_records, 8 );
+        $checked  = Test::Mutation::Witness::binding( $name, 9, $path, $task_records, 8 );
+    }
+    my $compile_script = write_file( "$project/compiled.pl", $compiled );
+    my $binding_script = write_file( "$project/binding.pl",  $checked . '1;' );
+    is system( {$^X} $^X, $compile_script ), 0, 'the compile probe executes without a preloaded shim';
+    is system( {$^X} $^X, $binding_script ), 0, 'the binding probe executes without a preloaded shim';
+    my @loaded = bsd_glob("$task_records/blind-*.rec");
+    is [ map { Test::Mutation::Source::read_bytes($_) } @loaded ], ["blind\t3\n"],
+      'the compile witness reaches the task selected by the native resolver';
+    my @called = bsd_glob("$task_records/call-*.rec");
+    is [ map { Test::Mutation::Source::read_bytes($_) } @called ],
+      ["seen\t$path\tunresolved\nseen\t$path\tunresolved-at-exit\n"],
+      'the binding witness reaches the same task in both phases';
+
+    local $^O = 'linux';
+    my ( $posix, $warnings );
+    $warnings = warnings { $posix = Test::Mutation::Witness::binding( $name, 9, $path, $task_records, 8 ) };
+    is $warnings, [], 'embedding a POSIX witness produces a complete empty loader';
+    unlike $posix, qr/CORE::require/, 'the POSIX witness uses the descriptor directly';
+};
+
+my $work = $workspace->directory;
+Test::Mutation::Runner::_release_workspace($run);    ## no critic (Subroutines::ProtectPrivateSubs)
+ok !-e $work, 'the measurement releases its records and descriptor';
 done_testing;

@@ -36,6 +36,7 @@ ok $seen{ unpack 'H*', $root }, 'the original dot entry now identifies the new d
 ok !$seen{ unpack 'H*', $start }, 'the initial directory is already part of the compiler inputs';
 ok $seen{ unpack 'H*', $input }, 'an absolute file operand still identifies the same setting';
 my %module = map { File::Spec->canonpath( pack 'H*', substr $_, 1 ) => 1 } grep { /\Am/ } @lines;
-ok $module{"$root/WorkingLibrary.pm"}, 'the module loaded in the new directory has its own source record';
+ok $module{ File::Spec->canonpath("$root/WorkingLibrary.pm") },
+  'the module loaded in the new directory has its own source record';
 
 done_testing;

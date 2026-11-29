@@ -1,8 +1,12 @@
 use strict;
 use warnings;
 use Test::More;
+use File::Temp ();
 use lib 't/shim/lib';
-use ShimHarness qw(project write_file write_spec run_perl run_bare all_records lib_dir);
+use ShimHarness qw(project write_file write_spec run_perl run_bare all_records lib_dir record_files);
+
+my $temporary = File::Temp::tempdir( 'witness records XXXXXXXX', TMPDIR => 1, CLEANUP => 1 );
+local @ENV{qw(TMPDIR TMP TEMP)} = ($temporary) x 3;
 
 # Experiment E9: the witness, one statement at the start of the last top-level statement of a target file.
 # It records from inside the file that the file compiled, so the record depends on no hook and on no load path.
@@ -50,7 +54,7 @@ sub shown {
 
 sub blind_records {
     my ($dir) = @_;
-    return join q{,}, map { shown( slurp($_) ) } sort glob "$dir/blind-*.rec";
+    return join q{,}, map { shown( slurp($_) ) } record_files( $dir, qr/\Ablind-.*[.]rec\z/ );
 }
 
 # How a run ended, what it printed, the records of each directory, and the first line of its standard error.
@@ -59,7 +63,7 @@ sub summary {
     ( my $output = $run->{stdout} ) =~ s/\n+\z//;
     my ($error) = split /\n/, $run->{stderr};
     $error = q{} if !defined $error;
-    $error =~ s/ at \S+ line \d+[.]\z//;
+    $error =~ s/ at [^\r\n]+ line \d+[.]\z//;
     return join q{ }, "exit=$run->{status}", 'output=' . shown($output), 'records=' . blind_records("$root/records"),
       'fallback=' . blind_records("$root/fallback"), "error=$error";
 }
@@ -281,11 +285,14 @@ for my $template ( $PLANNED, $AMENDED ) {
     # UNITCHECK runs when the file has compiled: before the first statement of a program, and under -c too.
     my $early     = project();
     my $statement = statement( $template, "$early/fallback" );
-    write_file( "$early/script.pl",
-        "my \@before = glob \"\$ENV{$variable}/blind-*.rec\";\n${statement}print scalar \@before, \" blind-\$\$.rec\\n\";\n"
-    );
+    write_file( "$early/script.pl", <<"PERL" );
+opendir my \$dir, \$ENV{$variable} or die "open records: \$!";
+my \@before = grep { /\\Ablind-.*[.]rec\\z/ } readdir \$dir;
+closedir \$dir or die "close records: \$!";
+${statement}print scalar \@before, " blind-\$\$.rec\\n";
+PERL
     my $ran = run_bare( root => $early, env => { $variable => "$early/records" }, args => ['script.pl'] );
-    my ($named) = map { m{([^/]+)\z} } glob "$early/records/blind-*.rec";
+    my ($named) = map { m{([^/]+)\z} } record_files( "$early/records", qr/\Ablind-.*[.]rec\z/ );
     is $ran->{stdout}, "1 $named\n",
       "E9: the $which statement of a program records before the first statement runs, under the number of its process";
 
@@ -333,13 +340,33 @@ for my $template ( $PLANNED, $AMENDED ) {
     for my $case ( sort keys %broken ) {
         my ( $form, $text, $records ) = @{ $broken{$case} };
         my $root = project();
-        write_file( $form eq 'module' ? "$root/lib/Seen/Module.pm" : "$root/script.pl", $text );
-        write_file( "$root/script.pl",
-            "my \$ok = eval { require Seen::Module; 1 };\nprint \$ok ? 'loaded' : 'failed';\n" )
-          if $form eq 'module';
-        my $run = run_bare( root => $root, env => { $variable => "$root/records" }, args => [ '-Ilib', 'script.pl' ] );
-        is "exit=$run->{status} output=$run->{stdout} records=" . blind_records("$root/records"),
-          ( $form eq 'module' ? 'exit=0 output=failed' : 'exit=255 output=' ) . " records=$records",
+        my $file = $form eq 'module' ? "$root/lib/Seen/Module.pm" : "$root/script.pl";
+        write_file( "$root/script.pl", <<'PERL' ) if $form eq 'module';
+my $ok = eval { require Seen::Module; 1 };
+print STDERR $@ unless $ok;
+print $ok ? 'loaded' : 'failed';
+PERL
+        my %command =
+          ( root => $root, env => { $variable => "$root/records" }, args => [ "-I$root/lib", "$root/script.pl" ] );
+        ( my $plain = $text ) =~ s/\Q$statement\E//;
+        write_file( $file, $plain );
+        my $ordinary = run_bare(%command);
+
+        if ( $form eq 'program' ) {
+            isnt $ordinary->{status}, 0, "the ordinary Perl program rejects $case";
+        }
+        else {
+            is $ordinary->{status}, 0, "the ordinary Perl program catches $case";
+        }
+        my ($name) = $file =~ m{([^/]+)\z};
+        like $ordinary->{stderr}, qr{syntax error at (?:[^\r\n]*[/\\])?\Q$name\E line [1-9]\d*\b},
+          "Perl diagnoses $case";
+        write_file( $file, $text );
+        my $run = run_bare(%command);
+        is_deeply [ @{$run}{qw(status signal stderr)} ], [ @{$ordinary}{qw(status signal stderr)} ],
+          "the $which statement preserves the ordinary compile failure for $case";
+        is_deeply [ $run->{stdout}, blind_records("$root/records") ],
+          [ $form eq 'module' ? 'failed' : q{}, $records ],
           "E9: the $which statement in $case";
     }
 }

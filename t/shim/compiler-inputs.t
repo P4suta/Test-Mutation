@@ -1,9 +1,9 @@
 use strict;
 use warnings;
-use Config ();
+use Config qw(%Config);
 use Test::More;
 use lib 't/shim/lib';
-use ShimHarness qw(lib_dir project run_command run_perl write_file);
+use ShimHarness qw(lib_dir project run_bare run_perl write_file);
 
 sub compile_record {
     my ( $root, $name, $operands, %environment ) = @_;
@@ -201,83 +201,179 @@ my $unwritable = run_perl(
 is_deeply [ @{$unwritable}{qw(status stderr)} ], [ 0, "target diagnostic\noutput.pl syntax OK\n" ],
   'an unavailable record destination preserves the target compiler diagnostics';
 
-my $many = "$root/include";
-mkdir $many or die "mkdir $many: $!";
-for my $number ( 1 .. 128 ) {
-    my $path = "$many/" . ( 'd' x 176 ) . $number;
-    mkdir $path or die "mkdir $path: $!";
-}
 write_file( "$root/limited.pl", <<'PERL' );
-use Test::Mutation::CompilerInputs ();
 BEGIN {
-    opendir my $dir, 'include' or die "open include: $!";
-    push @INC, map { "include/$_" } grep { /^d/ } readdir $dir;
-    closedir $dir or die "close include: $!";
+    *CORE::GLOBAL::syswrite = sub (*$;$$) {
+        my ($out, $bytes, $length, $offset) = @_;
+        return CORE::syswrite($out, $bytes, $length // length($bytes), $offset // 0)
+            unless caller eq 'Test::Mutation::CompilerInputs';
+        my $count = CORE::syswrite($out, $bytes, 1);
+        warn "short record write\n" if defined $count && $count < length $bytes;
+        return $count;
+    };
 }
+use Test::Mutation::CompilerInputs ();
 PERL
 my $limited = "$root/records/limited";
-my $result  = run_command(
+my $result  = run_perl(
     root => $root,
-    env  => {
-        TEST_MUTATION_COMPILER_INPUTS => $limited,
-        TEST_MUTATION_COMPILER_READS  => q{},
-        PERL5OPT                      => $ENV{PERL5OPT},
-        PERL5LIB                      => $ENV{PERL5LIB},
-    },
-    command => [
-        '/bin/sh',  '-c', q{ulimit -f 32 && trap '' XFSZ && exec "$@"},
-        'compiler', $^X,  '-I' . lib_dir(),
-        '-c',       'limited.pl'
-    ],
+    env  => { TEST_MUTATION_COMPILER_INPUTS => $limited, TEST_MUTATION_COMPILER_READS => q{} },
+    args => [ '-I' . lib_dir(), '-c', 'limited.pl' ],
 );
-is_deeply [ @{$result}{qw(status signal)} ], [ 0, 0 ], 'the target compiles when its record exceeds the file size limit'
-  or diag $result->{stderr};
+is $result->{status}, 0, 'a short record write preserves the target compilation' or diag $result->{stderr};
+like $result->{stderr}, qr/short record write/, 'the compiler wrote a prefix of the input record';
 ok !-e $limited, 'a partially written record is discarded';
 
 write_file( "$root/closing.pl", <<'PERL' );
-use IO::Handle ();
-use POSIX ();
 BEGIN {
     *CORE::GLOBAL::close = sub (;*) {
         my ($out) = @_;
-        my @file = stat $out;
-        my @record = stat $ENV{TEST_MUTATION_COMPILER_INPUTS};
-        if (@record && @file && $file[0] == $record[0] && $file[1] == $record[1]) {
-            $out->flush or die "flush record: $!";
-            if ($ENV{REPLACE_RECORD_WITH}) {
-                rename $ENV{REPLACE_RECORD_WITH}, $ENV{TEST_MUTATION_COMPILER_INPUTS} or die "replace record: $!";
-            }
-            POSIX::close(fileno($out)) == 0 or die "close descriptor: $!";
-            warn "record descriptor closed\n";
+        return CORE::close($out) unless caller eq 'Test::Mutation::CompilerInputs';
+        CORE::close($out) or die "close record: $!";
+        if (my $replacement = $ENV{REPLACE_RECORD_WITH}) {
+            my $path = $ENV{TEST_MUTATION_COMPILER_INPUTS};
+            rename $path, "$path.saved" or die "move record: $!" if -f $path;
+            rename $replacement, $path or die "replace record: $!";
         }
+        warn "record descriptor closed\n";
         return CORE::close($out);
     };
 }
 use Test::Mutation::CompilerInputs ();
 PERL
-my $closed    = "$root/records/closed";
-my $close_run = run_perl(
-    root => $root,
-    env  => { TEST_MUTATION_COMPILER_INPUTS => $closed, TEST_MUTATION_COMPILER_READS => q{} },
-    args => [ '-I' . lib_dir(), '-c', 'closing.pl' ],
-);
-is $close_run->{status}, 0, 'a record close error preserves the success of the target compilation';
-like $close_run->{stderr}, qr/record descriptor closed/, 'the compiler flushed its record before the descriptor closed';
-ok !-e $closed, 'a record with a failed close is discarded even if all bytes reached the file';
 
-my $replacement = "$root/replacement";
-symlink $literal, $replacement or die "symlink replacement: $!";
-my $swapped  = "$root/records/swapped";
-my $swap_run = run_perl(
+sub close_record {
+    my ( $directory, $path, $replacement, $perl ) = @_;
+    my %run = (
+        root => $directory,
+        env  => {
+            TEST_MUTATION_COMPILER_INPUTS => $path,
+            TEST_MUTATION_COMPILER_READS  => q{},
+            REPLACE_RECORD_WITH           => $replacement,
+        },
+        args => [ '-I' . lib_dir(), '-c', 'closing.pl' ],
+    );
+    return $perl ? run_bare( %run, perl => $perl ) : run_perl(%run);
+}
+
+my @targets = ( [ 'current', undef ] );
+push @targets, [ 'selected', $ENV{TEST_MUTATION_SECOND_PERL} ] if $ENV{TEST_MUTATION_SECOND_PERL};
+for my $target (@targets) {
+    my ( $name, $perl ) = @{$target};
+    subtest "$name compiler record handles" => sub {
+        my $closed    = "$root/records/$name-closed";
+        my $close_run = close_record( $root, $closed, q{}, $perl );
+        is $close_run->{status}, 0, 'a record close error preserves the success of the target compilation';
+        like $close_run->{stderr}, qr/record descriptor closed/, 'the compiler closed its record after writing';
+        ok !-e $closed, 'a record with a failed close is discarded even if all bytes reached the file';
+
+        for my $kind (qw(file symlink)) {
+            my $replacement = "$root/$name-$kind-replacement";
+            if ( $kind eq 'symlink' ) {
+                my $linked = eval { symlink $literal, $replacement } ? 1 : 0;
+                next
+                  unless ShimHarness::has( 'file-symlinks', $linked,
+                    'the test account cannot create file symbolic links', 3 );
+            }
+            else {
+                write_file( $replacement, "literal\n" );
+            }
+            my $swapped  = "$root/records/$name-swapped-$kind";
+            my $swap_run = close_record( $root, $swapped, $replacement, $perl );
+            is $swap_run->{status}, 0, "a replacement $kind preserves the target compilation"
+              or diag $swap_run->{stderr};
+            my $line;
+            if ( open my $saved, '<:raw', $swapped ) {
+                $line = <$saved>;
+                close $saved or die "close replacement: $!";
+            }
+            is $line, "literal\n", "discarding a failed output preserves the replacement $kind";
+            ok -l $swapped, 'the replacement keeps its symbolic link' if $kind eq 'symlink';
+        }
+    };
+}
+
+write_file( "$root/publish.pl", <<'PERL' );
+BEGIN {
+    my $count = 0;
+    *CORE::GLOBAL::close = sub (;*) {
+        my ($out) = @_;
+        if (caller eq 'Test::Mutation::CompilerInputs') {
+            die "unfinished record visible" if ++$count == 1 && -f $ENV{TEST_MUTATION_COMPILER_INPUTS};
+            CORE::close($out) if $ENV{FAIL_RECORD_CLOSE};
+        }
+        return CORE::close($out);
+    };
+}
+use Test::Mutation::CompilerInputs ();
+if ($^O ne 'MSWin32') {
+    $INC{'Win32API/File.pm'} = __FILE__;
+    *Win32API::File::MoveFile = sub { return link($_[0], $_[1]) && unlink($_[0]); };
+}
+{
+    local $^O = 'MSWin32';
+    Test::Mutation::CompilerInputs::_write_record("first\n.\n");
+    Test::Mutation::CompilerInputs::_write_record("second\n.\n");
+}
+PERL
+my $published   = "$root/records/published";
+my $unconfirmed = "$root/records/unconfirmed";
+for my $destination ( $published, $unconfirmed, "$root/missing/published" ) {
+    my $published_run = run_perl(
+        root => $root,
+        env  => {
+            TEST_MUTATION_COMPILER_INPUTS => $destination,
+            TEST_MUTATION_COMPILER_READS  => q{?},
+            FAIL_RECORD_CLOSE             => $destination eq $unconfirmed,
+        },
+        args => [ '-I' . lib_dir(), 'publish.pl' ],
+    );
+    is $published_run->{status}, 0, 'a record publication failure preserves the target exit'
+      or diag $published_run->{stderr};
+}
+ok !-e $unconfirmed, 'bytes from a failed close never appear at the published path';
+open my $first, '<:raw', $published or die "open published record: $!";
+my $first_bytes = do { local $/ = undef; scalar <$first> };
+is $first_bytes, "first\n.\n", 'a completed record survives a competing publication';
+close $first or die "close published record: $!";
+opendir my $records, "$root/records" or die "open record directory: $!";
+is_deeply [ grep { /^(?:published|unconfirmed)[.]/ } readdir $records ], [],
+  'the compiler removes its unpublished temporary files';
+closedir $records or die "close record directory: $!";
+
+my $blocked     = write_file( "$root/blocked-record", "unchanged\n" );
+my $unavailable = run_perl(
     root => $root,
-    env  => {
-        TEST_MUTATION_COMPILER_INPUTS => $swapped,
-        TEST_MUTATION_COMPILER_READS  => q{},
-        REPLACE_RECORD_WITH           => $replacement,
-    },
-    args => [ '-I' . lib_dir(), '-c', 'closing.pl' ],
+    env  => { TEST_MUTATION_COMPILER_INPUTS => "$blocked/inputs", TEST_MUTATION_COMPILER_READS => q{?} },
+    args => [ '-I' . lib_dir(), 'publish.pl' ],
 );
-is $swap_run->{status}, 0,        'a concurrent replacement preserves the target compilation';
-is readlink($swapped),  $literal, 'discarding a failed output preserves a replacement symlink';
+is $unavailable->{status}, 0, 'an unavailable record directory preserves compiler success'
+  or diag $unavailable->{stderr};
+is $unavailable->{stderr}, q{}, 'unavailable staging produces no write or close diagnostics';
+ok !-e "$blocked/inputs", 'unavailable staging leaves no visible record';
+
+write_file( "$root/backend/B/RecordInputs.pm", <<'PERL' );
+package B::RecordInputs;
+use Test::Mutation::CompilerInputs ();
+sub compile { return Test::Mutation::CompilerInputs::compile(@_); }
+1;
+PERL
+write_file( "$root/backend/B/Deparse.pm", <<'PERL' );
+package B::Deparse;
+sub compile {
+    return sub { print -e $ENV{TEST_MUTATION_COMPILER_INPUTS} ? "published\n" : "pending\n"; };
+}
+1;
+PERL
+write_file( "$root/backend.pl", "1;\n" );
+my $after_backend = "$root/records/after-backend";
+my $backend_run   = run_perl(
+    root => $root,
+    env  => { TEST_MUTATION_COMPILER_INPUTS => $after_backend, TEST_MUTATION_COMPILER_READS => q{} },
+    args => [ '-Ibackend', '-I' . lib_dir(), '-MO=RecordInputs', 'backend.pl' ],
+);
+is $backend_run->{status}, 0,           'the selected compiler backend completes' or diag $backend_run->{stderr};
+is $backend_run->{stdout}, "pending\n", 'the deparser runs before the observer publishes its file';
+ok -s $after_backend, 'the completed compiler publishes the captured inputs';
 
 done_testing;

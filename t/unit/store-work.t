@@ -1,8 +1,9 @@
 use v5.36;
 use Test2::V0;
 use JSON::PP ();
-use lib 't/e2e/lib', 't/contract/lib';
-use Fixture qw(copy_of with_driver_shims write_file);
+use lib 't/e2e/lib', 't/contract/lib', 't/lib';
+use Fixture        qw(copy_of with_driver_shims write_file);
+use FixtureProcess qw(deliver_signal);
 use World;
 use Test::Mutation;
 use Test::Mutation::Store;
@@ -86,7 +87,7 @@ subtest 'an unfinished mutant keeps the timestamp of its last verdict' => sub {
                 root     => $root,
                 jobs     => 1,
                 mutant   => [ map { $_->{mutant}->id } @killed ],
-                on_event => sub ( $event, $value ) { kill 'TERM', $$ if $event eq 'mutant' && !$sent++ }
+                on_event => sub ( $event, $value ) { deliver_signal('TERM') if $event eq 'mutant' && !$sent++ }
             );
         }
     );

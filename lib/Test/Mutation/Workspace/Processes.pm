@@ -1,13 +1,23 @@
 package Test::Mutation::Workspace::Processes;
 use v5.36;
 use Fcntl           qw(:DEFAULT :flock F_SETFD);
-use List::Util      ();
 use Time::HiRes     ();
-use Types::Standard qw(Bool FileHandle Str);
+use Types::Standard qw(Bool FileHandle Maybe Str);
 use Type::Params    qw(signature_for);
 use Test::Mutation::Error;
 
 our $VERSION = '0.001';
+
+my $MARKER = "Test::Mutation workspace\n";
+
+signature_for marker => ( positional => [FileHandle], returns => Maybe [Str] );
+
+sub marker ($file) {
+    return $MARKER if $^O eq 'MSWin32';
+    my @stat = stat $file;
+    return unless @stat;
+    return "$MARKER$stat[0]:$stat[1]\n";
+}
 
 signature_for inherit => ( positional => [Str], returns => FileHandle );
 
@@ -19,46 +29,31 @@ sub inherit ($path) {
     return $file;
 }
 
-signature_for finish => ( positional => [Str], returns => Bool );
+signature_for finish => ( positional => [ Str, Maybe [Str], { default => undef } ], returns => Bool );
 
-sub finish ($path) {
+sub finish ( $path, $expected = undef ) {
+    return -f $path && !-l $path && ( !defined $expected || $expected eq $MARKER ) if $^O eq 'MSWin32';
     return 0 unless sysopen my $file, $path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK;
     return 0 unless -f $file;
+    if ( defined $expected ) {
+        my $actual = marker($file);
+        return 0 if !defined $actual || $actual ne $expected;
+    }
+    return 0 unless _exclusive($file);
+    my @named  = lstat $path;
+    my @locked = stat $file;
+    return @named && @locked && $named[0] == $locked[0] && $named[1] == $locked[1];
+}
+
+sub _exclusive ($file) {
     return 1 if flock $file, LOCK_EX | LOCK_NB;
-    my @identity = ( stat $file )[ 0, 1 ];
-    my @holders  = -d '/proc/self/fd' ? _proc_holders( \@identity ) : _lsof_holders($path);
-    kill 'KILL', @holders if @holders;
     my $until = Time::HiRes::time() + 1;
+
     while ( Time::HiRes::time() < $until ) {
         return 1 if flock $file, LOCK_EX | LOCK_NB;
         Time::HiRes::sleep(0.01);
     }
     return 0;
-}
-
-sub _proc_holders ( $identity, $proc = '/proc' ) {
-    opendir my $processes, $proc or return;
-    my @pids = grep { /\A[1-9][0-9]*\z/ && $_ != $$ } readdir $processes;
-    return grep { _holds_lease( "$proc/$_", $identity ) } @pids;
-}
-
-sub _holds_lease ( $process, $identity ) {
-    return 0 unless -o $process;
-    my $directory = "$process/fd";
-    opendir my $files, $directory or return 0;
-    return List::Util::any {
-        my @open = stat "$directory/$_";
-        @open && $open[0] == $identity->[0] && $open[1] == $identity->[1];
-    }
-    grep { /\A[0-9]+\z/ } readdir $files;
-}
-
-sub _lsof_holders ($path) {
-    no warnings 'exec';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
-    open my $listing, '-|', 'lsof', '-nP', '-w', '-a', '-u', $<, '-t', '--', $path or return;
-    my @pids = grep { $_ != $$ } map { /\A([1-9][0-9]*)\s*\z/ ? $1 : () } readline $listing;
-    close $listing or return;
-    return @pids;
 }
 
 1;
@@ -67,7 +62,7 @@ __END__
 
 =head1 NAME
 
-Test::Mutation::Workspace::Processes - identify test descendants by an inherited workspace file
+Test::Mutation::Workspace::Processes - wait for inherited workspace leases to close
 
 =head1 SYNOPSIS
 
@@ -76,6 +71,11 @@ Test::Mutation::Workspace::Processes - identify test descendants by an inherited
 
 =head1 FUNCTIONS
 
+=head2 marker
+
+Returns the workspace owner marker for the opened lease.
+On POSIX the marker identifies the lease by its device and inode.
+
 =head2 inherit
 
 Opens a shared lock for a test process and keeps its descriptor open across C<exec>.
@@ -83,8 +83,10 @@ Forked descendants inherit the descriptor even when they leave the test process 
 
 =head2 finish
 
-Returns immediately when every test has released its lock.
-Otherwise the driver finds the processes holding the same file and ends them before removing the workspace.
-Returns true when the driver acquires the exclusive lock.
+On POSIX, returns true when the driver acquires an exclusive lock.
+An optional owner marker must match the opened lease.
+After the wait, the lease path must still name the locked file.
+If a shared lease remains open after one second, returns false so the workspace can be reclaimed later.
+On Windows, the Job Object controls process lifetime and C<finish> checks the lease file.
 
 =cut

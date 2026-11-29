@@ -82,7 +82,7 @@ subtest 'the release configuration measures guarded exits' => sub {
 };
 
 subtest 'each platform and the identity job check out the selected commit' => sub {
-    for my $job (qw(candidate release macos)) {
+    for my $job (qw(candidate release macos windows)) {
         my ($checkout) =
           grep { ( $_->{uses} || q{} ) =~ m{\Aactions/checkout@} && ( $_->{with}{path} || q{} ) ne 'controller' }
           ( $jobs->{$job}{steps} || [] )->@*;
@@ -121,13 +121,14 @@ subtest 'the candidate rejects a different version or checkout' => sub {
     isnt system( 'bash', '-eu', '-c', $script ), 0, 'a different release version is refused';
 };
 
-subtest 'the hosted gate builds and installs the selected distribution on both platforms' => sub {
-    is [ sort keys %$jobs ], [qw(candidate macos release verified)],
-      'hosted jobs check identity, build twice and verify the artifact';
+subtest 'the hosted gate builds and installs the selected distribution' => sub {
+    is [ sort keys %$jobs ], [qw(candidate macos release verified windows)],
+      'the archive is built, installed on three platforms and verified';
     for my $job (qw(release macos)) {
         is $jobs->{$job}{needs}, 'candidate', "$job waits for the local checks";
         my @commands = map { $_->{run} } grep { ( $_->{run} || q{} ) =~ /\bmise\s/ } $jobs->{$job}{steps}->@*;
-        is \@commands, [ 'mise run setup', 'mise run dist', 'mise run verify-install' ],
+        my @proofs   = $job eq 'release' ? ('mise run proofs') : ();
+        is \@commands, [ 'mise run setup', @proofs, 'mise run dist', 'mise run verify-install' ],
           "$job builds and installs the archive";
         my ($install) = grep { ( $_->{run} || q{} ) eq 'mise run verify-install' } $jobs->{$job}{steps}->@*;
         my $archive =
@@ -138,9 +139,25 @@ subtest 'the hosted gate builds and installs the selected distribution on both p
     }
 };
 
-subtest 'the verified output waits for both platforms and names one immutable artifact' => sub {
+subtest 'Windows installs the Linux archive by artifact ID and digest' => sub {
+    my $windows = $jobs->{windows} || {};
+    is $windows->{'runs-on'}, 'windows-2025',         'native Windows installs the candidate';
+    is $windows->{needs},     '[candidate, release]', 'the install waits for the Linux build';
+    cmp_ok $windows->{'timeout-minutes'}, '>=', 45, 'the release allows time to build and test Windows dependencies';
+    my ($download) = grep { ( $_->{uses} || q{} ) =~ m{\Aactions/download-artifact@} } ( $windows->{steps} || [] )->@*;
+    is $download->{with}{'artifact-ids'}, q{${{ needs.release.outputs.artifact_id }}},
+      'Windows reads the Linux artifact';
+    is $download->{with}{'digest-mismatch'}, 'error', 'a transport digest mismatch stops the install';
+    my ($install) = grep { ( $_->{run} || q{} ) =~ /check-installed-driver/ } ( $windows->{steps} || [] )->@*;
+    is $install->{env}{SHA256},  q{${{ needs.release.outputs.archive_sha256 }}}, 'the expected digest comes from Linux';
+    is $install->{env}{VERSION}, q{${{ needs.candidate.outputs.version }}}, 'the version selects the candidate archive';
+    like $install->{run}, qr/Get-FileHash.*?throw.*?cpanm.*?check-installed-driver/s,
+      'the archive digest gates installation and the user example';
+};
+
+subtest 'the verified output waits for all platforms and names one immutable artifact' => sub {
     my $verified = $jobs->{verified} || {};
-    is $verified->{needs}, '[candidate, release, macos]', 'both tested platforms gate the artifact';
+    is $verified->{needs}, '[candidate, release, macos, windows]', 'all three platforms gate the artifact';
     for my $field (qw(source_sha version archive_name archive_sha256 artifact_id)) {
         is $workflow->{on}{workflow_call}{outputs}{$field}{value}, "\${{ jobs.verified.outputs.$field }}",
           "callers receive the verified $field";

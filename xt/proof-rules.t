@@ -1,0 +1,281 @@
+use v5.36;
+use utf8;
+use Test2::V0;
+use CPAN::Meta::YAML ();
+use JSON::PP         ();
+use TOML::Tiny       ();
+use lib 't/lib', 'xt/lib';
+use Gate;
+use ProofRules;
+use Test::Mutation::Source;
+
+my %source = ProofRules::sources()->%*;
+my $rules  = ProofRules::lean( \%source );
+like $rules, qr/position % width == part - 1/, 'the one-based shard filter determines the lane';
+like $rules, qr/¬ \(outstanding ≥ jobs\)/,     'the returned capacity guard prevents one more admission at the limit';
+
+subtest 'the checked rules reject changes to the production decisions' => sub {
+    my %changed = %source;
+    $changed{Runner} =~ s/keys %unfinished >=/keys %unfinished >/ or die 'missing admission guard';
+    like ProofRules::lean( \%changed ), qr/¬ \(outstanding > jobs\)/, 'an inclusive admission changes the proof input';
+    $changed{Select} =~ s/\$_ % \$parts ==/\$_ % \$parts !=/ or die 'missing shard filter';
+    like ProofRules::lean( \%changed ), qr/position % width != part - 1/, 'the opposite shard assignment reaches Lean';
+    $changed{Merge} =~ s/return \@parts if/return reverse \@parts if/ or die 'missing ordered parts';
+    like dies { ProofRules::lean( \%changed ) }, qr/shard order/,
+      'reversing completed lanes invalidates the proof input';
+    $changed{Merge} = $source{Merge};
+    $changed{Merge} =~ s/map \{ \$_->\{result\} \} \@parts/map { \$_->{result} } reverse \@parts/
+      or die 'missing ordered results';
+    like dies { ProofRules::lean( \%changed ) }, qr/shard order/, 'interleaving reversed results needs a new proof';
+    $changed{Merge} = $source{Merge};
+    $changed{Merge} =~ s/defined \} mesh_longest/defined } mesh_shortest/ or die 'missing interleave';
+    like dies { ProofRules::lean( \%changed ) }, qr/interleave/, 'a join that drops ragged rows needs a new proof';
+};
+
+subtest 'an unfinished job keeps its admission slot until publication' => sub {
+    for my $case (
+        [
+            'if ($follow) { push',
+            'if ($follow) { delete $unfinished{ $task->{payload}{job}{mutant}->id }; push',
+            'removing a job while an isolated retry is queued'
+        ],
+        [
+            'if ($follow) { push',
+            'if ($follow) { $finish->( $task->{payload}{job} ); push',
+            'publishing a job before its follow-up runs'
+        ],
+        [
+            'return 0 if $cache && !_save_observation',
+            'delete $unfinished->{$id}; return 0 if $cache && !_save_observation',
+            'releasing a slot before its checkpoint can be saved'
+        ],
+      )
+    {
+        my ( $from, $to, $change ) = @$case;
+        my %variant = %source;
+        $variant{Runner} =~ s/\Q$from\E/$to/ or die "missing work transition: $from";
+        like dies { ProofRules::lean( \%variant ) }, qr/unfinished job/, "$change invalidates the work bound";
+    }
+};
+
+subtest 'lane order is preserved from numbered reports through the verdict' => sub {
+    for my $case (
+        [ '_parts($reports);', '_parts($reports); @parts = reverse @parts;', 'reversing the returned shards' ],
+        [
+            'return @parts if !@missing;',
+            '@parts = reverse @parts; return @parts if !@missing;',
+            'reordering numbered reports'
+        ],
+        [
+            'my @entries = grep { defined } mesh_longest',
+            '$#results--; my @entries = grep { defined } mesh_longest',
+            'dropping the last lane before interleaving'
+        ],
+        [
+            'my ( %duration, %active );',
+            '@entries = reverse @entries; my ( %duration, %active );',
+            'reversing entries after checking their digest'
+        ],
+      )
+    {
+        my ( $from, $to, $change ) = @$case;
+        my %variant = %source;
+        $variant{Merge} =~ s/\Q$from\E/$to/ or die "missing shard operation: $from";
+        like dies { ProofRules::lean( \%variant ) }, qr/shard order/, "$change invalidates the proof input";
+    }
+};
+
+subtest 'the source check follows the supervisor and its direct child' => sub {
+    like $rules, qr/2 ≤ pid ∧ pid ≤ limit/, 'the source supplies the lower bound on a child identifier';
+    my %changed = %source;
+    $changed{Types} =~ s/IntRange \[ 2,/IntRange [ 1,/ or die 'missing child identifier range';
+    like ProofRules::lean( \%changed ), qr/1 ≤ pid ∧ pid ≤ limit/, 'a wider identifier range reaches Lean';
+    for my $case (
+        [ 'getpgrp(0) == $pid', 'getpgrp(0) != $pid', qr/group ≠ pid/ ],
+        [ '$session == $$',     '$session != $$',     qr/session ≠ pid/ ],
+      )
+    {
+        my ( $from, $to, $model ) = @$case;
+        my %variant = %source;
+        $variant{'Pool/Posix'} =~ s/\Q$from\E/$to/ or die "missing supervisor guard: $from";
+        like ProofRules::lean( \%variant ), $model, 'the operating-system identity check supplies the proof input';
+    }
+    for my $case (
+        [ q{PosixChildPid->assert_return($$)},     q{PosixChildPid->assert_return(getppid)} ],
+        [ q{kill $signal, -$pid},                  q{kill $signal, $pid} ],
+        [ q{PosixChildPid->assert_return($child)}, q{PosixChildPid->assert_return($$)} ],
+        [ q{if $waited;},                          q{if $waited < 0;} ],
+      )
+    {
+        my ( $from, $to ) = @$case;
+        my %variant = %source;
+        $variant{'Pool/Posix'} =~ s/\Q$from\E/$to/ or die "missing supervisor operation: $from";
+        ok dies { ProofRules::lean( \%variant ) },
+          'changing the origin or lifetime of a signal target rejects the source';
+    }
+    $changed{'Workspace/Processes'} =~ s/(?=^sub finish\b)/sub stop (\$seen) { kill 'KILL', \$seen }\n\n/m
+      or die 'missing lease release';
+    like dies { ProofRules::lean( \%changed ) }, qr{unverified process call in Workspace/Processes},
+      'a lease lookup cannot authorize a signal';
+    $changed{'Workspace/Processes'} = $source{'Workspace/Processes'};
+    $changed{Signals} =~ s/kill \$signal, \$pid/kill \$signal, \$\$/ or die 'missing signal recipient';
+    like dies { ProofRules::lean( \%changed ) }, qr/inherited signal target/,
+      'an inherited handler must signal the checked recipient';
+};
+
+subtest 'the POSIX handler reaches its checked recipient before relaying the signal' => sub {
+    for my $case (
+        [ 'sub _recipient () {',                         q!die 'recipient unavailable' unless $^O eq 'MSWin32';! ],
+        [ q!if ( decide( $watch, $$ ) eq 'default' ) {!, 'return;' ],
+      )
+    {
+        my ( $before, $exit ) = @$case;
+        my %variant = %source;
+        $variant{Signals} =~ s/\Q$before\E/$before $exit/ or die "missing signal branch: $before";
+        like dies { ProofRules::lean( \%variant ) }, qr/inherited signal target/,
+          'the source cannot exit before reaching the POSIX signal relay';
+    }
+};
+
+subtest 'new process operations in the driver must have a source-bound rule' => sub {
+    for my $operation (
+        q{kill 'TERM', $received},
+        q{CORE::kill 'TERM', $received},
+        q{POSIX::waitpid($received, 0)},
+        q{CORE::syscall($number, $received)}
+      )
+    {
+        my %changed = %source;
+        $changed{Runner} =~ s/(?=^sub _execute_jobs\b)/sub request (\$received) { $operation }\n\n/m
+          or die 'missing runner entry point';
+        like dies { ProofRules::lean( \%changed ) }, qr/unverified process call in Runner/,
+          'the source check rejects an operation outside the process supervisor';
+    }
+    my %extra = ( %source, 'Another/Module' => q{package Another::Module; sub request ($pid) { waitpid $pid, 0 } 1;} );
+    like dies { ProofRules::lean( \%extra ) }, qr{unverified process call in Another/Module},
+      'an additional module cannot introduce its own process wait';
+};
+
+subtest 'Linux child identity and final wait state supply the proof input' => sub {
+    ok exists $source{'Pool/Linux'}, 'the syscall adapter is included';
+    for my $case (
+        [ 'Pool/Posix', q{kill 'KILL', $pid if !$waited}, q{kill 'KILL', $pid if $waited <= 0}, qr/waited ≤ 0/ ],
+        [ 'Pool/Linux', 'return 1 if $reported == $pid',  'return 1 if $reported != $pid',      qr/reported ≠ pid/ ],
+        [
+            'Pool/Linux',
+            'return 0 if $error == Errno::ECHILD()',
+            'return 0 if $error != Errno::ECHILD()',
+            qr/error ≠ noChild/
+        ],
+      )
+    {
+        my ( $module, $before, $after, $rule ) = @$case;
+        my %changed = %source;
+        $changed{$module} =~ s/\Q$before\E/$after/ or die "missing child ownership check in $module";
+        like ProofRules::lean( \%changed ), $rule, 'changing the observed kernel fact changes the formal rule';
+    }
+    for my $case (
+        [ 'Pool/Linux', '0x01000000 | 4 | 1',                '4 | 1' ],
+        [ 'Pool/Linux', '_waitid( 1, $pid )',                '_waitid( 0, 0 )' ],
+        [ 'Pool/Linux', 'my $calls = _calls();',             'return 1; my $calls = _calls();' ],
+        [ 'Pool/Linux', 'my $info = "\0" x 128;',            'return (0, 0); my $info = "\0" x 128;' ],
+        [ 'Pool/Posix', q{kill 'KILL', $pid if !$waited},    q{$pid = $other; kill 'KILL', $pid if !$waited} ],
+        [ 'Pool/Posix', q{_signal_command( $pid, 'KILL' );}, q{_wait( $pid, 0 ); _signal_command( $pid, 'KILL' );} ],
+        [ 'Pool/Posix', 'my $pid = fork;',                   'Test::Mutation::Pool::Linux::adopt(); my $pid = fork;' ],
+        [ 'Pool/Posix', 'local $SIG{CHLD} = sub { syswrite $woken, q{.}; return };', q{local $SIG{CHLD} = 'IGNORE';} ],
+        [
+            'Pool/Posix',
+            'while ( Test::Mutation::Pool::Linux::has_children() )',
+            'while ( Test::Mutation::Pool::Linux::children()->@* )'
+        ],
+        [
+            'Pool/Posix',
+            'my $outcome = Test::Mutation::Try::with_cleanup(',
+            'return _reply( $channel, 1, 0, 0 ); my $outcome = Test::Mutation::Try::with_cleanup('
+        ],
+      )
+    {
+        my ( $module, $before, $after ) = @$case;
+        my %changed = %source;
+        $changed{$module} =~ s/\Q$before\E/$after/ or die "missing supervision operation in $module";
+        ok dies { ProofRules::lean( \%changed ) }, 'a different probe, lifetime or completion order needs a new proof';
+    }
+};
+
+subtest 'the host cannot enter the signal path through a private helper' => sub {
+    for my $operation (
+        q{_signal_group('TERM')},                       q{_force($supervisor->{pid})},
+        q{_signal_command($supervisor->{pid}, 'TERM')}, q{_reap_adopted()}
+      )
+    {
+        my %changed = %source;
+        $changed{'Pool/Posix'} =~ s/my \$reply = q\{\};/$operation; my \$reply = q{};/
+          or die 'missing controller receive';
+        like dies { ProofRules::lean( \%changed ) }, qr/supervisor call path/,
+          'a private termination helper requires the dedicated supervisor';
+    }
+};
+
+subtest 'validated identifiers reach their operating-system call unchanged' => sub {
+    for my $case (
+        [ 'Signals',    'kill $signal, $pid;', q{$pid = $watch->{owner}; kill $signal, $pid;} ],
+        [ 'Pool/Posix', 'my $waited;',         q{$pid = $supervisor->{pid}; my $waited;} ],
+      )
+    {
+        my ( $name, $before, $after ) = @$case;
+        my %changed = %source;
+        $changed{$name} =~ s/\Q$before\E/$after/ or die "missing validated identifier in $name";
+        ok dies { ProofRules::lean( \%changed ) }, 'an assignment cannot replace the validated identifier';
+    }
+};
+
+subtest 'a command cannot unwind into its supervisor cleanup' => sub {
+    my $original = Test::Mutation::Source::read_bytes('lib/Test/Mutation/Try.pm');
+    for my $case (
+        [ 'if $$ == $owner',                    'if $$ != $owner' ],
+        [ q{attempt( $code, 'interruption' );}, q{attempt( $code, 'interruption' ); $owner = $$;} ],
+      )
+    {
+        my ( $before, $after ) = @$case;
+        my %changed = ( %source, Try => $original );
+        $changed{Try} =~ s/\Q$before\E/$after/ or die 'missing cleanup owner';
+        like dies { ProofRules::lean( \%changed ) }, qr/supervisor cleanup owner/,
+          'the process that entered the cleanup scope retains its authority across fork';
+    }
+};
+
+Gate::checked( 'production modules linked to the proof', scalar keys %source, at_least => 7 );
+
+my $tasks = TOML::Tiny::from_toml( Test::Mutation::Source::read_bytes('mise.toml') )->{tasks};
+is $tasks->{proofs}{run}, 'sh xt/bin/check-measurement-proofs', 'one command runs the pinned proof checker';
+ok scalar grep( { $_ eq 'mise run proofs' } $tasks->{'release-gate'}{run}->@* ), 'a local release checks the proofs';
+my $release = CPAN::Meta::YAML->read('.github/workflows/release-gate.yml')->[0]{jobs}{release};
+ok scalar grep( { ( $_->{run} || q{} ) eq 'mise run proofs' } $release->{steps}->@* ),
+  'the Linux distribution job checks the same kernel proofs';
+
+subtest 'each proof build has a named architecture and fixed image references' => sub {
+    my $build = Test::Mutation::Source::read_bytes('xt/proofs/Dockerfile');
+    unlike $build, qr/^FROM\s+\S*\$/m, 'base image references can be verified before a build';
+    for my $arch (qw(amd64 arm64)) {
+        like $build, qr/^FROM runtime AS proof-\Q$arch\E\nRUN --mount=from=archive-\Q$arch\E,/m,
+          "$arch extracts the pinned archive for its own architecture";
+    }
+};
+
+subtest 'Renovate reads the Debian repositories of the proof image' => sub {
+    my $updates = JSON::PP::decode_json( Test::Mutation::Source::read_bytes('.github/renovate.json') );
+    my ($packages) = grep {
+             join( q{,}, @{ $_->{matchFileNames} || [] } ) eq 'xt/proofs/Dockerfile'
+          && join( q{,}, @{ $_->{matchManagers}    || [] } ) eq 'dockerfile'
+          && join( q{,}, @{ $_->{matchDatasources} || [] } ) eq 'deb'
+    } $updates->{packageRules}->@*;
+    is $packages && $packages->{registryUrls},
+      [
+        'https://deb.debian.org/debian?suite=bookworm&components=main&binaryArch=amd64',
+        'https://deb.debian.org/debian?suite=bookworm-updates&components=main&binaryArch=amd64',
+        'https://deb.debian.org/debian-security?suite=bookworm-security&components=main&binaryArch=amd64',
+      ],
+      'only the proof image uses these Debian repositories';
+};
+
+done_testing;

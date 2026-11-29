@@ -1,8 +1,11 @@
 use v5.36;
 use Test2::V0;
-use Cwd        ();
-use File::Path ();
-use File::Temp ();
+use Cwd                   ();
+use Errno                 ();
+use Fcntl                 ();
+use File::Path            ();
+use File::Temp            ();
+use Test::Mutation::Types qw(PosixChildPid);
 
 # A system that refuses a step is rare, so each override fails one builtin while a case asks for it.
 our %failing;    ## no critic (Variables::ProhibitPackageVars)
@@ -26,6 +29,22 @@ BEGIN {
         $! = 24;
         return !1;
     };
+    *CORE::GLOBAL::sysread = sub : prototype(*\$;$) ( $stream, $buffer, $length, @offset ) {
+        if ( $failing{sysread} && caller eq 'Test::Mutation::Pool' ) {
+            $! = Errno::EIO();
+            return;
+        }
+        return @offset
+          ? CORE::sysread( $stream, $$buffer, $length, $offset[0] )
+          : CORE::sysread( $stream, $$buffer, $length );
+    };
+    *CORE::GLOBAL::waitpid = sub : prototype($$) ( $pid, $flags ) {
+        if ( $failing{waitpid} && $$ != $failing{waitpid} && caller eq 'Test::Mutation::Pool::Posix' ) {
+            $pid = PosixChildPid->assert_return($pid);
+            CORE::waitpid( $pid, 0 ) == $pid or die "reap the fixture command: $!";
+        }
+        return CORE::waitpid( $pid, $flags );
+    };
     *CORE::GLOBAL::chmod = sub (@arguments) {
         return CORE::chmod(@arguments) if !$failing{chmod};
         $! = 1;
@@ -40,9 +59,11 @@ BEGIN {
 }
 
 use lib 't/contract/lib', 't/e2e/lib', 't/lib';
+use Capability;
 use Gate;
 use Invariants;
 use Library;
+use Raised;
 use Samples;
 use Sources;
 use Space;
@@ -427,6 +448,19 @@ copied( $from, directory( 'linked'     => 'a file' ), 'linked' );
     local $failing{pipe} = 1;
     pooled();
 }
+subtest 'POSIX stream and wait failures report their system cause' => sub {
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'the failures use POSIX reads and child waits' ) or return;
+    {
+        local $failing{sysread} = 1;
+        like pooled(), qr/\Acannot read process output: \S/, 'an output failure reports the unread stream';
+    }
+    {
+        local $failing{waitpid} = $$;
+        my $cause = do { local $! = Errno::ECHILD(); "$!" };
+        like pooled(), qr/\Acannot wait for a process: \Q$cause\E/,
+          'an unavailable command status gives its system cause';
+    }
+};
 {
     local $failing{close} = 1;
     pooled();
@@ -556,6 +590,57 @@ measured(
     local *Test::Mutation::Tree::remove = sub (@) { die "stuck\n" };
     measured( { 'lib/Small.pm' => $module, 't/small.t' => $test }, in_place => 1 );
 }
+
+subtest 'run and exec report the workspace retained after an unverified lease' => sub {
+    my $project = directory( 'lib/Small.pm' => $module, 't/small.t' => $test );
+    my $exec_id = Test::Mutation::mutants( { root => $project } )->[0]->id;
+    my $finish  = \&Test::Mutation::Workspace::Processes::finish;
+    for my $command (qw(library run exec)) {
+        my $temporary = directory() . '/retained [work]';
+        mkdir $temporary or die "create temporary directory: $!";
+        local @ENV{qw(TMPDIR TMP TEMP)} = ($temporary) x 3;
+        my @checked;
+        no warnings 'redefine';
+        local *Test::Mutation::Workspace::Processes::finish = sub ( $path, $marker ) {
+            push @checked, $path;
+            return $finish->( $path, $marker ) if @checked > 1;
+            if ( $command eq 'library' && $^O ne 'MSWin32' ) {
+                open my $holder, '<:raw', $path or die "open the original lease: $!";
+                flock $holder, Fcntl::LOCK_SH() | Fcntl::LOCK_NB() or die "hold the original lease: $!";
+                return $finish->( $path, $marker );
+            }
+            rename $path, "$path.saved" or die "set aside the original lease: $!";
+            my $clear = $finish->( $path, $marker );
+            rename "$path.saved", $path or die "restore the original lease: $!";
+            return $clear;
+        };
+        my $diagnostic;
+        if ( $command eq 'library' ) {
+            my $error = Raised::error( sub { Test::Mutation::run( { root => $project, jobs => 1, cache => 0 } ) } );
+            like $error, [ 'environment', 'workspace-lease-unverified', D() ], 'a run raises a typed environment error';
+            $diagnostic = $error->[2] if ref $error eq 'ARRAY';
+        }
+        else {
+            my ( $arguments, $exit ) =
+              $command eq 'run'
+              ? ( [ 'run', '--no-cache', '--jobs', '1' ], 5 )
+              : ( [ 'exec', $exec_id, '--keep-work', '--', $^X, '-e', 'exit 0' ], 125 );
+            my $result = World::observe( $arguments, cwd => $project );
+            is $result->{exit}, $exit, "$command returns its status for a tool failure";
+            $diagnostic = $result->{stderr};
+        }
+        opendir my $entries, $temporary or die "read temporary directory: $!";
+        my @retained = grep { /\Amutation-/ } readdir $entries;
+        closedir $entries or die "close temporary directory: $!";
+        is scalar @retained, 1, "$command preserves exactly one workspace";
+        next if @retained != 1;
+        my $retained = "$temporary/$retained[0]";
+        is \@checked, ["$retained/processes"], 'the release decision uses the original lease check once';
+        like $diagnostic, qr/\Q$retained\E/, "$command identifies the retained directory";
+        my $marker = $command eq 'exec' ? 'kept' : 'owner';
+        ok -f "$retained/$marker", "$command preserves the requested retention policy";
+    }
+};
 
 # A mutant that leaves a file in the project, which breaks another test from then on.
 my $writer =

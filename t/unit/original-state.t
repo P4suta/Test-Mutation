@@ -1,6 +1,7 @@
 use v5.36;
 use Test2::V0;
 use File::Temp ();
+use File::Spec ();
 use Cwd        ();
 use lib 't/e2e/lib', 't/lib';
 use Fixture qw(write_file);
@@ -53,8 +54,9 @@ subtest 'a disk-only baseline needs a reproducible difference from the hooked te
 };
 
 subtest 'the runner checks the original under the state it will give to the mutant' => sub {
-    my @earlier  = qw(a.t b.t);
-    my $baseline = { tests => { map { $_ => {} } qw(d.t c.t b.t a.t) } };
+    my @earlier           = qw(a.t b.t);
+    my $baseline          = { tests => { map { $_ => {} } qw(d.t c.t b.t a.t) } };
+    my $link_dependencies = Capability::has_directory_symlinks();
     for my $case ( [qw(after after)], [qw(clean clean)], [qw(ordered ordered)], [qw(prerequisite-fails unstable)],
         [qw(test-fails unstable)], [qw(first-test unstable)], )
     {
@@ -66,8 +68,9 @@ subtest 'the runner checks the original under the state it will give to the muta
         write_file( "$project/.git/HEAD",    'private metadata' );
         write_file( "$project/kept/library", 'dependencies' );
         write_file( "$after/state",          'after' );
-        my $config = Test::Mutation::Settings::of_call( { root => $project, link => ['kept'] } );
-        my $run    = {
+        my $config =
+          Test::Mutation::Settings::of_call( { root => $project, link => $link_dependencies ? ['kept'] : [] } );
+        my $run = {
             project => $project,
             root    => $after,
             work    => "$work/jobs",
@@ -118,7 +121,10 @@ subtest 'the runner checks the original under the state it will give to the muta
             my $ref = $reference->{root};
             is Test::Mutation::Source::read_bytes("$ref/state"), $expected, "the next job starts $expected";
             ok !-e "$ref/.git", 'the clean control omits repository metadata';
-            is readlink("$ref/kept"), "$project/kept", 'the control keeps the configured dependency link';
+            is readlink("$ref/kept"), File::Spec->catdir( $project, 'kept' ),
+              'the control keeps the configured dependency link'
+              if $link_dependencies;
+            is Test::Mutation::Source::read_bytes("$ref/kept/library"), 'dependencies', 'the control sees the library';
         }
         is Test::Mutation::Source::read_bytes("$project/state"), 'clean', 'the original checkout retains its bytes';
     }
@@ -132,7 +138,11 @@ subtest 'the backup retains symbolic links and omits entries whose original cont
     chmod 0, "$root/private" or die "chmod: $!";
     mkdir "$root/unsearchable", oct '600' or die "mkdir: $!";
     POSIX::mkfifo( "$root/stream", oct '700' ) or die "mkfifo: $!";
-    symlink 'private', "$root/alias" or die "symlink: $!";
+    my $file_links = Capability::has_file_symlinks();
+
+    if ($file_links) {
+        symlink 'private', "$root/alias" or die "symlink: $!";
+    }
     my $workspace = Test::Mutation::Workspace::acquire($root);
     my $config    = Test::Mutation::Settings::of_call( { root => $root, in_place => 1 } );
     my $run       = { config => $config, root => $root, project => $root, workspace => $workspace };
@@ -140,7 +150,8 @@ subtest 'the backup retains symbolic links and omits entries whose original cont
     my $guard = $run->{guard};
     is [ sort $guard->{opaque}->@* ], [qw(private stream unsearchable)],
       'an unreadable file, a stream, and an unsearchable directory have no backup bytes';
-    is readlink("$guard->{backup}/alias"), 'private', 'a link to an unreadable file retains the link itself';
+    is readlink("$guard->{backup}/alias"), 'private', 'a link to an unreadable file retains the link itself'
+      if $file_links;
     is Test::Mutation::Source::read_bytes("$guard->{backup}/directory/ordinary"), 'original',
       'a searchable directory and its ordinary contents remain restorable';
     chmod oct '700', "$root/unsearchable" or die "chmod: $!";
@@ -557,6 +568,7 @@ subtest 'reusing and finishing a specification removes its disk observation and 
     write_file( "$work/other.spec.disk", 'another job' );
     my $file = "$work/changed.pm";
     for my $kind (qw(regular dangling)) {
+        next if $kind eq 'dangling' && !Capability::has_file_symlinks();
         my $disk = "$work/job.spec.disk";
         if ( $kind eq 'regular' ) { write_file( $disk, 'a stale observation' ) }
         else                      { symlink 'missing-spec', $disk or die "symlink: $!" }
@@ -595,7 +607,7 @@ subtest 'a command runs the mutant in a private copy and restores the calling pr
     write_file( $program, <<'PERL' );
 use Cwd ();
 use Calc;
-open my $out, '>', $ARGV[0] or die "open: $!";
+open my $out, '>:raw', $ARGV[0] or die "open: $!";
 print {$out} join "\n", Cwd::getcwd(), Calc::add(6, 4), $ENV{HARNESS_ACTIVE} // 'absent',
   $ENV{HARNESS_VERSION} // 'absent', $ENV{TEST_MUTATION_GENERATION} // 0;
 close $out or die "close: $!";
@@ -669,6 +681,30 @@ subtest 'an incomplete cleanup keeps the backup available for recovery' => sub {
     is Test::Mutation::Source::read_bytes("$backup/file"), 'initial',
       'the original bytes survive an unsuccessful release';
     Test::Mutation::Tree::remove( $workspace->directory );
+};
+
+subtest 'a substituted POSIX lease prevents restoration of the original project' => sub {
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'POSIX workspaces identify the inherited file lease' )
+      or return;
+    my $root = File::Temp::tempdir( CLEANUP => 1 );
+    write_file( "$root/file", 'original' );
+    my $workspace = Test::Mutation::Workspace::acquire($root);
+    my $config    = Test::Mutation::Settings::of_call( { root => $root, in_place => 1 } );
+    my $run       = { root => $root, project => $root, config => $config, workspace => $workspace };
+    Test::Mutation::Runner::_prepare_project( $run, Test::Mutation::Select::resolve( config => $config ) );
+    my $backup = $run->{guard}{backup};
+    my $path   = $workspace->directory . '/processes';
+    my $lease  = Test::Mutation::Workspace::Processes::inherit($path);
+    rename $path, "$path.original" or die "move lease: $!";
+    write_file( $path,        q{} );
+    write_file( "$root/file", 'changed during the test' );
+    like dies { Test::Mutation::Runner::_release_workspace($run) }, qr/still hold the workspace/,
+      'restoration requires the original lease';
+    is Test::Mutation::Source::read_bytes("$root/file"), 'changed during the test',
+      'the original project is left alone';
+    ok -f "$backup/file", 'the backup remains available';
+    close $lease or die "release original lease: $!";
+    Test::Mutation::Tree::remove( $workspace->directory ) if -d $workspace->directory;
 };
 
 ## use critic

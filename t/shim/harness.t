@@ -48,8 +48,37 @@ PERL
       'a probe gets no setting of the interpreter from the environment';
 }
 
-write_file( "$root/signal.pl", "kill 'KILL', \$\$;\nsleep 5;\n" );
-is run_bare( root => $root, args => ['signal.pl'] )->{signal}, 9, 'the signal that ended a probe is kept';
+write_file( "$root/arguments.pl", <<'PERL' );
+if ($^O eq 'MSWin32') {
+    require Win32;
+    die "probe is not an independent process\n" if $$ != Win32::GetCurrentProcessId();
+}
+print join ',', map { unpack 'H*', $_ } @ARGV;
+PERL
+my @arguments = ( 'space and "quote"', 'a\\path\\', q{}, 'literal|ampersand&percent%' );
+my $arguments = run_bare( root => $root, args => [ 'arguments.pl', @arguments ] );
+is $arguments->{status}, 0, 'a probe executes in its own interpreter' or diag $arguments->{stderr};
+is $arguments->{stdout}, join( q{,}, map { unpack 'H*', $_ } @arguments ),
+  'spaces, quotes, backslashes, and metacharacters reach the independent process';
+if ( $^O eq 'MSWin32' && $ENV{TEST_MUTATION_SECOND_PERL} ) {
+    my $alternate = run_bare(
+        root => $root,
+        perl => $ENV{TEST_MUTATION_SECOND_PERL},
+        args => [ 'arguments.pl', @arguments ],
+    );
+    is_deeply [ @$alternate{qw(status stdout stderr)} ], [ 0, $arguments->{stdout}, q{} ],
+      'the native launcher preserves arguments and distinct streams for the alternate Perl';
+}
+
+if ( $^O eq 'MSWin32' ) {
+    write_file( "$root/abrupt.pl", "use POSIX ();\nPOSIX::_exit(21);\n" );
+    my $abrupt = run_bare( root => $root, args => ['abrupt.pl'] );
+    is_deeply [ @$abrupt{qw(status signal)} ], [ 21, 0 ], 'the native abrupt exit retains its process status';
+}
+else {
+    write_file( "$root/signal.pl", "kill 'KILL', \$\$;\nsleep 5;\n" );
+    is run_bare( root => $root, args => ['signal.pl'] )->{signal}, 9, 'the signal that ended a probe is kept';
+}
 
 mkdir "$root/elsewhere" or die "mkdir: $!";
 write_file( "$root/where.pl", "use Cwd ();\nprint Cwd::getcwd();\n" );
@@ -59,7 +88,8 @@ is run_command( root => $root, cwd => "$root/elsewhere", command => [ $^X, "$roo
   "$root/elsewhere", 'or in the directory that the case names';
 my $missing = run_command( root => $root, command => ["$root/no-such-command"] );
 is $missing->{status}, 127, 'a command that cannot start ends with the status of a command that was not found';
-like $missing->{stderr}, qr/\Aexec \Q$root\E\/no-such-command: \S[^\n]*\n\z/,
+my $launch_error = $^O eq 'MSWin32' ? 'mutation: cannot start' : 'exec';
+like $missing->{stderr}, qr/\A\Q$launch_error $root\E\/no-such-command: \S[^\n]*\n\z/,
   'and its standard error names the command and the reason in one line';
 
 write_file( "$root/need.pl", <<'PERL' );

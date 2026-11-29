@@ -1,9 +1,13 @@
 use v5.36;
 use Test2::V0;
-use Cwd         ();
-use Digest::SHA ();
-use File::Temp  ();
+use Config            qw(%Config);
+use Cwd               ();
+use Digest::SHA       ();
+use File::Spec        ();
+use File::Spec::Win32 ();
+use File::Temp        ();
 use lib 't/e2e/lib', 't/lib';
+use Capability;
 use Fixture qw(copy_of with_driver_shims write_file);
 use Raised;
 use Test::Mutation::Merge;
@@ -14,27 +18,81 @@ use Test::Mutation::Settings;
 
 my $root  = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
 my @files = qw(lib/A.pm lib/Nested/B.pm library/C.pm);
-write_file( "$root/$_", "1;\n" ) for @files, 'lib/other.txt', 'lib/Time:Now.pm';
-push @files, 'lib/Time:Now.pm';
-write_file( "$root/lib/Nested/lib/Again.pm", "1;\n" );
 push @files, 'lib/Nested/lib/Again.pm';
+push @files, 'lib/Time:Now.pm' if $Config{osname} ne 'MSWin32';
+write_file( "$root/$_", "1;\n" ) for @files, 'lib/other.txt';
 
 sub selection (@operands) {
     return Test::Mutation::Select::paths( $root, \@operands, \@files );
 }
 
+subtest 'directory and file links select source paths under their physical project' => sub {
+    my $directory = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $project   = "$directory/project";
+    write_file( "$project/lib/Linked.pm", "package Linked;\nsub value { 7 }\n1;\n" );
+    my $location = $project;
+    my $dirs     = Capability::has_directory_symlinks();
+    if ($dirs) {
+        $location = "$directory/alias";
+        symlink $project, $location or die "link project: $!";
+    }
+    my $files   = Capability::has_file_symlinks();
+    my $operand = 'lib/Linked.pm:2';
+    if ($files) {
+        symlink 'lib/Linked.pm', "$project/picked" or die "link source: $!";
+        $operand = 'picked:2';
+    }
+    my $config = Test::Mutation::Settings::of_call( { root => $location } );
+    my $wanted = { 'lib/Linked.pm' => [ [ 2, 2 ] ] };
+    is Test::Mutation::Select::paths( $location, [$operand], ['lib/Linked.pm'] ), $wanted,
+      'path selection resolves the root and the source';
+    is Test::Mutation::Select::operand_paths( $config, [$operand] ), $wanted,
+      'the command can select an operand before acquiring a workspace';
+    my $selected = Test::Mutation::Select::resolve( config => $config, operands => [$operand] );
+    is $selected->project,            $project, 'the public selection identifies the physical project';
+    is $selected->selection->{paths}, $wanted,  'the resolved selection retains the requested source line';
+
+    write_file( "$project/shared/Real.pm", "package Real;\nsub value { 7 }\n1;\n" );
+    if ($dirs) {
+        symlink "$project/shared", "$project/mounted" or die "link source directory: $!";
+        is Test::Mutation::Select::paths( $project, ['mounted/Real.pm:2'], ['shared/Real.pm'] ),
+          { 'shared/Real.pm' => [ [ 2, 2 ] ] },
+          'a path through an undiscovered directory link selects its resolved source';
+    }
+    return unless $files;
+    symlink '../shared/Real.pm', "$project/lib/Alias.pm" or die "link discovered source: $!";
+    my $linked = { 'lib/Alias.pm' => [ [ 2, 2 ] ] };
+    is Test::Mutation::Select::paths( $project, ['lib/Alias.pm:2'], [qw(lib/Alias.pm shared/Real.pm)] ), $linked,
+      'the discovered link name takes precedence when both names appear';
+    is Test::Mutation::Select::operand_paths( $config, ['lib/Alias.pm:2'] ), $linked,
+      'a discovered file link can be selected when its target is outside the source globs';
+};
+
 is selection(), {}, 'no operands';
 is selection( 'lib/A.pm:1-2,4', './lib/A.pm:7' ),
   { 'lib/A.pm' => [ [ 1, 2 ], [ 4, 4 ], [ 7, 7 ] ] }, 'repeated file operands combine ranges';
-is selection("$root/lib/A.pm"), { 'lib/A.pm' => [] }, 'an absolute file names the same project source';
-my $directory = { map { $_ => [] } @files[ 0, 1, 3, 4 ] };
+is selection("$root/lib/A.pm"),   { 'lib/A.pm' => [] },           'an absolute file names the same project source';
+is selection("$root/lib/A.pm:3"), { 'lib/A.pm' => [ [ 3, 3 ] ] }, 'an absolute path accepts a line range';
+my $directory = { map { $_ => [] } grep { m{\Alib/} } @files };
 is selection('lib'), $directory, 'the directory stops at a path component boundary';
 is selection( 'lib/A.pm:3', 'lib' ),        $directory, 'a directory expands a previous range to the entire file';
 is selection( 'lib',        'lib/A.pm:3' ), $directory, 'a range leaves a previous complete file selection intact';
 is selection( 'lib/A.pm',   'lib' ), $directory, 'an already selected file leaves later directory matches eligible';
-is selection(q{.}),                { map { $_ => [] } @files }, 'the project directory includes every source';
-is selection('lib/Time:Now.pm'),   { 'lib/Time:Now.pm' => [] },           'an existing filename can contain a colon';
-is selection('lib/Time:Now.pm:3'), { 'lib/Time:Now.pm' => [ [ 3, 3 ] ] }, 'only the final colon introduces a range';
+is selection(q{.}), { map { $_ => [] } @files }, 'the project directory includes every source';
+
+if ( $Config{osname} ne 'MSWin32' ) {
+    is selection('lib/Time:Now.pm'),   { 'lib/Time:Now.pm' => [] }, 'an existing filename can contain a colon';
+    is selection('lib/Time:Now.pm:3'), { 'lib/Time:Now.pm' => [ [ 3, 3 ] ] }, 'only the final colon introduces a range';
+}
+
+subtest 'Windows relative paths match the source inventory' => sub {
+    no warnings qw(once redefine);
+    local *File::Spec::abs2rel  = sub ( $class, @absolute ) { return File::Spec::Win32->abs2rel(@absolute) };
+    local *File::Spec::splitdir = sub ( $class, $path ) { return File::Spec::Win32->splitdir($path) };
+    is selection('lib/Nested/B.pm:2-4'), { 'lib/Nested/B.pm' => [ [ 2, 4 ] ] }, 'a Windows file keeps its range';
+    is selection('lib/Nested'), { 'lib/Nested/B.pm' => [], 'lib/Nested/lib/Again.pm' => [] },
+      'a Windows directory selects its descendants';
+};
 
 for my $operand ( q{}, qw(absent lib/other.txt lib:1 lib/A.pm: lib/A.pm:0 lib/A.pm:1-0 lib/A.pm:3-2 lib/A.pm:x),
     'lib/A.pm:1,' )
@@ -109,14 +167,24 @@ subtest 'the selection carries matching files, mutants and the bytes that produc
     ok !-e "$project/future", 'validation creates no directory';
     {
         local $ENV{PATH} = 'tools';
-        my $program = "$project/tools/perl-under-test";
-        write_file( $program, "#!$^X\nprint \$];\n" );
+        my $suffix  = $Config{osname} eq 'MSWin32' ? '.exe' : q{};
+        my $program = File::Spec->rel2abs( "tools/perl-under-test$suffix", $project );
+        write_file( "$project/tools/perl-under-test$suffix", 'interpreter stub' );
         chmod 0755, $program or die "chmod: $!";
+        my $version = "$]";
+        no warnings 'redefine';
+        local *Test::Mutation::Pool::capture = sub ( $command, $cwd ) {
+            is $command, [ $program, '-e', 'print $]' ], 'the version probe uses the located executable';
+            ok !exists $ENV{PERL5OPT}, 'the probe removes application switches';
+            return { exit => 0, signal => 0, errors => q{}, output => $version };
+        };
         is $resolve->( perl => 'perl-under-test' )->perl, $program, 'relative PATH entries follow the project root';
-        write_file( $program, "#!$^X\nprint '5.008009';\n" );
+        my $program_operand = File::Spec->catfile( 'tools', 'perl-under-test' );
+        is $resolve->( perl => $program_operand )->perl, $program, 'a native relative path resolves from the project';
+        $version = '5.008009';
         is Raised::error( sub { $resolve->( perl => 'perl-under-test' ) } )->[1], 'interpreter-invalid',
           'the test interpreter must support the Perl 5.10 shim';
-        write_file( $program, "#!$^X\nexit 1 if exists \$ENV{PERL5OPT}; print '5.010000';\n" );
+        $version = '5.010000';
         local $ENV{PERL5OPT} = '-Mstrict';
         is $resolve->( perl => 'perl-under-test' )->perl, $program,
           'the supported lower boundary is probed without loading application switches';
@@ -139,6 +207,25 @@ subtest 'the selection carries matching files, mutants and the bytes that produc
       'a same-length change between analysis and copy stops the run';
     ok !grep( { $_ eq 'baseline' } @phases ), 'no test starts on different bytes';
     is $phases[-1], 'release', 'the failed copy releases its workspace';
+};
+
+subtest 'the Windows executable suffix is resolved in search path order' => sub {
+    my $project = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $first   = write_file( "$project/first/task-perl.exe",  'first interpreter' );
+    my $later   = write_file( "$project/second/task-perl.exe", 'second interpreter' );
+    chmod 0755, $first, $later or die "chmod: $!";
+    local $ENV{PATH} = join $Config{path_sep}, 'first', 'second';
+    local $^O        = 'MSWin32';
+    no warnings 'redefine';
+    local *Test::Mutation::Tree::physical = sub ($path) { return Cwd::abs_path($path) };
+    local *Test::Mutation::Pool::capture  = sub ( $command, $cwd ) {
+        is $command->[0], File::Spec->rel2abs( 'first/task-perl.exe', $project ),
+          'the first directory that supplies the executable wins';
+        return { exit => 0, signal => 0, errors => q{}, output => '5.010001' };
+    };
+    my $config = Test::Mutation::Settings::of_call( { root => $project, perl => 'task-perl' } );
+    is Test::Mutation::Select::resolve( config => $config )->perl,
+      File::Spec->rel2abs( 'first/task-perl.exe', $project ), 'the selected interpreter carries its actual path';
 };
 
 subtest 'a report identifies the requested lines and the inputs that support them' => sub {

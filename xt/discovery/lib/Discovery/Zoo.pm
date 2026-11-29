@@ -167,33 +167,30 @@ my %MEETS       = ( wrong => $NEVER_WRONG, turns => { Killed => 'Survived' } );
 
 my $PLAIN = "use <<package>>;\n" . $BY_PACKAGE;
 
-# A process that a test leaves writes its own number into the registry, and it ends on its own after a few seconds.
 my $REGISTER = <<'PERL';
 use POSIX ();
+require <<registration>>;
 sub register {
-    my ($label) = @_;
-    open my $file, '>', '<<registry>>/' . $$ . '.new' or return;
-    print {$file} "$label\n";
-    close $file;
-    rename '<<registry>>/' . $$ . '.new', '<<registry>>/' . $$;
-    return;
+    return Discovery::Registration::create(<<registry>>, $_[0]);
 }
 PERL
 
 my $HOLD_OUTPUT = <<'PERL';
 {
+    my $lease = register('the child of <<test>> that holds standard output');
     my $pid = fork;
     die "fork: $!" if !defined $pid;
     if ( !$pid ) {
-        register('the child of <<test>> that holds standard output');
-        select undef, undef, undef, 1;
+        Discovery::Registration::wait_for_release($lease, 1);
         POSIX::_exit(0);
     }
+    close $lease or die "close fixture registration: $!";
 }
 PERL
 
 my $LEAVE_GROUP = <<'PERL';
 {
+    my $lease = register('the child of <<test>> that left the process group');
     my $pid = fork;
     die "fork: $!" if !defined $pid;
     if ( !$pid ) {
@@ -201,15 +198,16 @@ my $LEAVE_GROUP = <<'PERL';
         open STDIN,  '<', '/dev/null';
         open STDOUT, '>', '/dev/null';
         open STDERR, '>', '/dev/null';
-        register('the child of <<test>> that left the process group');
-        select undef, undef, undef, <<life>>;
+        Discovery::Registration::wait_for_release($lease, <<life>>);
         POSIX::_exit(0);
     }
+    close $lease or die "close fixture registration: $!";
 }
 PERL
 
 my $DAEMON = <<'PERL';
 {
+    my $lease = register('the daemon of <<test>>');
     my $pid = fork;
     die "fork: $!" if !defined $pid;
     if ( !$pid ) {
@@ -219,10 +217,10 @@ my $DAEMON = <<'PERL';
         open STDIN,  '<', '/dev/null';
         open STDOUT, '>', '/dev/null';
         open STDERR, '>', '/dev/null';
-        register('the daemon of <<test>>');
-        select undef, undef, undef, <<life>>;
+        Discovery::Registration::wait_for_release($lease, <<life>>);
         POSIX::_exit(0);
     }
+    close $lease or die "close fixture registration: $!";
     waitpid $pid, 0;
 }
 PERL
@@ -610,18 +608,19 @@ sub _values ( $self, $project, $name, $spec ) {
     my ($token) = $project->scratch =~ m{([^/]+)\z};
     my $package = 'Zoo::' . join q{}, map { ucfirst } split /-/, $name;
     my %value   = (
-        package  => $package,
-        target   => defined $spec->{script} ? "script/$name.pl" : 'lib/' . $package =~ s{::}{/}gr . '.pm',
-        test     => "t/$name.t",
-        root     => $project->root,
-        registry => $project->registry,
-        perl     => $^X,
-        fixed    => "/tmp/$token-$name",
-        hold     => $HOLD_SECONDS,
-        life     => $LIFE_SECONDS,
-        port     => $name eq 'fixed-port' ? _free_port($token) : 0,
-        rows     => $self->{known}->rows_text( $self->{test} ),
-        digest   => Digest::SHA::sha256_hex( $self->_module( $package, $spec ) ),
+        package      => $package,
+        target       => defined $spec->{script} ? "script/$name.pl" : 'lib/' . $package =~ s{::}{/}gr . '.pm',
+        test         => "t/$name.t",
+        root         => $project->root,
+        registry     => Discovery::Known::quoted( $project->registry ),
+        registration => Discovery::Known::quoted( $project->registry . '/Registration.pm' ),
+        perl         => $^X,
+        fixed        => "/tmp/$token-$name",
+        hold         => $HOLD_SECONDS,
+        life         => $LIFE_SECONDS,
+        port         => $name eq 'fixed-port' ? _free_port($token) : 0,
+        rows         => $self->{known}->rows_text( $self->{test} ),
+        digest       => Digest::SHA::sha256_hex( $self->_module( $package, $spec ) ),
     );
     $value{command} = _filled( $spec->{command}, \%value ) if defined $spec->{command};
     return \%value;

@@ -6,9 +6,9 @@ use File::Basename ();
 use File::Path     ();
 use File::Spec     ();
 use File::Temp     ();
+use IPC::Open3     ();
 use JSON::PP       ();
-use lib 't/lib', 't/e2e/lib';
-use Fixture qw(write_file);
+use lib 't/lib';
 use Gate;
 
 sub read_text ($path) {
@@ -19,6 +19,11 @@ sub read_text ($path) {
     return $text // q{};
 }
 
+sub first_installer ( $windows, @candidates ) {
+    my ($installer) = grep { -f && ( $windows || -x ) } @candidates;
+    return $installer;
+}
+
 my $archive = $ENV{TEST_MUTATION_DISTRIBUTION};
 unless ( defined $archive ) {
     my $meta = JSON::PP->new->decode( read_text('MYMETA.json') );
@@ -26,16 +31,28 @@ unless ( defined $archive ) {
 }
 bail_out("build the distribution archive $archive with mise run dist") unless -f $archive;
 $archive = Cwd::abs_path($archive);
-my ($installer) = grep { -f && -x _ } map { "$_/cpanm" } File::Spec->path;
+my $consumer  = Cwd::abs_path('xt/bin/check-installed-driver');
+my $origins   = Cwd::abs_path('xt/install/module-paths.pl');
+my $windows   = $^O eq 'MSWin32';
+my $name      = $windows ? 'cpanm.bat' : 'cpanm';
+my $installer = first_installer( $windows, map { File::Spec->catfile( $_, $name ) } File::Spec->path );
 bail_out('cpanm is required to install the distribution') unless defined $installer;
 $installer = Cwd::abs_path($installer);
 my $scratch = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+subtest 'the installer search uses the platform file permissions' => sub {
+    my $file = File::Temp->new( DIR => $scratch );
+    is first_installer( 1, $scratch, $file->filename ), $file->filename,
+      'a Windows batch installer must be a regular file';
+    is first_installer( 0, $file->filename, $^X ), $^X, 'Unix skips a non-executable file earlier in the search'
+      unless $windows;
+};
 my $prefix  = "$scratch/install";
 my $project = "$scratch/project";
 File::Path::make_path( $project, "$scratch/home", "$scratch/tmp" );
 my $bin         = File::Basename::dirname( Cwd::abs_path($^X) );
+my @tools       = $windows ? File::Spec->path : qw(/usr/bin /bin /usr/sbin /sbin);
 my %environment = (
-    PATH            => join( $Config{path_sep}, "$prefix/bin", $bin, qw(/usr/bin /bin /usr/sbin /sbin) ),
+    PATH            => join( $Config{path_sep}, "$prefix/bin", $bin, @tools ),
     HOME            => "$scratch/home",
     PERL5LIB        => "$prefix/lib/perl5",
     PERL_CPANM_HOME => "$scratch/cpanm",
@@ -43,34 +60,37 @@ my %environment = (
     LC_ALL          => 'C',
 );
 
+if ($windows) {
+    @environment{qw(USERPROFILE TEMP TMP)} = ( "$scratch/home", "$scratch/tmp", "$scratch/tmp" );
+    $environment{$_} = $ENV{$_} for grep { defined $ENV{$_} } qw(SystemRoot SystemDrive WINDIR ComSpec PATHEXT OS);
+}
+
 sub run_in_project (@command) {
-    my $pid = fork;
-    die "fork: $!" unless defined $pid;
-    if ( !$pid ) {
-        local %ENV = %environment;
-        chdir $project or die "enter $project: $!";
-        open STDOUT, '>:raw', "$scratch/command.log" or die "redirect standard output: $!";
-        open STDERR, '>&',    \*STDOUT               or die "redirect standard error: $!";
-        exec { $command[0] } @command or die "start $command[0]: $!";
-    }
+    local %ENV = %environment;
+    open my $log, '>:raw', "$scratch/command.log" or die "open command.log: $!";
+    my $output = '>&' . fileno $log;
+    open my $input, '<', File::Spec->devnull or die "open null input: $!";
+    my $source = '<&' . fileno $input;
+    my $where  = Cwd::getcwd();
+    chdir $project or die "enter $project: $!";
+    my $pid = IPC::Open3::open3( $source, $output, $output, @command );
+    chdir $where               or die "return to $where: $!";
+    close $input               or die "close command input: $!";
     waitpid( $pid, 0 ) == $pid or die "wait for the installed command: $!";
-    die "command ended on signal " . ( $? & 127 ) if $? & 127;
-    return $? >> 8;
+    my $status = $?;
+    close $log or die "close command.log: $!";
+    die "command ended on signal " . ( $status & 127 ) if $status & 127;
+    return $status >> 8;
 }
 
-sub addition () {
-    my $doc     = JSON::PP->new->utf8->decode( read_text("$project/mutation-report/mutation.json") );
-    my @entries = grep { $_->{mutatorName} eq 'arithmetic' } $doc->{files}{'lib/Totals.pm'}{mutants}->@*;
-    is scalar @entries, 1, 'the report identifies the changed addition';
-    return $entries[0];
-}
-
-my $effective_home = q{my $home = $ENV{HOME} // (getpwuid $<)[7]; print $home if -d $home && -w _};
+my $effective_home = q{my $home = $ENV{HOME} // (getpwuid $<)[7]; print $home if -c STDIN && -d $home && -w _};
 my $home_status    = run_in_project( $^X, '-e', $effective_home );
 is [ $home_status, read_text("$scratch/command.log") ], [ 0, "$scratch/home" ],
-  'the installer and its subprocesses use a private home directory'
-  or bail_out('the home directory is not isolated');
-my $installed = run_in_project( $^X, $installer, '--from', 'https://cpan.metacpan.org', '-L', $prefix, $archive );
+  'the installer receives null input and a private home directory'
+  or bail_out('the installer input or home directory is not isolated');
+my @extract = $windows ? ('-x') : ();
+my $installed =
+  run_in_project( $^X, @extract, $installer, '--from', 'https://cpan.metacpan.org', '-L', $prefix, $archive );
 if ($installed) {
     diag read_text("$scratch/command.log");
     if ( -f "$scratch/cpanm/build.log" ) {
@@ -79,36 +99,20 @@ if ($installed) {
     }
     bail_out("the clean installation exited with $installed");
 }
-my $command = "$prefix/bin/mutation";
-ok -x $command, 'the distribution installed its executable in the fresh prefix';
-my $origins = <<'PERL';
-use Test::Mutation;
-use Cpanel::JSON::XS;
-use DBI;
-use DBD::SQLite;
-print "$INC{$_}\n" for qw(Test/Mutation.pm Cpanel/JSON/XS.pm DBI.pm DBD/SQLite.pm);
-PERL
-is run_in_project( $^X, '-e', $origins ), 0, 'the installed driver loads its JSON and database modules'
+is run_in_project( $^X, $origins ), 0, 'the installed driver loads its JSON and database modules'
   or diag read_text("$scratch/command.log");
-my @origins = split /\n/, read_text("$scratch/command.log");
+my @origins = map { Cwd::abs_path($_) } split /\r?\n/, read_text("$scratch/command.log");
 is scalar @origins, 4, 'each required module reports its path';
 like $_, qr{\A\Q$prefix/\E}, 'the temporary installation supplies the module' for @origins;
 
-subtest 'the installed command rejects a test gap and confirms its repair' => sub {
-    write_file( "$project/lib/Totals.pm", "package Totals;\nsub sum { return \$_[0] + \$_[1] }\n1;\n" );
-    write_file( "$project/t/sum.t",       "use Test::More tests => 1;\nuse Totals;\nis Totals::sum(4, 0), 4;\n" );
-    my @options = ( '--format', 'json', '--jobs', 1, '--min-score', 100 );
-    is run_in_project( $command, 'run', @options ), 1, 'the original assertion misses the threshold'
-      or diag read_text("$scratch/command.log");
-    my $miss = addition();
-    is $miss->{testMutation}{status}, 'Survived', 'the original test accepts subtraction';
-    write_file( "$project/t/positive.t", "use Test::More tests => 1;\nuse Totals;\nis Totals::sum(4, 1), 5;\n" );
-    is run_in_project( $command, 'run', '--undetected', @options ), 0,
-      'the stronger suite passes the threshold for the previously missed change'
-      or diag read_text("$scratch/command.log");
-    my $detected = addition();
-    is [ $detected->{id}, $detected->{testMutation}{status}, $detected->{killedBy} ],
-      [ $miss->{id}, 'Killed', ['t/positive.t'] ], 'the added assertion detects the same mutant';
+is run_in_project( $^X, $consumer, $prefix ), 0, 'the installed command and API find and confirm a repaired test gap'
+  or diag read_text("$scratch/command.log");
+
+subtest 'the installation probe rejects a prefix without the driver' => sub {
+    my $empty = "$scratch/empty";
+    File::Path::make_path($empty);
+    isnt run_in_project( $^X, $consumer, $empty ), 0, 'a driver from another directory cannot pass the probe';
+    like read_text("$scratch/command.log"), qr/unexpected driver/, 'the probe reports the mismatched driver path';
 };
 
 Gate::checked(

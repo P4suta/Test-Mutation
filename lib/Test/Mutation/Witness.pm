@@ -3,12 +3,12 @@ use v5.36;
 use Digest::SHA            ();
 use Encode                 ();
 use Fcntl                  ();
-use File::Basename         ();
 use POSIX                  ();
-use Types::Standard        qw(FileHandle Int Maybe Str StrMatch);
+use Types::Standard        qw(FileHandle Int Maybe Str StrMatch Tuple);
 use Types::Common::Numeric qw(PositiveOrZeroInt PositiveInt);
 use Type::Params           qw(signature_for);
 use Test::Mutation::Error;
+use Test::Mutation::Tree;
 
 our $VERSION = '0.001';
 
@@ -17,15 +17,16 @@ signature_for insert =>
 
 sub insert ( $text, $offset, $generation, $index, $records, $descriptor ) {
     my $package   = "Test::Mutation::Shim::G$generation";
-    my $work      = File::Basename::dirname($records);
+    my $work      = Test::Mutation::Tree::parent($records);
     my $trace     = trace_package($work);
     my $preloaded = _preloaded( $generation, $work );
     my $directory = _directory( $generation, $records, $descriptor );
     my $statement =
-        "UNITCHECK{package DB;unless(defined&${trace}::seen?${trace}::seen($index):"
-      . "$preloaded&&defined&${package}::seen&&${package}::seen($index)){"
+        _load_native_resolver( $generation, $work )
+      . "UNITCHECK{package DB;unless((defined&${trace}::seen&&${trace}::seen($index))||"
+      . "($preloaded&&defined&${package}::seen&&${package}::seen($index))){"
       . $directory
-      . 'if(CORE::open(my$h,q{>>:raw},"$d/blind-$$.rec")){CORE::syswrite($h,"blind\t'
+      . 'if(length($d)&&CORE::open(my$h,q{>>:raw},"$d/blind-$$.rec")){CORE::syswrite($h,"blind\t'
       . $index
       . '\n");CORE::close($h)}}}';
     substr $text, $offset, 0, $statement;
@@ -46,9 +47,40 @@ sub _preloaded ( $generation, $work ) {
     return '($INC{q{' . $module . '}}||q{}) eq ' . _literal("$work/shim/$module");
 }
 
+sub _load_native_resolver ( $generation, $work ) {
+    return q{} unless $^O eq 'MSWin32';
+    my $trace = trace_package($work);
+    return
+        'BEGIN{package DB;unless(defined&'
+      . $trace
+      . '::native_record_directory||'
+      . _preloaded( $generation, $work )
+      . '){my$f='
+      . _literal("$work/trace.pl")
+      . ';local$INC{$f};delete$INC{$f};CORE::require($f)}}';
+}
+
 sub _directory ( $generation, $records, $descriptor ) {
     my $variable = "TEST_MUTATION_RECORD_G$generation";
     return 'my($d)=keys%{+{($ENV{' . $variable . '}||q{}),1}};' unless defined $descriptor;
+    if ( $^O eq 'MSWin32' ) {
+        my $work   = Test::Mutation::Tree::parent($records);
+        my $script = _literal("$work/trace.pl");
+        my $trace  = trace_package($work);
+        my $lookup = $trace . '::native_record_directory';
+        return
+            'my$d=defined$ENV{'
+          . $variable
+          . '}?$ENV{'
+          . $variable . '}:'
+          . '(defined&'
+          . $lookup . '?\&'
+          . $lookup
+          . ':\&Test::Mutation::Shim::G'
+          . $generation
+          . '::native_record_directory)->('
+          . join( ',', _literal($records), _literal($^X), $script ) . ');';
+    }
     return
         'my($d)=keys%{+{(defined$ENV{'
       . $variable
@@ -75,7 +107,9 @@ sub binding ( $name, $generation, $target, $records, $descriptor ) {
       . _directory( $generation, $records, $descriptor )
       . 'if(length($d)&&CORE::open(my$h,q{>>:raw},"$d/call-$$.rec")){CORE::syswrite($h,"seen\t".'
       . _literal($target);
-    return join q{},
+    my $prepare =
+      defined $descriptor ? _load_native_resolver( $generation, Test::Mutation::Tree::parent($records) ) : q{};
+    return $prepare . join q{},
       map { $_->[0] . '{' . $missing . $write . '."\t' . $_->[1] . '\n");CORE::close($h)}}}' }
       [ 'UNITCHECK', 'unresolved' ], [ 'END', 'unresolved-at-exit' ];
 }
@@ -128,14 +162,28 @@ sub trace_package ($work) {
 signature_for reserve => ( positional => [Str], returns => FileHandle );
 
 sub reserve ($path) {
-    sysopen my $file, $path, Fcntl::O_RDONLY()
-      or Test::Mutation::Error::raise( 'file-unreadable', path => $path, reason => "$!" );
-    return $file if fileno($file) > 2;
-    my $number = fcntl $file, Fcntl::F_DUPFD(), 3;
-    defined $number or Test::Mutation::Error::raise( 'file-unreadable', path => $path, reason => "$!" );
-    open my $slot, '<&=', $number
-      or Test::Mutation::Error::raise( 'file-unreadable', path => $path, reason => "$!" );
-    return $slot;
+    my $number = POSIX::open( $path, Fcntl::O_RDONLY() );
+    my %streams;
+    for my $standard ( 0 .. 2 ) {
+        next unless defined $number && $number == $standard;
+        $streams{$standard} = 1;
+        $number = POSIX::dup($number);
+    }
+    my $duplicate_error = defined $number ? undef : "$!";
+    if ( defined $number && $number <= 2 ) {
+        $streams{ 0 + $number } = 1;
+        $duplicate_error = 'cannot reserve a standard descriptor';
+    }
+    POSIX::close($_) for keys %streams;
+    Test::Mutation::Error::raise( 'file-unreadable', path => $path, reason => $duplicate_error )
+      if defined $duplicate_error;
+    my $file;
+    unless ( open $file, '<&=', $number ) {    ## no critic (InputOutput::RequireBriefOpen)
+        my $reason = "$!";
+        POSIX::close($number);
+        Test::Mutation::Error::raise( 'file-unreadable', path => $path, reason => $reason );
+    }
+    return $file;
 }
 
 signature_for inherit => ( positional => [ Str, PositiveInt ], returns => Int );
@@ -146,6 +194,39 @@ sub inherit ( $directory, $descriptor ) {
     my $bound = POSIX::dup2( fileno($identity), $descriptor );
     Test::Mutation::Error::raise( 'test-streams-unset', reason => "$!" ) unless defined $bound;
     return $bound;
+}
+
+signature_for native_handle =>
+  ( positional => [Str], returns => FileHandle, returns_list => Tuple [ FileHandle, PositiveInt ] );
+
+sub native_handle ($directory) {
+    require IO::File;
+    require Win32API::File;
+    require Test::Mutation::Windows::Path;
+    my $sharing =
+      Win32API::File::FILE_SHARE_READ() | Win32API::File::FILE_SHARE_WRITE() | Win32API::File::FILE_SHARE_DELETE();
+    my $native = Win32API::File::CreateFileW(
+        Test::Mutation::Windows::Path::wide($directory),
+        Win32API::File::GENERIC_READ(),
+        $sharing, [],
+        Win32API::File::OPEN_EXISTING(),
+        Win32API::File::FILE_FLAG_BACKUP_SEMANTICS(), []
+    ) or Test::Mutation::Error::raise( 'directory-unopenable', path => $directory, reason => "$^E" );
+    my $handle = IO::File->new;
+    unless ( Win32API::File::OsFHandleOpen( $handle, $native, 'rb' ) ) {
+        my $error = "$^E";
+        Win32API::File::CloseHandle($native);
+        Test::Mutation::Error::raise( 'test-streams-unset', reason => $error );
+    }
+    my $inherit = Win32API::File::HANDLE_FLAG_INHERIT();
+    Win32API::File::SetHandleInformation( $native, $inherit, $inherit )
+      or Test::Mutation::Error::raise( 'test-streams-unset', reason => "$^E" );
+    my $work = Test::Mutation::Tree::parent( Test::Mutation::Tree::parent($directory) );
+    my $hint = "$work/records/handle-$native";
+    sysopen my $marker, $hint, Fcntl::O_WRONLY() | Fcntl::O_CREAT(), oct '600'
+      or Test::Mutation::Error::raise( 'file-unwritable', path => $hint, reason => "$!" );
+    close $marker or Test::Mutation::Error::raise( 'file-unclosable', path => $hint, reason => "$!" );
+    return wantarray ? ( $handle, $native ) : $handle;
 }
 
 1;
@@ -184,5 +265,11 @@ Reserves a descriptor above the standard streams for the duration of the run.
 
 Binds the reserved descriptor to the private directory of one test before C<exec>.
 A descendant that clears its environment can still identify its test by the device and inode of the directory.
+
+=head2 native_handle
+
+Opens the directory of a Windows test and returns its Perl filehandle and inheritable native handle.
+The pool passes the native handle to the new process and keeps the Perl filehandle until process creation completes.
+A scalar caller receives the Perl filehandle.
 
 =cut

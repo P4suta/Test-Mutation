@@ -2,20 +2,25 @@ package Discovery::Project;
 use v5.36;
 use Cwd         ();
 use Digest::SHA ();
+use Fcntl       qw(LOCK_EX LOCK_NB LOCK_UN);
 use File::Copy  ();
 use File::Find  ();
 use File::Path  ();
 use File::Temp  ();
 use POSIX       ();
 use Time::HiRes ();
+use Discovery::Child;
+use Discovery::Registration;
 
 # A generated project stands in a scratch directory of its own, next to the registry of the processes its tests start.
 # The scratch directory holds every file of a case, so one removal ends the case.
 
-my $GRACE_SECONDS = 1;
-my $PROVE_SECONDS = 30;
-my %OUTSIDE       = map { $_ => 1 } '.mutation', 'mutation-report', '.git';
+my $GRACE_SECONDS     = 1;
+my $PROVE_SECONDS     = 30;
+my $REGISTRATION_FILE = Cwd::abs_path( $INC{'Discovery/Registration.pm'} );
+my %OUTSIDE           = map { $_ => 1 } '.mutation', 'mutation-report', '.git';
 my %OWNER;
+my %PENDING;
 
 sub new ( $class, %arg ) {
     my $scratch = Cwd::abs_path( File::Temp::tempdir( 'discovery-XXXXXX', TMPDIR => 1 ) );
@@ -24,6 +29,7 @@ sub new ( $class, %arg ) {
       $class;
     File::Path::make_path( $self->{root}, $self->{registry} );
     $OWNER{$scratch} = $$;
+    File::Copy::copy( $REGISTRATION_FILE, "$self->{registry}/Registration.pm" ) or die "copy fixture registration: $!";
     return $self;
 }
 
@@ -123,6 +129,31 @@ sub proves ( $self, @arguments ) {
     return $self->proves_with( '-l', @arguments );
 }
 
+sub _end_prove_group () {
+    my $pid = $$;
+    kill 'KILL', -$pid if $pid > 1 && getpgrp(0) == $pid;
+    return POSIX::_exit(126);
+}
+
+sub _run_prove ( $root, $script, @arguments ) {
+    setpgrp( 0, 0 ) or POSIX::_exit(126);
+    my $prove = fork;
+    POSIX::_exit(126) unless defined $prove;
+    if ( !$prove ) {
+        chdir $root or POSIX::_exit(126);
+
+        # A test that reads its standard input waits for a terminal, which the tool never gives it.
+        open STDIN, '<', '/dev/null' or POSIX::_exit(126);
+        exec {$^X} $^X, $script, @arguments or POSIX::_exit(127);
+    }
+
+    # The leader stays in its own group until prove exits or reaches its deadline.
+    local $SIG{ALRM} = sub { _end_prove_group() };
+    alarm $PROVE_SECONDS;
+    Discovery::Child::observe( $prove, 0 );
+    return _end_prove_group();
+}
+
 # The verdict of prove with the given arguments alone, for a launch without the library switch.
 sub proves_with ( $self, @arguments ) {
     my $script = "$self->{scratch}/prove.pl";
@@ -132,15 +163,8 @@ sub proves_with ( $self, @arguments ) {
         close $handle          or die "close $script: $!";
     }
     my $pid = open my $result, q{-|};
-    die "fork: $!" if !defined $pid;
-    if ( !$pid ) {
-        setpgrp 0, 0;
-        chdir $self->{root} or POSIX::_exit(126);
-
-        # A test that reads its standard input waits for a terminal, which the tool never gives it.
-        open STDIN, '<', '/dev/null' or POSIX::_exit(126);
-        exec {$^X} $^X, $script, @arguments or POSIX::_exit(127);
-    }
+    die "fork: $!"                                   if !defined $pid;
+    _run_prove( $self->{root}, $script, @arguments ) if !$pid;
 
     # A test may loop under a mutant, and prove waits for it without a limit of its own.
     my @lines = eval {
@@ -151,7 +175,6 @@ sub proves_with ( $self, @arguments ) {
         @read;
     };
     alarm 0;
-    kill 'KILL', -$pid, $pid;
     close $result or 1;
     return { map { /\A(.*)\t(pass|fail)\n\z/ ? ( $1 => $2 ) : () } @lines };
 }
@@ -234,45 +257,59 @@ sub changes ( $before, $after ) {
     ];
 }
 
-# A signal to the group of process 0 or 1 reaches processes of other work, so such a name is no registration.
 sub _registered ($registry) {
-    opendir my $handle, $registry or return {};
-    my %label;
-    for my $pid ( grep { /\A[0-9]+\z/ && $_ > 1 } readdir $handle ) {
-        open my $file, '<', "$registry/$pid" or next;
+    opendir my $directory, $registry or return [];
+    my @entries;
+    for my $name ( sort readdir $directory ) {
+        next unless $name =~ /\Afixture-[A-Za-z0-9_]+\z/;
+        my $path = "$registry/$name";
+        next if -l $path || !-f $path;
+        open my $file, '<:raw', $path or next;
         my $label = readline $file;
-        close $file or die "close: $!";
-        chomp( $label = defined $label ? $label : 'a process' );
-        $label{$pid} = $label;
+        chomp( $label = $label // 'a registered fixture' );
+        push @entries, { file => $file, label => $label, path => $path };
     }
-    closedir $handle or die "close $registry: $!";
-    return \%label;
+    closedir $directory or die "close $registry: $!";
+    return \@entries;
 }
 
-sub _alive ($pid) {
-    return kill( 0, $pid ) || $!{EPERM} ? 1 : 0;
+sub _held ($entry) {
+    my $file = $entry->{file};
+    if ( flock $file, LOCK_EX | LOCK_NB ) {
+        flock $file, LOCK_UN or die "unlock $entry->{path}: $!";
+        return 0;
+    }
+    return 1 if $!{EWOULDBLOCK} || $!{EAGAIN};
+    die "inspect $entry->{path}: $!";
 }
 
-# The labels of the registered processes that still run, after the time a signalled process needs to end.
-sub living ($self) {
-    my $label    = _registered( $self->{registry} );
-    my $deadline = Time::HiRes::time() + $GRACE_SECONDS;
-    my @alive    = grep { _alive($_) } sort keys $label->%*;
-    while ( @alive && Time::HiRes::time() < $deadline ) {
+sub _holding ( $entries, $seconds ) {
+    my $deadline = Time::HiRes::time() + $seconds;
+    my @held     = grep { _held($_) } @$entries;
+    while ( @held && Time::HiRes::time() < $deadline ) {
         Time::HiRes::sleep(0.05);
-        @alive = grep { _alive($_) } @alive;
+        @held = grep { _held($_) } @held;
     }
-    return [ sort map { $label->{$_} } @alive ];
+    return @held;
 }
 
-# No process of a case may outlive it on a shared machine, so every registered process ends here with its group.
+sub living ($self) {
+    my $entries = _registered( $self->{registry} );
+    push @$entries, @{ $PENDING{ $self->{registry} } || [] };
+    return [ sort map { $_->{label} } _holding( $entries, $GRACE_SECONDS ) ];
+}
+
 sub _reap ($registry) {
-    my $label = _registered($registry);
-    for my $pid ( sort keys $label->%* ) {
-        kill 'KILL', -$pid, $pid if _alive($pid);
-        unlink "$registry/$pid";
+    my $entries = _registered($registry);
+    my $pending = $PENDING{$registry} //= [];
+    for my $entry (@$entries) {
+        die "release $entry->{path}: $!" unless unlink( $entry->{path} ) || $!{ENOENT};
+        push @$pending, $entry;
     }
-    return scalar keys $label->%*;
+    my @held = _holding( $pending, 5 );
+    die "fixtures did not release their registrations: " . join( ', ', map { $_->{label} } @held ) . "\n" if @held;
+    delete $PENDING{$registry};
+    return scalar @$pending;
 }
 
 sub reap ($self) {
@@ -292,10 +329,10 @@ sub git ( $self, @arguments ) {
 # A child of the harness holds a copy of the list, and the scratch files belong to the process that made them.
 sub _discard ($scratch) {
     return if !defined $OWNER{$scratch} || $OWNER{$scratch} != $$;
-    delete $OWNER{$scratch};
     _reap("$scratch/registry");
     _open_up($scratch);
     File::Path::remove_tree($scratch);
+    delete $OWNER{$scratch};
 
     # A test of a case may hold a fixed path outside the scratch directory, which carries the name of that directory.
     my ($token) = $scratch =~ m{([^/]+)\z};

@@ -1,8 +1,10 @@
 use v5.36;
 use Test2::V0;
+use Config     qw(%Config);
 use Cwd        ();
 use File::Temp ();
-use lib 't/e2e/lib';
+use lib 't/e2e/lib', 't/lib';
+use Capability;
 use Fixture        qw(run_fixture write_file);
 use Test::Mutation ();
 use Test::Mutation::Store::Key;
@@ -113,18 +115,23 @@ subtest 'a compiler search path inside the project can resolve to an external li
     my $external = "$area/external";
     write_file( "$project/a-local/Local.pm", "package Local; sub floor () { 1 } 1;\n" );
     write_file( "$external/Defaults.pm",     "package Defaults; sub limit () { 3 } 1;\n" );
-    symlink $external, "$project/z-defaults" or die "link compiler library: $!";
+    my $search = $external;
+    if ( Capability::has_directory_symlinks() ) {
+        $search = "$project/z-defaults";
+        symlink $external, $search or die "link compiler library: $!";
+    }
     local $ENV{TEST_LOCAL_LIBRARY}  = "$project/a-local";
-    local $ENV{TEST_LINKED_LIBRARY} = "$project/z-defaults";
-    write_file( "$project/lib/Bounds.pm", <<'PERL' );
+    local $ENV{TEST_LINKED_LIBRARY} = $search;
+    my $source = <<'PERL';
 package Bounds;
-use lib $ENV{TEST_LOCAL_LIBRARY}, $ENV{TEST_LINKED_LIBRARY};
+BEGIN { unshift @INC, $ENV{TEST_LOCAL_LIBRARY}, $ENV{TEST_LINKED_LIBRARY} }
 use Local ();
 use Defaults ();
 sub inside { return Local::floor() < Defaults::limit() }
 1;
 PERL
-    write_file( "$project/t/pass.t", "use Test::More tests => 1; pass 'ready';\n" );
+    write_file( "$project/lib/Bounds.pm", $source );
+    write_file( "$project/t/pass.t",      "use Test::More tests => 1; pass 'ready';\n" );
     my %compiled;
     my $compile = \&Test::Mutation::Runner::_compile_task;    ## no critic (Variables::ProtectPrivateVars)
     no warnings 'redefine';
@@ -137,7 +144,27 @@ PERL
       'the ordinary library is already part of the project';
     is $result->compiler_inputs->{ Test::Mutation::Store::Key::digest($external) },
       Test::Mutation::Store::Key::tree( $external, [] ),
-      'the compiler binds the external directory reached by the link';
+      'the compiler binds the physical external directory';
+
+    my $vendor = "$area/distribution";
+    local $ENV{PERL5LIB}               = join $Config{path_sep}, $vendor, grep { defined } $ENV{PERL5LIB};
+    local $ENV{REAL_PERL_CONFIG}       = $INC{'Config.pm'};
+    local $ENV{TEST_DISTRIBUTION_FILE} = write_file( "$area/distribution-data", "setting\n" );
+    write_file( "$vendor/Config.pm", "require \$ENV{REAL_PERL_CONFIG};\nrequire DistributionDefaults;\n1;\n" );
+    write_file( "$vendor/DistributionDefaults.pm", <<'PERL' );
+package DistributionDefaults;
+sub settings_file { return $ENV{TEST_DISTRIBUTION_FILE} }
+open my $settings, '<', settings_file() or die $!;
+our $value = <$settings>;
+close $settings or die $!;
+1;
+PERL
+    $source =~ s/^BEGIN \{ unshift \@INC, (.+) \}$/use lib $1;/m;
+    write_file( "$project/lib/Bounds.pm", $source );
+    %compiled = ();
+    my ($opaque) = run_fixture( $project, cache => 0, jobs => 1 );
+    is $opaque->baseline_failures,  [],    'the target can use the distribution configuration of its lib pragma';
+    is $opaque->measurement_digest, undef, 'a file opened indirectly by the distribution prevents input certification';
 };
 
 subtest 'a mutant that empties the file operand supplies its own compile-time inputs' => sub {
@@ -231,7 +258,7 @@ PERL
     is $boundary->(1), [ 'Survived', 0, undef ], 'the changed limit invalidates the old verdict before cache sampling';
     is $boundary->(0), [ 'Survived', 0, undef ], 'fresh tests agree with the cached run';
 
-    local $ENV{PERL5LIB} = join q{:}, "$area/imports", grep { defined } $ENV{PERL5LIB};
+    local $ENV{PERL5LIB} = join $Config{path_sep}, "$area/imports", grep { defined } $ENV{PERL5LIB};
     write_file( "$area/imports/Enter.pm", "package Enter; use Cwd (); $enter; 1;\n" );
     write_file( "$area/imports/Leave.pm", "package Leave; $leave; 1;\n" );
     $source->( 'use Enter ();', 'use Leave ();' );
@@ -244,7 +271,7 @@ subtest 'a detecting test depends on the file read by an imported constant' => s
     my $area = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
     my $root = "$area/project";
     local $ENV{PERL5OPT}          = '-Mstrict';
-    local $ENV{PERL5LIB}          = join q{:}, "$area/modules", grep { defined } $ENV{PERL5LIB};
+    local $ENV{PERL5LIB}          = join $Config{path_sep}, "$area/modules", grep { defined } $ENV{PERL5LIB};
     local $ENV{TEST_IMPORTED_MAX} = write_file( "$area/data/limit", "7\n" );
     write_file( "$area/modules/Threshold.pm", <<'PERL' );
 package Threshold;

@@ -1,12 +1,11 @@
 package Test::Mutation::Report::Publication;
 use v5.36;
-use Cwd             ();
 use Digest::SHA     ();
-use Fcntl           qw(O_CREAT O_EXCL O_NOFOLLOW O_NONBLOCK O_RDONLY O_RDWR SEEK_SET S_ISREG);
-use File::Spec      ();
-use Types::Standard qw(ArrayRef Dict HashRef Maybe Optional Str StrMatch Undef);
+use Fcntl           qw(LOCK_EX LOCK_NB O_CREAT O_EXCL O_NOFOLLOW O_NONBLOCK O_RDONLY O_RDWR SEEK_SET S_ISREG);
+use Types::Standard qw(ArrayRef Dict GlobRef HashRef Int Maybe Optional Str StrMatch Undef);
 use Type::Params    qw(signature_for);
 use Test::Mutation::Error;
+use Test::Mutation::Tree;
 
 our $VERSION = '0.001';
 
@@ -17,8 +16,27 @@ my $DIGEST    = StrMatch [qr/\A$HEX\z/];
 my $RECORD    = Dict [ map { ( $_ => Optional [$DIGEST] ) } @FILES ];
 my $MAX_BYTES = 256;
 
+signature_for directory_lock => ( positional => [ Str, Int, Str ], returns => Maybe [GlobRef] );
+
+sub directory_lock ( $directory, $mode, $display ) {
+    if ( $^O eq 'MSWin32' ) {
+        require Test::Mutation::Report::Windows;
+        return Test::Mutation::Report::Windows::directory_lock( $directory, $mode, $display );
+    }
+    sysopen my $handle, $directory, O_RDONLY
+      or Test::Mutation::Error::raise( 'directory-unopenable', path => $display, reason => "$!" );
+    return $handle if flock $handle, $mode;
+    return if $mode & LOCK_NB && ( $!{EWOULDBLOCK} || $!{EAGAIN} );
+    return Test::Mutation::Error::raise( 'file-unwritable', path => $display, reason => "$!" ) if $mode & LOCK_EX;
+    return Test::Mutation::Error::raise( 'file-unreadable', path => $display, reason => "$!" );
+}
+
 sub _seal ( $relative, @digests ) {
     my $path = length $relative ? $relative : q{.};
+    if ( $^O eq 'MSWin32' ) {
+        require Test::Mutation::Windows::Path;
+        $path = Test::Mutation::Windows::Path::characters($path);
+    }
     utf8::encode($path) if utf8::is_utf8($path);
     return Digest::SHA::sha256_hex( join "\0", $path, @digests );
 }
@@ -32,11 +50,24 @@ sub names () {
 signature_for outputs => ( positional => [ Str, Str ], returns => HashRef [ Maybe [Str] ] );
 
 sub outputs ( $directory, $relative ) {
-    my $path = "$directory/$NAME";
-    sysopen my $input, $path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK or return {};
+    my $path   = "$directory/$NAME";
+    my $input  = _marker( $path, O_RDONLY ) or return {};
     my $values = _outputs( $input, $relative );
     close $input or Test::Mutation::Error::raise( 'file-unclosable', path => $path, reason => "$!" );
     return $values;
+}
+
+sub _marker ( $path, $mode ) {
+    my $create = $mode & O_CREAT;
+    if ( $^O eq 'MSWin32' ) {
+        require Test::Mutation::Report::Windows;
+        return Test::Mutation::Report::Windows::marker( $path, $mode & O_RDWR ? 1 : 0, $create ? 1 : 0 );
+    }
+    my $flags = $create ? $mode | O_EXCL : $mode | O_NOFOLLOW | O_NONBLOCK;
+    my $handle;
+    return $handle if sysopen $handle, $path, $flags, oct '600';
+    return if !$create || $!{EEXIST};
+    return Test::Mutation::Error::raise( 'file-unwritable', path => $path, reason => "$!" );
 }
 
 sub _outputs ( $input, $relative ) {
@@ -54,15 +85,16 @@ sub _outputs ( $input, $relative ) {
 signature_for record => ( positional => [ Str, Str, $RECORD ], returns => Undef );
 
 sub record ( $root, $directory, $digests ) {
-    my $relative = File::Spec->abs2rel( Cwd::abs_path($directory), Cwd::abs_path($root) );
-    return if $relative eq q{..} || index( $relative, '../' ) == 0;
-    my $path = "$directory/$NAME";
-    my $old  = {};
-    my $file;
-    if ( !sysopen $file, $path, O_RDWR | O_CREAT | O_EXCL, oct '600' ) {
-        Test::Mutation::Error::raise( 'file-unwritable', path => $path, reason => "$!" ) unless $!{EEXIST};
-        sysopen $file, $path, O_RDWR | O_NOFOLLOW | O_NONBLOCK or return;
-        $old = _outputs( $file, $relative );
+    my $project = Test::Mutation::Tree::physical($root)      or return;
+    my $place   = Test::Mutation::Tree::physical($directory) or return;
+    return unless Test::Mutation::Tree::contains( $project, $place );
+    my $relative = Test::Mutation::Tree::relative( $project, $place );
+    my $path     = "$place/$NAME";
+    my $old      = {};
+    my $file     = _marker( $path, O_RDWR | O_CREAT );
+    if ( !$file ) {
+        $file = _marker( $path, O_RDWR ) or return;
+        $old  = _outputs( $file, $relative );
         return unless exists $old->{$NAME};
         sysseek $file, 0, SEEK_SET or Test::Mutation::Error::raise( 'file-unwritable', path => $path, reason => "$!" );
     }
@@ -85,6 +117,11 @@ __END__
 Test::Mutation::Report::Publication - identify unchanged reports at their published paths
 
 =head1 FUNCTIONS
+
+=head2 directory_lock
+
+Acquires a shared or exclusive lock for a report directory until the caller closes the handle.
+A nonblocking request returns an undefined value when another lock excludes it.
 
 =head2 names
 

@@ -1,10 +1,14 @@
 use v5.36;
 use Test2::V0;
 use File::Temp  ();
+use IO::Select  ();
 use POSIX       ();
+use Socket      ();
 use Time::HiRes ();
 use lib 't/lib';
+use Capability;
 use ManualClock;
+use FixtureProcess qw(has_exited read_pid release_script);
 use Test::Mutation::Pool;
 
 # The clock of the pool stands still until a step of the test moves it, so every deadline falls at a chosen moment.
@@ -17,7 +21,7 @@ my $dir = File::Temp::tempdir( CLEANUP => 1 );
 sub script ( $name, $code ) {
     my $path = "$dir/$name";
     open my $handle, '>', $path or die "open $path: $!";
-    print {$handle} "alarm 60;\n\$| = 1;\n", $code or die "print $path: $!";
+    print {$handle} "alarm 60;\nbinmode STDOUT;\nbinmode STDERR;\n\$| = 1;\n", $code or die "print $path: $!";
     close $handle or die "close $path: $!";
     return $path;
 }
@@ -32,12 +36,6 @@ sub open_gate ($path) {
     open my $handle, '>', "$path.gate" or die "open $path.gate: $!";
     close $handle or die "close $path.gate: $!";
     return 1;
-}
-
-sub number_in ($path) {
-    open my $handle, '<', $path or die "open $path: $!";
-    my $number = readline $handle;
-    return 0 + $number;
 }
 
 sub task ( $path, %fields ) {
@@ -82,11 +80,10 @@ sub move_by ($seconds) {
     return sub ( $clock, @ ) { return $clock->move($seconds) };
 }
 
-# The process of a test is a child of this one, so its end shows as a zombie until the pool reaps it.
-# The signal of that end reaches this process while it waits here, outside the wait of the pool.
+# The supervisor owns the command, whose exit can be observed from outside the pool.
 sub ended ($path) {
     for ( 1 .. 500 ) {
-        return 1 if -s "$path.pid" && qx{ps -o stat= -p @{[ number_in("$path.pid") ]} 2>/dev/null} =~ /\A\s*Z/;
+        return 1 if -s "$path.pid" && has_exited( read_pid("$path.pid") );
         Time::HiRes::sleep(0.01);
     }
     return 0;
@@ -106,8 +103,49 @@ subtest 'the time limit ends a test at its deadline and no earlier' => sub {
     my $late = gated( 'at-limit.t', $PLAN, $OK );
     $clock = ManualClock->new( at => 100, steps => [ move_by(3) ] );
     is pooled( $clock, task($late) )->{$late},
-      hash { field timed_out => 1; field passed => 0; field signal => 15; etc }, 'at the limit the pool ends it';
+      hash { field timed_out => 1; field passed => 0; field signal => $^O eq 'MSWin32' ? 0 : 15; etc },
+      'at the limit the pool ends it';
     is $clock->asked->[0], 3, 'the first wait lasts until the deadline';
+};
+
+subtest 'a command reaped before its deadline keeps its result while the supervisor reply is in transit' => sub {
+    Capability::has(
+        'posix-processes',
+        $^O ne 'MSWin32',
+        'the POSIX supervisor reports a reaped command on its socket'
+    ) or return;
+    socketpair my $parent, my $supervisor, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0 or die "socketpair: $!";
+    my $expect = sub ( $handle, $byte ) {
+        die "timed out waiting for $byte\n" unless IO::Select->new($handle)->can_read(3);
+        my $count = sysread $handle, my $received, 1;
+        die "expected $byte\n" unless $count && $received eq $byte;
+        return;
+    };
+    my $reply   = Test::Mutation::Pool::Posix->can('_reply');
+    my $request = Test::Mutation::Pool::Posix->can('request');
+    my @requests;
+    no warnings 'redefine';
+    local *Test::Mutation::Pool::Posix::_reply = sub ( $channel, $kind, $requested, $status ) {    ## no critic (Variables::ProtectPrivateVars)
+        die "the command was not reaped with a clean exit\n" unless $kind == 1 && $requested == 0 && $status == 0;
+        syswrite( $supervisor, 'R' ) == 1 or die "announce exit: $!";
+        $expect->( $supervisor, 'T' );
+        return $reply->( $channel, $kind, $requested, $status );
+    };
+    local *Test::Mutation::Pool::Posix::request = sub ( $process, $cause ) {
+        $request->( $process, $cause );
+        push @requests, $cause;
+        if ( $cause eq 'T' ) {
+            syswrite( $parent, 'T' ) == 1 or die "release reply: $!";
+        }
+        return;
+    };
+    my $clock =
+      ManualClock->new( steps => [ sub ( $clock, @ ) { $expect->( $parent, 'R' ); return $clock->move(3) } ] );
+    my $path = script( 'late-supervisor-reply.t', $PLAN . $OK );
+    my $got  = pooled( $clock, task($path) )->{$path};
+    is \@requests, ['T'], 'the driver requested a graceful end after the command had exited';
+    is $got, hash { field exit => 0; field signal => 0; field timed_out => 0; field passed => 1; etc },
+      'the delayed reply reports the original passing result';
 };
 
 subtest 'a pending checkpoint leaves a silent test under its deadline' => sub {
@@ -192,6 +230,8 @@ subtest 'draining more data does not retry a busy database at the same instant' 
 };
 
 subtest 'a test that ignores the request to end meets force when its grace ends and no earlier' => sub {
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'POSIX TERM precedes the forced end of a process group' )
+      or return;
     my $deaf    = qq{\$SIG{TERM} = 'IGNORE';\n$NOTED$PLAN};
     my $patient = gated( 'within-grace.t', $deaf, $OK );
     my $clock   = ManualClock->new(
@@ -213,17 +253,25 @@ subtest 'a test that ignores the request to end meets force when its grace ends 
 };
 
 subtest 'the pool reads a pipe that a process outside the group holds for a second after the end of the test' => sub {
+    Capability::has(
+        'posix-processes',
+        $^O ne 'MSWin32',
+        'a POSIX descendant can hold a pipe outside its process group'
+    ) or return;
+    no warnings 'redefine';
+    local *Test::Mutation::Pool::Linux::adopt = sub { return 0 };
     my $code = <<'PERL';
-if ( !fork ) {
+my $writer = fork // die "fork pipe writer: $!";
+if (!$writer) {
     alarm 30;
-    setpgrp 0, 0;
     open my $out, '>', "$0.child";
     print {$out} $$;
     close $out;
-    select undef, undef, undef, 0.01 until -e "$0.gate";
-    print "# late\n";
+    select undef, undef, undef, 0.01 while -e $0 && !-e "$0.gate";
+    print "# late\n" if -e "$0.gate";
     exit 0;
 }
+setpgrp $writer, $writer or die "set pipe writer group: $!";
 select undef, undef, undef, 0.01 until -s "$0.child";
 print "1..1\nok 1\n";
 PERL
@@ -249,13 +297,27 @@ PERL
     is pooled( $clock, task( $lost, timeout => 20 ) )->{$lost}{output}, "1..1\nok 1\n",
       'at the end of the drain the pool reads no more';
     is $clock->untaken, 0, 'the end of the test woke the pool before its pipes closed';
-    kill 'KILL', number_in("$lost.child");
+    release_script($lost);
 };
 
 # The test prints nothing, and a process outside its group holds its pipes, so only the signal of its end can wake the pool.
 subtest 'the end of a test whose pipes another process holds wakes the pool at once' => sub {
+    Capability::has(
+        'posix-processes',
+        $^O ne 'MSWin32',
+        'POSIX SIGCHLD wakes the pool while another process holds its pipes'
+    ) or return;
+    no warnings 'redefine';
+    local *Test::Mutation::Pool::Linux::adopt = sub { return 0 };
     my $code = <<'PERL';
-if ( !fork ) { alarm 30; setpgrp 0, 0; select undef, undef, undef, 0.01 until -e "$0.late"; print "1..1\nok 1\n"; exit 0 }
+my $writer = fork // die "fork pipe writer: $!";
+if (!$writer) {
+    alarm 30;
+    select undef, undef, undef, 0.01 while -e $0 && !-e "$0.late";
+    print "1..1\nok 1\n" if -e "$0.late";
+    exit 0;
+}
+setpgrp $writer, $writer or die "set pipe writer group: $!";
 PERL
     my $path  = gated( 'held-end.t', $code . $NOTED, "exit 0;\n" );
     my $clock = ManualClock->new(
@@ -310,34 +372,61 @@ subtest 'each wait lasts until the nearest deadline, and five seconds at most' =
 };
 
 subtest 'a signal ends the wait at once and leaves the tests their grace, then force' => sub {
+    Capability::has(
+        'posix-processes',
+        $^O ne 'MSWin32',
+        'POSIX TERM provides a grace period before group termination'
+    ) or return;
     my $code   = qq{\$SIG{TERM} = 'IGNORE';\nopen my \$pid, '>', "\$0.pid";\nprint {\$pid} \$\$;\nclose \$pid;\n};
     my $after  = qq{open my \$out, '>', "\$0.passed";\nclose \$out;\n};
-    my $signal = sub (@) { kill 'TERM', $$; return 1 };
-
-    # The process of a test is a child of this one, so a process that the pool left unreaped is still there to reap.
-    my $reaped = sub ($path) { return waitpid( number_in("$path.pid"), POSIX::WNOHANG() ) == -1 ? 1 : 0 };
+    my $exited = sub ($path) { return has_exited( read_pid("$path.pid") ) };
+    my $wait   = Test::Mutation::Pool::Posix->can('_wait');
+    no warnings 'redefine';
+    local *Test::Mutation::Pool::Posix::_wait = sub ( $pid, $flags ) {    ## no critic (Variables::ProtectPrivateVars)
+        my ( $waited, $status ) = $wait->( $pid, $flags );
+        if ( $waited == $pid ) {
+            open my $out, '>', "$dir/reaped-$pid" or die "record wait: $!";
+            print {$out} "$status\n" or die "write wait: $!";
+            close $out               or die "close wait: $!";
+        }
+        return ( $waited, $status );
+    };
+    my $status = sub ($path) {
+        my $pid = read_pid("$path.pid");
+        open my $in, '<', "$dir/reaped-$pid" or return;
+        return scalar readline $in;
+    };
+    my $signal = sub ($path) {
+        return ManualClock::after_ready(
+            "$path.pid",
+            sub (@) {
+                is $exited->($path), 0, 'the supervised command is alive before the interruption';
+                kill 'TERM', $$;
+                return 1;
+            }
+        );
+    };
 
     my $patient = gated( 'interrupted-patient.t', $code, $after );
     my $clock   = ManualClock->new(
         at    => 100,
-        steps => [
-            ManualClock::after_ready( "$patient.pid", $signal ),
-            sub ( $clock, @ ) { $clock->move(0.25); open_gate($patient) }
-        ]
+        steps => [ $signal->($patient), sub ( $clock, @ ) { $clock->move(0.25); open_gate($patient) } ]
     );
     my $error = dies { pooled( $clock, task( $patient, timeout => 20 ) ) };
     is $error && $error->can('signal') ? $error->signal : $error, 'TERM', 'the pool ends with the signal';
     ok -e "$patient.passed", 'a test that ends a quarter of a second into the grace ends on its own';
     is [ $clock->asked->@[ 0, 1 ] ], [ 5, 0.5 ], 'the end of the pool waits for the grace';
-    is $reaped->($patient),          1,          'and the pool reaps it';
+    is $exited->($patient),          1,          "the patient command has exited";
+    is $status->($patient),          "0\n",      'its supervisor reaped its clean exit';
 
     my $stubborn = gated( 'interrupted-stubborn.t', $code, $after );
     $clock =
-      ManualClock->new( at => 100, steps => [ ManualClock::after_ready( "$stubborn.pid", $signal ), move_by(0.5) ] );
+      ManualClock->new( at => 100, steps => [ $signal->($stubborn), move_by(0.5) ] );
     $error = dies { pooled( $clock, task( $stubborn, timeout => 20 ) ) };
     is $error && $error->can('signal') ? $error->signal : $error, 'TERM', 'the pool ends with the signal';
     ok !-e "$stubborn.passed", 'a test that is still running when the grace ends is killed';
-    is $reaped->($stubborn), 1, 'and reaped';
+    is $exited->($stubborn), 1,     "the stubborn command has exited";
+    is $status->($stubborn), "9\n", 'its supervisor reaped its signal termination';
 };
 
 done_testing;

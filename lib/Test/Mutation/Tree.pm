@@ -1,15 +1,19 @@
 package Test::Mutation::Tree;
 use v5.36;
+use Cwd             ();
 use Digest::SHA     ();
 use File::Basename  ();
 use File::Copy      ();
 use File::Find      ();
+use File::Spec      ();
 use List::Util      ();
+use Scalar::Util    ();
 use Time::HiRes     ();
-use Types::Standard qw(ArrayRef HashRef Int Optional Slurpy Str);
+use Types::Standard qw(ArrayRef Bool CodeRef HashRef Int Maybe Optional Slurpy Str Undef);
 use Type::Params    qw(signature_for);
 use Test::Mutation::Error;
 use Test::Mutation::Signals;
+use Test::Mutation::Windows::FileTime;
 
 our $VERSION = '0.001';
 
@@ -17,6 +21,90 @@ my @LETTERS        = ( 'a' .. 'z', 'A' .. 'Z', 0 .. 9 );
 my $NAME_LENGTH    = 6;
 my $NAME_TRIES     = 20;
 my $RECENT_SECONDS = 2;
+
+signature_for physical => ( positional => [Str], returns => Maybe [Str] );
+
+sub physical ($path) {
+    return Cwd::abs_path($path) unless $^O eq 'MSWin32';
+    require Test::Mutation::Windows::Path;
+    my $name = Test::Mutation::Windows::Path::resolved($path);
+    return unless defined $name;
+    if ( $name !~ /[^\x00-\x7f]/ ) {
+        utf8::downgrade($name);
+        return $name;
+    }
+    require Win32;
+    my $bytes = Win32::GetANSIPathName($name);
+    return defined $bytes && index( $bytes, '?' ) < 0 ? $bytes : undef;
+}
+
+signature_for absolute => ( positional => [ Str, Optional [ Maybe [Str] ] ], returns => Str );
+
+sub absolute ( $path, $base = undef ) {
+    return File::Spec->rel2abs( $path, $base ) unless $^O eq 'MSWin32';
+    require Test::Mutation::Windows::Path;
+    my $name = Test::Mutation::Windows::Path::characters($path);
+    return Test::Mutation::Windows::Path::native( File::Spec->canonpath($name) )
+      if File::Spec->file_name_is_absolute($name) == 2;
+    if ( !defined $base || !length $base ) {
+        $base = $name =~ m{\A([a-z]:)(?![/\\])}i ? _drive_directory($1) : Cwd::getcwd();
+    }
+    return Test::Mutation::Windows::Path::native(
+        File::Spec->rel2abs( $name, Test::Mutation::Windows::Path::characters($base) ) );
+}
+
+sub _drive_directory ($drive) {
+    my $directory;
+    $directory = Cwd::getdcwd($drive) if defined &Cwd::getdcwd;
+    $directory //= Cwd::getcwd();
+    return $directory if defined $directory && lc( substr( $directory, 0, 2 ) ) eq lc $drive;
+    return Test::Mutation::Error::raise(
+        'directory-unopenable',
+        path   => $drive,
+        reason => 'the current directory of the drive is unavailable'
+    );
+}
+
+signature_for parent => ( positional => [Str], returns => Str );
+
+sub parent ($path) {
+    return File::Basename::dirname($path) unless $^O eq 'MSWin32';
+    require Test::Mutation::Windows::Path;
+    return Test::Mutation::Windows::Path::native(
+        File::Basename::dirname( Test::Mutation::Windows::Path::characters($path) ) );
+}
+
+signature_for name => ( positional => [Str], returns => Str );
+
+sub name ($path) {
+    return File::Basename::basename($path) unless $^O eq 'MSWin32';
+    require Test::Mutation::Windows::Path;
+    return Test::Mutation::Windows::Path::native(
+        File::Basename::basename( Test::Mutation::Windows::Path::characters($path) ) );
+}
+
+signature_for relative => ( positional => [ Str, Str ], returns => Str );
+
+sub relative ( $root, $path ) {
+    my $relative = join '/', File::Spec->splitdir( _relative( $root, $path ) );
+    return $^O eq 'MSWin32' ? Test::Mutation::Windows::Path::native($relative) : $relative;
+}
+
+signature_for contains => ( positional => [ Str, Str ], returns => Bool );
+
+sub contains ( $root, $path ) {
+    my $relative = _relative( $root, $path );
+    my ($first) = File::Spec->splitdir($relative);
+    return !File::Spec->file_name_is_absolute($relative) && $first ne File::Spec->updir;
+}
+
+sub _relative ( $root, $path ) {
+    if ( $^O eq 'MSWin32' ) {
+        require Test::Mutation::Windows::Path;
+        ( $root, $path ) = map { Test::Mutation::Windows::Path::characters($_) } $root, $path;
+    }
+    return File::Spec->abs2rel( $path, $root );
+}
 
 signature_for make => ( positional => [ Slurpy [ ArrayRef [Str] ] ], returns => Int );
 
@@ -26,11 +114,21 @@ sub make ($paths) {
 
 sub _make ($path) {
     return 0 if -d $path;
-    my $made = _make( File::Basename::dirname($path) );
+    my $made = _make( parent($path) );
     return $made + 1 if mkdir $path;
     my $reason = "$!";
     return $made if $!{EEXIST} && -d $path;
     return Test::Mutation::Error::raise( 'directory-uncreatable', path => $path, reason => $reason );
+}
+
+signature_for configured_temporary_root => ( positional => [], returns => Maybe [Str] );
+
+sub configured_temporary_root () {
+    return unless $^O eq 'MSWin32';
+    for my $path ( @ENV{qw(TMPDIR TEMP TMP)} ) {
+        return absolute($path) if defined $path && !Scalar::Util::tainted($path) && -d $path && -w _;
+    }
+    return;
 }
 
 signature_for temporary => ( positional => [ Str, Str ], returns => Str );
@@ -44,9 +142,47 @@ sub temporary ( $parent, $prefix ) {
       } 1 .. $NAME_TRIES;
 
     # A name that another process took a moment ago is no failure, so the next candidate has its turn.
-    my $made = List::Util::first { mkdir $_, oct '700' } @candidates;
-    Test::Mutation::Error::raise( 'directory-uncreatable', path => $candidates[-1], reason => "$!" ) if !defined $made;
+    my $made = List::Util::first {
+        if ( $^O eq 'MSWin32' ) {
+            require Test::Mutation::Windows::Path;
+            Test::Mutation::Windows::Path::make_private( $parent, $_ );
+        }
+        else {
+            mkdir $_, oct '700';
+        }
+    }
+    @candidates;
+    Test::Mutation::Error::raise( 'directory-uncreatable', path => $candidates[-1], reason => "$^E" ) if !defined $made;
     return $made;
+}
+
+signature_for find_root => ( positional => [Str], returns => Str );
+
+sub find_root ($root) {
+    return $root unless $^O eq 'MSWin32';
+    require Test::Mutation::Windows::Path;
+    return Test::Mutation::Windows::Path::native( Test::Mutation::Windows::Path::forward_slashes($root) );
+}
+
+signature_for find_entries => ( positional => [ Str, CodeRef ], returns => Undef );
+
+sub find_entries ( $root, $wanted ) {
+    if ( $^O ne 'MSWin32' || index( $root, "\\" ) < 0 ) {
+        File::Find::find( { no_chdir => 1, wanted => $wanted }, $root );
+        return;
+    }
+
+    # File::Find rewrites every backslash byte in its Windows starting directory.
+    my @pending = ( [ $root, $root ] );
+    while ( my $entry = pop @pending ) {
+        local ( $File::Find::name, $File::Find::dir ) = @$entry;
+        local $File::Find::prune = 0;
+        local $_                 = $File::Find::name;
+        $wanted->();
+        next if $File::Find::prune || !_is_directory($File::Find::name);
+        push @pending, map { [ "$File::Find::name/$_", $File::Find::name ] } _names($File::Find::name);
+    }
+    return;
 }
 
 signature_for snapshot => (
@@ -55,25 +191,22 @@ signature_for snapshot => (
 );
 
 sub snapshot ($arg) {
-    my $root   = $arg->root;
+    my $root   = find_root( $arg->root );
     my $recent = Time::HiRes::time() - $RECENT_SECONDS;
     my %skip   = map { $_ => 1 } $arg->skip->@*;
     my %state;
-    File::Find::find(
-        {
-            no_chdir => 1,
-            wanted   => sub {
-                return if $File::Find::name eq $root;
-                my $path = substr $File::Find::name, 1 + length $root;
-                if ( $skip{$path} ) {
-                    $File::Find::prune = 1;
-                    return;
-                }
-                $state{$path} = _signature( $File::Find::name, $recent );
-                return;
-            },
-        },
+    find_entries(
         $root,
+        sub {
+            return if $File::Find::name eq $root;
+            my $path = substr $File::Find::name, 1 + length $root;
+            if ( $skip{$path} ) {
+                $File::Find::prune = 1;
+                return;
+            }
+            $state{$path} = _signature( $File::Find::name, $recent );
+            return;
+        },
     );
     return \%state;
 }
@@ -83,8 +216,21 @@ sub _signature ( $path, $recent ) {
     return "link $status[1] " . readlink $path if -l _;
     my $mode = sprintf '%04o', $status[2] & oct '7777';
     return "directory $mode $status[1]" if -d _;
+    my $regular  = -f _;
     my $identity = join q{ }, 'file', $mode, @status[ 0, 1, 7, 9, 10 ];
-    return $identity if !-f _ || $status[9] < $recent && $status[10] < $recent;
+    my $changed  = $status[10];
+    if ( $^O eq 'MSWin32' && $regular ) {
+        require Test::Mutation::Windows::FileTime;
+        my $stamp = Test::Mutation::Windows::FileTime::snapshot($path);
+        if ( defined $stamp ) {
+            $identity = join q{ }, 'file', $mode, Test::Mutation::Windows::FileTime::fingerprint($stamp);
+            $changed  = Test::Mutation::Windows::FileTime::changed($stamp);
+        }
+        else {
+            $changed = $recent;
+        }
+    }
+    return $identity if !$regular || $status[9] < $recent && $changed < $recent;
     return $identity unless open my $file, '<:raw', $path;
     my $digest = Digest::SHA->new(256)->addfile($file)->hexdigest;
     close $file or Test::Mutation::Error::raise( 'file-unclosable', path => $path, reason => "$!" );
@@ -118,7 +264,7 @@ signature_for copy => (
 );
 
 sub copy ($arg) {
-    my ( $from, $to ) = ( $arg->from, $arg->to );
+    my ( $from, $to ) = ( find_root( $arg->from ), $arg->to );
     Test::Mutation::Error::raise( 'directory-missing', path => $from ) if !-d $from;
     my %skip = map { $_ => 1 } $arg->skip->@*;
     my %link = map { $_ => 1 } $arg->link->@*;
@@ -126,31 +272,28 @@ sub copy ($arg) {
     my ( $count, %directory ) = (0);
     my $state  = $arg->state;
     my $recent = Time::HiRes::time() - $RECENT_SECONDS;
-    File::Find::find(
-        {
-            no_chdir => 1,
-            wanted   => sub {
-                return if $File::Find::name eq $from;
-
-                # The copy of a large tree takes its time, so a signal ends the work between two paths.
-                Test::Mutation::Signals::check();
-                my $path = substr $File::Find::name, 1 + length $from;
-                if ( $skip{$path} || $link{$path} ) {
-                    $File::Find::prune = 1;
-                    return if $skip{$path};
-                    symlink $File::Find::name, "$to/$path"
-                      or Test::Mutation::Error::raise( 'file-unlinkable', path => "$to/$path", reason => "$!" );
-                    $state->{$path} = _signature( "$to/$path", $recent ) if $state;
-                    return;
-                }
-                my $kind = _copy_node( $File::Find::name, "$to/$path" );
-                $count++ if length $kind;
-                $directory{$path} = 1                                if $kind eq q{directory};
-                $state->{$path} = _signature( "$to/$path", $recent ) if $state && length $kind && $kind ne q{directory};
-                return;
-            },
-        },
+    find_entries(
         $from,
+        sub {
+            return if $File::Find::name eq $from;
+
+            # The copy of a large tree takes its time, so a signal ends the work between two paths.
+            Test::Mutation::Signals::check();
+            my $path = substr $File::Find::name, 1 + length $from;
+            if ( $skip{$path} || $link{$path} ) {
+                $File::Find::prune = 1;
+                return if $skip{$path};
+                symlink $File::Find::name, "$to/$path"
+                  or Test::Mutation::Error::raise( 'file-unlinkable', path => "$to/$path", reason => "$!" );
+                $state->{$path} = _signature( "$to/$path", $recent ) if $state;
+                return;
+            }
+            my $kind = _copy_node( $File::Find::name, "$to/$path" );
+            $count++ if length $kind;
+            $directory{$path} = 1                                  if $kind eq q{directory};
+            $state->{$path}   = _signature( "$to/$path", $recent ) if $state && length $kind && $kind ne q{directory};
+            return;
+        },
     );
 
     # A directory may forbid new entries, so each one gets its mode after its content.
@@ -176,11 +319,21 @@ sub _copy_node ( $source, $target ) {
         return q{directory};
     }
     return q{} if !-f _;
+    my $stamp;
+    if ( $^O eq 'MSWin32' ) {
+        $stamp = Test::Mutation::Windows::FileTime::snapshot($source)
+          // Test::Mutation::Error::raise( 'file-unreadable', path => $source, reason => "$^E" );
+    }
     File::Copy::copy( $source, $target )
       or Test::Mutation::Error::raise( 'file-uncopyable', source => $source, target => $target, reason => "$!" );
     _copy_mode( $source, $target );
-    Time::HiRes::utime( $status[8], $status[9], $target )
-      or Test::Mutation::Error::raise( 'file-time-unsettable', path => $target, reason => "$!" );
+    if ( defined $stamp ) {
+        Test::Mutation::Windows::FileTime::apply( $target, $stamp );
+    }
+    else {
+        Time::HiRes::utime( $status[8], $status[9], $target )
+          or Test::Mutation::Error::raise( 'file-time-unsettable', path => $target, reason => "$!" );
+    }
     return q{file};
 }
 
@@ -290,11 +443,52 @@ Every function dies with a L<Test::Mutation::Error> of the kind C<environment> w
 
 =head1 FUNCTIONS
 
+=head2 physical
+
+Resolves a filesystem path through symbolic links and returns C<undef> when the operating system cannot resolve the path.
+On Windows, the returned bytes use the system code page or an available short filename.
+
+=head2 relative
+
+Returns the relative path using the forward slashes of the source inventory.
+
+=head2 absolute
+
+Resolves a path against the supplied directory or the current working directory and returns its filesystem spelling.
+A drive-relative Windows path without a base uses the current directory of its named drive.
+
+=head2 parent
+
+Returns the containing directory in the spelling used for filesystem operations.
+
+=head2 name
+
+Returns the final filename component in the spelling used for filesystem operations.
+
+=head2 find_root
+
+Returns the root with the directory separators that L<File::Find> supplies to its callbacks.
+
+=head2 find_entries
+
+Visits entries below a normalized root without changing the working directory or following directory links.
+The callback receives the path and parent through L<File::Find> and can prune a directory.
+
+=head2 contains
+
+Checks whether an absolute path names the root or an entry below the root on the same volume.
+Callers resolve symbolic links before checking their destinations.
+
 =head2 make
 
     my $made = Test::Mutation::Tree::make( "$root/.mutation", "$root/mutation-report" );
 
 Creates each directory with every parent that it lacks, and returns the number of new directories.
+
+=head2 configured_temporary_root
+
+Returns the first usable Windows directory named by C<TMPDIR>, C<TEMP>, or C<TMP> as an absolute native path.
+Returns C<undef> when the caller should use its default temporary directory selection.
 
 =head2 temporary
 

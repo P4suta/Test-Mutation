@@ -1,11 +1,10 @@
 package Test::Mutation::Store;
 use v5.36;
 use DBI                   ();
+use Encode                ();
 use Fcntl                 qw(:flock);
 use List::Util            ();
 use POSIX                 ();
-use File::Basename        ();
-use File::Spec            ();
 use File::Temp            ();
 use Hash::Util::FieldHash qw(fieldhash);
 use Cpanel::JSON::XS      ();
@@ -83,7 +82,7 @@ sub load ( $path, $ids ) {
     if ( $path =~ /[.]sqlite\z/ ) {
         my $db = read_database($path);
         return _stored( $db, 'verdict', $ids ) if $db;
-        $records = _identified( _read( File::Spec->catfile( File::Basename::dirname($path), 'cache.json' ) ) );
+        $records = _identified( _read( _legacy_path($path) ) );
     }
     else { $records = _validated( _read($path)->{mutants}, $RECORD ) }
     return $records unless defined $ids;
@@ -95,8 +94,7 @@ signature_for originals => ( positional => [Str], returns => $ORIGINALS );
 sub originals ($path) {
     if ( $path =~ /[.]sqlite\z/ ) {
         my $db = read_database($path);
-        return _originals( _read( File::Spec->catfile( File::Basename::dirname($path), 'cache.json' ) ) )
-          unless $db;
+        return _originals( _read( _legacy_path($path) ) ) unless $db;
         my ($build) = $db->selectrow_array("SELECT data FROM setting WHERE id = 'build'");
         return { build => _decoded( $build, $BUILD ) || [], tests => _stored( $db, 'original' ) };
     }
@@ -129,20 +127,40 @@ signature_for path =>
   ( positional => [ InstanceOf ['Test::Mutation::Config'], Bool, { default => 1 } ], returns => Str );
 
 sub path ( $config, $write ) {
-    return File::Spec->catfile( $private{$config}, 'measurement.sqlite' ) if exists $private{$config};
-    my $stored = File::Spec->catfile( File::Spec->rel2abs( $config->cache_dir, $config->root ), 'measurement.sqlite' );
+    return Test::Mutation::Tree::absolute( 'measurement.sqlite', $private{$config}->dirname )
+      if exists $private{$config};
+    my $cache  = Test::Mutation::Tree::absolute( $config->cache_dir,   $config->root );
+    my $stored = Test::Mutation::Tree::absolute( 'measurement.sqlite', $cache );
     return $stored if !$write || !$config->cache || exists $config->specified->{'cache-dir'} || -w $config->root;
-    my $directory = File::Temp->newdir;
-    my $copy      = File::Spec->catfile( $directory, 'measurement.sqlite' );
+    my $directory = _private_directory();
+    my $copy      = Test::Mutation::Tree::absolute( 'measurement.sqlite', $directory->dirname );
     if ( my $db = read_database($stored) ) {
-        $db->sqlite_backup_to_file($copy);
+        $db->sqlite_backup_to_file( _sqlite_filename($copy) );
     }
     else {
-        my $legacy = File::Spec->catfile( File::Basename::dirname($stored), 'cache.json' );
+        my $legacy = _legacy_path($stored);
         database( $copy, $legacy ) if -f $legacy;
     }
     $private{$config} = $directory;
     return $copy;
+}
+
+sub _private_directory () {
+    my $parent = Test::Mutation::Tree::configured_temporary_root();
+    return File::Temp->newdir unless defined $parent;
+    require Test::Mutation::Store::PrivateDirectory;
+    my $path = Test::Mutation::Tree::temporary( $parent, 'mutation-cache-' );
+    return Test::Mutation::Store::PrivateDirectory->new( dirname => $path );
+}
+
+sub _legacy_path ($database) {
+    return Test::Mutation::Tree::absolute( 'cache.json', Test::Mutation::Tree::parent($database) );
+}
+
+sub _sqlite_filename ($path) {
+    return $path unless $^O eq 'MSWin32';
+    require Test::Mutation::Windows::Path;
+    return Encode::encode_utf8( Test::Mutation::Windows::Path::characters($path) );
 }
 
 signature_for transaction => ( positional => [ InstanceOf ['DBI::db'], CodeRef ], returns => Defined );
@@ -169,7 +187,7 @@ sub transaction ( $db, $operation ) {
 }
 
 sub _connect ( $path, $read_only = 0 ) {
-    my $uri = $path;
+    my $uri = _sqlite_filename($path);
     $uri =~ s/([%;?#])/sprintf '%%%02X', ord $1/ge;
     $uri .= '?mode=ro' if $read_only;
     my $db = DBI->connect(
@@ -220,7 +238,7 @@ signature_for database =>
   ( positional => [ Str, Maybe [Str], { default => undef } ], returns => InstanceOf ['DBI::db'] );
 
 sub database ( $path, $legacy ) {
-    my $directory = File::Basename::dirname($path);
+    my $directory = Test::Mutation::Tree::parent($path);
     Test::Mutation::Tree::make($directory) unless -d $directory;
     my $db = _connect($path);
     return $db if _initialized( $db, $path );
@@ -381,7 +399,7 @@ sub save ( $path, $updates, $inventory, $sources, $originals ) {
         my $db = database($path);
         return transaction( $db, sub { _update( $db, $updates, $inventory, $sources, $originals ) } );
     }
-    Test::Mutation::Tree::make( File::Basename::dirname($path) );
+    Test::Mutation::Tree::make( Test::Mutation::Tree::parent($path) );
     open my $lock, '>>', "$path.lock"
       or Test::Mutation::Error::raise( 'file-unwritable', path => "$path.lock", reason => "$!" );
     flock $lock, LOCK_EX or Test::Mutation::Error::raise( 'file-unwritable', path => "$path.lock", reason => "$!" );

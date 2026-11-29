@@ -3,7 +3,6 @@ use v5.36;
 use Cwd             ();
 use Digest::SHA     ();
 use Errno           ();
-use File::Basename  ();
 use File::Find      ();
 use File::Spec      ();
 use List::Util      ();
@@ -45,7 +44,9 @@ our $VERSION = '0.001';
 
 my $SHIM_FILE     = 'Test/Mutation/Shim.pm';
 my $COMPILER_FILE = 'Test/Mutation/CompilerInputs.pm';
-my $DRIVER_LIB    = Cwd::abs_path( File::Basename::dirname(__FILE__) . '/../..' );
+my $PATH_FILE     = 'Test/Mutation/Windows/LexicalPath.pm';
+my $PATH_PACKAGE  = 'Test::Mutation::Windows::LexicalPath';
+my $DRIVER_LIB    = Test::Mutation::Tree::physical( Test::Mutation::Tree::parent(__FILE__) . '/../..' );
 my %UNDETECTED    = map { $_->name => 1 } grep { $_->role eq 'undetected' } Test::Mutation::Status::rows()->@*;
 my $CHANGES_NAMED = 5;
 my $TYPED         = InstanceOf ['Test::Mutation::Error'];
@@ -114,7 +115,7 @@ sub run ( $config, $notify, $options = {} ) {
     };
     my $started = Time::HiRes::time();
     Test::Mutation::Event::phase( $listener, 'resolve' );
-    my $project  = Cwd::abs_path( $config->root );
+    my $project  = Test::Mutation::Tree::physical( $config->root );
     my %options  = $options->%*;
     my $hints    = delete $options{detector_hints};
     my @filters  = ( $config->since, $config->shard, $config->mutant->@*, @options{qw(paths selection)} );
@@ -306,14 +307,16 @@ sub _build_command ( $run, $root, $command ) {
 
 # The path from the project to a place inside it, and nothing for a place outside.
 sub _inside ( $project, $path ) {
-    my $absolute = File::Spec->canonpath( File::Spec->rel2abs( $path, $project ) );
-    my $prefix   = "$project/";
-    return substr( $absolute, 0, length $prefix ) eq $prefix ? substr $absolute, length $prefix : ();
+    my $absolute = Test::Mutation::Tree::absolute( $path, $project );
+    return unless Test::Mutation::Tree::contains( $project, $absolute );
+    my $relative = Test::Mutation::Tree::relative( $project, $absolute );
+    return if $relative eq File::Spec->curdir;
+    return $relative;
 }
 
 # Each copy has the name of the project inside a directory of its own.
 sub _new_copy ( $run, $directory, $from, $skip, $link, $state = undef ) {
-    my $to = "$directory/" . File::Basename::basename( $run->{project} );
+    my $to = "$directory/" . Test::Mutation::Tree::name( $run->{project} );
     Test::Mutation::Tree::copy(
         from => $from,
         to   => $to,
@@ -478,6 +481,11 @@ sub _compiler_parser_versions () {
     return ( PPI->VERSION, PPIx::QuoteLike->VERSION, PPIx::Regexp->VERSION );
 }
 
+sub _windows_path_inputs () {
+    my $page = _windows_code_page();
+    return defined $page ? ( _module_text($PATH_FILE), $page ) : q{};
+}
+
 sub _measurement_digest ( $run, $selection ) {
     my $config  = $run->{config};
     my $project = $run->{project};
@@ -506,6 +514,7 @@ sub _measurement_digest ( $run, $selection ) {
         Test::Mutation::Store::Key::environment( \%ENV, $project ),
         _module_text($SHIM_FILE),
         _module_text($COMPILER_FILE),
+        _windows_path_inputs(),
         _module_text('Test/Mutation/Witness.pm'),
         $config->mutant->@* ? 1 : 0,
         $config->coverage,
@@ -734,6 +743,7 @@ sub _warn ( $run, $text ) {
 
 sub _release_workspace ($run) {
     my $workspace = delete $run->{workspace} or return;
+    delete $run->{task_descriptor};
     if ( my $guard = delete $run->{guard} ) {
         my $restored = Test::Mutation::Try::attempt( sub { _restore_project( $run, $workspace, $guard ) } );
         if ( exists $restored->{error} ) {
@@ -741,8 +751,11 @@ sub _release_workspace ($run) {
             die $restored->{error};    ## no critic (ErrorHandling::RequireCarping)
         }
     }
+    my $status = $workspace->release_status( $run->{config}->keep_work );
+    Test::Mutation::Error::raise( 'workspace-lease-unverified', path => $workspace->directory )
+      if $status eq 'lease-unverified';
     _warn( $run, Test::Mutation::Message::warning( 'work-directory-stays', path => $workspace->directory ) )
-      unless $workspace->release( $run->{config}->keep_work );
+      if $status eq 'incomplete';
     return;
 }
 
@@ -751,7 +764,7 @@ sub _restore_project ( $run, $workspace, $guard ) {
         'directory-unopenable',
         path   => $guard->{backup},
         reason => 'test processes still hold the workspace'
-    ) unless Test::Mutation::Workspace::Processes::finish( $workspace->directory . '/processes' );
+    ) unless $workspace->finish_lease;
     my $changes = Test::Mutation::Tree::changes( $guard->{state}, _tree($run) );
     return _restore_changes( $run, $guard, $changes );
 }
@@ -776,18 +789,25 @@ sub _prepare_work ($run) {
     my $generation = defined $outer ? $outer + 1 : 1;
     Test::Mutation::Tree::make(
         map { "$work/$_" } 'shim/Test/Mutation/Shim',
-        'compiler/Test/Mutation/CompilerInputs',
+        'compiler/B/Test/Mutation/CompilerInputs',
         'mutants', 'records', 'tmp'
     );
-    my $shim = shim_text($generation);
+    my $shim     = shim_text($generation);
+    my $compiler = _generation_text( $COMPILER_FILE, $generation );
+    my $trace    = Test::Mutation::Witness::trace_package($work);
+    if ( $^O eq 'MSWin32' ) {
+        my $path    = "$work/windows-path.pm";
+        my $package = "${trace}::LexicalPath";
+        _spew( $path, _module_text($PATH_FILE) =~ s/\Q$PATH_PACKAGE\E/$package/gr );
+        $shim     = _windows_probe_text( $shim,                              $path, $package );
+        $compiler = _windows_probe_text( _with_windows_code_page($compiler), $path, $package );
+    }
     _spew( "$work/shim/Test/Mutation/Shim/G$generation.pm", $shim );
 
     # A standalone target can load its own module under the name used for the preloaded shim.
-    my $trace = Test::Mutation::Witness::trace_package($work);
     $shim =~ s/^ \Qpackage Test::Mutation::Shim::G$generation;\E $/package $trace;/mx;
-    _spew( "$work/trace.pl", $shim );
-    _spew( "$work/compiler/Test/Mutation/CompilerInputs/G$generation.pm",
-        _generation_text( $COMPILER_FILE, $generation ) );
+    _spew( "$work/trace.pl",                                                $shim );
+    _spew( "$work/compiler/B/Test/Mutation/CompilerInputs/G$generation.pm", $compiler );
     $run->{generation} = $generation;
     return;
 }
@@ -795,26 +815,49 @@ sub _prepare_work ($run) {
 signature_for shim_text => ( positional => [Str], returns => Str );
 
 sub shim_text ($generation) {
-    my $text = _generation_text( $SHIM_FILE, $generation );
-    $text =~ s/^my \$GENERATION = 0;$/my \$GENERATION = $generation;/m
+    my $text   = _generation_text( $SHIM_FILE, $generation );
+    my $driver = $^X;
+    utf8::encode($driver) if utf8::is_utf8($driver);
+    my $hex = unpack 'H*', $driver;
+    $text =~ s/^my \$IDENTITY_PERL;(?=\r?$)/my \$IDENTITY_PERL = pack 'H*', '$hex';/m;
+    $text = _with_windows_code_page($text) if $^O eq 'MSWin32';
+    $text =~ s/^my \$GENERATION = 0;(?=\r?$)/my \$GENERATION = $generation;/m
       or die Test::Mutation::Message::text_of( 'shim-unprepared', generation => $generation ) . "\n";
     return $text;
+}
+
+sub _windows_code_page () {
+    return unless $^O eq 'MSWin32';
+    require Win32;
+    return 0 + Win32::GetACP();
+}
+
+sub _with_windows_code_page ($text) {
+    my $page = _windows_code_page();
+    return $text =~ s/^my \$WINDOWS_CODE_PAGE;(?=\r?$)/my \$WINDOWS_CODE_PAGE = $page;/mr;
+}
+
+sub _windows_probe_text ( $text, $path, $package ) {
+    my $hex = unpack 'H*', $path;
+    $text =~ s/^my \$WINDOWS_PATH_FILE;(?=\r?$)/my \$WINDOWS_PATH_FILE = pack 'H*', '$hex';/m;
+    return $text =~ s/\Q$PATH_PACKAGE\E/$package/gr;
 }
 
 sub _generation_text ( $file, $generation ) {
     my $text    = _module_text($file);
     my $package = join '::', split m{/}, substr $file, 0, -length '.pm';
-    $text =~ s/^package \Q$package\E;$/package ${package}::G$generation;/m
+    my $prefix  = $file eq $COMPILER_FILE ? 'B::' : q{};
+    $text =~ s/^package \Q$package\E;(?=\r?$)/package ${prefix}${package}::G$generation;/m
       or die Test::Mutation::Message::text_of( 'shim-unprepared', generation => $generation ) . "\n";
     return $text;
 }
 
 sub _module_text ($file) {
-    my $compiler = $file eq $COMPILER_FILE;
-    my @entries  = $compiler ? ( ( grep { ref } @INC ), $DRIVER_LIB ) : @INC;
+    my $probe   = $file eq $COMPILER_FILE || $file eq $PATH_FILE;
+    my @entries = $probe ? ( ( grep { ref } @INC ), $DRIVER_LIB ) : @INC;
 
     # The outer shim resolves the requested name in @INC before selecting the source to serve.
-    local @INC = ( $DRIVER_LIB, @INC ) if $compiler;
+    local @INC = ( $DRIVER_LIB, @INC ) if $probe;
     for my $entry (@entries) {
         if ( ref $entry eq 'CODE' ) {
             my @served = $entry->( $entry, $file );
@@ -966,7 +1009,7 @@ signature_for run_command => (
 );
 
 sub run_command ( $config, $source, $mutant, $command ) {
-    my $root = Cwd::abs_path( $config->root );
+    my $root = Test::Mutation::Tree::physical( $config->root );
     my $run  = { config => $config, project => $root, root => $root, listener => sub { return } };
     my $work = sub {
         $run->{workspace} = Test::Mutation::Workspace::acquire($root);
@@ -990,6 +1033,7 @@ sub run_command ( $config, $source, $mutant, $command ) {
         )->{env};
         delete $environment->@{qw(HARNESS_ACTIVE HARNESS_VERSION)};
         local %ENV = ( %ENV, $environment->%* );
+        return Test::Mutation::Pool::Windows::run_command( $command, $where ) if $^O eq 'MSWin32';
         my $lease = Test::Mutation::Workspace::Processes::inherit( $run->{workspace}->directory . '/processes' );
 
         # A command that cannot start ends exec with one line of the tool, and the warning of Perl would add another.
@@ -1255,7 +1299,7 @@ sub _observe_in_place_loads ( $run, $tests, $targets, $outcome ) {
     }
     my @probe_tests = sort keys %unknown;
     return unless @probe_tests;
-    local $run->{name} = File::Basename::basename($project);
+    local $run->{name} = Test::Mutation::Tree::name($project);
     my $probe = _control_copy( $run, $run->{guard}{backup} );
     local $run->{root}            = $probe;
     local $run->{copies}          = $probe;
@@ -1289,6 +1333,7 @@ sub _reusable_baseline ( $run, $test, $result, $record, $anomalies ) {
 }
 
 sub _baseline_records ( $run, $tests, $targets, $outcome ) {
+    my @roots = map { Test::Mutation::Tree::physical($_) || $_ } $run->{project}, $run->{workspace}->directory;
     my %tests;
     for my $test ( $tests->@* ) {
         my ( $result, $record ) = $outcome->{$test}->@{qw(result record)};
@@ -1308,9 +1353,10 @@ sub _baseline_records ( $run, $tests, $targets, $outcome ) {
             $anomalies{$path} = $anomaly;
             $files{$path}     = { traced => 0, hits => {} };
         }
-        my $workspace = $run->{workspace}->directory;
-        my @includes  = grep { index( "$_/", "$workspace/" ) != 0 && index( "$_/", "$run->{project}/" ) != 0 }
-          map { Cwd::abs_path($_) || $_ } @{ $record->{includes} || [] };
+        my @includes = grep {
+            my $path = $_;
+            !List::Util::any { Test::Mutation::Tree::contains( $_, $path ) } @roots;
+        } map { Test::Mutation::Tree::physical($_) || $_ } @{ $record->{includes} || [] };
         $tests{$test} = {
             includes  => \@includes,
             breakable => \%breakable,
@@ -1845,12 +1891,19 @@ sub _fingerprint ( $run, $baseline ) {
         @targets
     );
     return Test::Mutation::Store::Key::digest(
-        $VERSION,                                                    Test::Mutation::Store::format_version(),
-        Test::Mutation::Result::supported_compiler_input_protocol(), _module_text($SHIM_FILE),
-        _module_text($COMPILER_FILE),                                _module_text('Test/Mutation/Witness.pm'),
-        Test::Mutation::Store::Key::interpreter( $run->{perl} ),     Test::Mutation::Store::Key::digest(@libraries),
-        Test::Mutation::Store::Key::digest(@launch),                 Test::Mutation::Store::Key::environment( \%ENV ),
-        _cache_project( $run, \@targets ),                           _compiler_parser_versions(),
+        $VERSION,
+        Test::Mutation::Store::format_version(),
+        Test::Mutation::Result::supported_compiler_input_protocol(),
+        _module_text($SHIM_FILE),
+        _module_text($COMPILER_FILE),
+        _module_text('Test/Mutation/Witness.pm'),
+        _windows_path_inputs(),
+        Test::Mutation::Store::Key::interpreter( $run->{perl} ),
+        Test::Mutation::Store::Key::digest(@libraries),
+        Test::Mutation::Store::Key::digest(@launch),
+        Test::Mutation::Store::Key::environment( \%ENV ),
+        _cache_project( $run, \@targets ),
+        _compiler_parser_versions(),
     );
 }
 
@@ -2257,11 +2310,12 @@ sub _compiler_inputs ( $run, $tmp, $result ) {
             next;
         }
         return unless $line =~ /\A(?:[0-9a-f]{2})+\z/;
-        my $path  = File::Spec->canonpath( pack 'H*', $line );
+        my $path  = Test::Mutation::Tree::find_root( Test::Mutation::Tree::absolute( pack 'H*', $line ) );
         my @roots = ( $run->{project}, $run->{workspace}->directory );
-        if ( grep { index( "$path/", "$_/" ) == 0 } @roots ) {
-            $path = Cwd::abs_path($path) || $path;
-            next if grep { index( "$path/", "$_/" ) == 0 } @roots;
+        if ( grep { Test::Mutation::Tree::contains( $_, $path ) } @roots ) {
+            $path = Test::Mutation::Tree::physical($path);
+            return unless defined $path;
+            next if grep { Test::Mutation::Tree::contains( Test::Mutation::Tree::physical($_) || $_, $path ) } @roots;
         }
         my $digest = _compiler_input_digest( $run, $path );
         return unless defined $digest;
@@ -2341,10 +2395,12 @@ sub _compile_task ( $run, $job, $kind, $file, $switch ) {
     my $source         = $run->{sources}{$path}->text;
     my $standard_hints = $option eq '-MO=Deparse' && $source =~ /\buse\s+charnames\b/ && $source !~ /[\$%]\^H/;
     my $imports        = $run->{compiler_imports}{$path} || q{};
+    my $observer       = "Test::Mutation::CompilerInputs::G$run->{generation}";
+    my @switches       = $option eq '-MO=Deparse' ? ("-MO=$observer") : ( "-MB::$observer", $option );
     my $launch         = _launch(
         $run, $root, $tmp, $path,
         program   => $file,
-        arguments => [ "-I$run->{work}/compiler", "-MTest::Mutation::CompilerInputs::G$run->{generation}", $option ]
+        arguments => [ "-I$run->{work}/compiler", @switches ]
     );
     return {
         command => $launch->{command},

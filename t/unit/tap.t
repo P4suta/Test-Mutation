@@ -219,12 +219,13 @@ sub process_passes ($text) {
     return !$parser->has_problems && !$bailed ? 1 : 0;
 }
 
-my @decoded = (
-    [ 'a letter after ok, version 12',                    "1..1\nok\xC3\xA9\n",                                 1, 0 ],
-    [ 'a letter after ok, version 13',                    "${V13}1..1\nok\xC3\xA9\n",                           0, 0 ],
-    [ 'a letter after ok, version 14',                    "TAP version 14\n1..1\nok\xC3\xA9\n",                 0, 0 ],
-    [ 'a symbol after ok',                                "${V13}1..1\nok\xE2\x86\x92\n",                       1, 0 ],
-    [ 'a byte of no character after ok',                  "${V13}1..1\nok\xE9\n",                               1, 0 ],
+my $native_rejects = $^O eq 'MSWin32' ? 1 : 0;
+my @decoded        = (
+    [ 'a letter after ok, version 12',   "1..1\nok\xC3\xA9\n",                 1,                   0 ],
+    [ 'a letter after ok, version 13',   "${V13}1..1\nok\xC3\xA9\n",           0,                   0 ],
+    [ 'a letter after ok, version 14',   "TAP version 14\n1..1\nok\xC3\xA9\n", 0,                   0 ],
+    [ 'a symbol after ok',               "${V13}1..1\nok\xE2\x86\x92\n",       1,                   0 ],
+    [ 'a byte of no character after ok', "${V13}1..1\nok\xE9\n",               1 - $native_rejects, $native_rejects ],
     [ 'a digit beyond ASCII for the number',              "${V13}1..1\nok \xD9\xA3\n",                          0, 1 ],
     [ 'a digit beyond ASCII after an ASCII digit',        "${V13}1..1\nok 1\xD9\xA3\n",                         1, 0 ],
     [ 'a digit beyond ASCII, version 12',                 "1..1\nok \xD9\xA3\n",                                1, 0 ],
@@ -237,8 +238,9 @@ my @decoded = (
     [ 'TODO and a letter beyond ASCII',             "${V13}1..1\nnot ok 1 # TODO\xC3\xA9\n",                    0, 1 ],
     [ 'TODO and a letter beyond ASCII, version 12', "1..1\nnot ok 1 # TODO\xC3\xA9\n",                          1, 0 ],
     [ 'bytes of no character in a comment',         "${V13}# \xFF\xFE\n1..1\nok 1\n",                           1, 0 ],
-    [ 'a line that ends inside a character',        "${V13}1..1\nok 1 - caf\xC3\n",                             1, 0 ],
-    [ 'a pragma with a letter beyond ASCII',        "${V13}pragma +strict\xC3\xA9\n1..1\nok 1\nno TAP\n",       1, 0 ],
+    [ 'a line that ends inside a character', "${V13}1..1\nok 1 - caf\xC3\n", 1 - $native_rejects, $native_rejects ],
+    [ 'the replacement character in a description', "${V13}1..1\nok 1 - \xEF\xBF\xBD\n",                  1, 0 ],
+    [ 'a pragma with a letter beyond ASCII',        "${V13}pragma +strict\xC3\xA9\n1..1\nok 1\nno TAP\n", 1, 0 ],
 );
 for my $case (@decoded) {
     my ( $name, $text, $passed, $early ) = $case->@*;
@@ -253,6 +255,32 @@ for my $case (@decoded) {
     }
     is [ sort keys %differs ], [], "$name: passed is $passed and failed already is $early, however the stream is cut";
 }
+
+subtest 'malformed Windows output preserves the TAP fields that determine the verdict' => sub {
+    local $^O = 'MSWin32';
+    for my $case (
+        [ 'unfinished test keyword',                                "ok\xE9",                           0 ],
+        [ 'unfinished character in a description',                  "ok 1 - caf\xC3",                   0 ],
+        [ 'partial character with a continuation in a description', "ok 1 - \xE2\x82",                  1 ],
+        [ 'partial character on the result boundary',               "ok\xE2\x82",                       0 ],
+        [ 'unpaired continuation in a description',                 "ok 1 - \x80",                      0 ],
+        [ 'binary description',                                     "ok 1 - \xFFa",                     1 ],
+        [ 'binary comment',                                         "ok 1\n# \xFF",                     1 ],
+        [ 'binary byte next to the number',                         "ok 1\xFFa",                        0 ],
+        [ 'directive after a binary byte',                          "not ok 1 - \xFFa # TODO later",    0 ],
+        [ 'binary reason for an existing TODO',                     "not ok 1 # TODO \xFFa",            1 ],
+        [ 'binary byte before a directive name ends',               "ok 1 # TO\xFFaDO",                 0 ],
+        [ 'binary byte on the directive boundary',                  "not ok 1 # TODO\xFFa",             0 ],
+        [ 'a binary byte after a diagnostic line',                  "a message \xC3\nok 1",             1 ],
+        [ 'binary YAML value',                                      "ok 1\n  ---\n  key: \xFFa\n  ...", 0 ],
+      )
+    {
+        my ( $name, $rows, $passed ) = $case->@*;
+        my $state = fed( "${V13}1..1\n", "$rows\n" );
+        is [ Test::Mutation::Tap::passed( $state, 0 ), Test::Mutation::Tap::failed_already($state) ],
+          [ $passed, 1 - $passed ], $name;
+    }
+};
 
 subtest 'a line counts when its newline arrives' => sub {
     my $open = fed("1..1\nnot ok 1");

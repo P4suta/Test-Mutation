@@ -1,0 +1,163 @@
+import Std
+import Rules
+
+namespace Measurement
+
+def shard (xs : List α) (width lane row : Nat) : Option α :=
+  let position := lane + width * row
+  if lane < width ∧ selected position width (lane + 1) then xs[position]? else none
+
+def interleave (count width : Nat) (read : Nat → Nat → Option α) : List α :=
+  (List.range count).filterMap fun i => read (i % width) (i / width)
+
+theorem shardPosition (width lane row : Nat) (inside : lane < width) :
+    (lane + width * row) % width = lane ∧ (lane + width * row) / width = row := by
+  have positive : 0 < width := Nat.zero_lt_of_lt inside
+  simp [Nat.mod_eq_of_lt inside, Nat.add_mul_div_left _ _ positive, Nat.div_eq_of_lt inside]
+
+private theorem readAll (xs : List α) :
+    (List.range xs.length).filterMap (fun i => xs[i]?) = xs := by
+  induction xs with
+  | nil => rfl
+  | cons a xs ih =>
+    simp [List.range_succ_eq_map, List.filterMap_map, Function.comp_def, ih]
+
+theorem sameVerdicts (xs : List α) (width : Nat) (positive : 0 < width)
+    (conclude : List α → β) :
+    conclude (interleave xs.length width (shard xs width)) = conclude xs := by
+  apply congrArg conclude
+  simpa [interleave, shard, selected, Nat.mod_lt _ positive, Nat.mod_add_div] using readAll xs
+
+structure Work where
+  single : Nat
+  confirming : Nat
+
+inductive Step (jobs : Nat) : Work → Work → Prop where
+  | admit (s c : Nat) (fits : room (s + c) jobs) : Step jobs ⟨s, c⟩ ⟨s + 1, c⟩
+  | confirm (s c : Nat) : Step jobs ⟨s + 1, c⟩ ⟨s, c + 1⟩
+  | reset (s c : Nat) : Step jobs ⟨s, c + 1⟩ ⟨s + 1, c⟩
+  | keep (state : Work) : Step jobs state state
+  | publishSingle (s c : Nat) : Step jobs ⟨s + 1, c⟩ ⟨s, c⟩
+  | publishRepeat (s c : Nat) : Step jobs ⟨s, c + 1⟩ ⟨s, c⟩
+  | interrupt (state : Work) : Step jobs state ⟨0, 0⟩
+
+inductive Reachable (jobs : Nat) : Work → Prop where
+  | empty : Reachable jobs ⟨0, 0⟩
+  | next {before after : Work} :
+      Reachable jobs before → Step jobs before after → Reachable jobs after
+
+theorem preparedBound (jobs : Nat) (state : Work) (history : Reachable jobs state) :
+    state.single + state.confirming ≤ jobs ∧ state.single + 2 * state.confirming ≤ 2 * jobs := by
+  induction history with
+  | empty => simp
+  | next _ transition ih =>
+    cases transition <;> simp_all [room] <;> omega
+
+theorem twoConfirmations : Reachable 2 ⟨0, 2⟩ :=
+  Reachable.empty
+    |>.next (.admit 0 0 (by simp [room]))
+    |>.next (.admit 1 0 (by simp [room]))
+    |>.next (.confirm 1 0)
+    |>.next (.confirm 0 1)
+
+theorem specificProcessTargets (pid limit : Int) (valid : child pid limit) :
+    2 ≤ waitTarget pid ∧ waitTarget pid ≤ limit ∧ -limit ≤ groupTarget pid ∧ groupTarget pid ≤ -2 := by
+  simp only [child] at valid
+  simp only [waitTarget, groupTarget]
+  omega
+
+inductive ProcessState where
+  | controller (received : Int)
+  | supervisor (pid session group : Int) (unreaped : Option Int)
+  | collected (former : Int)
+  | leaseObserver (listed : Int)
+
+inductive SignalRequest where
+  | group
+  | command
+
+def signalTarget (state : ProcessState) (request : SignalRequest) (limit : Int) : Option Int :=
+  match state with
+  | .controller received => callerTarget received
+  | .collected former => collectedTarget former
+  | .leaseObserver listed => leaseTarget listed
+  | .supervisor pid session group unreaped =>
+    match request with
+    | .group => ownGroup pid session group limit
+    | .command => directCommand unreaped limit
+
+theorem passiveProcessTargets (pid limit : Int) (request : SignalRequest) :
+    signalTarget (.controller pid) request limit = none ∧
+    signalTarget (.collected pid) request limit = none ∧
+    signalTarget (.leaseObserver pid) request limit = none := by
+  exact ⟨rfl, rfl, rfl⟩
+
+theorem ownedGroupTarget (pid session group limit target : Int) (pending : Option Int) :
+    signalTarget (.supervisor pid session group pending) .group limit = some target ↔
+      child pid limit ∧ session = pid ∧ group = pid ∧ target = -pid := by
+  simp only [signalTarget, ownGroup, groupTarget, child]
+  split
+  · rename_i valid
+    constructor
+    · intro sent
+      exact ⟨⟨valid.1, valid.2.1⟩, valid.2.2.1, valid.2.2.2, (Option.some.inj sent).symm⟩
+    · rintro ⟨_, _, _, rfl⟩
+      rfl
+  · rename_i invalid
+    constructor
+    · intro sent
+      cases sent
+    · rintro ⟨⟨lo, hi⟩, leader, groupLeader, _⟩
+      exact False.elim (invalid ⟨lo, hi, leader, groupLeader⟩)
+
+theorem unreapedCommandTarget (pid session group limit target : Int) (pending : Option Int) :
+    signalTarget (.supervisor pid session group pending) .command limit = some target ↔
+      pending = some target ∧ child target limit := by
+  cases pending with
+  | none => simp [signalTarget, directCommand]
+  | some command =>
+    simp only [signalTarget, directCommand, Option.bind, child]
+    split
+    · rename_i valid
+      constructor
+      · intro sent
+        cases sent
+        exact ⟨rfl, valid⟩
+      · intro eligible
+        exact eligible.1
+    · rename_i invalid
+      constructor
+      · intro sent
+        cases sent
+      · rintro ⟨same, valid⟩
+        cases same
+        exact False.elim (invalid valid)
+
+private theorem conditionalTarget (condition : Prop) [Decidable condition] (value target : Int) :
+    (if condition then some value else none) = some target ↔ condition ∧ target = value := by
+  by_cases holds : condition <;> simp [holds, eq_comm]
+
+theorem reservedCommandGroup (pid limit reported target : Int) (ok term : Bool) :
+    linuxGroup pid limit reported ok term = some target ↔
+      (child pid limit ∧ ok = true ∧ (reported = 0 ∨ reported = pid ∧ term = false)) ∧ target = -pid :=
+  conditionalTarget _ _ _
+
+theorem liveCommandFallback (pid limit reported group target : Int) (ok : Bool) :
+    linuxDirect pid limit reported group ok = some target ↔
+      (child pid limit ∧ ok = true ∧ reported = 0 ∧ group ≠ pid) ∧ target = pid :=
+  conditionalTarget _ _ _
+
+theorem confirmedAdoptedChild (pid limit waited target : Int) :
+    adoptedTarget pid limit waited = some target ↔
+      (child pid limit ∧ waited = 0) ∧ target = pid :=
+  conditionalTarget _ _ _
+
+theorem exhaustedChildWait (error noChild : Int) (nonzero : noChild ≠ 0) (listing : List Int) :
+    linuxDrained error noChild listing ↔ error = noChild := by
+  constructor
+  · intro h
+    exact h.2
+  · rintro rfl
+    exact ⟨nonzero, rfl⟩
+
+end Measurement

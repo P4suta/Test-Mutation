@@ -30,6 +30,9 @@ my %ALLOWED = (
 
     # The one place of the driver that catches an exception.
     'lib/Test/Mutation/Try.pm' => { eval => 1 },
+
+    # The Perl 5.10 target probes its optional Win32 module to read the native code page.
+    'lib/Test/Mutation/Windows/LexicalPath.pm' => { eval => 1 },
 );
 
 # What is wrong with the calls that name a message: a name outside the catalog, a computed name, and a message without a call.

@@ -2,7 +2,10 @@ use v5.36;
 use Test2::V0;
 use DBI;
 use Cwd        ();
+use Errno      qw(EACCES EBUSY EPERM);
 use File::Temp ();
+use IPC::Open2 ();
+use JSON::PP   ();
 use POSIX      ();
 use lib 't/lib';
 use Capability;
@@ -10,6 +13,17 @@ use ManualClock;
 use Test::Mutation::Settings;
 use Test::Mutation::Source;
 use Test::Mutation::Store;
+
+if ( @ARGV && $ARGV[0] eq 'writer' ) {
+    my ( undef, $path, $number ) = @ARGV;
+    binmode STDOUT, ':raw' or die "set the ready signal to raw bytes: $!";
+    STDOUT->autoflush(1);
+    print "ready\n" or die "announce the cache writer: $!";
+    my $input = readline *STDIN;
+    die "the parent closed the start gate" unless defined $input;
+    Test::Mutation::Store::save( $path, { $number => JSON::PP->new->decode($input) } );
+    POSIX::_exit(0);
+}
 
 my $directory = File::Temp::tempdir( CLEANUP => 1 );
 my $database  = "$directory/measurement.sqlite";
@@ -63,7 +77,8 @@ my $db = DBI->connect( "dbi:SQLite:dbname=$database", undef, undef, { RaiseError
 is $db->selectcol_arrayref('SELECT id FROM verdict ORDER BY id'), [qw(first second)],
   'the driver persists a separately addressable row for each verdict';
 subtest 'cache paths preserve filename punctuation' => sub {
-    my $literal = "$directory/cache;name=100%24?#/measurement.sqlite";
+    my $query   = $^O eq 'MSWin32' ? '&' : '?';
+    my $literal = "$directory/cache;name=100%24$query#/measurement.sqlite";
     Test::Mutation::Store::save( $literal, { punctuated => $record } );
     ok -f $literal, 'the database occupies the complete requested path';
     is Test::Mutation::Store::load($literal), { punctuated => $record }, 'the requested database contains the verdict';
@@ -228,44 +243,50 @@ subtest 'each request reads the file acquired by its first connection' => sub {
         my $next = "$directory/$name/replacement.sqlite";
         Test::Mutation::Store::save( $path, { original    => $record } );
         Test::Mutation::Store::save( $next, { replacement => $record } );
-        my $opens = 0;
+        my ( $opens, $replaced ) = ( 0, 0 );
         my $ids;
         {
             no warnings 'redefine';
             local *DBI::connect = sub (@args) {
                 my $handle = $connect->(@args);
-                if ( ++$opens == 1 ) { rename $next, $path or die "replace $path: $!" }
+                if ( ++$opens == 1 ) {
+                    $replaced = rename $next, $path;
+                    die "replace $path: $!"
+                      unless $replaced || ( $^O eq 'MSWin32' && ( $! == EACCES || $! == EBUSY || $! == EPERM ) );
+                }
                 return $handle;
             };
             $ids = $read->($path);
         }
         is $ids,   ['original'], "the $name request keeps its first database";
         is $opens, 1,            "one $name request opens one connection";
+        rename $next, $path or die "replace the closed database: $!" unless $replaced;
         is Test::Mutation::Store::load($path), { replacement => $record }, 'a later request opens the replacement file';
     }
 };
 
 subtest 'concurrent writers publish only committed observations' => sub {
     my $path = "$directory/concurrent/measurement.sqlite";
-    pipe my $start, my $signal or die "pipe: $!";
-    my @children;
+    my @writers;
     for my $number ( 1 .. 2 ) {
-        my $child = fork;
-        die "fork: $!" unless defined $child;
-        if ( !$child ) {
-            close $signal                        or die "close: $!";
-            sysread( $start, my $ready, 1 ) == 1 or die "start gate: $!";
-            Test::Mutation::Store::save( $path, { $number => $record } );
-            POSIX::_exit(0);
-        }
-        push @children, $child;
+        my $pid =
+          IPC::Open2::open2( my $ready, my $start, $^X, '-Ilib', '-Iblib/arch', __FILE__, 'writer', $path, $number );
+        push @writers, [ $pid, $ready, $start ];
     }
-    close $start                   or die "close: $!";
-    syswrite( $signal, 'xx' ) == 2 or die "release: $!";
-    close $signal                  or die "close: $!";
-    for my $child (@children) {
-        waitpid $child, 0;
-        is $?, 0, 'a writer commits successfully';
+    for my $writer (@writers) {
+        my $ready = $writer->[1];
+        is scalar <$ready>, "ready\n", 'an independent database writer reached the common start gate';
+    }
+    my $input = JSON::PP->new->encode($record);
+    for my $writer (@writers) {
+        my $start = $writer->[2];
+        print {$start} "$input\n" or die "release the cache writer: $!";
+        close $start              or die "close the start gate: $!";
+    }
+    for my $writer (@writers) {
+        is waitpid( $writer->[0], 0 ), $writer->[0], 'the parent waits for its own cache writer';
+        is $?,                         0,            'a writer commits successfully';
+        close $writer->[1] or die "close the child reply: $!";
     }
     my $both = { 1 => $record, 2 => $record };
     is Test::Mutation::Store::load($path), $both, 'both writers survive concurrent database creation';

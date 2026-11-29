@@ -1,6 +1,5 @@
 package Test::Mutation::Settings;
 use v5.36;
-use File::Spec             ();
 use List::Util             ();
 use TOML::Tiny             ();
 use Type::Tiny             ();
@@ -9,6 +8,7 @@ use Types::Common::Numeric qw(PositiveInt);
 use Type::Params           qw(signature_for);
 use Test::Mutation::Error;
 use Test::Mutation::Host;
+use Test::Mutation::Tree;
 use Test::Mutation::Launch;
 use Test::Mutation::Project;
 use Test::Mutation::Setting;
@@ -446,7 +446,7 @@ sub _from_toml ( $setting, $value, $spelled ) {
 
 # An empty name names no file, and the directory of the project counts as none.
 sub _file_layer ( $root, $name ) {
-    my $path = length $name ? File::Spec->rel2abs( $name, $root ) : $name;
+    my $path = length $name ? Test::Mutation::Tree::absolute( $name, $root ) : $name;
     open my $handle, '<:encoding(UTF-8)', $path
       or Test::Mutation::Error::raise( 'input-unreadable', path => $name, reason => "$!" );
     my $text = do { local $/ = undef; join q{}, readline $handle };
@@ -547,7 +547,7 @@ signature_for configure => ( named => [ root => Str, given => $LAYER, facts => $
 sub configure ($arg) {
     my $named = $arg->given->{entries}{config};
     my $name  = $named ? $named->{value} : 'mutation.toml';
-    my $read  = $named || -e File::Spec->rel2abs( $name, $arg->root );
+    my $read  = $named || -e Test::Mutation::Tree::absolute( $name, $arg->root );
     my @file  = $read ? _file_layer( $arg->root, $name ) : ();
     return resolve( root => $arg->root, layers => [ @file, $arg->given ], facts => $arg->facts );
 }
@@ -570,7 +570,7 @@ sub of_call ($arguments) {
     my $given = _call_layer($arguments);
     my $root  = $given->{entries}{root};
     return configure(
-        root  => File::Spec->rel2abs( $root ? $root->{value} : q{.} ),
+        root  => Test::Mutation::Tree::absolute( $root ? $root->{value} : q{.} ),
         given => $given,
         facts => { processors => Test::Mutation::Host::processors()->{count}, env => {%ENV} },
     );

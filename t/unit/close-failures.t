@@ -1,5 +1,6 @@
 use v5.36;
 use Test2::V0;
+use Cwd        ();
 use File::Temp ();
 
 # A close that fails means lost data or an unread error, so the library checks every close.
@@ -38,10 +39,10 @@ use Test::Mutation::Record;
 use Test::Mutation::Report::Html;
 use Test::Mutation::Report::Publication;
 
-my $directory = File::Temp::tempdir( CLEANUP => 1 );
+my $directory = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
 
 sub write_file ( $name, $text ) {
-    open my $handle, '>', "$directory/$name" or die "write $name: $!";
+    open my $handle, '>:raw', "$directory/$name" or die "write $name: $!";
     print {$handle} $text or die "write $name: $!";
     CORE::close($handle)  or die "close $name: $!";
     return "$directory/$name";
@@ -64,6 +65,10 @@ $fail_directory_close = 1;
 like dies { Test::Mutation::Store::Key::tree( $directory, [] ) }, qr/\Acannot close \Q$directory\E: /,
   'a directory that failed to close cannot supply a project key';
 $fail_directory_close = 0;
+
+like dies {
+    failing_in( qr/::Key::_directory_files\z/, sub { Test::Mutation::Store::Key::project( $directory, [], [] ) } )
+}, qr/\Acannot close \Q$directory\E: /, 'a failed release of the publication lock prevents a project fingerprint';
 
 my $command = write_file( 'tool', "#!perl\n1;\n" );
 like dies {

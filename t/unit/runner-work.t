@@ -1,12 +1,15 @@
 use v5.36;
 use Test2::V0;
-use File::Temp ();
+use Config            qw(%Config);
+use File::Spec::Win32 ();
+use File::Temp        ();
 use lib 't/lib';
 use ManualClock;
 use lib 't/e2e/lib';
 use Fixture qw(copy_of);
 use lib 't/shim/lib';
-use ShimHarness qw(project write_file write_spec run_bare run_perl lib_dir);
+use ShimHarness qw(project write_file write_spec run_bare run_command run_perl lib_dir);
+use Test::Mutation::Launch;
 use Test::Mutation::Runner;
 use Test::Mutation::Select;
 use Test::Mutation::Settings;
@@ -47,13 +50,91 @@ PERL
     my $run = run_perl(
         root => $area,
         env  => {
-            PERL5LIB                          => join( q{:}, "$area/shim", $library ),
+            PERL5LIB                          => join( $Config{path_sep}, "$area/shim", $library ),
             "TEST_MUTATION_SPEC_G$generation" => "$area/spec",
         },
         args => [ "-MTest::Mutation::Shim::G$generation", 'read.pl' ],
     );
     is $run->{status}, 0, 'the installed driver can read the observer' or diag $run->{stderr};
     is $run->{stdout}, "$installed/$runner\n$change", 'the installed copy receives the replacement from the outer shim';
+};
+
+subtest 'a Windows project keeps its full native name when resolving work paths' => sub {
+    my $native = pack( 'H*', '835c' );
+    no warnings qw(once);
+    local $^O              = 'MSWin32';
+    local $INC{'Win32.pm'} = 'fixture';
+    local *Win32::GetACP   = sub { return 932 };
+    local @File::Spec::ISA = ('File::Spec::Win32');
+    is Test::Mutation::Runner::_inside( "C:/source/$native", 'lib' ), 'lib',
+      'a relative work path remains inside the named project';
+};
+
+subtest 'generated Windows probes load the same private path module' => sub {
+    my $workspace = Test::Mutation::Workspace::acquire($root);
+    my $run       = { workspace => $workspace };
+    {
+        no warnings qw(once redefine);    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+        local $^O              = 'MSWin32';
+        local $INC{'Win32.pm'} = 'fixture';
+        local *Win32::GetACP   = sub { return 932 };
+        Test::Mutation::Runner::_prepare_work($run);
+    }
+
+    my $work       = $run->{work};
+    my $generation = $run->{generation};
+    my $project    = project();
+    my $public     = 'Test/Mutation/Windows/LexicalPath.pm';
+    write_file( "$project/lib/$public", 'package Test::Mutation::Windows::LexicalPath; sub value { 17 } 1;' );
+    write_file( "$project/check.pl",
+        'use Test::Mutation::Windows::LexicalPath; print Test::Mutation::Windows::LexicalPath::value();' );
+    my $shim = {
+        generation => $generation,
+        directory  => "$work/shim",
+        spec       => write_spec( "$work/empty.spec", targets => [] ),
+        record     => "$work/records",
+    };
+
+    for my $options ( {}, { shim => $shim } ) {
+        my $command = Test::Mutation::Launch::test_command(
+            perl    => $^X,
+            root    => $project,
+            program => 'check.pl',
+            tmp     => "$work/tmp",
+            lib     => ['lib'],
+            switch  => [],
+            env     => {},
+            %$options
+        );
+        my $child = run_command( root => $project, %$command );
+        is [ $child->{status}, $child->{stdout} ], [ 0, '17' ],
+          'the test receives its project module with and without measurement'
+          or diag $child->{stderr};
+    }
+    my $helper = "$work/windows-path.pm";
+    ok -f $helper, 'the generated probes have a path module in their own workspace' or return;
+    my $probe = <<'PERL';
+BEGIN {
+    my ($work, $generation, $package, $helper) = @ARGV;
+    local $^O = 'MSWin32';
+    local $INC{'Win32.pm'} = 'fixture';
+    local *Win32::GetACP = sub { return };
+    local @INC = (sub { die "searched for $_[1]\n" if $_[1] =~ m{/LexicalPath\.pm\z}; return }, @INC);
+    local $ENV{TEST_MUTATION_COMPILER_INPUTS} = q{};
+    require "$work/trace.pl";
+    require "$work/compiler/B/Test/Mutation/CompilerInputs/G$generation.pm";
+    my $trace = $package->can('_disk_path');
+    my $compiler = "B::Test::Mutation::CompilerInputs::G$generation"->can('_absolute');
+    my $native = pack('H*', '835c');
+    print join "\n", $trace->("C:\\source\\$native.pm"), $compiler->("C:\\source\\$native.pm"), $INC{$helper};
+}
+PERL
+    my $package = Test::Mutation::Witness::trace_package($work);
+    my $result  = run_bare( root => $root, args => [ '-e', $probe, $work, $generation, $package, $helper ] );
+    is $result->{status}, 0, 'the standalone probes need only their own path module' or diag $result->{stderr};
+    my $native = pack( 'H*', '835c' );
+    is [ split /\n/, $result->{stdout} ], [ "C:/source/$native.pm", "C:/source/$native.pm", $helper ],
+      'both probes preserve the filename and load the exact workspace file';
 };
 
 subtest 'compilation retains the selected interpreter, file and working tree' => sub {
@@ -63,10 +144,10 @@ subtest 'compilation retains the selected interpreter, file and working tree' =>
     local $ENV{TEST_MUTATION_GENERATION} = $outer;
     Test::Mutation::Runner::_prepare_work($run);
     my $inner    = $outer + 1;
-    my $observer = "$run->{work}/compiler/Test/Mutation/CompilerInputs/G$inner.pm";
-    is Test::Mutation::Source::read_bytes("$run->{work}/shim/Test/Mutation/Shim/G$inner.pm"),
-      Test::Mutation::Runner::shim_text($inner), 'the child test loads the shim for the next generation';
-    like Test::Mutation::Source::read_bytes($observer), qr/^package Test::Mutation::CompilerInputs::G$inner;/m,
+    my $observer = "$run->{work}/compiler/B/Test/Mutation/CompilerInputs/G$inner.pm";
+    like Test::Mutation::Source::read_bytes("$run->{work}/shim/Test/Mutation/Shim/G$inner.pm"),
+      qr/^package Test::Mutation::Shim::G$inner;/m, 'the child test loads the shim for the next generation';
+    like Test::Mutation::Source::read_bytes($observer), qr/^package B::Test::Mutation::CompilerInputs::G$inner;/m,
       'the standalone compiler loads the observer for the same generation';
     my $private = copy_of('calc');
     my $job     = { mutant => $mutants[0], copy => { root => $private }, tests => ['t/add.t'] };
@@ -88,8 +169,8 @@ subtest 'compilation retains the selected interpreter, file and working tree' =>
         $job->{tests} = $covered ? ['t/add.t'] : [];
         $run->{sources}{$path} = Test::Mutation::Source->from_bytes( path => $path, bytes => $source );
         my $task   = Test::Mutation::Runner::_compile_task( $run, $job, $kind, $file, $request );
-        my $option = $original ? '-MO=Deparse' : $request;
-        is [ grep { $_ eq '-MO=Deparse' || $_ eq '-c' } $task->{command}->@* ], [$option],
+        my $option = $original || $request eq '-MO=Deparse' ? "-MO=Test::Mutation::CompilerInputs::G$inner" : '-c';
+        is [ grep { /\A-MO=/ || $_ eq '-c' } $task->{command}->@* ], [$option],
           'the original is deparsed once for both syntax and equivalence';
         is $task->{command}[-1], $file, 'the compiler reads the intended source';
         is $task->{cwd}, !$covered ? $task->{payload}{tmp} : $original ? $root : $private,

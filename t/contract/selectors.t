@@ -22,7 +22,15 @@ sub observed_with_counts ( $argv, $root ) {
     my ( $copy, $pool ) = ( \&Test::Mutation::Tree::copy, \&Test::Mutation::Pool::run );
     no warnings 'redefine';
     local *Test::Mutation::Tree::copy = sub { $started{copies}++; return $copy->(@_) };
-    local *Test::Mutation::Pool::run  = sub { $started{tests}++;  return $pool->(@_) };
+    local *Test::Mutation::Pool::run  = sub (%options) {
+        my $next = $options{next};
+        $options{next} = sub (@arguments) {
+            my $task = $next->(@arguments) or return;
+            $started{tests}++ unless $task->{capture};
+            return $task;
+        };
+        return $pool->(%options);
+    };
     return ( World::observe( $argv, cwd => $root ), \%started );
 }
 

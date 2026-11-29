@@ -348,6 +348,12 @@ my @ROWS = (
     ],
     [ 'directory-missing', 'environment', 'cannot read {path}: no such directory', 'The directory to copy is absent.' ],
     [
+        'workspace-lease-unverified',
+        'environment',
+        'cannot confirm release of the original process lease, so the workspace remains at {path}',
+        'The driver could not confirm that test processes released the original workspace lease.'
+    ],
+    [
         'directory-uncreatable',          'environment',
         'cannot create {path}: {reason}', 'A directory of the run, of a copy, or of a report cannot be created.'
     ],
@@ -369,6 +375,14 @@ my @ROWS = (
     [
         'process-unstartable',              'environment',
         'cannot start a process: {reason}', 'The system refuses a new process for a test.'
+    ],
+    [
+        'process-output-read-failed',           'environment',
+        'cannot read process output: {reason}', 'The operating system cannot read a process stream.'
+    ],
+    [
+        'process-wait-failed',                 'environment',
+        'cannot wait for a process: {reason}', 'The operating system cannot supply the process status.'
     ],
     [
         'pipe-unopenable',              'environment',

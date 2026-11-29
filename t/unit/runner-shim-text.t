@@ -21,7 +21,7 @@ sub handle_of ($text) {
 sub directory_with ($text) {
     my $directory = File::Temp::tempdir( CLEANUP => 1 );
     File::Path::make_path("$directory/Test/Mutation");
-    open my $handle, '>', "$directory/Test/Mutation/Shim.pm" or die "write: $!";
+    open my $handle, '>:raw', "$directory/Test/Mutation/Shim.pm" or die "write: $!";
     print {$handle} $text or die "write: $!";
     close $handle         or die "close: $!";
     return $directory;
@@ -44,6 +44,33 @@ subtest 'the shim of the distribution is renamed for its generation' => sub {
     like $text,   qr/^package Test::Mutation::Shim::G3;$/m, 'the package carries the generation';
     like $text,   qr/^my \$GENERATION = 3;$/m,              'the generation number is set';
     unlike $text, qr/^package Test::Mutation::Shim;$/m,     'the original package line is gone';
+};
+
+subtest 'the Windows driver supplies a code page to an older target' => sub {
+    my $text;
+    {
+        no warnings qw(once redefine);
+        local $^O              = 'MSWin32';
+        local $INC{'Win32.pm'} = 'fixture';
+        local *Win32::GetACP   = sub { return 932 };
+        $text = Test::Mutation::Runner::shim_text(732);
+    }
+    like $text, qr/^my \$WINDOWS_CODE_PAGE = 932;$/m, 'the generated shim carries the driver code page';
+    my $directory = File::Temp::tempdir( CLEANUP => 1 );
+    my $path      = "$directory/older-target.pm";
+    open my $file, '>:raw', $path or die "write the generated shim: $!";
+    print {$file} $text or die "write the generated shim: $!";
+    close $file         or die "close the generated shim: $!";
+    {
+        no warnings qw(once redefine);
+        local $^O              = 'MSWin32';
+        local $INC{'Win32.pm'} = 'fixture';
+        local *Win32::GetACP   = sub { return };
+        require $path;
+        my $normalize = Test::Mutation::Shim::G732->can('_disk_path');
+        my $native    = pack( 'H*', '835c' );
+        is $normalize->("C:\\lib\\$native.pm"), "C:/lib/$native.pm", 'the older target uses the supplied code page';
+    }
 };
 
 subtest 'a traced distribution shim supplies the next generation' => sub {
@@ -70,6 +97,19 @@ subtest 'a traced distribution shim supplies the next generation' => sub {
 
 subtest 'a directory supplies the text, and the text gets the generation' => sub {
     is shim_through( directory_with($SHIM), @INC ), $THIRD, 'the package and the generation carry the number';
+};
+
+subtest 'generation declarations preserve the source line endings' => sub {
+    my $fixture = $SHIM =~ s/1;\n/my \$IDENTITY_PERL;\n1;\n/r;
+    my $driver  = $^X;
+    utf8::encode($driver) if utf8::is_utf8($driver);
+    my $hex      = unpack 'H*', $driver;
+    my $expected = $THIRD =~ s/1;\n/my \$IDENTITY_PERL = pack 'H*', '$hex';\n1;\n/r;
+    for my $ending ( "\n", "\r\n" ) {
+        my $bytes = $fixture =~ s/\n/$ending/gr;
+        is shim_through( directory_with($bytes), @INC ), $expected =~ s/\n/$ending/gr,
+          'the directory supplies the driver identity and all original line endings';
+    }
 };
 
 subtest 'entries without the file are passed over' => sub {

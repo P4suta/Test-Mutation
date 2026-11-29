@@ -1,14 +1,12 @@
 package Test::Mutation::Workspace::Slot;
 use v5.36;
-use Cwd             ();
-use File::Basename  ();
-use File::Spec      ();
 use File::Temp      ();
 use List::Util      qw(uniq);
 use Types::Standard qw(ArrayRef Dict HashRef Str);
 use Type::Params    qw(signature_for);
 use Test::Mutation::Error;
 use Test::Mutation::Source;
+use Test::Mutation::Tree;
 use Test::Mutation::Try;
 
 our $VERSION = '0.001';
@@ -26,7 +24,7 @@ sub _classify_products ( $root, $path, $original ) {
     my @copies = ("blib/$path");
     if ( $path =~ m{\A(?:bin|script)/(.+)\z} ) {
         my $relative = $1;
-        push @copies, "blib/script/$relative", 'blib/script/' . File::Basename::basename($relative);
+        push @copies, "blib/script/$relative", 'blib/script/' . Test::Mutation::Tree::name($relative);
     }
     for my $copy ( uniq @copies ) {
         next unless -f "$root/$copy";
@@ -70,30 +68,40 @@ sub install ( $root, $path, $mutant, $headers ) {
 }
 
 sub _replace ( $root, $relative, $bytes ) {
-    my $path   = "$root/$relative";
-    my $parent = File::Basename::dirname($path);
-    my $real   = Cwd::abs_path($parent);
-    my $within = defined $real ? File::Spec->abs2rel( $real, Cwd::abs_path($root) ) : '..';
+    my $path      = "$root/$relative";
+    my $parent    = Test::Mutation::Tree::parent($path);
+    my $real_root = Test::Mutation::Tree::physical($root);
+    my $real      = Test::Mutation::Tree::physical($parent);
     Test::Mutation::Error::raise(
         'file-unwritable',
         path   => $path,
         reason => 'target directory is outside the job copy'
-    ) if $within =~ m{\A[.][.](?:/|\z)};
-    my @stat = stat $path;
+    ) unless defined $real_root && defined $real && Test::Mutation::Tree::contains( $real_root, $real );
+    my $target = "$real/" . Test::Mutation::Tree::name($path);
+    my @stat   = stat $target;
     Test::Mutation::Error::raise( 'file-unreadable', path => $path, reason => "$!" ) unless @stat;
-    my $made =
-      Test::Mutation::Try::attempt( sub { File::Temp->new( TEMPLATE => '.mutation-XXXXXX', DIR => $parent ) } );
+    my $made = Test::Mutation::Try::attempt( sub { File::Temp->new( TEMPLATE => "$real/.mutation-XXXXXX" ) } );
     Test::Mutation::Error::raise( 'file-unwritable', path => $path, reason => "$made->{error}" )
       if exists $made->{error};
     my $output = $made->{value};
     binmode $output;
     print {$output} $bytes or Test::Mutation::Error::raise( 'file-unwritable', path => $path, reason => "$!" );
-    chmod $stat[2] & oct '7777', $output->filename
+    my $mode = $stat[2] & oct '7777';
+    chmod $mode, $output->filename
       or Test::Mutation::Error::raise( 'file-mode-unsettable', path => $path, reason => "$!" );
     close $output or Test::Mutation::Error::raise( 'file-unclosable', path => $path, reason => "$!" );
-    rename $output->filename, $path
-      or Test::Mutation::Error::raise( 'file-unrenamable', path => $path, reason => "$!" );
-    return;
+    return if rename $output->filename, $target;
+    my $reason = "$!";
+
+    if ( $^O eq 'MSWin32' && !( $mode & oct '200' ) && !-l $target ) {
+        require Test::Mutation::Windows::Path;
+        require XSLoader;
+        XSLoader::load( 'Test::Mutation', $VERSION ) unless __PACKAGE__->can('_replace_readonly');
+        my $error = _replace_readonly( map { Test::Mutation::Windows::Path::wide($_) } $output->filename, $target );
+        return unless $error;
+        $reason = "Windows error $error";
+    }
+    return Test::Mutation::Error::raise( 'file-unrenamable', path => $path, reason => $reason );
 }
 
 1;
@@ -122,6 +130,9 @@ Installs the new bytes in the source and the matching products listed by C<produ
 
 Replaces the source and matching built copies with the supplied bytes and returns their relative paths.
 The replacement preserves executable and read-only modes.
+On Windows, a read-only destination requires the FileRenameInfoEx operation with C<FILE_RENAME_FLAG_IGNORE_READONLY_ATTRIBUTE>.
+Windows 10 version 1809 and Windows Server 2019 introduced the flag.
+If Windows refuses the rename, the original file retains its contents and attributes.
 A built script can retain its installed interpreter line.
 
 =cut

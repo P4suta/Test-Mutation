@@ -13,7 +13,8 @@ use Library;
 sub proves (@commands) {
     my @proves;
     for my $command (@commands) {
-        my ( $program, @words ) = split q{ }, $command =~ s/\Aperl\s+-S\s+//r;
+        my $invocation = $command =~ s{\Ash xt/bin/measure-self-in-container\s+}{}r;
+        my ( $program, @words ) = split q{ }, $invocation =~ s/\Aperl\s+-S\s+//r;
         next if !defined $program || $program ne 'prove';
         my @switches = grep { /\A-/ } @words;
         push @proves,

@@ -1,12 +1,12 @@
 package Test::Mutation::Store::History;
 use v5.36;
-use Cwd              ();
 use Cpanel::JSON::XS ();
 use Types::Standard  qw(ArrayRef Bool Dict HashRef InstanceOf Maybe Num Str Undef);
 use Type::Params     qw(signature_for);
 use Test::Mutation::Diff;
 use Test::Mutation::Store;
 use Test::Mutation::Store::Key;
+use Test::Mutation::Tree;
 use Test::Mutation::Types qw(PathSelection StatusName);
 
 our $VERSION = '0.001';
@@ -26,9 +26,9 @@ signature_for record => (
 
 sub record ( $config, $result, $anchor, $merge ) {
     return unless $config->cache;
+    my $project  = Test::Mutation::Tree::physical( $config->root ) or return;
     my $db       = Test::Mutation::Store::database( Test::Mutation::Store::path($config) );
     my $complete = !defined $result->shard && !defined $result->interrupted && !$result->baseline_failures->@*;
-    my $project  = Cwd::abs_path( $config->root );
     my %sources  = map { $_ => Test::Mutation::Store::Key::digest( $result->sources->{$_} ) } keys $result->sources->%*;
     Test::Mutation::Store::transaction(
         $db,
@@ -76,8 +76,8 @@ signature_for entries => (
 
 sub entries ( $config, $sources, $mutants ) {
     return unless $config->cache;
+    my $project = Test::Mutation::Tree::physical( $config->root )                                   or return;
     my $db      = Test::Mutation::Store::read_database( Test::Mutation::Store::path( $config, 0 ) ) or return;
-    my $project = Cwd::abs_path( $config->root );
     my ( %digests, %requested );
     for my $mutant (@$mutants) {
         my $file   = $mutant->path;
@@ -131,8 +131,8 @@ signature_for undetected_scope => (
 
 sub undetected_scope ( $config, $filters ) {
     return unless $config->cache;
+    my $project = Test::Mutation::Tree::physical( $config->root )                                   or return;
     my $db      = Test::Mutation::Store::read_database( Test::Mutation::Store::path( $config, 0 ) ) or return;
-    my $project = Cwd::abs_path( $config->root );
     my $rows    = $db->selectall_arrayref( <<'SQL', { Slice => {} }, $project );
 WITH scope AS (
     SELECT run, project, finished FROM measurement WHERE project = ? AND anchor = 1

@@ -26,8 +26,7 @@ do './cpanfile';
 die "cannot read cpanfile: $@\n"                 if $@;
 die "cpanfile declares no runtime requirement\n" if !%{ $requirements{runtime} };
 
-# The driver signals process groups and reads the process table, which Windows offers in no comparable form.
-die "OS unsupported\n" if $^O eq 'MSWin32';
+my $windows = $^O eq 'MSWin32';
 
 # An installation runs the quick tests, and EXTENDED_TESTING adds the end-to-end tests, which start many processes.
 my @tests = ( 't/unit/*.t', 't/shim/*.t', 't/assumptions/*.t', $ENV{EXTENDED_TESTING} ? 't/e2e/*.t' : () );
@@ -38,6 +37,9 @@ WriteMakefile(
     ABSTRACT         => 'Measure which changes a Perl test suite detects',
     AUTHOR           => 'Yasunobu Sakashita',
     VERSION_FROM     => 'lib/Test/Mutation.pm',
+    XS               => $windows ? { 'native/Mutation.xs.MSWin32' => 'Mutation.c' } : {},
+    C                => $windows ? ['Mutation.c']                                   : [],
+    H                => $windows ? ['native/job.h']                                 : [],
     MIN_PERL_VERSION => delete $requirements{runtime}{perl},
     EXE_FILES        => ['bin/mutation'],
     PREREQ_PM        => $requirements{runtime},
@@ -60,3 +62,12 @@ WriteMakefile(
     # macOS records extended attributes in the archive, and GNU tar warns about each one when it unpacks.
     dist => { TARFLAGS => '--no-xattrs -cvf', COMPRESS => 'gzip --best --force' },
 );
+
+sub MY::postamble {
+    return q{} unless $windows;
+    return <<'MAKE';
+Mutation.c : native/Mutation.xs.MSWin32 native/report.xsi $(XSUBPPDEPS)
+	$(XSUBPPRUN) $(XSPROTOARG) $(XSUBPPARGS) $(XSUBPP_EXTRA_ARGS) native/Mutation.xs.MSWin32 > Mutation.xsc
+	$(MV) Mutation.xsc Mutation.c
+MAKE
+}

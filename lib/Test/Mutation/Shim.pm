@@ -5,6 +5,11 @@ use strict;
 use warnings;
 our $VERSION = '0.001';
 
+my $IDENTITY_PERL;
+my $WINDOWS_CODE_PAGE;
+my $WINDOWS_PATH_FILE;
+my $WINDOWS_ENCODING;
+
 # The driver copies this file under a generation-specific package name and rewrites the next line.
 my $GENERATION = 0;
 
@@ -60,21 +65,22 @@ sub read_spec {
 sub activate {
     my ( $spec, $record_dir ) = @_;
     return if $STATE{active};
+    $STATE{record_dir} = _untainted($record_dir);
 
     my ( %by_base, %disk_files );
     my $index = 0;
     for my $target ( @{ $spec->{targets} } ) {
         $target->{index} = $index++;
-        my @stat = stat $target->{original};
+        my @stat = _identity( $target->{original} );
         $target->{device} = $stat[0];
         $target->{inode}  = $stat[1];
         my $base = _basename( $target->{original} );
-        push @{ $disk_files{$base} }, [ $target->{original}, @stat[ 0, 1 ] ] if @stat;
+        push @{ $disk_files{$base} }, [ _disk_path( $target->{original} ), @stat[ 0, 1 ] ] if @stat;
         if ( defined $target->{outside} ) {
-            my @outside = stat $target->{outside};
+            my @outside = _identity( $target->{outside} );
             $target->{outside_device} = $outside[0];
             $target->{outside_inode}  = $outside[1];
-            push @{ $disk_files{$base} }, [ $target->{outside}, @outside[ 0, 1 ] ] if @outside;
+            push @{ $disk_files{$base} }, [ _disk_path( $target->{outside} ), @outside[ 0, 1 ] ] if @outside;
         }
         push @{ $by_base{$base} }, $target;
     }
@@ -90,12 +96,12 @@ sub activate {
         disk_files  => \%disk_files,
         placed      => $spec->{placed},
         by_path     => {},
-        record_dir  => scalar _untainted($record_dir),
+        record_dir  => $STATE{record_dir},
     );
 
-    my @directory = stat q{.};
+    my @directory = _identity(q{.});
     $STATE{directory} = [ @directory[ 0, 1 ] ] if @directory;
-    my @program = stat $0;
+    my @program = _identity($0);
     $STATE{program} = [ _basename($0), @program[ 0, 1 ] ] if @program;
     if ( $spec->{includes} ) {
         require Cwd;
@@ -116,14 +122,14 @@ sub activate {
 sub _trace_main {
     my ($spec)     = @_;
     my $candidates = $STATE{by_base}{ _basename($0) } or return;
-    my @main       = stat $0                          or return;
+    my @main       = _identity($0)                    or return;
     my $target;
     for my $candidate ( @{$candidates} ) {
         my $path = $candidate->{original};
         next if $spec->{extract}{$path};
         for my $file ( $path, @{ $spec->{commands}{$path} || [] } ) {
-            my @stat = stat $file or next;
-            $target = $candidate if $main[0] == $stat[0] && $main[1] == $stat[1];
+            my @stat = _identity($file) or next;
+            $target = $candidate if $main[0] == $stat[0] && $main[1] eq $stat[1];
         }
         last if $target;
     }
@@ -143,8 +149,62 @@ sub _trace_main {
     return;
 }
 
+sub _load_windows_path {
+    if   ( defined $WINDOWS_PATH_FILE ) { require $WINDOWS_PATH_FILE }
+    else                                { require Test::Mutation::Windows::LexicalPath }
+    return;
+}
+
+sub _windows_encoding {
+    _load_windows_path();
+    return Test::Mutation::Windows::LexicalPath::encoding( \$WINDOWS_ENCODING, $WINDOWS_CODE_PAGE );
+}
+
+sub _windows_characters {
+    my ($path) = @_;
+    _load_windows_path();
+    return Test::Mutation::Windows::LexicalPath::characters( $path, \&_windows_encoding );
+}
+
+sub _windows_bytes {
+    my ($path) = @_;
+    _load_windows_path();
+    return Test::Mutation::Windows::LexicalPath::bytes( $path, \&_windows_encoding );
+}
+
+sub _disk_path {
+    my ($path) = @_;
+    return $path if $^O ne 'MSWin32' || $path !~ /\\/;
+    my $text = _windows_characters($path);
+    return $path unless defined $text;
+    $text =~ tr{\\}{/};
+    return $text if utf8::is_utf8($path);
+    my $bytes = _windows_bytes($text);
+    return defined $bytes ? $bytes : $path;
+}
+
+sub _windows_include_path {
+    my ($entry) = @_;
+    _load_windows_path();
+    return Test::Mutation::Windows::LexicalPath::absolute( $entry, \&_windows_encoding );
+}
+
+sub _identity {
+    my ($path) = @_;
+    my @stat = stat $path or return;
+    return @stat[ 0, 1 ] if $stat[1];
+    if ( defined $IDENTITY_PERL ) {
+        my $key = _native_lookup( $STATE{record_dir}, $IDENTITY_PERL, __FILE__, '--file-identity', _untainted($path) );
+        return length($key) ? split( /-/, $key, 2 ) : ();
+    }
+    require Cwd;
+    my $absolute = Cwd::abs_path($path) or return;
+    return ( $stat[0], _disk_path($absolute) );
+}
+
 sub _basename {
     my ($path) = @_;
+    $path = _disk_path($path);
     return $path =~ m{([^/]+)\z} ? $1 : $path;
 }
 
@@ -174,7 +234,17 @@ sub _include_directories {
     my @new;
     for my $entry (@INC) {
         next if ref $entry;
-        my $path = $entry =~ m{\A/} ? $entry : Cwd::getcwd() . "/$entry";
+        my $path;
+        if ( $^O eq 'MSWin32' ) {
+            $path = _windows_include_path($entry);
+            unless ( defined $path ) {
+                _record( 'error', $dir, 'cannot resolve a Windows include directory' );
+                next;
+            }
+        }
+        else {
+            $path = $entry =~ m{\A/} ? $entry : Cwd::getcwd() . "/$entry";
+        }
         next if exists $STATE{include_seen}{$path};
         $STATE{include_seen}{$path} = 1;
         push @new, unpack 'H*', $path;
@@ -200,14 +270,16 @@ sub _resolve {
 # Among several targets with the text of a copy, the one whose path ends in the required name wins.
 sub _target_at {
     my ( $path, $file, $candidates ) = @_;
-    my @stat = stat $path or return;
+    my @stat = _identity($path) or return;
     for my $target ( @{$candidates} ) {
-        return $target if defined $target->{inode} && $stat[1] == $target->{inode} && $stat[0] == $target->{device};
+        return $target if defined $target->{inode} && $stat[1] eq $target->{inode} && $stat[0] == $target->{device};
     }
     my $text = _slurp($path);
     return unless defined $text;
     my @equal = grep {
-        my $original = _slurp( $_->{original} );
+        my @current    = _identity( $_->{original} );
+        my $registered = @current && defined $_->{inode} && $current[0] == $_->{device} && $current[1] eq $_->{inode};
+        my $original   = $registered ? _slurp( $_->{original} ) : undef;
         defined $original && $text eq $original;
     } @{$candidates};
     my ($named) = grep { substr( "/$_->{original}", -length("/$file") ) eq "/$file" } @equal;
@@ -230,11 +302,11 @@ sub _serve {
 
     my $candidates = $STATE{by_base}{ _basename($file) } or return;
     my $path       = _resolve($file)                     or return;
-    my @actual     = stat $path;
+    my @actual     = _identity($path);
     for my $target ( @{$candidates} ) {
         if (   defined $target->{outside_inode}
             && @actual
-            && $actual[1] == $target->{outside_inode}
+            && $actual[1] eq $target->{outside_inode}
             && $actual[0] == $target->{outside_device} )
         {
             _record( 'outside', $target->{original} );
@@ -355,14 +427,17 @@ sub _install_tracer {
     # Initializing the debugger creates its control variables and can reset $DB::trace on older interpreters.
     _trace_compile(1);
     _trace_compile(0);
-    $DB::trace = 1;    ## no critic (Variables::ProhibitPackageVars)
+    {
+        no warnings 'once';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+        $DB::trace = 1;        ## no critic (Variables::ProhibitPackageVars)
+    }
     return 1;
 }
 
 sub _define_dispatcher {
     return if defined &DB::DB;
 
-    package DB;        ## no critic (Modules::ProhibitMultiplePackages)
+    package DB;    ## no critic (Modules::ProhibitMultiplePackages)
     $Test::Mutation::Shim::DISPATCHER = sub {
 
         # A trace point lies between two statements, and the second one may read the error number of the first.
@@ -380,7 +455,7 @@ sub _define_dispatcher {
 
 sub _record_handle {
     my $dir = $STATE{record_dir};
-    return                       if !defined $dir;
+    return unless defined $dir && length $dir;
     return $STATE{record_handle} if defined $STATE{pid} && $STATE{pid} == $$;
     $STATE{pid} = $$;
     delete $STATE{record_handle};
@@ -419,11 +494,11 @@ sub _breakable_lines {
 sub _relative_disk_match {
     my ( $path, $name, $device, $inode ) = @_;
     my $initial   = $STATE{directory} or return 0;
-    my @directory = stat q{.};
-    return 0 if !@directory || $directory[0] != $initial->[0] || $directory[1] != $initial->[1];
+    my @directory = _identity(q{.});
+    return 0 if !@directory || $directory[0] != $initial->[0] || $directory[1] ne $initial->[1];
     my $suffix = q{/} . join q{/}, grep { length && $_ ne q{.} } split m{/}, $path;
     my $peers  = $STATE{disk_files}{$name} || [];
-    return !grep { ( q{/} . $_->[0] ) =~ /\Q$suffix\E\z/ && ( $_->[1] != $device || $_->[2] != $inode ) } @{$peers};
+    return !grep { ( q{/} . $_->[0] ) =~ /\Q$suffix\E\z/ && ( $_->[1] != $device || $_->[2] ne $inode ) } @{$peers};
 }
 
 sub _loaded_from_disk {
@@ -431,12 +506,13 @@ sub _loaded_from_disk {
     return 0 if !defined $inode;
     my $name    = _basename( $target->{original} );
     my $program = $STATE{program};
-    return 1 if $program && $program->[0] eq $name && $program->[1] == $device && $program->[2] == $inode;
-    for my $path ( grep { defined && !ref } values %INC ) {
+    return 1 if $program && $program->[0] eq $name && $program->[1] == $device && $program->[2] eq $inode;
+    for my $path ( map { _disk_path($_) } grep { defined && !ref } values %INC ) {
         next if _basename($path) ne $name;
-        next if $path !~ m{\A/} && !_relative_disk_match( $path, $name, $device, $inode );
-        my @stat = stat $path or next;
-        return 1 if $stat[1] == $inode && $stat[0] == $device;
+        my $absolute = $^O eq 'MSWin32' ? $path =~ m{\A(?:[A-Za-z]:/|//)} : $path =~ m{\A/};
+        next if !$absolute && !_relative_disk_match( $path, $name, $device, $inode );
+        my @stat = _identity($path) or next;
+        return 1 if $stat[1] eq $inode && $stat[0] == $device;
     }
     return 0;
 }
@@ -469,6 +545,76 @@ sub finish {
     }
     _record( 'end', $$ );
     return;
+}
+
+sub native_record_directory {
+    my ( $records, $perl, $script ) = @_;
+    my $key = _native_lookup( $records, $perl, $script, '--native-record-directory', $records );
+    return length $key ? "$records/$key" : q{};
+}
+
+sub _native_lookup {
+    my ( $records, $perl, $script, $operation, $input ) = @_;
+    local ( $!, $?, $@ );    ## no critic (Variables::RequireInitializationForLocalVars)
+    return q{} unless defined $records && length $records;
+    my $sequence = 0;
+    my $reply;
+    while (1) {
+        $reply = "$records/lookup-$$-" . $sequence++;
+        last if mkdir $reply;
+        return q{} unless -d $reply;
+    }
+    my $key;
+    {
+        local %ENV = ();
+        my $status = system {$perl} $perl, '-f', $script, $operation, $input, "$reply/key";
+        if ( $status == 0 && open my $result, '<:raw', "$reply/key" ) {
+            my $line = <$result>;
+            ($key) = $line =~ /\A(\d+-\d+)\z/ if defined $line;
+            close $result;
+        }
+    }
+    unlink "$reply/key";
+    rmdir $reply;
+    return defined $key ? $key : q{};
+}
+
+sub _write_native_record_directory {
+    my ( $records, $reply ) = @_;
+    require Symbol;
+    require Win32API::File;
+    opendir my $hints, $records or return;
+    my @numbers = map { /\Ahandle-(\d+)\z/ } readdir $hints;
+    closedir $hints;
+    my ( %directories, @handles );
+    for my $number (@numbers) {
+        next unless Win32API::File::GetFileType($number) == Win32API::File::FILE_TYPE_DISK();
+        my $handle = Symbol::gensym();
+        next unless Win32API::File::OsFHandleOpen( $handle, $number, 'rb' );
+        push @handles, $handle;
+        my @stat = stat $handle;
+        next unless @stat && -d _ && $stat[1];
+        my $key = join '-', @stat[ 0, 1 ];
+        $directories{$key} = 1 if -d "$records/$key";
+    }
+    my @keys = keys %directories;
+    return unless @keys == 1;
+    return _write_key( $reply, $keys[0] );
+}
+
+sub _write_key {
+    my ( $reply, $key ) = @_;
+    open my $result, '>:raw', $reply or return;
+    print {$result} $key or return;
+    return close $result;
+}
+
+if ( !caller && @ARGV == 3 && $ARGV[0] eq '--native-record-directory' ) {
+    exit( _write_native_record_directory( @ARGV[ 1, 2 ] ) ? 0 : 1 );
+}
+if ( !caller && @ARGV == 3 && $ARGV[0] eq '--file-identity' ) {
+    my @stat = stat $ARGV[1];
+    exit( @stat && $stat[1] && _write_key( $ARGV[2], join '-', @stat[ 0, 1 ] ) ? 0 : 1 );
 }
 
 END {
@@ -553,5 +699,10 @@ Returns the name of the environment variable that carries the spec path.
 =head2 record_variable
 
 Returns the name of the environment variable that carries the record directory.
+
+=head2 native_record_directory
+
+A Windows target whose environment was cleared asks the driver Perl to identify its inherited directory handle.
+The driver can read the directory file ID even when the target uses a Perl version that reports zero for Windows inodes.
 
 =cut

@@ -1,6 +1,7 @@
 use v5.36;
 use Test2::V0;
-use lib 't/e2e/lib';
+use lib 't/e2e/lib', 't/lib';
+use Capability;
 use Cwd        ();
 use File::Temp ();
 use Fixture    qw(copy_of ran ran_from tree_digest with_driver_shims write_file);
@@ -238,8 +239,12 @@ subtest 'exec runs a command with one mutant active' => sub {
       /^([0-9a-f]{12})  lib\/Calc\.pm:12:\d+  comparison-boundary  replaced > with >=$/m;
     ran( 0, $root, 'exec', $survivor, '--', $^X, '-Ilib', 't/sign.t' );
 
-    ran( 7,   $root, 'exec', identifier('replaced + with -'), '--', $^X, '-e', 'exit 7' );
-    ran( 143, $root, 'exec', identifier('replaced + with -'), '--', $^X, '-e', 'kill TERM => $$; sleep 5' );
+    ran( 7, $root, 'exec', identifier('replaced + with -'), '--', $^X, '-e', 'exit 7' );
+    subtest 'exec reports the termination signal from a POSIX process' => sub {
+        Capability::has( 'posix-processes', $^O ne 'MSWin32', 'a POSIX process reports its terminating signal' )
+          or return;
+        ran( 143, $root, 'exec', identifier('replaced + with -'), '--', $^X, '-e', 'kill TERM => $$; sleep 5' );
+    };
     is Fixture::tree_digest($root), $before, 'exec leaves the project and its previous cached results intact';
 };
 

@@ -1,6 +1,7 @@
 use v5.36;
 use Test2::V0;
 use File::Path ();
+use File::Spec ();
 use File::Temp ();
 use lib 't/lib';
 use Capability;
@@ -34,7 +35,7 @@ subtest 'patterns' => sub {
 };
 
 subtest 'files' => sub {
-    my $root = File::Temp::tempdir( CLEANUP => 1 );
+    my $root = File::Spec->catdir( File::Temp::tempdir( CLEANUP => 1 ), '.project' );
     for my $path (
         'lib/A.pm',        'lib/Deep/B.pm', 'lib/Deep/notes.txt', 'lib/.hidden/C.pm',
         'local/lib/D.pm',  't/one.t',       't/sub/two.t',        't/lib/Helper.pm',

@@ -1,31 +1,18 @@
 use v5.36;
 use Test2::V0;
-use Cwd            ();
-use Errno          ();
-use File::Basename ();
-use File::Temp     ();
-use IO::Select     ();
-use POSIX          ();
-use Symbol         ();
+use Config                qw(%Config);
+use Cwd                   ();
+use Errno                 ();
+use File::Basename        ();
+use File::Copy            ();
+use File::Spec            ();
+use File::Temp            ();
+use Test::Mutation::Types qw(PosixChildPid);
 our $faults;    ## no critic (Variables::ProhibitPackageVars)
-
-sub _open : prototype(*;$@) {    ## no critic (Subroutines::RequireArgUnpacking)
-                                 # Aliasing the caller handle lets open initialize a lexical handle.
-    if ( $faults && $faults->{probe_pipe} && caller eq 'Test::Mutation::Select' && $_[1] eq '-|' ) {
-        $! = Errno::EMFILE();    ## no critic (Variables::RequireLocalizedPunctuationVars)
-        return;
-    }
-    if ( defined $_[0] && !ref $_[0] ) {
-        return CORE::open( Symbol::qualify_to_ref( $_[0], scalar caller ), $_[1], @_[ 2 .. $#_ ] );
-    }
-    return CORE::open( $_[0], $_[1], @_[ 2 .. $#_ ] ) if @_ > 2;
-    return CORE::open( $_[0], $_[1] ) if @_ == 2;
-    return CORE::open( $_[0] );
-}
 
 sub _sysread : prototype(*\$;$) {    ## no critic (Subroutines::RequireArgUnpacking)
                                      # The prototype passes the destination buffer by reference.
-    my $fd = $faults && caller eq 'Test::Mutation::Git' ? fileno $_[0] : undef;
+    my $fd = $faults && caller eq 'Test::Mutation::Pool' && $faults->{pipe} ? fileno $_[0] : undef;
     die "Git did not finish reading its pipes\n" if defined $fd && ++$faults->{reads} > 1000;
     my $error = defined $fd ? shift $faults->{read_errors}->@* : undef;
     my $count;
@@ -35,42 +22,45 @@ sub _sysread : prototype(*\$;$) {    ## no critic (Subroutines::RequireArgUnpack
     else {
         $count = @_ == 4 ? CORE::sysread( $_[0], ${ $_[1] }, $_[2], $_[3] ) : CORE::sysread( $_[0], ${ $_[1] }, $_[2] );
     }
-    if ( defined $fd ) {
-        $faults->{finished}{$fd} = 1              if defined $count ? !$count : $! != Errno::EINTR();
-        $!                       = Errno::EINTR() if defined $count && $faults->{stale_errno};          ## no critic (Variables::RequireLocalizedPunctuationVars)
-    }
+    $! = Errno::EINTR() if defined $fd && defined $count && $faults->{stale_errno};    ## no critic (Variables::RequireLocalizedPunctuationVars)
     return $count;
 }
 
+sub _record_wait ( $target, $event ) {
+    my $line = "$target $event\n";
+    syswrite( $faults->{events}, $line ) == length $line or die "record process wait: $!";
+    return;
+}
+
 sub _waitpid : prototype($$) ( $pid, $flags ) {
-    if ( $faults && caller eq 'Test::Mutation::Git' ) {
-        die "Git did not finish both pipes before waiting\n" unless keys $faults->{finished}->%* == 2;
-        die "Git waited after reaping its child\n" if ++$faults->{waits} > 10;
-        if ( my $error = shift $faults->{wait_errors}->@* ) {
-            CORE::waitpid( $pid, $flags ) if $error == Errno::ECHILD();
+    return CORE::waitpid( $pid, $flags ) unless $faults && caller eq 'Test::Mutation::Pool::Posix';
+    $pid = PosixChildPid->assert_return($pid);
+    die "Git waited after reaping its child\n" if ++$faults->{waits} > 200;
+    my $target = $$ == $faults->{driver} ? 'supervisor' : 'command';
+    if ( my $error = shift $faults->{"${target}_errors"}->@* ) {
+        _record_wait( $target, 'fault' );
+        if ( $error != Errno::ECHILD() ) {
             $! = $error;    ## no critic (Variables::RequireLocalizedPunctuationVars)
             return -1;
         }
+        CORE::waitpid( $pid, 0 ) == $pid or die "reap the fixture $target: $!";
+        _record_wait( $target, 'reaped' );
     }
     my $waited = CORE::waitpid( $pid, $flags );
-    if ( $faults && caller eq 'Test::Mutation::Git' && $waited == $pid ) {
-        $faults->{reaped}++;
-        $faults->{finished} = {};
-    }
-    $! = Errno::EINTR() if $faults && $faults->{stale_errno} && caller eq 'Test::Mutation::Git';    ## no critic (Variables::RequireLocalizedPunctuationVars)
+    _record_wait( $target, 'reaped' ) if $waited == $pid;
+    $! = Errno::EINTR()               if $waited >= 0 && $faults->{stale_errno};    ## no critic (Variables::RequireLocalizedPunctuationVars)
     return $waited;
 }
 
 BEGIN {
     no warnings 'once';
-    *CORE::GLOBAL::open    = \&_open;
     *CORE::GLOBAL::sysread = \&_sysread;
     *CORE::GLOBAL::waitpid = \&_waitpid;
 }
 
 use lib 't/contract/lib', 't/e2e/lib', 't/lib';
 use Capability;
-use Fixture qw(ran write_file);
+use Fixture qw(write_file);
 use Raised;
 use World;
 use Test::Mutation::Git;
@@ -102,15 +92,29 @@ sub refused ($code) {
     return ref $error ? $error->[1] : $error;
 }
 
-subtest 'a child that cannot execute the interpreter terminates at the version probe' => sub {
-    my $pid = fork;
-    die "fork: $!" unless defined $pid;
-    if ( !$pid ) {
-        Test::Mutation::Select::_print_version("$project/missing-version-probe");    ## no critic (Subroutines::ProtectPrivateSubs)
-        POSIX::_exit(92);
+sub version_program ($root) {
+    if ( $^O eq 'MSWin32' ) {
+        require ExtUtils::CBuilder;
+        my $builder = ExtUtils::CBuilder->new( quiet => 1 );
+        my $object  = $builder->compile(
+            source      => 't/contract/fixtures/interpreter-version.c',
+            object_file => "$root/probe$Config{obj_ext}"
+        );
+        return $builder->link_executable( objects => $object, exe_file => "$root/program.exe" );
     }
-    waitpid $pid, 0;
-    is $? >> 8, 127, 'a failed exec cannot return into the driver';
+    my $path = write_file( "$root/program", "#!$^X\n" . <<'PROGRAM' );
+print $ENV{TEST_MUTATION_PROBE_VERSION};
+print STDERR $ENV{TEST_MUTATION_PROBE_DIAGNOSTIC};
+exit $ENV{TEST_MUTATION_PROBE_EXIT};
+PROGRAM
+    chmod 0700, $path or die $!;
+    return $path;
+}
+
+subtest 'a child that cannot execute the interpreter terminates at the version probe' => sub {
+    my $result = Test::Mutation::Pool::capture( [ "$project/missing-version-probe", '-e', 'print $]' ], $project );
+    is [ $result->@{qw(exit signal)} ], [ 127, 0 ], 'the process supervisor reports the failed exec';
+    like $result->{errors}, qr/missing-version-probe/, 'the launch error identifies the missing program';
 };
 
 subtest 'the usable report destinations are checked before a test starts' => sub {
@@ -170,49 +174,75 @@ subtest 'the library resolves the actual root and checks the executable before a
     symlink $project, $alias or die $!;
     is $select->( root => $alias )->project, $project, 'the selection identifies the physical directory';
     is refused( sub { $select->( root => "$project/absent" ) } ), 'directory-closed', 'a missing library root';
-    my $path = write_file( "$project/program", "#!$^X\nprint q{5.040};\n" );
-    chmod 0700, $path or die $!;
+    my $path = version_program($project);
+    local @ENV{qw(TEST_MUTATION_PROBE_VERSION TEST_MUTATION_PROBE_DIAGNOSTIC TEST_MUTATION_PROBE_EXIT)} =
+      ( '5.040', q{}, 0 );
     is refused( sub { $select->( root => $path ) } ), 'directory-closed',
       'an executable file cannot be the project root';
     is refused( sub { $select->( perl => 'reports' ) } ), 'interpreter-invalid', 'the interpreter must be a program';
     my $selected = $select->( perl => './program' );
-    is $selected->perl, $path, 'the selected interpreter can be relative to the project';
+    is File::Spec->canonpath( $selected->perl ), File::Spec->canonpath($path),
+      'the selected interpreter can be relative to the project';
     {
-        local $faults = { probe_pipe => 1 };
-        is refused( sub { $select->( perl => './program' ) } ), 'interpreter-invalid', 'the version probe needs a pipe';
+        no warnings 'redefine';
+        local *Test::Mutation::Pool::capture = sub { die "the version probe could not start\n" };
+        is refused( sub { $select->( perl => './program' ) } ), 'interpreter-invalid',
+          'the interpreter must start under the process supervisor';
     }
-    write_file( $path, "#!$^X\nprint STDERR qq{version diagnostic\\n};\nprint q{5.040};\n" );
-    is ran( 0, $project, 'list', '--perl', './program' )->{stderr}, q{},
-      'a successful probe keeps its diagnostics private';
+    {
+        no warnings 'redefine';
+        local *Test::Mutation::Pool::capture = sub {
+            return { exit => 0, signal => 15, output => '5.040', errors => q{} };
+        };
+        is refused( sub { $select->( perl => './program' ) } ), 'interpreter-invalid',
+          'a signaled interpreter cannot supply its version';
+    }
+    local $ENV{TEST_MUTATION_PROBE_DIAGNOSTIC} = "version diagnostic\n";
+    my $listing = Test::Mutation::Pool::capture(
+        [ $^X, '-Ilib', '-Iblib/arch', 'bin/mutation', '-C', $project, 'list', '--perl', './program' ],
+        Cwd::getcwd() );
+    is [ $listing->@{qw(exit signal errors)} ], [ 0, 0, q{} ], 'a successful probe keeps its diagnostics private';
     ok $selected->DOES('Test::Mutation::Value'), 'the selection refuses unknown constructor arguments';
-    write_file( $path, "#!$^X\nprint q{5.040};\nexit 1;\n" );
+    local $ENV{TEST_MUTATION_PROBE_EXIT} = 1;
     is refused( sub { $select->( perl => './program' ) } ), 'interpreter-invalid',
       'a failed version probe cannot supply a version';
-    write_file( $path, "#!$^X\nprint q{5.009};\n" );
+    local $ENV{TEST_MUTATION_PROBE_EXIT}    = 0;
+    local $ENV{TEST_MUTATION_PROBE_VERSION} = '5.009';
     is refused( sub { $select->( perl => './program' ) } ), 'interpreter-invalid', 'the shim requires Perl 5.10';
     {
-        my $hidden = write_file( "$project/first/candidate",  "not executable\n" );
-        my $usable = write_file( "$project/second/candidate", "#!$^X\nprint q{5.040};\n" );
+        my $name   = $^O eq 'MSWin32' ? 'candidate.exe' : 'candidate';
+        my $hidden = write_file( "$project/first/candidate", "not executable\n" );
+        my $usable = "$project/second/$name";
+        mkdir "$project/second"            or die $!;
+        File::Copy::copy( $path, $usable ) or die "copy test interpreter: $!";
         chmod 0600, $hidden or die $!;
         chmod 0700, $usable or die $!;
-        local $ENV{PATH} = "$project/first:$project/second";
-        is $select->( perl => 'candidate' )->perl, $usable, 'PATH skips a nonexecutable file before an interpreter';
-        unlink $hidden or die $!;
-        mkdir $hidden  or die $!;
-        is $select->( perl => 'candidate' )->perl, $usable, 'PATH skips a searchable directory before an interpreter';
+        local $ENV{PATH} = join $Config{path_sep}, "$project/first", "$project/second";
+        local $ENV{TEST_MUTATION_PROBE_VERSION} = '5.040';
+        is File::Spec->canonpath( $select->( perl => 'candidate' )->perl ), File::Spec->canonpath($usable),
+          'PATH skips a nonexecutable file before an interpreter';
+        unlink $hidden               or die $!;
+        mkdir "$project/first/$name" or die $!;
+        is File::Spec->canonpath( $select->( perl => 'candidate' )->perl ), File::Spec->canonpath($usable),
+          'PATH skips a searchable directory before an interpreter';
     }
-    write_file( $path, "#!$^X\nprint q{6wrong};\n" );
+    local $ENV{TEST_MUTATION_PROBE_VERSION} = '6wrong';
     is refused( sub { $select->( perl => './program' ) } ), 'interpreter-invalid', 'the entire version must be numeric';
-    write_file( $path, "#!$^X\nprint q{5.010};\n" );
-    is $select->( perl => './program' )->perl, $path, 'the first supported interpreter is accepted';
-    write_file( $path, "#!$^X\n" );
+    local $ENV{TEST_MUTATION_PROBE_VERSION} = '5.010';
+    is File::Spec->canonpath( $select->( perl => './program' )->perl ), File::Spec->canonpath($path),
+      'the first supported interpreter is accepted';
+    local $ENV{TEST_MUTATION_PROBE_VERSION} = q{};
     is refused( sub { $select->( perl => './program' ) } ), 'interpreter-invalid',
       'a successful silent probe gives no version';
-    write_file( $path, "#!/absent-interpreter-for-mutation\n" );
-    is refused( sub { $select->( perl => './program' ) } ), 'interpreter-invalid',
+    my $invalid = $^O eq 'MSWin32' ? 'invalid.exe' : 'invalid';
+    write_file( "$project/$invalid", "#!/absent-interpreter-for-mutation\n" );
+    chmod 0700, "$project/$invalid" or die $!;
+    is refused( sub { $select->( perl => "./$invalid" ) } ), 'interpreter-invalid',
       'an executable that cannot start gives no version';
-    chmod 0600, $path or die $!;
-    is refused( sub { $select->( perl => './program' ) } ), 'interpreter-invalid',
+    File::Copy::copy( $path, "$project/inert.txt" ) or die "copy test interpreter: $!";
+    chmod 0600, "$project/inert.txt" or die $!;
+    local $ENV{TEST_MUTATION_PROBE_VERSION} = '5.040';
+    is refused( sub { $select->( perl => './inert.txt' ) } ), 'interpreter-invalid',
       'a non-executable file cannot run tests';
     return if !Capability::has( 'unprivileged', $> != 0, 'the root search permission needs an unprivileged account' );
     chmod 0600, $output or die $!;
@@ -236,6 +266,7 @@ subtest 'output validation belongs to measurement and merging' => sub {
 };
 
 subtest 'Git keeps both streams separate and retries interrupted reads and waits' => sub {
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'the Unix pipe faults use POSIX process calls' ) or return;
     my $git = write_file( "$project/tools/git", "#!$^X\n" . <<'PROGRAM' );
 use strict;
 use warnings;
@@ -246,39 +277,48 @@ if ($command eq 'diff') { print "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 
 if ($command eq 'ls-files') { print 'lib/', ('nested/' x 60), "file-$_\0" for 1 .. 200 }
 PROGRAM
     chmod 0700, $git or die $!;
-    local $ENV{PATH} = "$project/tools";
+    local $ENV{PATH} = join $Config{path_sep}, "$project/tools", File::Spec->path;
     my $run = sub (%fault) {
-        local $faults = { read_errors => [], wait_errors => [], finished => {}, %fault };
+        my $events = File::Temp->new( DIR => $project );
+        local $faults =
+          { driver => $$, events => $events, read_errors => [], command_errors => [], supervisor_errors => [], %fault };
         local $SIG{ALRM} = sub { die "Git did not finish its fixture commands\n" };
-        my $ready = \&IO::Select::can_read;
-        my $count = \&IO::Select::count;
-        my ( $reads, $checks ) = ( 0, 0 );
+        my $owner = \&Test::Mutation::Pool::_owner;    ## no critic (Variables::ProtectPrivateVars)
         no warnings 'redefine';
-        local *IO::Select::count = sub (@args) {
-            die "Git left the same pipe open without a read\n" if ++$checks > 1000;
-            return $count->(@args);
-        };
-        local *IO::Select::can_read = sub (@args) {
-            my @pipes    = $args[0]->handles;
-            my $finished = $faults->{finished};
-            die "Git left no open pipe to wait for\n" if !@pipes;
-            die "Git left an unfinished pipe outside its wait set\n"
-              if @pipes + keys(%$finished) != 2 || grep { $finished->{ fileno $_ } } @pipes;
-            die "Git left its ready streams undrained\n" if ++$reads > 1000;
-            return $ready->(@args);
+        local *Test::Mutation::Pool::_owner = sub (@args) {    ## no critic (Variables::ProtectPrivateVars)
+            my @owner = $owner->(@args);
+            $faults->{pipe} = @owner ? 1 : 0;
+            return @owner;
         };
 
         # A writer that stays open after the child exits can prevent EOF.
-        alarm 120;
+        alarm 20;
         my $observed = eval { Test::Mutation::Git::changed( $project, 'HEAD' ) };
         my $error    = $@;
         alarm 0;
         die $error if !ref $error && $error =~ /Git (?:left|did not finish)/;
-        is $faults->{reaped}, 3, 'Git reaps the revision, diff and listing processes after interruption' if $observed;
+        seek $events, 0, 0 or die "read process events: $!";
+        my @events = readline $events;
+        chomp @events;
+
+        if ($observed) {
+            is [ sort grep { / reaped\z/ } @events ], [ ('command reaped') x 3, ('supervisor reaped') x 3 ],
+              'each Git command and its supervisor were reaped';
+        }
+        for my $target (qw(command supervisor)) {
+            ok scalar grep( { $_ eq "$target fault" } @events ), "the wait fault reached the $target"
+              if exists $fault{"${target}_errors"};
+        }
         return $observed || $error;
     };
-    for my $fault ( {}, { read_errors => [ Errno::EINTR() ] }, { wait_errors => [ Errno::EINTR() ] },
-        { stale_errno => 1 } )
+    for my $fault (
+        {},
+        { read_errors       => [ Errno::EINTR() ] },
+        { command_errors    => [ Errno::EINTR() ] },
+        { supervisor_errors => [ Errno::EINTR() ] },
+        { supervisor_errors => [ Errno::ECHILD() ] },
+        { stale_errno       => 1 }
+      )
     {
         my $observed = $run->(%$fault);
         is ref $observed, 'HASH', 'a successful read completes after a signal';
@@ -289,7 +329,7 @@ PROGRAM
         ok exists $observed->{"${prefix}file-1"} && exists $observed->{"${prefix}file-200"},
           'both ends of the listing survived';
     }
-    my $lost = $run->( wait_errors => [ Errno::ECHILD() ] );
+    my $lost = $run->( command_errors => [ Errno::ECHILD() ] );
     is ref $lost, 'Test::Mutation::Error', 'an unavailable child status cannot indicate successful Git output';
     is $lost->id, 'git-failed', 'the diagnostic identifies the failed Git command'
       if ref $lost eq 'Test::Mutation::Error';

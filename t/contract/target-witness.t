@@ -141,6 +141,7 @@ pop @open;
 die "reservation unexpectedly succeeded\n" if $caught;
 die "unexpected diagnostic: $error" unless ref($error) && $error->isa('Test::Mutation::Error')
     && $error->id eq 'file-unreadable' && index($error->message, $reason) >= 0;
+die "reservation left standard input open\n" if defined POSIX::dup(0);
 die @warnings if @warnings;
 PERL
     my $status = system {'bash'} 'bash', '-c', 'ulimit -n 48 && exec "$@"', 'reserve', $^X, '-Ilib', $probe;

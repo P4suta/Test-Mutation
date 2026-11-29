@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+architecture=$(docker version --format '{{.Server.Arch}}')
+case "${architecture}" in
+amd64 | arm64) ;;
+*)
+	printf 'No Lean proof image for Docker architecture %s\n' "${architecture}" >&2
+	exit 1
+	;;
+esac
+inputs=$(mktemp -d)
+trap 'rm -rf "${inputs}"' EXIT
+perl xt/bin/measurement-proof-rules "${inputs}"
+cp xt/proofs/Contracts.lean xt/proofs/Measurement.lean xt/proofs/check.pl "${inputs}"
+chmod 755 "${inputs}"
+image=$(docker build --quiet --platform "linux/${architecture}" --target "proof-${architecture}" \
+	--file xt/proofs/Dockerfile xt/proofs)
+docker run --init --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+	--cpus 2 --memory 2g --memory-swap 2g --pids-limit 256 --user 65534:65534 \
+	--tmpfs /tmp:rw,exec,nosuid,nodev,size=128m,mode=1777 --mount "type=bind,source=${inputs},target=/inputs,readonly" \
+	--workdir /inputs "${image}" timeout --kill-after=5 180 perl check.pl

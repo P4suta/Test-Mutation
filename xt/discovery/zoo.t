@@ -207,17 +207,59 @@ sub alone ( $axis, $name, %more ) {
         map { "$axis=$name: $_" } findings( [ @run, 'I1', 'I7', 'I6' ], @observed ) );
 }
 
-my $toolchain = length qx{make --version 2>/dev/null} && length qx{$Config::Config{cc} --version 2>/dev/null};
-my @axes      = qw(loading process io taint files path build suite);
-my ( @members, @shared, @lone );
+sub retained_detached ( $name, $sanity ) {
+    my $project = Discovery::Project->new;
+    my $built   = $zoo->build( $project, $name );
+    passes_under_prove( $project, $built ) if $sanity;
+    my $temporary;
+    my $run = $engine->run(
+        $project, %settings,
+        sources => Discovery::Zoo::sources($built),
+        prepare => sub ($path) { $temporary = $path }
+    );
+    $runs++;
+    $ran{"process=$name"}++;
+
+    my @found;
+    push @found, "the run exits with status $run->{exit}" unless $run->{exit} == 5;
+    push @found, 'the failed run published verdicts' if $run->{reported};
+    my $process =
+      $name eq 'daemonize' ? "the daemon of t/$name.t" : "the child of t/$name.t that left the process group";
+    push @found, 'the registered detached process was not observed'
+      if !$run->{processes}->@* || grep { $_ ne $process } $run->{processes}->@*;
+
+    my @paths = map { /\A(mutation-[A-Za-z0-9]{6}) in the temporary directory\z/ ? $1 : () } $run->{left}->@*;
+    if ( $run->{left}->@* == 1 && @paths == 1 ) {
+        my $path = "$temporary/$paths[0]";
+        push @found, 'the workspace path is absent' unless -d $path;
+        push @found, 'the process lease diagnostic does not name the retained workspace'
+          unless $run->{stderr} =~
+          /^mutation: cannot confirm release of the original process lease, so the workspace remains at \Q$path\E$/m;
+    }
+    else {
+        push @found, 'the failed run did not retain exactly one workspace';
+    }
+    $project->discard;
+    return map { "process=$name: $_" } @found;
+}
+
+my $toolchain          = length qx{make --version 2>/dev/null} && length qx{$Config::Config{cc} --version 2>/dev/null};
+my @axes               = qw(loading process io taint files path build suite);
+my %detached_on_darwin = map { $_ => 1 } qw(child-leaves-group daemonize);
+my ( @members, @shared, @lone, @retained );
 for my $axis (@axes) {
     for my $name ( Discovery::Zoo::names($axis) ) {
         my $needs = Discovery::Zoo::needs($name);
         next if defined $needs && !Capability::has( $needs, $toolchain, "the member $name needs a compiler and make" );
-        push @members,                                              "$axis=$name";
+        push @members, "$axis=$name";
+        if ( $^O eq 'darwin' && $detached_on_darwin{$name} ) {
+            push @retained, $name;
+            next;
+        }
         push @{ Discovery::Zoo::alone($name) ? \@lone : \@shared }, [ $axis, $name ];
     }
 }
+push $found{fast}->@*, map { retained_detached( $_, 1 ) } @retained;
 for my $axis (@axes) {
     my @together = map { $_->[1] } grep { $_->[0] eq $axis } @shared;
     push $found{fast}->@*, together( $axis, \@together ) if @together;
@@ -263,6 +305,7 @@ if ( Discovery::Tier::full() ) {
     for my $member (@solo) {
         $apart{$_} = 1 for together( $member->[0], [ $member->[1] ], sanity => 0 );
     }
+    $apart{$_} = 1 for map { retained_detached( $_, 0 ) } @retained;
 
     # The lines of the pool come from the adapter of the pool and from no run of the tool, shared or apart.
     # The adapter names them once more here, so the fast tier stays as the repeated runs measured it.
@@ -284,7 +327,7 @@ if ( Discovery::Tier::full() ) {
     # The comparison counts the members that it measured apart, and it rejects a line that a member loses alone.
     # The number of lines falls as the findings close, so a note states it and no floor holds it.
     note sprintf 'the shared runs gave %d lines to the members apart', scalar @among;
-    Gate::checked( 'members apart from the others', scalar @solo, at_least => 57 );
+    Gate::checked( 'members apart from the others', scalar(@solo) + scalar(@retained), at_least => 57 );
     is [ $lonely->( [ 'process=a: kept', 'process=b: lost' ], { 'process=a: kept' => 1 } ) ],
       ['apart, no member alone shows process=b: lost'], 'a line that no member shows alone is a finding';
     for my $name ( Discovery::Zoo::names('files') ) {

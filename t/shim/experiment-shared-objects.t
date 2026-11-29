@@ -26,8 +26,11 @@ require Fcntl;
 my @added = @DynaLoader::dl_shared_objects[ $before .. $#DynaLoader::dl_shared_objects ];
 my ($path) = @added;
 my @modules = do { no warnings 'once'; grep { $_ eq 'Fcntl' } @DynaLoader::dl_modules };
-print join( q{ }, "loads=$loads", 'added=' . scalar @added, 'absolute=' . ( $path =~ m{\A/} ? 1 : 0 ),
-    'object=' . ( $path =~ m{(auto/.*)\z} ? $1 : $path ), 'exists=' . ( -f $path ? 1 : 0 ), "modules=@modules" ), "\n";
+my $observed = $loads;
+require File::Spec;
+my $name = join '/', File::Spec->splitdir($path);
+print join( q{ }, "loads=$observed", 'added=' . scalar @added, 'absolute=' . ( File::Spec->file_name_is_absolute($path) ? 1 : 0 ),
+    'object=' . ( $name =~ m{(auto/.*)\z} ? $1 : $name ), 'exists=' . ( -f $path ? 1 : 0 ), "modules=@modules" ), "\n";
 PERL
 
 my $run = run_bare( root => $root, args => ['script.pl'] );

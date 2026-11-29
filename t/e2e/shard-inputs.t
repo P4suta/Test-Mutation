@@ -315,7 +315,7 @@ PERL
     write_file( "$area/imported-limit",           "3\n" );
     write_file( "$area/data-library/Defaults.pm", "package Defaults; sub count () { 3 } 1;\n" );
     my $check_only = "#!$^X\n" . <<'PERL';
-die "unexpected deparse\n" if grep { $_ eq '-MO=Deparse' } @ARGV;
+die "unexpected deparse\n" if grep { /\A-MO=/ } @ARGV;
 exec {$^X} $^X, @ARGV or die $!;
 PERL
 

@@ -29,10 +29,12 @@ my $STATE = Dict [
 
 # Each pattern stands as a text, and each grammar compiles it under the rules of the characters it reads.
 # A directive stands behind the first hash that no backslash escapes, and TODO alone changes a verdict.
-my $RESULT  = q{\A(not[ ])?ok\b\s*(\d+)?\s*};
-my $TODO    = q{[^\x5C#]*(?:\x5C.[^\x5C#]*)*[#]\s*(?i:TODO)\b};
-my $TEST    = "$RESULT($TODO)?";
-my $COMMENT = q{\A[#]};
+my $RESULT      = q{\A(not[ ])?ok\b\s*(\d+)?\s*};
+my $DESCRIPTION = q{[^\x5C#]*(?:\x5C.[^\x5C#]*)*};
+my $TODO        = $DESCRIPTION . q{[#]\s*(?i:TODO)\b};
+my $TEST        = "$RESULT($TODO)?";
+my $COMMENT     = q{\A[#]};
+my $TEST_NOTE   = join q{}, q{\A(?:not[ ])?ok[ ](?:\d+[ ]|-[ ])}, $DESCRIPTION, q{(?:[#]\s*(?i:SKIP|TODO)\W.*)?\z};
 
 # Version 12 takes any text after a plan of no tests, and a list of unfinished tests after another plan.
 # Each of the three forms gives the count and the list, and the first form that matches is the plan.
@@ -46,12 +48,29 @@ my $BAIL_OUT     = q{\A\s*Bail[ ]out!};
 my $BLOCK_START  = q{\A(\s+)(---.*)\z};
 my $PRAGMA       = q{\Apragma\s+([-+]\w+\s*(?:,\s*[-+]\w+\s*)*)\z};
 my $ANY_LINE     = q{\A};
+my $STRUCTURED   = join q{|}, $COMMENT, q{\A(?:not[ ])?ok\b}, q{\A1[.][.]}, q{\A(?i:TAP\s+version)},
+  q{\Apragma\s}, $BAIL_OUT, q{\A\s+---};
+
+sub _process_line ( $bytes, $block ) {
+    return Encode::decode_utf8($bytes) unless $^O eq 'MSWin32';
+    my $prefix = Encode::decode_utf8( $bytes, Encode::FB_QUIET );
+    return $prefix unless length $bytes;
+    return if $block;
+
+    if ( $prefix =~ /$COMMENT/u || $prefix =~ /$TEST_NOTE/u ) {
+        return $prefix if $bytes =~ /\A[\xFE\xFF]/;
+        return         if length($bytes) < 2 || length($bytes) > 3;
+        return length Encode::decode( 'UTF-8', $bytes, Encode::STOP_AT_PARTIAL ) ? undef : $prefix;
+    }
+    return if $prefix =~ /$STRUCTURED/u;
+    return $prefix;
+}
 
 # TAP::Parser::Grammar reads the bytes of version 12, where only ASCII is a space, a digit, or a letter.
 # After a version line of 13 or 14 the iterator of a process in prove decodes each line from UTF-8, and Unicode decides.
 my %READS = (
-    12 => { decode => sub ($line) { return $line }, compile => sub ($source) { return qr/$source/aa } },
-    13 => { decode => \&Encode::decode_utf8,        compile => sub ($source) { return qr/$source/u } },
+    12 => { decode => sub ( $line, @ ) { return $line }, compile => sub ($source) { return qr/$source/aa } },
+    13 => { decode => \&_process_line,                   compile => sub ($source) { return qr/$source/u } },
 );
 
 # A YAML block and a pragma exist under versions 13 and 14 alone, so they read decoded text.
@@ -179,7 +198,11 @@ sub _continue_block ( $work, $line ) {
 }
 
 sub _read ( $work, $bytes ) {
-    my $line = $READS{ $work->{grammar} }{decode}->($bytes);
+    my $line = $READS{ $work->{grammar} }{decode}->( $bytes, $work->{block} );
+    if ( !defined $line ) {
+        $work->{phase} = 'failed';
+        return;
+    }
     return _continue_block( $work, $line ) if $work->{block};
     for my $kind ( $ROWS{ $work->{grammar} }->@* ) {
         my @parts = $line =~ $kind->{pattern} or next;
@@ -303,8 +326,14 @@ It holds the lines of such a block and the last line without a newline in memory
 The reader takes bytes, and it reads a stream as C<prove> reads the output of a test process.
 Under version 12 a line stays bytes, and only ASCII counts as a space, a digit, or a letter.
 After a version line of 13 or 14 the reader decodes each line from UTF-8, as the iterator of a process in C<prove> does.
-A byte that starts no character becomes a replacement character, and Unicode then decides the spaces, digits, and letters.
-So a letter right after C<ok> ends the word, and the line counts as no test.
+A letter immediately after C<ok> makes a longer word, so the line contains no test.
+The process iterator on POSIX replaces malformed UTF-8 with the Unicode replacement character.
+The Windows process iterator uses the PerlIO C<:utf8> layer, which assumes valid input.
+Its verdict can vary between runs when a test writes malformed bytes.
+The reader uses only the valid prefix of a Windows line to identify test results and directives.
+In a comment or a delimited test description, a C<0xFE> or C<0xFF> byte ends the readable text.
+A partial final character with at least one valid continuation byte can also end a comment or description.
+Malformed result fields, directive names, and YAML lines fail the stream.
 
 C<prove> drops an empty line that ends one read of the pipe.
 Its verdict on such a stream under the pragma C<strict> depends on where the system cuts the output, so no reader of the stream alone can match it.

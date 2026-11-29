@@ -1,7 +1,9 @@
 use v5.36;
 use Test2::V0;
-use POSIX  ();
 use Symbol ();
+use POSIX  ();
+use lib 't/lib';
+use Capability;
 use Test::Mutation::Report::Live;
 use Test::Mutation::Event;
 use Test::Mutation::Signals;
@@ -158,24 +160,18 @@ subtest 'phase events identify their start and only the measuring process publis
       ],
       'the generic and stage-specific notifications carry the same time and phase';
     my ( $clock, @notifications ) = 100;
-    no warnings 'redefine';
-    local *Test::Mutation::Clock::now = sub { return $clock };
-    Test::Mutation::Event::during(
-        sub ( $event, $data ) { push @notifications, [ $event, $data->{time} ] },
-        sub {
-            $clock += 5;
-            my $pid = fork;
-            die "fork: $!" unless defined $pid;
-            if ( !$pid ) {
+    {
+        no warnings 'redefine';
+        local *Test::Mutation::Clock::now = sub { return $clock };
+        Test::Mutation::Event::during(
+            sub ( $event, $data ) { push @notifications, [ $event, $data->{time} ] },
+            sub {
+                $clock += 5;
                 Test::Mutation::Event::checkpoint();
-                POSIX::_exit( scalar @notifications );
+                return 1;
             }
-            waitpid $pid, 0;
-            is $?, 0, 'a child leaves the inherited progress stream alone';
-            Test::Mutation::Event::checkpoint();
-            return 1;
-        }
-    );
+        );
+    }
     is \@notifications, [ [ tick => 105 ] ], 'the default clock publishes the parent tick';
     my @warnings;
     {
@@ -193,6 +189,29 @@ subtest 'phase events identify their start and only the measuring process publis
     my $unopened = Symbol::gensym();
     is ref Test::Mutation::Report::Live::listener( $unopened, 0, 0, sub { return 0 }, 'processors' ), 'CODE',
       'an unopened glob can receive a listener before the caller attaches its stream';
+};
+
+subtest 'a child does not publish a tick through the inherited listener' => sub {
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'the watch is inherited across a native fork' ) or return;
+    my ( $time, $ticks ) = ( 0, 0 );
+    Test::Mutation::Event::during(
+        sub { ++$ticks },
+        sub {
+            $time = 5;
+            my $pid = fork;
+            die "fork: $!" unless defined $pid;
+            if ( !$pid ) {
+                Test::Mutation::Event::checkpoint();
+                POSIX::_exit($ticks);
+            }
+            my $waited = waitpid $pid, 0;
+            my $status = $?;
+            is $waited, $pid, 'the watched process reaps its child';
+            is $status, 0,    'the child leaves the ready listener alone';
+            return 1;
+        },
+        sub { return $time },
+    );
 };
 
 done_testing;

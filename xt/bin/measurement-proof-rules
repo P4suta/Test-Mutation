@@ -1,0 +1,39 @@
+#!perl
+use v5.36;
+use lib 'lib', 't/lib', 'xt/lib';
+use ProofRules;
+
+my %source = ProofRules::sources()->%*;
+die "usage: measurement-proof-rules DIRECTORY\n" unless @ARGV == 1 && -d $ARGV[0];
+
+sub write_rules ( $name, $source ) {
+    my $rules = ProofRules::lean($source);
+    open my $output, '>:encoding(UTF-8)', "$ARGV[0]/$name.lean" or die "create $name: $!";
+    print {$output} $rules or die "write $name: $!";
+    close $output          or die "close $name: $!";
+    return;
+}
+
+write_rules( 'Rules', \%source );
+for my $case (
+    [ WrongShard      => 'Select',     '$_ % $parts ==',                    '$_ % $parts !=' ],
+    [ ExtraJob        => 'Runner',     'keys %unfinished >=',               'keys %unfinished >' ],
+    [ ReservedPid     => 'Types',      'IntRange [ 2,',                     'IntRange [ 1,' ],
+    [ ForeignGroup    => 'Pool/Posix', 'getpgrp(0) == $pid',                'getpgrp(0) != $pid' ],
+    [ ForeignSession  => 'Pool/Posix', '$session == $$',                    '$session != $$' ],
+    [ DifferentChild  => 'Pool/Linux', 'return 1 if $reported == $pid',     'return 1 if $reported != $pid' ],
+    [ FailedChildWait => 'Pool/Posix', q{kill 'KILL', $pid if !$waited},    q{kill 'KILL', $pid if $waited <= 0} ],
+    [ FailedDrain => 'Pool/Linux', 'return 0 if $error == Errno::ECHILD()', 'return 0 if $error != Errno::ECHILD()' ],
+    [ CallerPid   => 'Pool/Posix', '_send( $supervisor->{channel}, $request );', q{kill 'TERM', $supervisor->{pid};} ],
+    [
+        CollectedPid => 'Pool/Posix',
+        'if ( length($reply) != $REPLY_SIZE )', q{kill 'KILL', $pid; if ( length($reply) != $REPLY_SIZE )}
+    ],
+  )
+{
+    my ( $name, $module, $before, $after ) = @$case;
+    my %altered = %source;
+    my $count   = $altered{$module} =~ s/\Q$before\E/$after/g;
+    die "expected one source change for $name in $module" unless $count == 1;
+    write_rules( $name, \%altered );
+}

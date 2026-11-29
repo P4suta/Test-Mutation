@@ -93,7 +93,7 @@ Test::Mutation::Exit - the table of the exit statuses of the command
 The table states every exit status that the command itself returns, and no other place holds such a number.
 C<mutation exec> also returns the status of the command that it runs.
 For its own failures it follows C<env> of POSIX: 125 when it fails itself, 126 when the command exists and fails to run, and 127 when no such command exists.
-A signal that the command handles ends it with 128 plus the number of the signal, the status a shell reports for it.
+A signal that the command handles ends it with 128 plus the POSIX number of the signal.
 
 =head1 FUNCTIONS
 

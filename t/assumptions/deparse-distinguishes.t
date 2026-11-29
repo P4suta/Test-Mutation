@@ -1,6 +1,8 @@
 use v5.36;
 use Test2::V0;
 use File::Temp ();
+use lib 't/shim/lib';
+use ShimHarness qw(run_bare write_file);
 
 # The run ignores a survivor whose B::Deparse output equals the output of the original.
 # That rule is sound when code with different behavior never produces equal output.
@@ -11,11 +13,10 @@ my $count = 0;
 
 sub deparsed ($code) {
     my $path = sprintf '%s/%d.pm', $dir, ++$count;
-    open my $handle, '>', $path or die "write $path: $!";
-    print {$handle} $code or die "write $path: $!";
-    close $handle         or die "close $path: $!";
-    my $output = qx{'$^X' -MO=Deparse '$path' 2>/dev/null};
-    return $? == 0 && length $output ? $output : undef;
+    write_file( $path, $code );
+    my $compiled = run_bare( root => $dir, args => [ '-MO=Deparse', $path ] );
+    diag $compiled->{stderr} if $compiled->{status};
+    return !$compiled->{status} && length $compiled->{stdout} ? $compiled->{stdout} : undef;
 }
 
 my $class =
