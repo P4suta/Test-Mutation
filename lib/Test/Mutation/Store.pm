@@ -1,6 +1,7 @@
 package Test::Mutation::Store;
 use v5.36;
 use DBI                   ();
+use Encode                ();
 use Fcntl                 qw(:flock);
 use List::Util            ();
 use POSIX                 ();
@@ -127,13 +128,13 @@ signature_for path =>
 
 sub path ( $config, $write ) {
     return Test::Mutation::Tree::absolute( 'measurement.sqlite', "$private{$config}" ) if exists $private{$config};
-    my $cache  = Test::Mutation::Tree::absolute( $config->cache_dir, $config->root );
+    my $cache  = Test::Mutation::Tree::absolute( $config->cache_dir,   $config->root );
     my $stored = Test::Mutation::Tree::absolute( 'measurement.sqlite', $cache );
     return $stored if !$write || !$config->cache || exists $config->specified->{'cache-dir'} || -w $config->root;
     my $directory = File::Temp->newdir;
     my $copy      = Test::Mutation::Tree::absolute( 'measurement.sqlite', "$directory" );
     if ( my $db = read_database($stored) ) {
-        $db->sqlite_backup_to_file($copy);
+        $db->sqlite_backup_to_file( _sqlite_filename($copy) );
     }
     else {
         my $legacy = _legacy_path($stored);
@@ -145,6 +146,12 @@ sub path ( $config, $write ) {
 
 sub _legacy_path ($database) {
     return Test::Mutation::Tree::absolute( 'cache.json', Test::Mutation::Tree::parent($database) );
+}
+
+sub _sqlite_filename ($path) {
+    return $path unless $^O eq 'MSWin32';
+    require Test::Mutation::Windows::Path;
+    return Encode::encode_utf8( Test::Mutation::Windows::Path::characters($path) );
 }
 
 signature_for transaction => ( positional => [ InstanceOf ['DBI::db'], CodeRef ], returns => Defined );
@@ -171,7 +178,7 @@ sub transaction ( $db, $operation ) {
 }
 
 sub _connect ( $path, $read_only = 0 ) {
-    my $uri = $path;
+    my $uri = _sqlite_filename($path);
     $uri =~ s/([%;?#])/sprintf '%%%02X', ord $1/ge;
     $uri .= '?mode=ro' if $read_only;
     my $db = DBI->connect(

@@ -15,14 +15,19 @@ local $^O              = 'MSWin32';
 local @File::Spec::ISA = ('File::Spec::Win32');    ## no critic (Variables::ProtectPrivateVars)
 local $INC{'Win32.pm'} = __FILE__;
 no warnings qw(once redefine);
-local *Win32::GetACP = sub { return 932 };
-local $File::Basename::Fileparse_fstype = 'MSWin32';    ## no critic (Variables::ProhibitPackageVars)
+local *Win32::GetACP                    = sub { return 932 };
+local $File::Basename::Fileparse_fstype = 'MSWin32';            ## no critic (Variables::ProhibitPackageVars)
 
 is Test::Mutation::Launch::interpreter_options( 'Q:/project', ["$name/lib"], [] )->{lib},
   ["Q:\\project\\$name\\lib"], 'a child interpreter receives the full library path';
 my $command = Test::Mutation::Launch::test_command(
-    perl => 'perl', root => 'Q:/project', lib => ["${name}blib/lib"], switch => [], env => {},
-    program => 't/probe.t', tmp => 'Q:/tmp'
+    perl    => 'perl',
+    root    => 'Q:/project',
+    lib     => ["${name}blib/lib"],
+    switch  => [],
+    env     => {},
+    program => 't/probe.t',
+    tmp     => 'Q:/tmp'
 );
 ok !exists $command->{env}{PERL_DL_NONLAZY}, 'a directory whose name ends in blib is an ordinary library';
 is Test::Mutation::Store::path( $config, 0 ), "Q:\\project\\$name\\measurement.sqlite",

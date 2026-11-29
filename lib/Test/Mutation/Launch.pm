@@ -89,7 +89,7 @@ sub test_command ($arg) {
     my @prior_opt = grep { defined && length } $inherited->{PERL5OPT};
     my %env = ( HARNESS_ACTIVE => 1, HARNESS_VERSION => $harness_version, PWD => $arg->root, TMPDIR => $arg->tmp );
     $env{PERL_DL_NONLAZY} = 1 if grep {
-        Test::Mutation::Tree::name($_) =~ /\A(?:arch|lib)\z/
+             Test::Mutation::Tree::name($_) =~ /\A(?:arch|lib)\z/
           && Test::Mutation::Tree::name( Test::Mutation::Tree::parent($_) ) eq 'blib'
     } @lib;
     my ( @extra_lib, @instrument );
