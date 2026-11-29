@@ -66,4 +66,34 @@ subtest 'only a standalone command with the expected arguments may write a reply
     }
 };
 
+subtest 'a rejected write cannot become a successful identity reply at close' => sub {
+    write_file( "$root/RejectReply.pm", <<'PERL' );
+package RejectReply;
+use strict;
+use warnings;
+use Symbol ();
+sub TIEHANDLE { return bless {}, shift }
+sub PRINT { return 0 }
+sub CLOSE { return 1 }
+BEGIN {
+    *CORE::GLOBAL::open = sub (*;$@) {
+        if (@_ == 3 && $_[2] eq 'rejected-key') {
+            $_[0] = Symbol::gensym();
+            tie *{$_[0]}, 'RejectReply';
+            return 1;
+        }
+        return @_ == 3 ? CORE::open($_[0], $_[1], $_[2]) : CORE::open($_[0], $_[1]);
+    };
+}
+1;
+PERL
+    my $input = write_file( "$root/writing", 'measure this file' );
+    my $run   = run_bare(
+        root => $root,
+        args => [ '-I' . $root, '-MRejectReply', $script, '--file-identity', $input, 'rejected-key' ]
+    );
+    is $run->{status}, 1,   'failed output is reported even if the handle can close';
+    is $run->{stderr}, q{}, 'a rejected write uses the ordinary lookup protocol';
+};
+
 done_testing;
