@@ -4,7 +4,8 @@ use Cwd         ();
 use Digest::SHA ();
 use Encode      ();
 use File::Temp  ();
-use lib 't/e2e/lib';
+use lib 't/e2e/lib', 't/lib';
+use Capability;
 use Fixture qw(write_file);
 use Test::Mutation::Report::Publication;
 use Test::Mutation::Store::Key;
@@ -33,6 +34,9 @@ subtest 'a CP932 directory and its linked report remain input paths' => sub {
 };
 
 subtest 'a published report reached by a file link remains in a real project copy' => sub {
+    my $probe    = File::Temp->newdir;
+    my $can_link = eval { symlink Cwd::abs_path(__FILE__), "$probe/link" } ? 1 : 0;
+    return unless Capability::has( 'file-symlinks', $can_link, 'the account cannot create a file symbolic link' );
     my $page = 65001;
     if ( $^O eq 'MSWin32' ) {
         require Win32;
