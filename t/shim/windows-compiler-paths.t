@@ -62,4 +62,27 @@ for my $case ( [ "Q:\\checks\\$component\\lib", "Q:/checks/$component/lib" ], [ 
     is Test::Mutation::Windows::LexicalPath::absolute( 'c:relative', $encoding ), 'C:/current/relative',
       'the current directory still resolves a relative name on the same drive';
 }
+{
+    require Test::Mutation::Windows::LexicalPath;
+    my $encoding = sub { return 'cp932' };
+    my $unknown  = sub { return 'unavailable-target-encoding' };
+    my $error    = 'exception in the target program';
+    local $@ = $error;
+    my $bad_byte = Test::Mutation::Windows::LexicalPath::characters( "Q:/\x83", $encoding );
+    is_deeply [ $bad_byte, $@ ], [ undef, $error ], 'a partial byte sequence preserves the target exception';
+    $@ = $error;
+    my $bad_character = Test::Mutation::Windows::LexicalPath::bytes( "Q:/\x{1f600}", $encoding );
+    is_deeply [ $bad_character, $@ ], [ undef, $error ], 'an unrepresentable character preserves the target exception';
+    $@ = $error;
+    my $missing_decoder = Test::Mutation::Windows::LexicalPath::characters( "\x83\x5c", $unknown );
+    is_deeply [ $missing_decoder, $@ ], [ undef, $error ], 'an unknown decoder preserves the target exception';
+    $@ = $error;
+    my $missing_encoder = Test::Mutation::Windows::LexicalPath::bytes( "\x{30bd}", $unknown );
+    is_deeply [ $missing_encoder, $@ ], [ undef, $error ], 'an unknown encoder preserves the target exception';
+    local $INC{'Win32.pm'};
+    $@ = $error;
+    my $cached;
+    my $fallback = Test::Mutation::Windows::LexicalPath::encoding( \$cached, 932 );
+    is_deeply [ $fallback, $@ ], [ 'cp932', $error ], 'a missing Win32 module preserves the target exception';
+}
 done_testing;
