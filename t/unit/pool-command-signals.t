@@ -1,6 +1,7 @@
 use v5.36;
 use Test2::V0;
 use Cwd   ();
+use Errno ();
 use POSIX ();
 use lib 't/lib';
 use Capability;
@@ -14,7 +15,7 @@ BEGIN {
         my $command = ( caller 0 )[0] eq 'Test::Mutation::Pool::Posix'
           && ( ( caller 1 )[3] || q{} ) eq 'Test::Mutation::Pool::Posix::_supervise';
         my $child = CORE::fork();
-        return $child unless defined $child && !$child && $command && $interrupt_at_birth;
+        return $child unless defined $child && $child == 0 && $command && $interrupt_at_birth;
         deliver_signal('TERM') or POSIX::_exit(126);
         return $child;
     };
@@ -56,5 +57,24 @@ Test::Mutation::Try::with_cleanup(
     },
     sub { defined POSIX::sigprocmask( POSIX::SIG_SETMASK(), $previous ) or die "restore signal mask: $!"; return; },
 );
+
+subtest 'failed signal setup never runs the command' => sub {
+    my $driver = $$;
+    my $mask   = POSIX->can('sigprocmask');
+    my $fail   = POSIX::SIG_BLOCK();
+    no warnings 'redefine';
+    local *POSIX::sigprocmask = sub (@args) {
+        return $mask->(@args) if $$ == $driver || $args[0] != $fail;
+        $! = Errno::EINVAL();    ## no critic (Variables::RequireLocalizedPunctuationVars)
+        return;
+    };
+    my $reason = do { local $! = Errno::EINVAL(); "$!" };
+    like dies { capture() }, qr/\Acannot start a process: \Q$reason\E/,
+      'the supervisor reports the reason when it cannot block termination';
+    $fail = POSIX::SIG_SETMASK();
+    my $failed = capture();
+    is [ $failed->{exit}, $failed->{signal}, $failed->{output} ], [ 127, 0, q{} ],
+      'the child ends before the command when it cannot restore the caller mask';
+};
 
 done_testing;
