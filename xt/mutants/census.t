@@ -51,10 +51,7 @@ note
 
 # A key that the fast gate decides has its finding there, so this gate holds the keys of the installed modules alone.
 # The fast gate shows every declined construct in a seed text, and here a reason counts for the keys that this corpus adds.
-my $added    = Census::beyond( $far, $near );
-my $declined = Census::declined();
-my %reason   = map { $_ => $declined->{$_} } grep { $added->{observed}{$_} } keys $declined->%*;
-is Census::undecided( $added, \%reason ), [],
+is Census::installed_gaps( $far, $near, Census::declined() ), [],
   'every construct that the installed modules add has a mutant or a reason in the declined table';
 Gate::findings( 'mutants-statements-installed',
     [ map { "no mutant touches a statement of the class $_" } Census::bare_classes($far)->@* ] );

@@ -133,6 +133,17 @@ subtest 'statement removal covers the leading character read and seek' => sub {
     }
 };
 
+subtest 'the installed census rejects a reason for a word that both corpora observe' => sub {
+    my $near    = census_of($nested_file_calls);
+    my $far     = census_of($leading_file_calls);
+    my %stale   = ( 'word seek' => 'a nested call has no replacement' );
+    my $finding = 'a mutant covers word seek, and a reason declines it';
+    is Census::installed_gaps( $far, $near, \%stale ), [$finding], 'a leading call exposes the stale reason';
+    is Census::installed_gaps( $far, $far, \%stale ), [$finding],
+      'a claim in the fast corpus also leaves the conflict visible';
+    is Census::installed_gaps( $near, $near, \%stale ), [], 'nested calls agree with the reason';
+};
+
 subtest 'the gate rejects an undecided key, a declined key with a mutant, and a declined key that never shows' => sub {
     my %census = (
         observed => { 'operator +' => 3, 'operator <=>' => 1, 'operator ,' => 9, 'operator =>' => 2 },

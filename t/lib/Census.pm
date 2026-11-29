@@ -299,6 +299,12 @@ sub beyond ( $far, $near ) {
     };
 }
 
+sub installed_gaps ( $far, $near, $declined ) {
+    my $added  = beyond( $far, $near );
+    my %reason = map { $_ => $declined->{$_} } grep { $added->{observed}{$_} } keys $declined->%*;
+    return undecided( $added, \%reason );
+}
+
 # The classes of statement that the tool leaves without a mutant in every place.
 sub bare_classes ($census) {
     my $statements = $census->{statements};
