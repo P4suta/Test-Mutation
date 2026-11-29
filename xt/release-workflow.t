@@ -148,11 +148,12 @@ subtest 'Windows installs the Linux archive by artifact ID and digest' => sub {
     is $download->{with}{'artifact-ids'}, q{${{ needs.release.outputs.artifact_id }}},
       'Windows reads the Linux artifact';
     is $download->{with}{'digest-mismatch'}, 'error', 'a transport digest mismatch stops the install';
-    my ($install) = grep { ( $_->{run} || q{} ) =~ /check-installed-driver/ } ( $windows->{steps} || [] )->@*;
+    my ($install) = grep { ( $_->{run} || q{} ) =~ /Get-FileHash/ } ( $windows->{steps} || [] )->@*;
     is $install->{env}{SHA256},  q{${{ needs.release.outputs.archive_sha256 }}}, 'the expected digest comes from Linux';
     is $install->{env}{VERSION}, q{${{ needs.candidate.outputs.version }}}, 'the version selects the candidate archive';
-    like $install->{run}, qr/Get-FileHash.*?throw.*?cpanm.*?check-installed-driver/s,
-      'the archive digest gates installation and the user example';
+    like $install->{run},
+      qr{Get-FileHash.*?throw.*?\$env:TEST_MUTATION_DISTRIBUTION\h*=\h*\$archive.*?perl -S prove -lv xt/install}s,
+      'the verified archive must pass the common check for installed modules and commands';
 };
 
 subtest 'the verified output waits for all platforms and names one immutable artifact' => sub {
