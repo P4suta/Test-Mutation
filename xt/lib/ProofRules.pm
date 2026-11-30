@@ -1002,16 +1002,16 @@ sub windows_release_rules ($job) {
         'if(!tm_unregister(process,started)){',
         'if(!tm_quiesce(&process->streams[i],started)){'
     ) && count_fragment( $release, 'GetTickCount64()' ) == 1;
+    my $unregister_retains =
+      index( $release, 'if(!tm_unregister(process,started)){tm_close(process->job);process->job=NULL;return;}' ) >= 0;
+    my $stream_retains =
+      $release =~
+      /if\(!tm_quiesce\(&process->streams\[i\],.*?\)\)\{tm_close\(process->job\);process->job=NULL;return;\}/;
     my $retains_storage =
-      index( $release, 'if(!tm_unregister(process,started)){tm_close(process->job);process->job=NULL;return;}' ) >= 0
-      && index( $release,
-        'if(!tm_quiesce(&process->streams[i],started)){tm_close(process->job);process->job=NULL;return;}' ) >= 0
-      && in_order(
-        $release,
-        'if(!tm_unregister(process,started)){',
-        'if(!tm_quiesce(&process->streams[i],started)){',
-        'tm_close(process->root);', 'HeapFree(GetProcessHeap(),0,process);'
-      )
+         $unregister_retains
+      && $stream_retains
+      && in_order( $release, 'if(!tm_unregister(process,started)){',
+        'for(i=0;i<2;++i){', 'tm_close(process->root);', 'HeapFree(GetProcessHeap(),0,process);' )
       && count_fragment( $release, 'HeapFree(GetProcessHeap(),0,process);' ) == 1;
     return (
         'def releaseSharesDeadline : Bool := ' .        ( $shares_deadline ? 'true' : 'false' ),
