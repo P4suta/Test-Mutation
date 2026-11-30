@@ -81,6 +81,34 @@ def signalTarget (phase : CapturePhase) (request : SignalRequest) (pid limit : I
   | .reaped, .signalRoot => ownedRoot pid limit ready true
   | _, _ => none
 
+theorem activeCleanupRequiresLiveObservation (pid limit observed target : Int) (ready reaped : Bool)
+    (sent : activeCleanupGroup pid limit observed ready reaped = some target) :
+    observed = 0 := by
+  simp only [activeCleanupGroup] at sent
+  split at sent
+  · assumption
+  · cases sent
+
+theorem activeCleanupTargetsOwnedUnreapedGroup (pid limit observed target : Int) (ready reaped : Bool)
+    (sent : activeCleanupGroup pid limit observed ready reaped = some target) :
+    observed = 0 ∧ captureChild pid limit ∧ ready = true ∧ reaped = false ∧ target = -pid := by
+  simp only [activeCleanupGroup] at sent
+  split at sent
+  · rename_i live
+    simp only [ownedGroup] at sent
+    split at sent
+    · rename_i owned
+      exact ⟨live, owned.1, owned.2.1, owned.2.2, (Option.some.inj sent).symm⟩
+    · cases sent
+  · cases sent
+
+theorem observedExitHasNoCleanupTarget (pid limit : Int) (ready reaped : Bool) :
+    activeCleanupGroup pid limit pid ready reaped = none := by
+  by_cases zero : pid = 0
+  · subst pid
+    simp [activeCleanupGroup, ownedGroup, captureChild]
+  · simp [activeCleanupGroup, zero]
+
 theorem unconfirmedCaptureHasNoSignalTarget (pid limit : Int) :
     signalTarget .stopping .stopGroup pid limit false = none := by
   simp [signalTarget, ownedGroup]
