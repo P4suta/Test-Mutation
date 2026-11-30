@@ -50,7 +50,9 @@ sub TIEHANDLE ( $class, $capture, $stream ) {
 
 sub PRINT ( $self, @values ) {
     die "captured $self->{stream} is closed\n" if $self->{closed};
-    return $self->{capture}->_append( $self->{stream}, @values );
+    my $content = join( defined $, ? $, : q{}, @values );
+    $content .= $\ if defined $\;
+    return $self->{capture}->_append( $self->{stream}, $content );
 }
 
 sub PRINTF ( $self, $format, @values ) {
@@ -59,7 +61,8 @@ sub PRINTF ( $self, $format, @values ) {
 
 sub WRITE ( $self, $content, $length, $offset = 0 ) {
     my $slice = substr $content, $offset, $length;
-    $self->PRINT($slice);
+    die "captured $self->{stream} is closed\n" if $self->{closed};
+    $self->{capture}->_append( $self->{stream}, $slice );
     return length $slice;
 }
 
