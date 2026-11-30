@@ -31,6 +31,31 @@ sub _drain {
     return \%bytes;
 }
 
+sub _become_child {
+    my ( $arg, $output, $output_writer, $errors, $error_writer ) = @_;
+    my $session = POSIX::setsid();
+    POSIX::_exit(125) if !defined $session || $session != $$ || getpgrp(0) != $$;
+    close $output;
+    close $errors;
+    open STDIN,  '<',  File::Spec->devnull or POSIX::_exit(125);
+    open STDOUT, '>&', $output_writer      or POSIX::_exit(125);
+    open STDERR, '>&', $error_writer       or POSIX::_exit(125);
+    close $output_writer;
+    close $error_writer;
+    binmode STDOUT;
+    binmode STDERR;
+    STDOUT->autoflush(1);
+    STDERR->autoflush(1);
+    my $status = eval { $arg->{code}->() };
+
+    if ($@) {
+        print STDERR $@;
+        POSIX::_exit(125);
+    }
+    POSIX::_exit( defined $status ? $status : 125 );
+    return;
+}
+
 sub capture_owned_process {
     my (%arg) = @_;
     die "capture code is required\n"            if ref $arg{code} ne 'CODE';
@@ -42,24 +67,7 @@ sub capture_owned_process {
     my $pid = fork;
     die "fork capture child: $!\n" if !defined $pid;
     if ( !$pid ) {
-        close $output;
-        close $errors;
-        open STDIN,  '<',  File::Spec->devnull or POSIX::_exit(125);
-        open STDOUT, '>&', $output_writer      or POSIX::_exit(125);
-        open STDERR, '>&', $error_writer       or POSIX::_exit(125);
-        close $output_writer;
-        close $error_writer;
-        binmode STDOUT;
-        binmode STDERR;
-        STDOUT->autoflush(1);
-        STDERR->autoflush(1);
-        my $status = eval { $arg{code}->() };
-
-        if ($@) {
-            print STDERR $@;
-            POSIX::_exit(125);
-        }
-        POSIX::_exit( defined $status ? $status : 125 );
+        _become_child( \%arg, $output, $output_writer, $errors, $error_writer );
     }
 
     close $output_writer or die "close output writer: $!\n";
