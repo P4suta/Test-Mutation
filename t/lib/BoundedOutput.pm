@@ -1,0 +1,48 @@
+package BoundedOutput;
+use v5.36;
+use Symbol ();
+
+sub new ( $class, %arg ) {
+    return bless {
+        limit   => $arg{limit},
+        used    => 0,
+        content => { stdout => q{}, stderr => q{} },
+    }, $class;
+}
+
+sub _handle ( $self, $stream ) {
+    my $handle = Symbol::gensym();
+    tie *{$handle}, __PACKAGE__, $self, $stream;
+    return $handle;
+}
+
+sub handles ($self) {
+    return map { $self->_handle($_) } qw(stdout stderr);
+}
+
+sub _append ( $self, $stream, @values ) {
+    my $content = join q{}, @values;
+    my $length  = length $content;
+    die "captured output exceeds $self->{limit}-byte limit\n" if $self->{used} + $length > $self->{limit};
+    $self->{content}{$stream} .= $content;
+    $self->{used} += $length;
+    return 1;
+}
+
+sub stdout ($self) {
+    return $self->{content}{stdout};
+}
+
+sub stderr ($self) {
+    return $self->{content}{stderr};
+}
+
+sub TIEHANDLE ( $class, $capture, $stream ) {
+    return bless { capture => $capture, stream => $stream }, $class;
+}
+
+sub PRINT ( $self, @values ) {
+    return $self->{capture}->_append( $self->{stream}, @values );
+}
+
+1;
