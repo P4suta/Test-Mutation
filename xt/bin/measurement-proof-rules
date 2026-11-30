@@ -93,8 +93,8 @@ for my $case (
     [ StartupConfirmedChild   => '? _owned_group_target', '? _owned_child_target', '_startup_target' ],
     [ StartupUnconfirmedGroup => ': _owned_child_target', ': _owned_group_target', '_startup_target' ],
     [
-        UnreapedStartupFailure => '$capture->{supervisor_status} = _wait_child( $capture->{pid} );',
-        '$capture->{supervisor_status} = 0;', '_abort_start'
+        UnreapedStartupFailure => 'my $waited = eval { _reap_until( $capture, $deadline ); 1 };',
+        'my $waited = 1;', '_abort_start'
     ],
     [
         PrematureSupervisorObservation => 'return if $capture->{stopped};',
@@ -123,8 +123,39 @@ for my $case (
     ],
     [
         UnboundedCaptureCleanup =>
-          '$state->{cleanup_deadline} = _now() + $CLEANUP_TIMEOUT if !defined $state->{cleanup_deadline};',
-        '$state->{cleanup_deadline} = undef if !defined $state->{cleanup_deadline};', '_begin_cleanup'
+          '$control->{cleanup_deadline} = _now() + $CLEANUP_TIMEOUT if !defined $control->{cleanup_deadline};',
+        '$control->{cleanup_deadline} = undef if !defined $control->{cleanup_deadline};', '_begin_cleanup'
+    ],
+    [
+        UnboundedOwnershipHandshake => 'my @readable = $select->can_read($remaining);',
+        'my @readable = $select->can_read;', '_confirm_owned'
+    ],
+    [ BlockingCaptureReap => 'waitpid $pid, POSIX::WNOHANG()', 'waitpid $pid, 0', '_wait_child_until' ],
+    [
+        IndependentStartupReapDeadline => '_reap_until( $capture, $deadline )',
+        '_reap_until( $capture, _now() + $CLEANUP_TIMEOUT )', '_abort_start'
+    ],
+    [
+        IndependentFinishReapDeadline => '_reap_until( $capture, $cleanup_deadline )',
+        '_reap_until( $capture, _now() + $CLEANUP_TIMEOUT )', '_finish'
+    ],
+    [
+        IndependentActiveReapDeadline => '_reap_until( $capture, $deadline )',
+        '_reap_until( $capture, _now() + $CLEANUP_TIMEOUT )', '_cleanup_active'
+    ],
+    [
+        LatchedFailedStartupStop => '$capture->{stopped} = 1 if $sent || $! == Errno::ESRCH();',
+        '$capture->{stopped} = 1;', '_stop_starting'
+    ],
+    [
+        EarlyEintrReapRetry =>
+          "die \"wait for capture child: \$!\\n\" if \$waited < 0 && !\$interrupted;\n        my \$remaining = \$deadline - _now();\n        die \"capture cleanup deadline expired\\n\" if \$remaining <= 0;\n        next                                     if \$interrupted;",
+        "die \"wait for capture child: \$!\\n\" if \$waited < 0 && !\$interrupted;\n        next                                     if \$interrupted;\n        my \$remaining = \$deadline - _now();\n        die \"capture cleanup deadline expired\\n\" if \$remaining <= 0;",
+        '_wait_child_until'
+    ],
+    [
+        UnboundedStartupObservation => '_observe_child( $capture, $deadline )',
+        '_observe_child($capture)', '_startup_target'
     ],
   )
 {
@@ -150,9 +181,16 @@ for my $case (
         WallClockWindowsDeadline => 'Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() )',
         'Time::HiRes::time()'
     ],
-    [ MissedWindowsOverflowEnd => '$state->{overflowed} ||',      '!$state->{overflowed} ||' ],
-    [ MissedWindowsDeadlineEnd => '$remaining <= 0',              '$remaining > 0' ],
+    [ MissedWindowsOverflowEnd => '$state->{overflowed} ||', '!$state->{overflowed} ||' ],
+    [
+        MissedWindowsDeadlineEnd => '$state->{overflowed} || $remaining <= 0',
+        '$state->{overflowed} || $remaining > 0'
+    ],
     [ MissedWindowsRootExitEnd => 'defined $exit && !$ended_job', '!defined $exit && !$ended_job' ],
+    [
+        UnboundedWindowsStreamCleanup => '_cleanup_wait( $remaining, $cleanup_deadline )',
+        '$remaining'
+    ],
   )
 {
     my ( $name, $before, $after ) = @$case;
@@ -173,6 +211,36 @@ for my $case (
         '0 | CREATE_UNICODE_ENVIRONMENT'
     ],
     [ RetrylessWindowsJobStop => 'Sleep(1);', 'return ERROR_BUSY;' ],
+    [
+        MissingWindowsCompletionEvent => 'UnregisterWaitEx(process->root_wait, completion)',
+        'UnregisterWaitEx(process->root_wait, INVALID_HANDLE_VALUE)'
+    ],
+    [
+        UnboundedWindowsCallbackWait => 'WaitForSingleObject(completion, tm_remaining(started))',
+        'WaitForSingleObject(completion, INFINITE)'
+    ],
+    [
+        BlockingWindowsOverlappedObservation => 'GetOverlappedResult(stream->pipe, &stream->read, &size, FALSE)',
+        'GetOverlappedResult(stream->pipe, &stream->read, &size, TRUE)'
+    ],
+    [
+        UnboundedWindowsEventWait => 'WaitForSingleObject(stream->read.hEvent, tm_remaining(started))',
+        'WaitForSingleObject(stream->read.hEvent, INFINITE)'
+    ],
+    [
+        PerStreamWindowsReleaseDeadline => 'tm_quiesce(&process->streams[i], started)',
+        'tm_quiesce(&process->streams[i], GetTickCount64())'
+    ],
+    [
+        FreedFailedWindowsUnregister =>
+          "if (!tm_unregister(process, started)) {\n        tm_close(process->job);\n        process->job = NULL;\n        return;\n    }",
+        "if (!tm_unregister(process, started)) {\n        tm_close(process->job);\n        process->job = NULL;\n        HeapFree(GetProcessHeap(), 0, process);\n        return;\n    }"
+    ],
+    [
+        FreedFailedWindowsStreamQuiesce =>
+          "if (!tm_quiesce(&process->streams[i], started)) {\n            tm_close(process->job);\n            process->job = NULL;\n            return;\n        }",
+        "if (!tm_quiesce(&process->streams[i], started)) {\n            tm_close(process->job);\n            process->job = NULL;\n            HeapFree(GetProcessHeap(), 0, process);\n            return;\n        }"
+    ],
     [
         BreakawayWindowsJob => 'EXTENDED_STARTUPINFO_PRESENT |',
         'EXTENDED_STARTUPINFO_PRESENT | CREATE_BREAKAWAY_FROM_JOB |'
