@@ -383,10 +383,10 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
             qr/supervisorReapedAfterGroupStop : Bool := false/, '_finish'
         ],
         [
-            'my $status = eval { _wait_child($worker) };',
-            'my $status = 0;',
+            'my $waited = waitpid $pid, POSIX::WNOHANG();',
+            'my $waited = $pid;',
             qr/workerStatusAfterExactWait : Bool := false/,
-            '_become_supervisor'
+            '_supervise_worker'
         ],
         [
             'POSIX::pause() while 1;',                        'POSIX::_exit(0);',
@@ -467,7 +467,6 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
 
     for my $case (
         [ 'my $session = POSIX::setsid();', 'my $session = $$;', qr/dedicated capture session/ ],
-        [ 'waitpid $pid, 0',                'waitpid -1, 0',     qr/exact capture child wait/ ],
         [
             'waitpid $capture->{pid}, POSIX::WNOHANG()',
             'waitpid $capture->{pid}, 0',
@@ -673,6 +672,18 @@ subtest 'bounded capture proofs have independent generated inputs' => sub {
     like $checker, qr/MissingExtendedStartupInfo/,            'the checker rejects an inactive creation attribute list';
     like $checker, qr/RetrylessWindowsJobStop/,               'the checker rejects an active-process polling exit';
     like $checker, qr/BreakawayWindowsJob/,                   'the checker rejects a Job breakaway flag';
+
+    my $capture_model = Test::Mutation::Source::read_bytes('xt/proofs/BoundedProcessCapture.lean');
+    like $capture_model, qr/structure ProcessNode/, 'the POSIX proof models process ancestry and groups';
+    like $capture_model, qr/theorem groupOnlyStopMissesDetachedDescendant/,
+      'a detached session is a checked counterexample to group-only cleanup';
+    like $capture_model, qr/theorem adoptedDescendantIsDirectChild/, 'subreaper adoption establishes direct custody';
+    like $capture_model, qr/theorem drainedCustodyHasNoDirectChild/,
+      'draining enumerated children exhausts supervisor custody';
+    like $capture_model, qr/theorem ownershipConfirmationStartsWorker/,
+      'the startup model releases code only after ownership confirmation';
+    like $capture_model, qr/theorem treeStopDrainsDescendants/,
+      'the cleanup model reaches descendant exhaustion before status publication';
 
     my $windows_model = Test::Mutation::Source::read_bytes('xt/proofs/BoundedWindowsProcessCapture.lean');
     like $windows_model, qr/inductive JobDrainPhase/,        'the Windows proof models Job cleanup states';
