@@ -2,8 +2,9 @@ use v5.36;
 use Test2::V0;
 use File::Temp ();
 use JSON::PP   ();
-use lib 't/e2e/lib', 't/contract/lib';
-use Fixture qw(copy_of write_file);
+use lib 't/e2e/lib', 't/contract/lib', 't/lib';
+use BoundedProcessCapture qw(capture_owned_process);
+use Fixture               qw(copy_of write_file);
 use World;
 use Test::Mutation::Mutant::Generator;
 use Test::Mutation::Report::Json;
@@ -11,6 +12,22 @@ use Test::Mutation::Runner;
 use Test::Mutation::Settings;
 use Test::Mutation::Store::History;
 use Test::Mutation::Store::Key;
+
+sub lookup_output (@command) {
+    my $result = capture_owned_process(
+        output_limit => 4 * 1024 * 1024,
+        timeout      => 30,
+        code         => sub { exec { $command[0] } @command or die "exec $command[0]: $!" },
+    );
+    my @failures;
+    push @failures, "signal $result->{signal}" if $result->{signal};
+    push @failures, 'output limit'             if $result->{overflowed};
+    push @failures, 'time limit'               if $result->{timed_out};
+    push @failures, map { "cleanup: $_" } $result->{cleanup_errors}->@*;
+    push @failures, "exit $result->{exit}" if $result->{exit};
+    die 'lookup escaped containment: ' . join( ', ', @failures ) . "\n$result->{stderr}" if @failures;
+    return split /(?<=\n)/, $result->{stdout};
+}
 
 subtest 'an updated analysis rule appears in the catalog while previous verdicts remain visible' => sub {
     my $project = File::Temp::tempdir( CLEANUP => 1 );
@@ -220,10 +237,8 @@ do './bin/mutation';
 die $@ || $!;
 PERL
     for my $arguments ( [ 'show', $id ], ['list'] ) {
-        open my $child, q{-|}, $^X, '-Ilib', $probe, '--root', $root, @$arguments
-          or die "start the lookup: $!";
-        my @output = readline $child;
-        ok close($child),                        "$arguments->[0] exits successfully";
+        my @output = lookup_output( $^X, '-Ilib', $probe, '--root', $root, @$arguments );
+        pass "$arguments->[0] exits successfully";
         ok scalar( grep { /\Q$id\E/ } @output ), "$arguments->[0] displays the measured mutant";
         my @modules = grep { m{\Aloaded Test/Mutation/(?:Runner|Merge)[.]pm\n\z} } @output;
         is \@modules, [], "$arguments->[0] runs without loading the test runner or merging reports";
@@ -258,10 +273,9 @@ PERL
         my ( $version, $generated ) = @$case;
         for my $arguments ( [ 'show', $id ], ['list'] ) {
             my $label = "$arguments->[0] with parser $version";
-            open my $child, q{-|}, $^X, '-Ilib', $probe, $INC{'PPIx/Regexp.pm'}, $version, '--root', $root, @$arguments
-              or die "start the lookup: $!";
-            my @output = readline $child;
-            ok close($child),                        "$label exits successfully";
+            my @output =
+              lookup_output( $^X, '-Ilib', $probe, $INC{'PPIx/Regexp.pm'}, $version, '--root', $root, @$arguments );
+            pass "$label exits successfully";
             ok scalar( grep { /\Q$id\E/ } @output ), "$label displays the measured mutant";
             is [ grep { /\A(?:parser|generated) / } @output ], [ "parser $version\n", "generated $generated\n" ],
               "$label only regenerates a catalog made with a different parser";
