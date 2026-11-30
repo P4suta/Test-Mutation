@@ -299,7 +299,7 @@ subtest 'a failed group stop still has a finite cleanup deadline' => sub {
     {
         local $BoundedProcessCapture::CLEANUP_TIMEOUT = 0.05;
         local $BoundedProcessCapture::DELIVER         = sub {
-            $! = Errno::EPERM();
+            local $! = Errno::EPERM();
             return 0;
         };
         local $SIG{ALRM} = sub { die "failed stop capture stalled\n" };
@@ -325,6 +325,102 @@ subtest 'a failed group stop still has a finite cleanup deadline' => sub {
     like $error, qr/capture cleanup deadline expired/,              'the cleanup deadline remains visible';
     cmp_ok $elapsed, '<', 1, 'cleanup returns before the captured child exits';
     BoundedProcessCapture->can('_cleanup_active')->();
+};
+
+subtest 'an observer failure cannot bypass the cleanup deadline' => sub {
+    my ( $lived, $error, $elapsed );
+    {
+        local $BoundedProcessCapture::CLEANUP_TIMEOUT = 0.05;
+        local $BoundedProcessCapture::DELIVER         = sub {
+            local $! = Errno::EPERM();
+            return 0;
+        };
+        local $SIG{ALRM} = sub { die "observer cleanup stalled\n" };
+        my $started = Time::HiRes::time();
+        alarm 2;
+        $lived = eval {
+            capture_owned_process(
+                output_limit => 64,
+                timeout      => 3,
+                signal_when  => sub { die "observer failed\n" },
+                code         => sub {
+                    Time::HiRes::sleep(3);
+                    return 0;
+                },
+            );
+            1;
+        };
+        $error   = $@;
+        $elapsed = Time::HiRes::time() - $started;
+        alarm 0;
+    }
+    ok !$lived, 'the observer failure leaves the capture';
+    like $error, qr/observer failed/, 'the observer failure remains primary';
+    cmp_ok $elapsed, '<', 1, 'exception cleanup returns before the child exits';
+    BoundedProcessCapture->can('_cleanup_active')->();
+};
+
+subtest 'END cleanup has one finite deadline for every active child' => sub {
+    my $start   = BoundedProcessCapture->can('_start');
+    my $capture = $start->(
+        {
+            output_limit => 64,
+            timeout      => 3,
+            code         => sub {
+                Time::HiRes::sleep(3);
+                return 0;
+            },
+        }
+    );
+    my $elapsed;
+    {
+        local $BoundedProcessCapture::CLEANUP_TIMEOUT = 0.05;
+        local $BoundedProcessCapture::DELIVER         = sub {
+            local $! = Errno::EPERM();
+            return 0;
+        };
+        local $SIG{ALRM} = sub { die "END cleanup stalled\n" };
+        my $started = Time::HiRes::time();
+        alarm 2;
+        BoundedProcessCapture->can('_cleanup_active')->();
+        $elapsed = Time::HiRes::time() - $started;
+        alarm 0;
+    }
+    cmp_ok $elapsed, '<', 1, 'active cleanup returns before an unresponsive child exits';
+    BoundedProcessCapture->can('_cleanup_active')->();
+    if ( CORE::kill 0, $capture->{pid} ) {
+        CORE::kill 'KILL', -$capture->{pid};
+        waitpid $capture->{pid}, 0;
+    }
+};
+
+subtest 'the ownership handshake shares the capture deadline' => sub {
+    my ( $lived, $error, $elapsed );
+    {
+        no warnings 'redefine';
+        local *BoundedProcessCapture::_become_supervisor = sub {    ## no critic (Variables::ProtectPrivateVars)
+            Time::HiRes::sleep(3);
+            POSIX::_exit(0);
+        };
+        local $BoundedProcessCapture::CLEANUP_TIMEOUT = 0.05;
+        local $SIG{ALRM} = sub { die "ownership handshake stalled\n" };
+        my $started = Time::HiRes::time();
+        alarm 2;
+        $lived = eval {
+            capture_owned_process(
+                output_limit => 64,
+                timeout      => 0.05,
+                code         => sub { return 0 },
+            );
+            1;
+        };
+        $error   = $@;
+        $elapsed = Time::HiRes::time() - $started;
+        alarm 0;
+    }
+    ok !$lived, 'an unconfirmed supervisor leaves the capture';
+    like $error, qr/capture ownership deadline expired/, 'the startup failure names its deadline';
+    cmp_ok $elapsed, '<', 1, 'startup returns before the unconfirmed supervisor exits';
 };
 
 subtest 'a startup error stops and reaps the forked child' => sub {
