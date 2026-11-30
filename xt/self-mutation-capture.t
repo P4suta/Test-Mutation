@@ -92,6 +92,12 @@ local *STDOUT = $stdout;
 local *STDERR = $stderr;
 PERL
     is violations($bounded_handles), [], 'two handles share one explicit in-process byte limit';
+    my $one_bounded_handle = <<'PERL';
+my $capture = BoundedOutput->new(limit => 1024);
+my ($stdout) = $capture->handles;
+local *STDOUT = $stdout;
+PERL
+    is violations($one_bounded_handle), [], 'one bounded stream inherits the other stream from its bounded parent';
 };
 
 subtest 'the gate rejects capture in reachable support without scanning unrelated helpers' => sub {
@@ -150,6 +156,6 @@ my $exceptions = {
 };
 Gate::findings( 'self-mutation capture', SelfMutationCaptureGate::apply_exceptions( \@found, $exceptions ) );
 Gate::checked( 'self-mutation files', scalar @$files, at_least => 80 );
-Gate::checked( 'capture patterns',    23,             at_least => 23 );
+Gate::checked( 'capture patterns',    24,             at_least => 24 );
 
 done_testing;
