@@ -1,5 +1,6 @@
 use v5.36;
 use Test2::V0;
+use Time::HiRes ();
 use lib 't/lib';
 use BoundedWindowsCaptureProcess;
 use BoundedWindowsProcessCapture ();
@@ -53,5 +54,22 @@ is [ $normal->@{qw(exit stdout stderr timed_out overflowed)}, $completed->ended 
 my $failed = BoundedWindowsCaptureProcess->new( read_error => "observation failed\n" );
 like dies { observe($failed) }, qr/\Aobservation failed\n/, 'the observation exception remains primary';
 is $failed->ended, 1, 'an observation exception ends the whole Windows job once';
+
+my $stuck = BoundedWindowsCaptureProcess->new( exit => 0 );
+my $tick  = 0;
+my ( $error, $elapsed );
+{
+    local $BoundedWindowsProcessCapture::CLEANUP_TIMEOUT = 0.05;
+    local $SIG{ALRM} = sub { die "Windows stream cleanup stalled\n" };
+    my $started = Time::HiRes::time();
+    alarm 2;
+    $error = dies {
+        observe( $stuck, clock => sub { $tick += 0.02; return $tick } )
+    };
+    $elapsed = Time::HiRes::time() - $started;
+    alarm 0;
+}
+like $error, qr/Windows capture cleanup deadline expired/, 'open streams cannot outlive the Job cleanup deadline';
+cmp_ok $elapsed, '<', 1, 'Windows stream cleanup returns before the outer alarm';
 
 done_testing;

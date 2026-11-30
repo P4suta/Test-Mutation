@@ -24,6 +24,10 @@ static DWORD mode;
 static DWORD last_wait;
 static DWORD queries;
 static ULONGLONG ticks;
+static HANDLE unregister_completion;
+static BOOL overlapped_wait;
+static BOOL freed;
+static BOOL job_closed;
 
 static BOOL WINAPI
 fake_terminate(HANDLE job, UINT code)
@@ -36,8 +40,9 @@ fake_terminate(HANDLE job, UINT code)
 static DWORD WINAPI
 fake_wait(HANDLE process, DWORD milliseconds)
 {
-    (void)process;
     last_wait = milliseconds;
+    if (process == (HANDLE)3)
+        return mode == 2 ? WAIT_TIMEOUT : WAIT_OBJECT_0;
     return mode ? WAIT_OBJECT_0 : WAIT_TIMEOUT;
 }
 
@@ -50,11 +55,11 @@ fake_query(HANDLE job, JOBOBJECTINFOCLASS kind, LPVOID information, DWORD size, 
     (void)size;
     (void)returned;
     ++queries;
-    if (mode && queries > 4) {
+    if (mode == 1 && queries > 4) {
         SetLastError(ERROR_GEN_FAILURE);
         return FALSE;
     }
-    accounting->ActiveProcesses = mode ? 1 : 0;
+    accounting->ActiveProcesses = mode == 1 ? 1 : 0;
     return TRUE;
 }
 
@@ -71,11 +76,60 @@ fake_sleep(DWORD milliseconds)
     (void)milliseconds;
 }
 
+static BOOL WINAPI
+fake_unregister(HANDLE wait, HANDLE completion)
+{
+    (void)wait;
+    unregister_completion = completion;
+    return TRUE;
+}
+
+static BOOL WINAPI
+fake_cancel(HANDLE pipe, LPOVERLAPPED read)
+{
+    (void)pipe;
+    (void)read;
+    return TRUE;
+}
+
+static BOOL WINAPI
+fake_overlapped(HANDLE pipe, LPOVERLAPPED read, LPDWORD size, BOOL wait)
+{
+    (void)pipe;
+    (void)read;
+    *size = 0;
+    overlapped_wait = wait;
+    return TRUE;
+}
+
+static BOOL WINAPI
+fake_close(HANDLE handle)
+{
+    if (handle == (HANDLE)1)
+        job_closed = TRUE;
+    return TRUE;
+}
+
+static BOOL WINAPI
+fake_free(HANDLE heap, DWORD flags, LPVOID memory)
+{
+    (void)heap;
+    (void)flags;
+    (void)memory;
+    freed = TRUE;
+    return TRUE;
+}
+
 #define TerminateJobObject fake_terminate
 #define WaitForSingleObject fake_wait
 #define QueryInformationJobObject fake_query
 #define GetTickCount64 fake_ticks
 #define Sleep fake_sleep
+#define UnregisterWaitEx fake_unregister
+#define CancelIoEx fake_cancel
+#define GetOverlappedResult fake_overlapped
+#define CloseHandle fake_close
+#define HeapFree fake_free
 #ifndef PROC_THREAD_ATTRIBUTE_JOB_LIST
 #define PROC_THREAD_ATTRIBUTE_JOB_LIST ProcThreadAttributeValue(13, FALSE, TRUE, FALSE)
 #endif
@@ -90,6 +144,20 @@ reset_process(tm_process *process)
     last_wait = 0;
     queries = 0;
     ticks = 0;
+    unregister_completion = INVALID_HANDLE_VALUE;
+    overlapped_wait = TRUE;
+    freed = FALSE;
+    job_closed = FALSE;
+}
+
+static void
+prepare_release(tm_process *process)
+{
+    reset_process(process);
+    process->root_wait = (HANDLE)4;
+    process->streams[0].pending = TRUE;
+    process->streams[0].pipe = (HANDLE)5;
+    process->streams[0].read.hEvent = (HANDLE)3;
 }
 
 int
@@ -109,6 +177,18 @@ main(void)
     error = tm_stop(&process);
     if (error != ERROR_TIMEOUT || queries > 4 || process.stopped)
         return 20;
+
+    mode = 2;
+    prepare_release(&process);
+    tm_release(&process);
+    if (freed || unregister_completion != NULL || overlapped_wait || !job_closed)
+        return 30;
+
+    mode = 3;
+    prepare_release(&process);
+    tm_release(&process);
+    if (!freed || unregister_completion != NULL || overlapped_wait || last_wait > TM_STOP_TIMEOUT_MILLISECONDS)
+        return 40;
     return 0;
 }
 C
