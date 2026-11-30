@@ -63,7 +63,7 @@ verify_axioms( 'Contracts', 'Measurement',
 capture_rules('BoundedProcessCaptureRules');
 checked('BoundedProcessCapture');
 verify_axioms( 'BoundedProcessCaptureContracts', 'BoundedProcessCapture',
-    qw(sharedBudgetConserved retainedBytesWithinBudget discardedReadReportsOverflow overflowStopsRetention unconfirmedCaptureHasNoSignalTarget reapedCaptureHasNoSignalTarget stopTargetsOwnedGroup normalCompletionSendsNoSignal activeCleanupRequiresLiveObservation observedExitHasNoCleanupTarget)
+    qw(sharedBudgetConserved retainedBytesWithinBudget discardedReadReportsOverflow overflowStopsRetention unconfirmedCaptureHasNoSignalTarget reapedCaptureHasNoSignalTarget stopTargetsOwnedGroup normalCompletionSendsNoSignal activeCleanupRequiresLiveObservation activeCleanupTargetsOwnedUnreapedGroup observedExitHasNoCleanupTarget)
 );
 system( 'leanchecker',
     qw(Rules Measurement Contracts BoundedProcessCaptureRules BoundedProcessCapture BoundedProcessCaptureContracts) )
@@ -114,14 +114,18 @@ for my $case (
 
 my $capture_declaration = declarations('BoundedProcessCapture.lean');
 for my $case (
-    [ OverRetainedCaptureRead => 'readConservesSharedBudget',    'overflowStopsRetention' ],
-    [ GrowingCaptureBudget    => 'readConservesSharedBudget',    'overflowStopsRetention' ],
-    [ MissedCaptureOverflow   => 'discardedReadReportsOverflow', 'overflowStopsRetention' ],
-    [ PositiveCaptureGroup    => 'stopTargetsOwnedGroup' ],
-    [ UnconfirmedCaptureGroup => 'unconfirmedCaptureHasNoSignalTarget' ],
-    [ ReapedCaptureGroup      => 'reapedCaptureHasNoSignalTarget' ],
+    [ OverRetainedCaptureRead => 'readConservesSharedBudget',           'overflowStopsRetention' ],
+    [ GrowingCaptureBudget    => 'readConservesSharedBudget',           'overflowStopsRetention' ],
+    [ MissedCaptureOverflow   => 'discardedReadReportsOverflow',        'overflowStopsRetention' ],
+    [ PositiveCaptureGroup    => 'stopTargetsOwnedGroup',               'activeCleanupTargetsOwnedUnreapedGroup' ],
+    [ UnconfirmedCaptureGroup => 'unconfirmedCaptureHasNoSignalTarget', 'activeCleanupTargetsOwnedUnreapedGroup' ],
+    [ ReapedCaptureGroup      => 'reapedCaptureHasNoSignalTarget',      'activeCleanupTargetsOwnedUnreapedGroup' ],
     [ NormalCompletionStop    => 'normalCompletionSendsNoSignal' ],
-    [ ReusedCaptureGroup      => 'observedExitHasNoCleanupTarget', 'activeCleanupRequiresLiveObservation' ],
+    [
+        ReusedCaptureGroup => 'observedExitHasNoCleanupTarget',
+        'activeCleanupRequiresLiveObservation',
+        'activeCleanupTargetsOwnedUnreapedGroup'
+    ],
   )
 {
     my ( $variant, @obligations ) = @$case;
