@@ -109,22 +109,56 @@ tm_stop(tm_process *process)
     }
 }
 
+static DWORD
+tm_remaining(ULONGLONG started)
+{
+    ULONGLONG elapsed = GetTickCount64() - started;
+    return elapsed >= TM_STOP_TIMEOUT_MILLISECONDS ? 0 : TM_STOP_TIMEOUT_MILLISECONDS - (DWORD)elapsed;
+}
+
+static BOOL
+tm_quiesce(tm_stream *stream, ULONGLONG started)
+{
+    DWORD size, error, waited;
+    if (!stream->pending)
+        return TRUE;
+    if (!CancelIoEx(stream->pipe, &stream->read)) {
+        error = GetLastError();
+        if (error != ERROR_NOT_FOUND)
+            return FALSE;
+    }
+    waited = WaitForSingleObject(stream->read.hEvent, tm_remaining(started));
+    if (waited != WAIT_OBJECT_0)
+        return FALSE;
+    if (!GetOverlappedResult(stream->pipe, &stream->read, &size, FALSE)) {
+        error = GetLastError();
+        if (error != ERROR_OPERATION_ABORTED && error != ERROR_BROKEN_PIPE && error != ERROR_PIPE_NOT_CONNECTED)
+            return FALSE;
+    }
+    stream->pending = FALSE;
+    return TRUE;
+}
+
 static void
 tm_release(tm_process *process)
 {
+    ULONGLONG started;
     size_t i;
     if (!process)
         return;
+    started = GetTickCount64();
     tm_stop(process);
     if (process->root_wait)
-        UnregisterWaitEx(process->root_wait, INVALID_HANDLE_VALUE);
+        UnregisterWaitEx(process->root_wait, NULL);
+    for (i = 0; i < 2; ++i) {
+        if (!tm_quiesce(&process->streams[i], started)) {
+            tm_close(process->job);
+            process->job = NULL;
+            return;
+        }
+    }
     for (i = 0; i < 2; ++i) {
         tm_stream *stream = &process->streams[i];
-        if (stream->pending) {
-            DWORD size;
-            CancelIoEx(stream->pipe, &stream->read);
-            GetOverlappedResult(stream->pipe, &stream->read, &size, TRUE);
-        }
         tm_close(stream->pipe);
         tm_close(stream->read.hEvent);
     }

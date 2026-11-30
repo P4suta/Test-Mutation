@@ -145,7 +145,7 @@ reset_process(tm_process *process)
     queries = 0;
     ticks = 0;
     unregister_completion = INVALID_HANDLE_VALUE;
-    overlapped_wait = TRUE;
+    overlapped_wait = FALSE;
     freed = FALSE;
     job_closed = FALSE;
 }
@@ -181,8 +181,14 @@ main(void)
     mode = 2;
     prepare_release(&process);
     tm_release(&process);
-    if (freed || unregister_completion != NULL || overlapped_wait || !job_closed)
-        return 30;
+    if (freed)
+        return 31;
+    if (unregister_completion != NULL)
+        return 32;
+    if (overlapped_wait)
+        return 33;
+    if (!job_closed)
+        return 34;
 
     mode = 3;
     prepare_release(&process);
