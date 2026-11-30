@@ -397,16 +397,50 @@ sub capture_budget_rules ($capture) {
         '$state->{bytes}{$state->{stream}{fileno($handle)}}.=substr$chunk,0,$keptif$kept;',
         '$state->{remaining}', 'returnlength($chunk)' );
 
-    my $drain = body( $capture, '_drain' );
+    my $drain        = body( $capture, '_drain' );
+    my $drain_handle = body( $capture, '_drain_handle' );
     die 'unknown shared capture budget'
       unless in_order(
-        $drain,
-        'remaining=>$control->{limit},',
-        'my$overflowed=0;',
-        'if(_capture_read($ready,$handle,$state)&&!$overflowed){$overflowed=1;$control->{stop}->();}',
-        '$state->{bytes}{overflowed}=$overflowed;',
+        $drain, 'remaining=>$control->{limit},',
+        'overflowed=>0,',
+        '_drain_handle($ready,$_,$state,$control)for@readable;',
+        '$state->{bytes}{overflowed}=$state->{overflowed};',
         'return$state->{bytes};'
-      ) && count_fragment( $drain, '$control->{stop}->();' ) == 2;
+      )
+      && in_order( $drain_handle, 'returnif!_capture_read($ready,$handle,$state)||$state->{overflowed};',
+        '$state->{overflowed}=1;', '_begin_cleanup($state,$control);' );
+
+    my $clock = body( $capture, '_now' );
+    die 'unknown capture deadline clock'
+      unless $clock eq '{returnTime::HiRes::clock_gettime(Time::HiRes::CLOCK_MONOTONIC());}'
+      || $clock eq '{returnTime::HiRes::time();}';
+    my $monotonic = $clock =~ /CLOCK_MONOTONIC/ ? 1 : 0;
+
+    my $begin  = body( $capture, '_begin_cleanup' );
+    my $expire = body( $capture, '_expire_cleanup' );
+    my $wait   = body( $capture, '_next_wait' );
+    die 'unknown capture cleanup deadline'
+      unless in_order( $begin, '$control->{stop}->();', 'return;}' )
+      && in_order(
+        $expire,
+        'return0if!defined$state->{cleanup_deadline}||$state->{cleanup_deadline}>_now();',
+        'formy$handle($ready->handles){',
+        '$ready->remove($handle);', '$state->{cleanup_expired}=1;', 'return1;}'
+      )
+      && in_order(
+        $wait,
+        'my$next=defined$state->{cleanup_deadline}?$state->{cleanup_deadline}:$state->{deadline};',
+        'my$wait=defined$next?$next-_now():undef;',
+        'return$wait;}'
+      )
+      && in_order(
+        $drain,
+        'lastif_expire_cleanup($ready,$state,$control);',
+        '$state->{bytes}{cleanup_expired}=$state->{cleanup_expired}?1:0;'
+      );
+    my $bounded_cleanup =
+      count_fragment( $begin,
+        '$state->{cleanup_deadline}=_now()+$CLEANUP_TIMEOUTif!defined$state->{cleanup_deadline};' ) == 1;
 
     my %operator = ( '<'  => '<', '>'  => '>', '<=' => '≤', '>=' => '≥', '==' => '=', '!=' => '≠' );
     my %update   = ( '-=' => '-', '+=' => '+' );
@@ -414,19 +448,21 @@ sub capture_budget_rules ($capture) {
         "def keepBytes (count remaining : Nat) : Nat := if count $operator{$keep} remaining then count else remaining",
         "def remainingBytes (remaining kept : Nat) : Nat := remaining $update{$spend} kept",
         "def readOverflow (count kept : Nat) : Bool := count $operator{$overflow} kept",
+        'def monotonicDeadline : Bool := ' .   ( $monotonic       ? 'true' : 'false' ),
+        'def boundedCleanupDrain : Bool := ' . ( $bounded_cleanup ? 'true' : 'false' ),
     );
 }
 
 sub capture_group_decision ($capture) {
     my $group = body( $capture, '_owned_group_target' );
     my ( $ready_guard, $reaped_guard, $negative ) = $group =~
-      /\A\{my\(\$pid,\$ready,\$reaped\)=\@_;returnif(!?\$ready)\|\|(!?\$reaped)\|\|\$pid<2\|\|\$pid>POSIX::INT_MAX\(\);return(-?)\$pid;\}\z/;
+      /\A\{my\(\$pid,\$ready,\$reaped\)=\@_;returnif!defined\$pid\|\|(!?\$ready)\|\|(!?\$reaped)\|\|\$pid<2\|\|\$pid>POSIX::INT_MAX\(\);return(-?)\$pid;\}\z/;
     die 'unknown owned capture group target' unless defined $negative;
 
     my $child_target = body( $capture, '_owned_child_target' );
     die 'unknown owned capture child target'
       unless $child_target eq
-      '{my($pid,$ready,$reaped)=@_;returnif!$ready||$reaped||$pid<2||$pid>POSIX::INT_MAX();return$pid;}';
+      '{my($pid,$ready,$reaped)=@_;returnif!defined$pid||!$ready||$reaped||$pid<2||$pid>POSIX::INT_MAX();return$pid;}';
 
     my $ready  = $ready_guard eq '!$ready'  ? 'true'   : 'false';
     my $reaped = $reaped_guard eq '$reaped' ? 'false'  : 'true';
@@ -445,7 +481,7 @@ sub capture_observation_rule ($capture) {
         '{my($capture)=@_;return0if$capture->{reaped};while(1){',
         'my$waited=waitpid$capture->{pid},POSIX::WNOHANG();',
         "return1if$live;",
-        'if($waited==$capture->{pid}){$capture->{status}=$?;$capture->{reaped}=1;return0;}',
+        'if($waited==$capture->{pid}){$capture->{supervisor_status}=$?;$capture->{reaped}=1;return0;}',
         'nextif$waited<0&&$!==Errno::EINTR();',
         'push@{$capture->{cleanup_errors}},"observe capture child: $!";',
         'return0;}return;}'
@@ -455,14 +491,90 @@ sub capture_observation_rule ($capture) {
       . "if $condition then ownedGroup pid limit ready reaped else none";
 }
 
+sub capture_startup_target_rule ($capture) {
+    my $startup = body( $capture, '_startup_target' );
+    my ( $confirmed, $fallback ) = $startup =~
+      /return\$owned\?(_owned_(?:group|child)_target)\(\$capture->\{pid\},\$owned,\$capture->\{reaped\}\):(_owned_(?:group|child)_target)\(\$capture->\{pid\},1,\$capture->\{reaped\}\);/;
+    die 'unknown startup capture target'
+      unless defined $confirmed
+      && defined $fallback
+      && in_order(
+        $startup, '{my($capture)=@_;', 'returnif!_observe_child($capture);',
+        'my$owned=$capture->{owned};',
+        'my$group=eval{getpgrp$capture->{pid}};',
+        '$owned=1ifdefined$group&&$group==$capture->{pid};',
+        'return$owned?'
+      );
+    my %target = ( _owned_group_target => 'ownedGroup', _owned_child_target => 'ownedRoot' );
+    return 'def startupTarget (pid limit : Int) (live confirmed reaped : Bool) : Option Int := '
+      . "if live = true then if confirmed = true then $target{$confirmed} pid limit true reaped else $target{$fallback} pid limit true reaped else none";
+}
+
+sub capture_startup_lifecycle_rules ($capture) {
+    my $confirm = body( $capture, '_confirm_owned' );
+    die 'unknown worker ownership handshake'
+      unless in_order(
+        $confirm,
+        'my($worker)=$record=~/\A([1-9][0-9]*)\n\z/;',
+        'if!defined$worker||$worker>POSIX::INT_MAX();',
+        '$capture->{owned}=1;', '$capture->{root_pid}=0+$worker;',
+        'return$capture->{owned};}'
+      );
+
+    my $start    = body( $capture, '_start' );
+    my @boundary = map { index( $start, $_ ) } (
+        'my$previous=_block_signals();',                'my$pid=fork;',
+        '$ACTIVE{$pid}={owner=>$$,capture=>$capture};', '_restore_start_signals($capture);',
+        '_confirm_owned($ready,$capture)'
+    );
+    die 'unknown startup capture registration' if grep { $_ < 0 } @boundary;
+    my $registered = 1;
+    for my $index ( 1 .. $#boundary ) {
+        $registered = 0 if $boundary[ $index - 1 ] >= $boundary[$index];
+    }
+    die 'unknown startup capture state'
+      unless in_order(
+        $start,                    'pid=>$pid,',
+        'owned=>0,',               'status_pipe=>$status,',
+        'reaped=>0,',              'starting=>1,',
+        'signal_mask=>$previous,', 'startup_handles=>[',
+        '$capture->{starting}=0;', 'delete$capture->{startup_handles};',
+        '_abort_start($capture,$@,'
+      );
+
+    my $abort = body( $capture, '_abort_start' );
+    die 'unknown startup capture cleanup'
+      unless in_order(
+        $abort,                             'eval{_restore_start_signals($capture);1}',
+        'eval{_stop_starting($capture);1}', '_close_capture($capture->{cleanup_errors},@handles);',
+        'if(!$capture->{reaped}){',         'delete$ACTIVE{$capture->{pid}}if$capture->{reaped};',
+        'die$primary;}'
+      );
+    my $reaps = in_order(
+        $abort,                  '$capture->{supervisor_status}=_wait_child($capture->{pid});',
+        '$capture->{reaped}=1;', 'delete$ACTIVE{$capture->{pid}}if$capture->{reaped};'
+    );
+
+    return (
+        'def startupRegisteredBeforeSignals : Bool := ' . ( $registered ? 'true' : 'false' ),
+        'def startupFailureReaps : Bool := ' .            ( $reaps      ? 'true' : 'false' ),
+    );
+}
+
 sub check_capture_identity_operations ($capture) {
-    my $child = body( $capture, '_become_child' );
+    my $child = body( $capture, '_become_supervisor' );
     die 'unknown dedicated capture session'
       unless in_order(
-        $child, '{my($child)=@_;', 'my$session=POSIX::setsid();',
+        $child,
+        '{my($child)=@_;',
+        'my$session=POSIX::setsid();',
         'POSIX::_exit(125)if!defined$session||$session!=$$||getpgrp(0)!=$$;',
-        'syswrite($child->{ready_writer},q{.})==1orPOSIX::_exit(125);'
-      );
+        'my$worker=fork;',
+        '_become_worker($child)if!$worker;',
+        '_write_record($child->{ready_writer},"$worker\n")',
+        'eval{_restore_signals($child->{signal_mask});1}',
+        '_write_record($child->{status_writer},"$status\n")'
+      ) && count_fragment( $child, "CORE::kill'KILL',-\$\$" ) == 6;
 
     my $wait = body( $capture, '_wait_child' );
     die 'unknown exact capture child wait'
@@ -471,7 +583,7 @@ sub check_capture_identity_operations ($capture) {
 
     my @operations = sort map { $_->content } process_calls($capture);
     die 'unverified capture process call: ' . join( q{ }, @operations )
-      unless join( q{ }, @operations ) eq 'CORE::kill waitpid waitpid';
+      unless join( q{ }, @operations ) eq join( q{ }, ('CORE::kill') x 7, ('waitpid') x 2 );
     die 'unknown capture signal adapter'
       if index( compact($capture), 'our$DELIVER=sub{returnCORE::kill$_[0],$_[1]};' ) < 0;
     return;
@@ -483,72 +595,116 @@ sub check_capture_signal_paths ($capture) {
       unless in_order(
         $stop,
         '{my($capture)=@_;returnif$capture->{stopped};',
-        'returnif!_observe_child($capture);',
         'my$target=_owned_group_target(',
         'returnif!defined$target;', q{my$sent=$DELIVER->('KILL',$target);}, 'return;}'
       )
       && $stop =~ /_owned_group_target\(\@\{\$capture\}\{qw\(pid\s+owned\s+reaped\)\}\)/
-      && count_fragment( $stop, '_observe_child($capture)' ) == 1
       && count_fragment( $stop, '$DELIVER->' ) == 1;
+    my $keeps_token = count_fragment( $stop, '_observe_child($capture)' ) == 0
+      && index( $stop, '$capture->{reaped}=1;' ) < 0;
 
     my $signal_root = body( $capture, '_signal_root' );
     die 'unknown explicit capture root signal'
       unless in_order( $signal_root, '{my($capture,$signal)=@_;', 'my$target=_owned_child_target(',
         'returnif!defined$target;', '$DELIVER->($signal,$target);', 'return;}' )
-      && $signal_root =~ /_owned_child_target\(\@\{\$capture\}\{qw\(pid\s+owned\s+reaped\)\}\)/
+      && $signal_root =~ /_owned_child_target\(\@\{\$capture\}\{qw\(root_pid\s+owned\s+worker_done\)\}\)/
       && count_fragment( $signal_root, '$DELIVER->' ) == 1;
-
-    my $start = body( $capture, '_start' );
-    die 'unknown capture ownership confirmation'
-      unless in_order( $start, 'my$pid=fork;', 'my$owned=_confirm_owned($ready);',
-        'pid=>$pid,', 'owned=>$owned,', 'reaped=>0,' );
-    return;
+    return $keeps_token;
 }
 
 sub check_active_capture_cleanup ($capture) {
     my $entry = body( $capture, 'capture_owned_process' );
-    die 'unknown active capture registration'
+    die 'unknown active capture lifetime release'
       unless in_order(
         $entry, 'my$capture=_start(\%arg);',
-        '$ACTIVE{$capture->{pid}}={owner=>$$,capture=>$capture};',
         '$result=_finish($capture,\%arg);',
-        'delete$ACTIVE{$capture->{pid}};',
+        'delete$ACTIVE{$capture->{pid}}if$capture->{reaped};',
         'die$errorif!$finished;', 'return$result;}'
       );
 
     my $cleanup = body( $capture, '_cleanup_active' );
     die 'unknown interrupted capture cleanup'
       unless in_order(
-        $cleanup,                         'formy$pid(sort{$a<=>$b}keys%ACTIVE){',
-        'my$active=$ACTIVE{$pid};',       'nextif$active->{owner}!=$$;',
-        'my$capture=$active->{capture};', 'eval{_stop($capture);1}',
-        'if(!$capture->{reaped}){',       '$capture->{status}=_wait_child($capture->{pid});',
-        '$capture->{reaped}=1;',          'delete$ACTIVE{$pid};',
+        $cleanup,                                   'formy$pid(sort{$a<=>$b}keys%ACTIVE){',
+        'my$active=$ACTIVE{$pid};',                 'nextif$active->{owner}!=$$;',
+        'my$capture=$active->{capture};',           'my$stop=$capture->{starting}?\&_stop_starting:\&_stop;',
+        'eval{_restore_start_signals($capture);1}', 'eval{$stop->($capture);1}',
+        'if(!$capture->{reaped}){',                 '$capture->{supervisor_status}=_wait_child($capture->{pid});',
+        '$capture->{reaped}=1;',                    'delete$ACTIVE{$pid};',
         'return;}'
-      ) && count_fragment( $cleanup, '_stop($capture)' ) == 1;
+      ) && count_fragment( $cleanup, '$stop->($capture)' ) == 1;
     die 'unknown active capture exit hook'
       if index( compact($capture), 'END{my$status=$?;_cleanup_active();$?=$status;}' ) < 0;
     return;
 }
 
-sub capture_normal_stop ($capture) {
+sub capture_supervisor_rules ($capture) {
+    my $supervisor  = body( $capture, '_become_supervisor' );
+    my $worker_wait = in_order(
+        $supervisor,
+        'my$status=eval{_wait_child($worker)};',
+        '_write_record($child->{status_writer},"$status\n")'
+    );
+    my $holds_token = in_order(
+        $supervisor,
+        '_write_record($child->{status_writer},"$status\n")',
+        'close$child->{status_writer}',
+        'POSIX::pause()while1;'
+    );
+
+    my $drain        = body( $capture, '_drain' );
+    my $drain_handle = body( $capture, '_drain_handle' );
+    die 'unknown worker status capture'
+      unless in_order(
+        $drain,
+        '{my($output,$errors,$status,$control)=@_;',
+        'status_handle=>fileno($status),',
+        '_drain_handle($ready,$_,$state,$control)for@readable;',
+        '$state->{bytes}{worker_status}=$state->{worker_status};'
+      )
+      && in_order(
+        $drain_handle,
+        'if(fileno($handle)==$state->{status_handle}){',
+        '_capture_status($ready,$handle,$state)',
+        '_begin_cleanup($state,$control);', 'return;}'
+      );
+    my $status_independent = index( $drain, 'IO::Select->new($output,$errors,$status);' ) >= 0;
+
+    my $begin = body( $capture, '_begin_cleanup' );
+    my $worker_stops =
+      in_order( $drain_handle, '$control->{complete}->($state->{worker_status});', '_begin_cleanup($state,$control);' )
+      && in_order( $begin, '$control->{stop}->();', '$state->{cleanup_deadline}=' );
+
     my $finish = body( $capture, '_finish' );
-    die 'unknown confirmed capture reap'
-      unless $finish =~
-      /my\$status=\$capture->\{status\};if\(!\$capture->\{reaped\}\)\{my\$waited=eval\{\$status=_wait_child\(\$capture->\{pid\}\);\$capture->\{reaped\}=1;1;\};/
-      && count_fragment( $finish, '$capture->{reaped}=1;' ) == 1;
-    my $normal = index( $finish, '_stop($capture);my$status=$capture->{status};' ) >= 0 ? 1 : 0;
-    die 'unknown capture stop path' unless count_fragment( $finish, '_stop($capture)' ) == 2 + $normal;
-    return $normal;
+    die 'unknown confirmed supervisor reap'
+      unless in_order(
+        $finish,                                               '$bytes=_drain(',
+        'my$supervisor_status=$capture->{supervisor_status};', 'if(!$capture->{reaped}&&!$cleanup_expired){',
+        '$supervisor_status=_wait_child($capture->{pid});',    '$capture->{supervisor_status}=$supervisor_status;',
+        '$capture->{reaped}=1;'
+      ) && count_fragment( $finish, '$capture->{reaped}=1;' ) == 1;
+    my $drain_at         = index( $finish, '$bytes=_drain(' );
+    my $wait_at          = index( $finish, '_wait_child($capture->{pid})' );
+    my $reaps_after_stop = $worker_stops && $drain_at >= 0 && $wait_at > $drain_at;
+
+    return (
+        'def workerStatusAfterExactWait : Bool := ' .      ( $worker_wait        ? 'true' : 'false' ),
+        'def supervisorHoldsLifetimeToken : Bool := ' .    ( $holds_token        ? 'true' : 'false' ),
+        'def workerStatusIndependentOfOutput : Bool := ' . ( $status_independent ? 'true' : 'false' ),
+        'def workerStatusStopsGroup : Bool := ' .          ( $worker_stops       ? 'true' : 'false' ),
+        'def supervisorReapedAfterGroupStop : Bool := ' .  ( $reaps_after_stop   ? 'true' : 'false' ),
+    );
 }
 
 sub capture_process_rules ($capture) {
     my ( $ready, $reaped, $target ) = capture_group_decision($capture);
-    my $observation = capture_observation_rule($capture);
+    capture_observation_rule($capture);
+    my $startup   = capture_startup_target_rule($capture);
+    my @lifecycle = capture_startup_lifecycle_rules($capture);
     check_capture_identity_operations($capture);
-    check_capture_signal_paths($capture);
+    my $keeps_token = check_capture_signal_paths($capture);
     check_active_capture_cleanup($capture);
-    my $normal = capture_normal_stop($capture);
+    my @supervisor = capture_supervisor_rules($capture);
     return (
         'def captureChild (pid limit : Int) : Prop := 2 ≤ pid ∧ pid ≤ limit',
         'instance (pid limit : Int) : Decidable (captureChild pid limit) := '
@@ -556,8 +712,10 @@ sub capture_process_rules ($capture) {
         "def ownedGroup (pid limit : Int) (ready reaped : Bool) : Option Int := if captureChild pid limit ∧ ready = $ready ∧ reaped = $reaped then some $target else none",
         'def ownedRoot (pid limit : Int) (ready reaped : Bool) : Option Int := '
           . 'if captureChild pid limit ∧ ready = true ∧ reaped = false then some pid else none',
-        $observation,
-        'def normalStop : Bool := ' . ( $normal ? 'true' : 'false' ),
+        $startup,
+        @lifecycle,
+        @supervisor,
+        'def groupStopKeepsSupervisorToken : Bool := ' . ( $keeps_token ? 'true' : 'false' ),
     );
 }
 
@@ -623,7 +781,13 @@ sub windows_end_rules ($capture) {
         'if(!$completed&&!$ended_job){eval{$process->end_job;1}'
       )
       && count_fragment( $body, '$process->end_job;' ) == 3;
+    my $source = compact($capture);
+    my ($clock) =
+      $source =~ /our\$NOW=sub\{returnTime::HiRes::(clock_gettime\(Time::HiRes::CLOCK_MONOTONIC\(\)\)|time\(\))\};/;
+    die 'unknown Windows capture deadline clock' unless defined $clock;
+    my $monotonic = $clock =~ /CLOCK_MONOTONIC/ ? 1 : 0;
     return (
+        'def monotonicDeadline : Bool := ' .   ( $monotonic                          ? 'true' : 'false' ),
         'def overflowRequestsEnd : Bool := ' . ( $overflow eq '$state->{overflowed}' ? 'true' : 'false' ),
         'def deadlineRequestsEnd : Bool := ' . ( $deadline eq '<='                   ? 'true' : 'false' ),
         'def rootExitRequestsEnd : Bool := ' . ( $root eq 'defined'                  ? 'true' : 'false' ),
@@ -656,15 +820,24 @@ sub windows_native_rules ( $job_source, $xs_source ) {
     my ($stop) = $job =~ /staticDWORDtm_stop\(tm_process\*process\)\{(.*)\}staticvoidtm_release/s;
     die 'missing Windows whole-Job stop' unless defined $stop;
     my ($active) = $stop =~ /if\((!?accounting\.ActiveProcesses)\)\{process->stopped=TRUE;returnERROR_SUCCESS;\}/;
+    my $waits_for_root = in_order(
+        $stop,
+        'started=GetTickCount64();',
+        'waited=WaitForSingleObject(process->root,TM_STOP_TIMEOUT_MILLISECONDS);',
+        'if(waited==WAIT_FAILED)returnGetLastError();',
+        'if(waited==WAIT_TIMEOUT)returnERROR_TIMEOUT;',
+        'if(waited!=WAIT_OBJECT_0)returnERROR_GEN_FAILURE;'
+    );
     die 'unknown Windows whole-Job stop'
       unless defined $active
       && in_order(
         $stop,
         'TerminateJobObject(process->job,1)',
-        'WaitForSingleObject(process->root,INFINITE)',
+        'WaitForSingleObject(process->root,TM_STOP_TIMEOUT_MILLISECONDS)',
         'QueryInformationJobObject(process->job,JobObjectBasicAccountingInformation,&accounting,sizeof(accounting),NULL)',
         "if($active){process->stopped=TRUE;returnERROR_SUCCESS;}"
-      );
+      )
+      && $waits_for_root;
     my $active_retry = in_order(
         $stop,
         'QueryInformationJobObject(process->job,JobObjectBasicAccountingInformation,&accounting,sizeof(accounting),NULL)',
@@ -689,7 +862,7 @@ sub windows_native_rules ( $job_source, $xs_source ) {
         'def jobBreakawayDisabled : Bool := ' .       ( $breakaway_disabled ? 'true' : 'false' ),
         'def endJobCallsNativeStop : Bool := true',
         'def stopTerminatesJob : Bool := true',
-        'def stopWaitsForRoot : Bool := true',
+        'def stopWaitsForRoot : Bool := ' . ( $waits_for_root ? 'true' : 'false' ),
         'def stopWaitsForNoActiveProcesses : Bool := '
           . ( $active eq '!accounting.ActiveProcesses' ? 'true' : 'false' ),
         'def activeProcessesRetry : Bool := ' . ( $active_retry ? 'true' : 'false' ),
