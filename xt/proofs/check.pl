@@ -76,7 +76,7 @@ verify_axioms( 'BoundedProcessCaptureContracts', 'BoundedProcessCapture',
 windows_capture_rules('BoundedWindowsProcessCaptureRules');
 checked('BoundedWindowsProcessCapture');
 verify_axioms( 'BoundedWindowsProcessCaptureContracts', 'BoundedWindowsProcessCapture',
-    qw(sharedStreamBudgetConserved retainedBytesWithinSharedBudget outputLimitRequestsJobEnd deadlineRequestsJobEnd rootExitRequestsJobEnd rootExitUsesWholeJobDrain)
+    qw(sharedStreamBudgetConserved retainedBytesWithinSharedBudget outputLimitRequestsJobEnd deadlineRequestsJobEnd rootExitRequestsJobEnd creationContainsRoot activeDescendantsRetry zeroActiveCompletesDrain rootExitUsesWholeJobDrain)
 );
 system( 'leanchecker',
     qw(Rules Measurement Contracts BoundedProcessCaptureRules BoundedProcessCapture BoundedProcessCaptureContracts) )
@@ -150,12 +150,15 @@ for my $case (
 
 my $windows_capture_declaration = declarations('BoundedWindowsProcessCapture.lean');
 for my $case (
-    [ OverRetainedWindowsRead  => 'readConservesSharedBudget' ],
-    [ GrowingWindowsBudget     => 'readConservesSharedBudget' ],
-    [ MissedWindowsOverflowEnd => 'outputLimitRequestsJobEnd' ],
-    [ MissedWindowsDeadlineEnd => 'deadlineRequestsJobEnd' ],
-    [ MissedWindowsRootExitEnd => 'rootExitRequestsJobEnd', 'rootExitUsesWholeJobDrain' ],
-    [ RootOnlyWindowsJobStop   => 'rootExitUsesWholeJobDrain' ],
+    [ OverRetainedWindowsRead    => 'readConservesSharedBudget' ],
+    [ GrowingWindowsBudget       => 'readConservesSharedBudget' ],
+    [ MissedWindowsOverflowEnd   => 'outputLimitRequestsJobEnd' ],
+    [ MissedWindowsDeadlineEnd   => 'deadlineRequestsJobEnd' ],
+    [ MissedWindowsRootExitEnd   => 'rootExitRequestsJobEnd',   'rootExitUsesWholeJobDrain' ],
+    [ RootOnlyWindowsJobStop     => 'zeroActiveCompletesDrain', 'rootExitUsesWholeJobDrain' ],
+    [ MissingExtendedStartupInfo => 'creationContainsRoot',     'rootExitUsesWholeJobDrain' ],
+    [ RetrylessWindowsJobStop    => 'activeDescendantsRetry',   'rootExitUsesWholeJobDrain' ],
+    [ BreakawayWindowsJob        => 'creationContainsRoot',     'rootExitUsesWholeJobDrain' ],
   )
 {
     my ( $variant, @obligations ) = @$case;
