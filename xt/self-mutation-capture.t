@@ -30,6 +30,10 @@ subtest 'the gate rejects unbounded capture around mutant-loaded subprocesses' =
       ['t/example.t:1 captures a child through an unbounded single pipe'], 'a quote-like single-pipe mode';
     is violations("open my \$output, q{-|}, \$^X, 'child.pl' or die \$!; my \@all = readline \$output;\n"),
       ['t/example.t:1 captures a child through an unbounded single pipe'], 'a list-context pipe slurp';
+    is violations(
+        "open my \$output, q{-|}, 'ps', '-axo', 'pid=,command=', \$^X, 'child.pl' or die \$!; local \$/; readline \$output;\n"
+      ), ['t/example.t:1 captures a child through an unbounded single pipe'],
+      'an external probe prefix does not exempt an appended child';
     is violations("open STDOUT, '>', File::Spec->devnull . '.log' or die \$!;\n"),
       ['t/example.t:1 redirects STDOUT to an unbounded regular file'], 'a devnull prefix is not an exemption';
     is violations("open STDERR, '>', '/dev/null.log' or die \$!;\n"),
@@ -126,6 +130,6 @@ my $exceptions = {
 };
 Gate::findings( 'self-mutation capture', SelfMutationCaptureGate::apply_exceptions( \@found, $exceptions ) );
 Gate::checked( 'self-mutation files', scalar @$files, at_least => 80 );
-Gate::checked( 'capture patterns',    19,             at_least => 19 );
+Gate::checked( 'capture patterns',    20,             at_least => 20 );
 
 done_testing;
