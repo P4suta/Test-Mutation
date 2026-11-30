@@ -326,8 +326,9 @@ sub _stop_starting {
     return if $capture->{stopped};
     my $target = _startup_target($capture);
     return if !defined $target;
+    local $! = 0;
     my $sent = $DELIVER->( 'KILL', $target );
-    $capture->{stopped} = 1;
+    $capture->{stopped} = 1 if $sent || $! == Errno::ESRCH();
     push @{ $capture->{cleanup_errors} }, "stop starting capture $target: $!" if !$sent && $! != Errno::ESRCH();
     return;
 }
