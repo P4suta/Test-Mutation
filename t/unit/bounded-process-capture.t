@@ -138,7 +138,7 @@ subtest 'overflow requests one stop for the owned group' => sub {
     cmp_ok $signals[0][1], '<=', -2, 'the stop target is an owned process group';
 };
 
-subtest 'a completed child is reaped before any group signal' => sub {
+subtest 'a completed leader remains the group lifetime token' => sub {
     my $pid = fork;
     die "fork completed child: $!\n" if !defined $pid;
     POSIX::_exit(7)                  if !$pid;
@@ -157,8 +157,10 @@ subtest 'a completed child is reaped before any group signal' => sub {
         cleanup_errors => [],
     };
     BoundedProcessCapture->can('_stop')->($capture);
-    is \@signals,                          [],            'no signal targets a completed child or its former group';
-    is [ $capture->@{qw(reaped status)} ], [ 1, 7 << 8 ], 'the completed child status remains available';
+    is \@signals,          [ [ 'KILL', -$pid ] ], 'the unreaped identifier still targets the confirmed group';
+    is $capture->{reaped}, 0,                     'group cleanup cannot consume the lifetime token';
+    is waitpid( $pid, 0 ), $pid,                  'the caller can consume the leader status after group cleanup';
+    is $?,                 7 << 8,                'the completed leader status remains available';
 };
 
 subtest 'the deadline stops a quiet child' => sub {
