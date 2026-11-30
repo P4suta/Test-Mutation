@@ -6,6 +6,7 @@ use Test::Mutation::Source ();
 
 my %source                 = ProofRules::sources()->%*;
 my $capture_source         = Test::Mutation::Source::read_bytes('t/lib/BoundedProcessCapture.pm');
+my $capture_tree_source    = Test::Mutation::Source::read_bytes('t/lib/BoundedLinuxProcessTree.pm');
 my $windows_capture_source = Test::Mutation::Source::read_bytes('t/lib/BoundedWindowsProcessCapture.pm');
 my $windows_job_source     = Test::Mutation::Source::read_bytes('native/job.h');
 my $windows_xs_source      = Test::Mutation::Source::read_bytes('native/Mutation.xs.MSWin32');
@@ -19,8 +20,8 @@ sub write_rules ( $name, $source ) {
     return;
 }
 
-sub write_capture_rules ( $name, $source ) {
-    my $rules = ProofRules::capture_lean($source);
+sub write_capture_rules ( $name, $source, $tree = $capture_tree_source ) {
+    my $rules = ProofRules::capture_lean( $source, $tree );
     open my $output, '>:encoding(UTF-8)', "$ARGV[0]/$name.lean" or die "create $name: $!";
     print {$output} $rules or die "write $name: $!";
     close $output          or die "close $name: $!";
@@ -41,6 +42,13 @@ sub altered_capture ( $name, $before, $after, $scope = undef ) {
     my $at      = index $altered, $before, $start;
     die "expected capture source change for $name" if $start < 0 || $at < 0;
     substr $altered, $at, length($before), $after;
+    return $altered;
+}
+
+sub altered_capture_tree ( $name, $before, $after ) {
+    my $altered = $capture_tree_source;
+    my $changed = $altered =~ s/\Q$before\E/$after/;
+    die "expected capture tree source change for $name" unless $changed;
     return $altered;
 }
 
@@ -113,8 +121,8 @@ for my $case (
         '$capture->{supervisor_status} = _wait_child( $capture->{pid} ); my $drained = eval {', '_finish'
     ],
     [
-        UnwaitedWorkerStatus => 'my $status = eval { _wait_child($worker) };',
-        'my $status = 0;', '_become_supervisor'
+        UnwaitedWorkerStatus => 'my $waited = waitpid $pid, POSIX::WNOHANG();',
+        'my $waited = $pid;', '_supervise_worker'
     ],
     [ ReleasedSupervisorToken => 'POSIX::pause() while 1;', 'POSIX::_exit(0);', '_become_supervisor' ],
     [
@@ -157,6 +165,23 @@ for my $case (
         UnboundedStartupObservation => '_observe_child( $capture, $deadline )',
         '_observe_child($capture)', '_startup_target'
     ],
+    [
+        ReleasedWorkerBeforeOwnership => "_write_record( \$start_writer, 'G' )",
+        '1', '_start'
+    ],
+    [
+        MissingCaptureSubreaper => 'my $tree_owned = adopt_descendants();',
+        'my $tree_owned = 0;', '_become_supervisor'
+    ],
+    [
+        BypassedDescendantCleanup => 'reap_descendants_until( _now() + $CLEANUP_TIMEOUT ) if $tree_owned;',
+        'reap_descendants_until( _now() + $CLEANUP_TIMEOUT ) if $tree_owned && $child->{arg}{allow_detached};',
+        '_become_supervisor'
+    ],
+    [
+        StatusBeforeDescendantDrain => 'reap_descendants_until( _now() + $CLEANUP_TIMEOUT ) if $tree_owned;',
+        '1 if $tree_owned;', '_become_supervisor'
+    ],
   )
 {
     my ( $name, $before, $after, $scope ) = @$case;
@@ -172,6 +197,21 @@ die 'expected startup signal restoration' if $registration_start < 0 || $registr
 substr $late_registration, $registration_at, length('_restore_start_signals($capture);'),
   "_restore_start_signals(\$capture); $registration";
 write_capture_rules( 'LateCaptureRegistration', $late_registration );
+
+for my $case (
+    [ GroupTargetedDescendantCleanup => "CORE::kill 'KILL', \$pid",     "CORE::kill 'KILL', -\$pid" ],
+    [ IncompleteDescendantDrain      => '$! == Errno::ECHILD()',        '$! == Errno::EINTR()' ],
+    [ BlockingDescendantDrain        => 'waitpid -1, POSIX::WNOHANG()', 'waitpid -1, 0' ],
+    [
+        WallClockDescendantDrain => 'Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() )',
+        'Time::HiRes::time()'
+    ],
+    [ UnconfirmedCaptureSubreaper => "unpack( 'i', \$active ) == 1", "unpack( 'i', \$active ) != 1" ],
+  )
+{
+    my ( $name, $before, $after ) = @$case;
+    write_capture_rules( $name, $capture_source, altered_capture_tree( $name, $before, $after ) );
+}
 
 write_windows_capture_rules( 'BoundedWindowsProcessCaptureRules', $windows_capture_source );
 for my $case (
