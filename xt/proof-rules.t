@@ -469,7 +469,7 @@ subtest 'bounded capture proofs have independent generated inputs' => sub {
     is system( $^X, 'xt/bin/measurement-proof-rules', $directory ), 0,
       'the proof input generator accepts the bounded capture source';
     for my $name (
-        qw(BoundedProcessCaptureRules OverRetainedCaptureRead GrowingCaptureBudget MissedCaptureOverflow PositiveCaptureGroup UnconfirmedCaptureGroup ReapedCaptureGroup NormalCompletionStop ReusedCaptureGroup BoundedWindowsProcessCaptureRules OverRetainedWindowsRead GrowingWindowsBudget MissedWindowsOverflowEnd MissedWindowsDeadlineEnd MissedWindowsRootExitEnd RootOnlyWindowsJobStop)
+        qw(BoundedProcessCaptureRules OverRetainedCaptureRead GrowingCaptureBudget MissedCaptureOverflow PositiveCaptureGroup UnconfirmedCaptureGroup ReapedCaptureGroup NormalCompletionStop ReusedCaptureGroup BoundedWindowsProcessCaptureRules OverRetainedWindowsRead GrowingWindowsBudget MissedWindowsOverflowEnd MissedWindowsDeadlineEnd MissedWindowsRootExitEnd RootOnlyWindowsJobStop MissingExtendedStartupInfo RetrylessWindowsJobStop BreakawayWindowsJob)
       )
     {
         my $path = "$directory/$name.lean";
