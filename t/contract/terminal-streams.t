@@ -17,7 +17,9 @@ for my $has_output ( 0, 1 ) {
     my ( $exit, $out_flush, $err_flush, @warnings );
     my $capture = BoundedOutput->new( limit => 4_194_304 );
     my ( $output, $errors ) = $capture->handles;
-    close $output or die "close report: $!" if !$has_output;
+    if ( !$has_output ) {
+        close $output or die "close report: $!";
+    }
     {
         local *STDOUT = $output;
         local *STDERR = $errors;
