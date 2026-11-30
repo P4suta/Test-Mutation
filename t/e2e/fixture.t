@@ -38,7 +38,7 @@ subtest 'the helper rejects a contained process failure' => sub {
             cleanup_errors => [],
         };
     };
-    is Gate::outcomes( sub { ran( 0, $root, 'list' ) }), [ 'fail', 'pass' ],
+    is Gate::outcomes( sub { ran( 0, $root, 'list' ) } ), [ 'fail', 'pass' ],
       'overflow cannot look like the expected exit status';
 };
 
