@@ -292,8 +292,14 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
     like $capture_rules, qr/some \(-pid\)/,                  'the stop target is the owned process group';
     like $capture_rules, qr/def normalStop : Bool := false/, 'normal completion requests no stop';
     like $capture_rules,
-      qr/def activeCleanupGroup \(pid limit observed : Int\) \(ready reaped : Bool\) : Option Int := if observed = 0 then ownedGroup pid limit ready reaped else none/,
-      'active cleanup signals only after a nonblocking observation reports the child live';
+      qr/def startupTarget \(pid limit : Int\) \(live confirmed reaped : Bool\) : Option Int := if live = true then if confirmed = true then ownedGroup pid limit true reaped else ownedRoot pid limit true reaped else none/,
+      'startup cleanup uses a confirmed group or the exact child';
+    like $capture_rules, qr/def startupRegisteredBeforeSignals : Bool := true/,
+      'the forked child is registered before signals are restored';
+    like $capture_rules, qr/def startupFailureReaps : Bool := true/,
+      'startup failure waits for the exact child before releasing registration';
+    like $capture_rules, qr/def groupStopKeepsLeaderToken : Bool := true/,
+      'group stop does not reap the leader before using its identifier';
 
     for my $case (
         [ 'length($chunk) < $state->{remaining}', 'length($chunk) > $state->{remaining}', qr/count > remaining/ ],
@@ -302,7 +308,19 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
         [ 'return -$pid;',                        'return $pid;',                         qr/some pid/ ],
         [ '!$ready || $reaped',                   '$ready || $reaped',   qr/ready = false/, '_owned_group_target' ],
         [ '!$ready || $reaped',                   '!$ready || !$reaped', qr/reaped = true/, '_owned_group_target' ],
-        [ 'return 1 if !$waited;', 'return 1 if $waited == $capture->{pid};', qr/observed = pid/, '_observe_child' ],
+        [ '? _owned_group_target', '? _owned_child_target', qr/confirmed = true then ownedRoot/, '_startup_target' ],
+        [ ': _owned_child_target', ': _owned_group_target', qr/else ownedGroup/,                 '_startup_target' ],
+        [
+            '$capture->{status} = _wait_child( $capture->{pid} );',
+            '$capture->{status} = 0;',
+            qr/startupFailureReaps : Bool := false/,
+            '_abort_start'
+        ],
+        [
+            'return if $capture->{stopped};',
+            'return if $capture->{stopped}; return if !_observe_child($capture);',
+            qr/groupStopKeepsLeaderToken : Bool := false/, '_stop'
+        ],
       )
     {
         my ( $before, $after, $model, $scope ) = @$case;
@@ -313,6 +331,14 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
         substr $changed, $at, length($before), $after;
         like ProofRules::capture_lean($changed), $model, 'a changed capture decision reaches the formal rule';
     }
+
+    my $late_registration = $capture;
+    my $registration      = '$ACTIVE{$pid} = { owner => $$, capture => $capture };';
+    $late_registration =~ s/\Q$registration\E// or die 'missing startup registration';
+    $late_registration =~ s/\Q_restore_start_signals(\$capture);\E/_restore_start_signals(\$capture); $registration/
+      or die 'missing startup signal restoration';
+    like ProofRules::capture_lean($late_registration), qr/startupRegisteredBeforeSignals : Bool := false/,
+      'late startup registration reaches the formal rule';
 
     my $signals_normally = $capture;
     $signals_normally =~ s/my \$status = \$capture->\{status\};/_stop(\$capture); my \$status = \$capture->{status};/
@@ -328,12 +354,15 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
             'waitpid $capture->{pid}, 0',
             qr/nonblocking capture observation/
         ],
-        [ 'my $waited = eval {', '$capture->{reaped} = 1; my $waited = eval {', qr/confirmed capture reap/ ],
+        [ 'my $waited = eval {', '$capture->{reaped} = 1; my $waited = eval {', qr/confirmed capture reap/, '_finish' ],
       )
     {
-        my ( $before, $after, $failure ) = @$case;
+        my ( $before, $after, $failure, $scope ) = @$case;
         my $changed = $capture;
-        $changed =~ s/\Q$before\E/$after/ or die "missing capture operation: $before";
+        my $start   = defined $scope ? index( $changed, "sub $scope" ) : 0;
+        my $at      = index $changed, $before, $start;
+        die "missing capture operation: $before" if $start < 0 || $at < 0;
+        substr $changed, $at, length($before), $after;
         like dies { ProofRules::capture_lean($changed) }, $failure, 'an unbound process operation is rejected';
     }
 };
