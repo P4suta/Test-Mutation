@@ -428,6 +428,22 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
             qr/startupStopRetriesDeliveryFailure : Bool := false/,
             '_stop_starting'
         ],
+        [
+            "_write_record( \$start_writer, 'G' )",                     '1',
+            qr/workerStartsAfterOwnershipConfirmation : Bool := false/, '_start'
+        ],
+        [
+            'my $tree_owned = adopt_descendants();',
+            'my $tree_owned = 0;',
+            qr/subreaperRegisteredBeforeWorkerFork : Bool := false/,
+            '_become_supervisor'
+        ],
+        [
+            'reap_descendants_until( _now() + $CLEANUP_TIMEOUT ) if $tree_owned;',
+            'reap_descendants_until( _now() + $CLEANUP_TIMEOUT ) if $tree_owned && $child->{arg}{allow_detached};',
+            qr/treeCleanupCannotBeBypassed : Bool := false/,
+            '_become_supervisor'
+        ],
       )
     {
         my ( $before, $after, $model, $scope ) = @$case;
@@ -464,6 +480,28 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
       or die 'missing cleanup deadline';
     like ProofRules::capture_lean( $unbounded_cleanup, $tree ), qr/boundedCleanupDrain : Bool := false/,
       'removing one cleanup deadline reaches the formal rule';
+
+    for my $case (
+        [
+            "CORE::kill 'KILL', \$pid",
+            "CORE::kill 'KILL', -\$pid",
+            qr/descendantSignalsUseDirectChildren : Bool := false/
+        ],
+        [ '$! == Errno::ECHILD()', '$! == Errno::EINTR()', qr/descendantDrainWaitsForNoChildren : Bool := false/ ],
+        [ 'waitpid -1, POSIX::WNOHANG()', 'waitpid -1, 0', qr/descendantDrainUsesNonblockingWait : Bool := false/ ],
+        [
+            'Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() )',
+            'Time::HiRes::time()',
+            qr/descendantDrainUsesMonotonicDeadline : Bool := false/
+        ],
+      )
+    {
+        my ( $before, $after, $model ) = @$case;
+        my $changed = $tree;
+        $changed =~ s/\Q$before\E/$after/ or die "missing descendant decision: $before";
+        like ProofRules::capture_lean( $capture, $changed ), $model,
+          'a changed descendant decision reaches the formal rule';
+    }
 
     for my $case (
         [ 'my $session = POSIX::setsid();', 'my $session = $$;', qr/dedicated capture session/ ],
@@ -647,7 +685,7 @@ subtest 'bounded capture proofs have independent generated inputs' => sub {
     is system( $^X, 'xt/bin/measurement-proof-rules', $directory ), 0,
       'the proof input generator accepts the bounded capture source';
     for my $name (
-        qw(BoundedProcessCaptureRules OverRetainedCaptureRead GrowingCaptureBudget MissedCaptureOverflow PositiveCaptureGroup UnconfirmedCaptureGroup ReapedCaptureGroup LateCaptureRegistration StartupConfirmedChild StartupUnconfirmedGroup UnreapedStartupFailure PrematureSupervisorObservation MissingWorkerStatusStop MissingWorkerStatusChannel PrematureSupervisorReap UnwaitedWorkerStatus ReleasedSupervisorToken WallClockCaptureDeadline UnboundedCaptureCleanup UnboundedOwnershipHandshake BlockingCaptureReap IndependentStartupReapDeadline IndependentFinishReapDeadline IndependentActiveReapDeadline LatchedFailedStartupStop EarlyEintrReapRetry UnboundedStartupObservation BoundedWindowsProcessCaptureRules OverRetainedWindowsRead GrowingWindowsBudget WallClockWindowsDeadline MissedWindowsOverflowEnd MissedWindowsDeadlineEnd MissedWindowsRootExitEnd UnboundedWindowsStreamCleanup RootOnlyWindowsJobStop MissingExtendedStartupInfo RetrylessWindowsJobStop MissingWindowsCompletionEvent UnboundedWindowsCallbackWait BlockingWindowsOverlappedObservation UnboundedWindowsEventWait PerStreamWindowsReleaseDeadline FreedFailedWindowsUnregister FreedFailedWindowsStreamQuiesce BreakawayWindowsJob)
+        qw(BoundedProcessCaptureRules OverRetainedCaptureRead GrowingCaptureBudget MissedCaptureOverflow PositiveCaptureGroup UnconfirmedCaptureGroup ReapedCaptureGroup LateCaptureRegistration StartupConfirmedChild StartupUnconfirmedGroup UnreapedStartupFailure PrematureSupervisorObservation MissingWorkerStatusStop MissingWorkerStatusChannel PrematureSupervisorReap UnwaitedWorkerStatus ReleasedSupervisorToken WallClockCaptureDeadline UnboundedCaptureCleanup UnboundedOwnershipHandshake BlockingCaptureReap IndependentStartupReapDeadline IndependentFinishReapDeadline IndependentActiveReapDeadline LatchedFailedStartupStop EarlyEintrReapRetry UnboundedStartupObservation ReleasedWorkerBeforeOwnership MissingCaptureSubreaper BypassedDescendantCleanup StatusBeforeDescendantDrain GroupTargetedDescendantCleanup IncompleteDescendantDrain BlockingDescendantDrain WallClockDescendantDrain UnconfirmedCaptureSubreaper BoundedWindowsProcessCaptureRules OverRetainedWindowsRead GrowingWindowsBudget WallClockWindowsDeadline MissedWindowsOverflowEnd MissedWindowsDeadlineEnd MissedWindowsRootExitEnd UnboundedWindowsStreamCleanup RootOnlyWindowsJobStop MissingExtendedStartupInfo RetrylessWindowsJobStop MissingWindowsCompletionEvent UnboundedWindowsCallbackWait BlockingWindowsOverlappedObservation UnboundedWindowsEventWait PerStreamWindowsReleaseDeadline FreedFailedWindowsUnregister FreedFailedWindowsStreamQuiesce BreakawayWindowsJob)
       )
     {
         my $path = "$directory/$name.lean";
@@ -672,6 +710,9 @@ subtest 'bounded capture proofs have independent generated inputs' => sub {
     like $checker, qr/MissingExtendedStartupInfo/,            'the checker rejects an inactive creation attribute list';
     like $checker, qr/RetrylessWindowsJobStop/,               'the checker rejects an active-process polling exit';
     like $checker, qr/BreakawayWindowsJob/,                   'the checker rejects a Job breakaway flag';
+    like $checker, qr/ReleasedWorkerBeforeOwnership/,         'the checker rejects releasing code before ownership';
+    like $checker, qr/BypassedDescendantCleanup/,             'the checker rejects optional descendant cleanup';
+    like $checker, qr/GroupTargetedDescendantCleanup/, 'the checker rejects group targeting for adopted descendants';
 
     my $capture_model = Test::Mutation::Source::read_bytes('xt/proofs/BoundedProcessCapture.lean');
     like $capture_model, qr/structure ProcessNode/, 'the POSIX proof models process ancestry and groups';
