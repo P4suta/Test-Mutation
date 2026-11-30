@@ -9,8 +9,9 @@ use File::Spec::Win32 ();
 use Time::HiRes       ();
 use XSLoader          ();
 
-our @EXPORT_OK = qw(capture_windows_process);
-our $NOW       = sub { return Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) };
+our @EXPORT_OK       = qw(capture_windows_process);
+our $NOW             = sub { return Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) };
+our $CLEANUP_TIMEOUT = 5;
 
 my $VERSION     = '0.001';
 my $INPUT_LIMIT = 1024 * 1024;
@@ -78,6 +79,19 @@ sub _drain_streams ( $process, $state ) {
     return;
 }
 
+sub _end_job ($process) {
+    $process->end_job;
+    return $NOW->() + $CLEANUP_TIMEOUT;
+}
+
+sub _cleanup_wait ( $remaining, $cleanup_deadline ) {
+    return $remaining if !defined $cleanup_deadline;
+    my $cleanup_remaining = $cleanup_deadline - $NOW->();
+    Carp::croak("Windows capture cleanup deadline expired\n") if $cleanup_remaining <= 0;
+    return $cleanup_remaining                                 if $remaining <= 0 || $cleanup_remaining < $remaining;
+    return $remaining;
+}
+
 sub _validate (%arg) {
     Carp::croak("a command is required\n")               if ref $arg{command} ne 'ARRAY' || !@{ $arg{command} };
     Carp::croak("a positive output limit is required\n") if !$arg{output_limit}          || $arg{output_limit} <= 0;
@@ -113,23 +127,24 @@ sub _capture ( $process, $port, $arg ) {
         timed_out  => 0,
     };
     my $deadline = $NOW->() + $arg->{timeout};
-    my ( $exit, $ended_job, $primary );
+    my ( $exit, $ended_job, $primary, $cleanup_deadline );
     my $completed = eval {
         $arg->{on_start}->() if $arg->{on_start};
         while ( !defined $exit || grep { $_ } @{ $state->{open} } ) {
             my $remaining = $deadline - $NOW->();
             if ( !$ended_job && ( $state->{overflowed} || $remaining <= 0 ) ) {
                 $state->{timed_out} = 1 if !$state->{overflowed};
-                $process->end_job;
-                $ended_job = 1;
+                $cleanup_deadline   = _end_job($process);
+                $ended_job          = 1;
             }
-            my $milliseconds = $remaining <= 0 ? 0 : $remaining < 0.05 ? int( $remaining * 1000 ) : 50;
+            my $wait         = _cleanup_wait( $remaining, $cleanup_deadline );
+            my $milliseconds = $wait <= 0 ? 0 : $wait < 0.05 ? int( $wait * 1000 ) : 50;
             Test::Mutation::Pool::Windows::_wait( $port, $milliseconds );    ## no critic (Subroutines::ProtectPrivateSubs)
             _drain_streams( $process, $state );
             $exit = $process->exit_code if !defined $exit;
             if ( defined $exit && !$ended_job ) {
-                $process->end_job;
-                $ended_job = 1;
+                $cleanup_deadline = _end_job($process);
+                $ended_job        = 1;
             }
         }
         1;

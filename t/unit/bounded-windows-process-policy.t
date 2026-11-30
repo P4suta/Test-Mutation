@@ -33,7 +33,7 @@ is $result,
   'both Windows streams spend one output budget before overflow';
 is $overflow->ended, 1, 'overflow ends the whole Windows job once';
 
-my @ticks   = ( 0, 1, 1 );
+my @ticks   = ( 0, 1, 1, 1 );
 my $timeout = BoundedWindowsCaptureProcess->new(
     streams => [ [ [undef] ], [ [undef] ] ],
     pending => [1],
