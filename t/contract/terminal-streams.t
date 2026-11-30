@@ -2,28 +2,26 @@ use v5.36;
 use Test2::V0;
 use Encode     ();
 use File::Temp ();
-use lib 't/contract/lib', 't/e2e/lib';
+use lib 't/contract/lib', 't/e2e/lib', 't/lib';
+use BoundedOutput;
 use Fixture ();
 use Samples;
 use World;
 use Test::Mutation::Report::Live;
 use Test::Mutation::Runner;
 use Test::Mutation::CLI;
-use Test::Mutation::Source;
 
 my $dir  = File::Temp::tempdir( CLEANUP => 1 );
 my $word = "unknown-\x{2603}";
 for my $has_output ( 0, 1 ) {
     my ( $exit, $out_flush, $err_flush, @warnings );
-    my $errors = "$dir/diagnostic-$has_output";
+    my $capture = BoundedOutput->new( limit => 4_194_304 );
+    my ( $output, $errors ) = $capture->handles;
+    close $output or die "close report: $!" if !$has_output;
     {
-        local *STDOUT;    ## no critic (Variables::RequireInitializationForLocalVars)
-        local *STDERR;    ## no critic (Variables::RequireInitializationForLocalVars)
-        if ($has_output) {
-            open STDOUT, '>:raw', "$dir/report" or die "open report: $!";
-            STDOUT->autoflush(0);
-        }
-        open STDERR, '>:raw', $errors or die "open diagnostic: $!";
+        local *STDOUT = $output;
+        local *STDERR = $errors;
+        STDOUT->autoflush(0) if $has_output;
         STDERR->autoflush(0);
         local $SIG{__WARN__} = sub ($message) { push @warnings, $message };
         $exit      = Test::Mutation::CLI::main("--$word");
@@ -37,8 +35,7 @@ for my $has_output ( 0, 1 ) {
     is $out_flush, 1,  'an open report stream flushes immediately' if $has_output;
     is $err_flush, 1,  'diagnostics flush immediately even when the report stream is closed';
     my $bytes = Encode::encode( 'UTF-8', $word );
-    like Test::Mutation::Source::read_bytes($errors), qr/\Q$bytes\E/,
-      'the diagnostic encodes the original spelling in UTF-8';
+    like $capture->stderr, qr/\Q$bytes\E/, 'the diagnostic encodes the original spelling in UTF-8';
 }
 
 {
@@ -104,10 +101,10 @@ subtest 'the measurement observer requests per-mutant progress and receives each
     for my $command ( sub { Test::Mutation::CLI::main_with_measurement_observer( {}, $observe, @_ ) },
         \&Test::Mutation::CLI::main )
     {
-        local *STDOUT;    ## no critic (Variables::RequireInitializationForLocalVars)
-        local *STDERR;    ## no critic (Variables::RequireInitializationForLocalVars)
-        open STDOUT, '>:raw', "$dir/observer-report"     or die "open report: $!";
-        open STDERR, '>:raw', "$dir/observer-diagnostic" or die "open diagnostic: $!";
+        my $capture = BoundedOutput->new( limit => 4_194_304 );
+        my ( $output, $errors ) = $capture->handles;
+        local *STDOUT = $output;
+        local *STDERR = $errors;
         push @exits, $command->( 'run', '--root', $dir, '--format', 'terminal' );
         close STDERR or die "close diagnostic: $!";
         close STDOUT or die "close report: $!";
@@ -126,10 +123,10 @@ subtest 'every measured mutant starts before its verdict reaches the observer' =
     };
     my $exit;
     {
-        local *STDOUT;    ## no critic (Variables::RequireInitializationForLocalVars)
-        local *STDERR;    ## no critic (Variables::RequireInitializationForLocalVars)
-        open STDOUT, '>:raw', "$dir/schedule-report"     or die "open report: $!";
-        open STDERR, '>:raw', "$dir/schedule-diagnostic" or die "open diagnostic: $!";
+        my $capture = BoundedOutput->new( limit => 4_194_304 );
+        my ( $output, $errors ) = $capture->handles;
+        local *STDOUT = $output;
+        local *STDERR = $errors;
         $exit = Test::Mutation::CLI::main_with_measurement_observer( {}, $observe,
             'run', '--root', $project, '--jobs', 1, '--no-cache', '--format', 'terminal' );
         close STDERR or die "close diagnostic: $!";
