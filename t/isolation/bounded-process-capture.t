@@ -133,7 +133,7 @@ if ( open my $record, '<', $orphaned->filename ) {
 }
 is scalar @detached_processes, 2, 'the completed root records its descendant';
 if ($detached) {
-    is [ $detached->@{qw(exit signal timed_out)} ], [ 23, 0, 1 ],
+    is_deeply [ $detached->@{qw(exit signal timed_out)} ], [ 23, 0, 1 ],
       'descendant cleanup preserves the completed root status';
 }
 for ( 1 .. 100 ) {

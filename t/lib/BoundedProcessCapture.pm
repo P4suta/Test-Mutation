@@ -294,11 +294,11 @@ sub _observe_child {
 sub _stop {
     my ($capture) = @_;
     return if $capture->{stopped};
-    return if !_observe_child($capture);
     my $target = _owned_group_target( @{$capture}{qw(pid owned reaped)} );
     return if !defined $target;
+    local $! = 0;
     my $sent = $DELIVER->( 'KILL', $target );
-    $capture->{stopped} = 1;
+    $capture->{stopped} = 1 if $sent || $! == Errno::ESRCH();
     push @{ $capture->{cleanup_errors} }, "stop capture group $target: $!" if !$sent && $! != Errno::ESRCH();
     return;
 }
