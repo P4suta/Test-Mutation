@@ -15,6 +15,10 @@ subtest 'the gate rejects unbounded capture around mutant-loaded subprocesses' =
       ['t/example.t:1 redirects STDERR to an unbounded scalar'], 'an in-memory scalar';
     is violations("open my \$output, '-|', \$^X, 'child.pl' or die \$!; local \$/; readline \$output;\n"),
       ['t/example.t:1 captures a child through an unbounded single pipe'], 'a single-pipe slurp';
+    is violations("open my \$output, q{-|}, \$^X, 'child.pl' or die \$!; local \$/; readline \$output;\n"),
+      ['t/example.t:1 captures a child through an unbounded single pipe'], 'a quote-like single-pipe mode';
+    is violations("open STDOUT, '>', File::Spec->devnull . '.log' or die \$!;\n"),
+      ['t/example.t:1 redirects STDOUT to an unbounded regular file'], 'a devnull prefix is not an exemption';
     is violations("my \$output = qx{perl child.pl 2>&1};\n"),
       ['t/example.t:1 captures a command through an unbounded command substitution'], 'command substitution';
     my $open3 = <<'PERL';
@@ -40,8 +44,9 @@ PERL
     is violations("open STDOUT, '>', File::Spec->devnull or die \$!;\n"), [], 'discarded output';
     is violations("system \$^X, 'child.pl';\n"),                          [], 'output inherited from a bounded parent';
     is violations("my \$version = qx{git --version};\n"),                 [], 'a fixed-output external probe';
+    is violations("# qx{perl child.pl}\nmy \$description = 'open3';\n"),  [], 'comments and strings';
 };
 
-Gate::checked( 'capture patterns', 9, at_least => 9 );
+Gate::checked( 'capture patterns', 12, at_least => 12 );
 
 done_testing;
