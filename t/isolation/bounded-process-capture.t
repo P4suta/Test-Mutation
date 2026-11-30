@@ -53,4 +53,49 @@ ok kill( 0,  $unrelated ),  'the owned group stop leaves an unrelated child aliv
 kill 'KILL', $unrelated;
 waitpid $unrelated, 0;
 
+my $interrupted = File::Temp->new;
+my $supervisor  = fork;
+die "fork interrupted supervisor: $!\n" if !defined $supervisor;
+if ( !$supervisor ) {
+    local $SIG{TERM} = sub { exit 143 };
+    capture_owned_process(
+        output_limit => 4096,
+        timeout      => 20,
+        code         => sub {
+            my $descendant = fork;
+            die "fork interrupted descendant: $!\n" if !defined $descendant;
+            if ( !$descendant ) {
+                Time::HiRes::sleep(30);
+                exit 0;
+            }
+            open my $record, '>', $interrupted->filename or die "write interrupted marker: $!\n";
+            print {$record} "$$\n$descendant\n" or die "record interrupted processes: $!\n";
+            close $record                       or die "close interrupted marker: $!\n";
+            Time::HiRes::sleep(30);
+            return 0;
+        },
+    );
+    exit 0;
+}
+
+my @interrupted;
+for ( 1 .. 200 ) {
+    open my $record, '<', $interrupted->filename or die "read interrupted marker: $!\n";
+    @interrupted = <$record>;
+    close $record or die "close interrupted marker: $!\n";
+    chomp @interrupted;
+    last if @interrupted == 2;
+    Time::HiRes::sleep(0.01);
+}
+is scalar @interrupted, 2, 'the interrupted capture records its root and descendant';
+kill 'TERM', $supervisor;
+waitpid $supervisor, 0;
+
+for ( 1 .. 100 ) {
+    last if !grep { kill 0, $_ } @interrupted;
+    Time::HiRes::sleep(0.01);
+}
+ok !grep( { kill 0, $_ } @interrupted ), 'an interrupted capture stops its owned process group';
+kill 'KILL', -$interrupted[0] if grep { kill 0, $_ } @interrupted;
+
 done_testing;
