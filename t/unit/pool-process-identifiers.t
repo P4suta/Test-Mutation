@@ -12,6 +12,12 @@ use ManualClock;
 
 my ( @requests, %kernel );
 
+sub record_request (@operation) {
+    die "too many simulated process operations\n" if @requests >= 16;
+    push @requests, \@operation;
+    return;
+}
+
 BEGIN {
     die "load process fixtures after installing the recording boundary\n"
       if grep { exists $INC{$_} }
@@ -22,16 +28,16 @@ BEGIN {
         return $kernel{fork};
     };
     *CORE::GLOBAL::getpgrp = sub ($pid) {
-        push @requests, [ group => $pid ];
+        record_request( group => $pid );
         die "unexpected process group lookup\n" unless exists $kernel{group};
         return $kernel{group};
     };
     *CORE::GLOBAL::kill = sub {
-        push @requests, [ signal => @_ ];
+        record_request( signal => @_ );
         return scalar @_ - 1;
     };
     *CORE::GLOBAL::waitpid = sub ( $pid, $flags ) {
-        push @requests, [ wait => $pid, $flags ];
+        record_request( wait => $pid, $flags );
         die "unexpected wait\n" unless $kernel{wait};
         return $kernel{wait}->( $pid, $flags );
     };
@@ -57,14 +63,19 @@ sub channel_bytes ($peer) {
     return $bytes;
 }
 
-sub already_reaped ( $pid, $flags ) {
-    $OS_ERROR = Errno::ECHILD();    ## no critic (Variables::RequireLocalizedPunctuationVars)
-    return -1;
+sub supervisor_waits (@results) {
+    return sub ( $pid, $flags ) {
+        die "unexpected supervisor wait for PID $pid\n" unless @results && !$flags && $results[0][0] == $pid;
+        my $error = ( shift @results )->[1];
+        return $pid unless defined $error;
+        $OS_ERROR = $error;    ## no critic (Variables::RequireLocalizedPunctuationVars)
+        return -1;
+    };
 }
 
 subtest 'the simulated kernel rejects repeated waits and bounds its recorded operations' => sub {
     @requests = ();
-    local $kernel{wait} = \&already_reaped;
+    local $kernel{wait} = supervisor_waits( [ 42, Errno::ECHILD() ] );
     is CORE::GLOBAL::waitpid( 42, 0 ), -1, 'the supervisor was already reaped';
     is 0 + $OS_ERROR, Errno::ECHILD(), 'the failed wait reports ECHILD';
     like dies { CORE::GLOBAL::waitpid( 42, 0 ) }, qr/unexpected supervisor wait for PID 42/,
@@ -118,7 +129,7 @@ subtest 'the supervisor signals its own group and its unreaped command' => sub {
             die "too many command waits\n" if ++$polls > 4;
             return 0 if $flags == POSIX::WNOHANG() && ( !defined $running_polls || $polls <= $running_polls );
             $reaped = 1;
-            push @requests, [ reaped => $pid ];
+            record_request( reaped => $pid );
             $CHILD_ERROR = 7 << 8;    ## no critic (Variables::RequireLocalizedPunctuationVars)
             return $pid;
         };
@@ -134,7 +145,7 @@ subtest 'the supervisor signals its own group and its unreaped command' => sub {
         }
         is [ grep { $_->[0] eq 'group' && $_->[1] != 0 } @requests ], [],
           'only the current process group was inspected';
-        local $kernel{wait} = \&already_reaped;
+        local $kernel{wait} = supervisor_waits( [ $PROCESS_ID, Errno::ECHILD() ] );
         @requests = ();
         is Test::Mutation::Pool::Posix::finish($process), { status => 7 << 8, requested => $requested },
           'the channel retains the result and whether the supervisor acted before reaping';
@@ -171,7 +182,7 @@ subtest 'shutting down while output drains respects completed and newly reaped c
         wake   => $wake,
         select => IO::Select->new( $wake, $output, $completed_process->{channel}, $active_process->{channel} ),
     };
-    local $kernel{wait} = \&already_reaped;
+    local $kernel{wait} = supervisor_waits( [ 51, Errno::ECHILD() ], [ 52, Errno::ECHILD() ] );
     my $finished = Test::Mutation::Pool->can('_finished');
     my $end_all  = Test::Mutation::Pool->can('_end_all');
     my $take     = Test::Mutation::Pool->can('_take');
