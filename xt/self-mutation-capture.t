@@ -1,0 +1,47 @@
+use v5.36;
+use Test2::V0;
+use lib 't/lib', 'xt/lib';
+use Gate;
+use SelfMutationCaptureGate;
+
+sub violations ($code) {
+    return SelfMutationCaptureGate::violations( 't/example.t', $code );
+}
+
+subtest 'the gate rejects unbounded capture around mutant-loaded subprocesses' => sub {
+    is violations("open STDOUT, '>', 'stdout.txt' or die \$!;\n"),
+      ['t/example.t:1 redirects STDOUT to an unbounded regular file'], 'a regular file';
+    is violations("open STDERR, '>', \\my \$errors or die \$!;\n"),
+      ['t/example.t:1 redirects STDERR to an unbounded scalar'], 'an in-memory scalar';
+    is violations("open my \$output, '-|', \$^X, 'child.pl' or die \$!; local \$/; readline \$output;\n"),
+      ['t/example.t:1 captures a child through an unbounded single pipe'], 'a single-pipe slurp';
+    is violations("my \$output = qx{perl child.pl 2>&1};\n"),
+      ['t/example.t:1 captures a command through an unbounded command substitution'], 'command substitution';
+    my $open3 = <<'PERL';
+use IPC::Open3 ();
+my $errors = Symbol::gensym();
+my $pid = IPC::Open3::open3(my $in, my $out, $errors, $^X, 'child.pl');
+my $stdout = do { local $/; readline $out };
+my $stderr = do { local $/; readline $errors };
+PERL
+    is violations($open3), ['t/example.t:3 captures a child through unbounded open3 pipes'],
+      'sequential stdout and stderr reads';
+};
+
+subtest 'the gate accepts bounded capture and narrowly fixed output' => sub {
+    my $bounded = <<'PERL';
+my $result = capture_owned_process(
+    code => sub { exec $^X, 'child.pl' },
+    output_limit => 4 * 1024 * 1024,
+    timeout => 300,
+);
+PERL
+    is violations($bounded), [], 'the authoritative bounded capture boundary';
+    is violations("open STDOUT, '>', File::Spec->devnull or die \$!;\n"), [], 'discarded output';
+    is violations("system \$^X, 'child.pl';\n"),                          [], 'output inherited from a bounded parent';
+    is violations("my \$version = qx{git --version};\n"),                 [], 'a fixed-output external probe';
+};
+
+Gate::checked( 'capture patterns', 9, at_least => 9 );
+
+done_testing;
