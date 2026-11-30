@@ -182,18 +182,17 @@ subtest 'the local release tasks run a cold measurement in a bounded container' 
     my $tasks  = $config->{tasks};
     my $inside = 'sh xt/bin/run-in-private-container ';
     is $tasks->{test}{run}, $inside . 'prove -lr t/unit t/assumptions t/contract t/discovery',
-      'component tests use the private campaign launcher on macOS';
-    is $tasks->{'test-shim'}{run}, $inside . 'prove -l t/shim', 'shim tests use the private campaign launcher on macOS';
-    is $tasks->{e2e}{run},  $inside . 'prove -l t/e2e', 'end-to-end tests use the private campaign launcher on macOS';
-    is $tasks->{gate}{run}, $inside . 'prove -l xt',    'author tests use the private campaign launcher on macOS';
+      'component tests use the private campaign launcher';
+    is $tasks->{'test-shim'}{run}, $inside . 'prove -l t/shim', 'shim tests use the private campaign launcher';
+    is $tasks->{e2e}{run},         $inside . 'prove -l t/e2e',  'end-to-end tests use the private campaign launcher';
+    is $tasks->{gate}{run},        $inside . 'prove -l xt',     'author tests use the private campaign launcher';
     is $tasks->{'discover-fast'}{run}, $inside . 'prove -l -j4 xt/discovery',
-      'fast discovery uses the private campaign launcher on macOS';
+      'fast discovery uses the private campaign launcher';
     is $tasks->{discover}{run}, $inside . 'prove -l -j4 xt/discovery',
-      'full discovery uses the private campaign launcher on macOS';
-    is $tasks->{coverage}{run}, $inside . 'perl xt/bin/measure-coverage',
-      'coverage uses the private campaign launcher on macOS';
+      'full discovery uses the private campaign launcher';
+    is $tasks->{coverage}{run}, $inside . 'perl xt/bin/measure-coverage', 'coverage uses the private campaign launcher';
     is $tasks->{'verify-install'}{run}, $inside . 'prove -lv xt/install',
-      'installed-driver verification uses the private campaign launcher on macOS';
+      'installed-driver verification uses the private campaign launcher';
     is $tasks->{'record-release-check'}{run}, 'sh xt/bin/record-release-check',
       'the recording task executes the checked release script';
     my @release = $tasks->{'release-gate'}{run}->@*;

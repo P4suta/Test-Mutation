@@ -7,10 +7,9 @@ if [ "$#" -eq 0 ]; then
 fi
 
 case "$(uname -s)" in
-Linux) exec "$@" ;;
-Darwin) ;;
+Linux | Darwin) ;;
 *)
-	echo 'The campaign needs Linux containment or Docker Desktop on macOS.' >&2
+	echo 'The campaign needs Docker on Linux or macOS.' >&2
 	exit 2
 	;;
 esac
