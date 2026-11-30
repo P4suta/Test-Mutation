@@ -61,6 +61,38 @@ theorem overflowStopsRetention (state : Capture) (first next : Stream) (count ne
   cases first <;> cases next <;> by_cases small : count < state.remaining <;>
     simp [read, retained, keepBytes, remainingBytes, readOverflow, small] at overflow ⊢ <;> omega
 
+structure ProcessNode where
+  pid : Nat
+  group : Nat
+  parent : Nat
+  deriving DecidableEq
+
+def groupTargeted (leader candidate : ProcessNode) : Bool :=
+  candidate.group == leader.group
+
+def adoptedBy (supervisor descendant : ProcessNode) : ProcessNode :=
+  { descendant with parent := supervisor.pid }
+
+def directChild (supervisor candidate : ProcessNode) : Bool :=
+  candidate.parent == supervisor.pid
+
+def drainCustody (supervisor : ProcessNode) (processes : List ProcessNode) : List ProcessNode :=
+  processes.filter fun process => !directChild supervisor process
+
+theorem groupOnlyStopMissesDetachedDescendant :
+    let supervisor : ProcessNode := ⟨10, 10, 1⟩
+    let detached : ProcessNode := ⟨12, 12, 10⟩
+    groupTargeted supervisor detached = false := by
+  decide
+
+theorem adoptedDescendantIsDirectChild (supervisor descendant : ProcessNode) :
+    directChild supervisor (adoptedBy supervisor descendant) = true := by
+  simp [directChild, adoptedBy]
+
+theorem drainedCustodyHasNoDirectChild (supervisor : ProcessNode) (processes : List ProcessNode) :
+    (drainCustody supervisor processes).all (fun process => !directChild supervisor process) = true := by
+  simp [drainCustody]
+
 theorem unconfirmedCaptureHasNoSignalTarget (pid limit : Int) :
     ownedGroup pid limit false false = none := by
   simp [ownedGroup]
@@ -191,5 +223,56 @@ theorem workerStatusStartsGroupStop : captureStep .workerStatusReady = .stopping
 
 theorem groupStopPrecedesSupervisorReap : captureStep .stoppingGroup = .supervisorReaped := by
   simp [captureStep, supervisorReapedAfterGroupStop]
+
+inductive TreePhase where
+  | ownershipPending
+  | workerRunning
+  | stopRequested
+  | descendantsDrained
+  | statusPublished
+  | supervisorReaped
+  | failed
+  deriving DecidableEq
+
+def treeStep : TreePhase → TreePhase
+  | .ownershipPending =>
+      if workerStartsAfterOwnershipConfirmation then .workerRunning else .failed
+  | .workerRunning =>
+      if treeStopUsesSupervisorChannel && subreaperRegisteredBeforeWorkerFork &&
+          subreaperRegistrationConfirmed then
+        .stopRequested
+      else
+        .failed
+  | .stopRequested =>
+      if workerStatusAfterExactWait && treeCleanupCannotBeBypassed &&
+          descendantSignalsUseDirectChildren && descendantDrainWaitsForNoChildren &&
+          descendantDrainUsesNonblockingWait && descendantDrainUsesMonotonicDeadline then
+        .descendantsDrained
+      else
+        .failed
+  | .descendantsDrained =>
+      if statusPublishedAfterDescendantDrain then .statusPublished else .failed
+  | .statusPublished =>
+      if supervisorReapedAfterGroupStop then .supervisorReaped else .failed
+  | .supervisorReaped => .supervisorReaped
+  | .failed => .failed
+
+theorem ownershipConfirmationStartsWorker : treeStep .ownershipPending = .workerRunning := by
+  simp [treeStep, workerStartsAfterOwnershipConfirmation]
+
+theorem treeStopRequestsSupervisor : treeStep .workerRunning = .stopRequested := by
+  simp [treeStep, treeStopUsesSupervisorChannel, subreaperRegisteredBeforeWorkerFork,
+    subreaperRegistrationConfirmed]
+
+theorem treeStopDrainsDescendants : treeStep .stopRequested = .descendantsDrained := by
+  simp [treeStep, workerStatusAfterExactWait, treeCleanupCannotBeBypassed,
+    descendantSignalsUseDirectChildren, descendantDrainWaitsForNoChildren,
+    descendantDrainUsesNonblockingWait, descendantDrainUsesMonotonicDeadline]
+
+theorem descendantDrainPublishesStatus : treeStep .descendantsDrained = .statusPublished := by
+  simp [treeStep, statusPublishedAfterDescendantDrain]
+
+theorem treeStatusPrecedesSupervisorReap : treeStep .statusPublished = .supervisorReaped := by
+  simp [treeStep, supervisorReapedAfterGroupStop]
 
 end BoundedProcessCapture

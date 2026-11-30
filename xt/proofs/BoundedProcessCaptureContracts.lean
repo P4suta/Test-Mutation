@@ -103,6 +103,35 @@ example : captureStep .workerStatusReady = .stoppingGroup :=
 example : captureStep .stoppingGroup = .supervisorReaped :=
   groupStopPrecedesSupervisorReap
 
+example :
+    let supervisor : ProcessNode := ⟨10, 10, 1⟩
+    let detached : ProcessNode := ⟨12, 12, 10⟩
+    groupTargeted supervisor detached = false :=
+  groupOnlyStopMissesDetachedDescendant
+
+example (supervisor descendant : ProcessNode) :
+    directChild supervisor (adoptedBy supervisor descendant) = true :=
+  adoptedDescendantIsDirectChild supervisor descendant
+
+example (supervisor : ProcessNode) (processes : List ProcessNode) :
+    (drainCustody supervisor processes).all (fun process => !directChild supervisor process) = true :=
+  drainedCustodyHasNoDirectChild supervisor processes
+
+example : treeStep .ownershipPending = .workerRunning :=
+  ownershipConfirmationStartsWorker
+
+example : treeStep .workerRunning = .stopRequested :=
+  treeStopRequestsSupervisor
+
+example : treeStep .stopRequested = .descendantsDrained :=
+  treeStopDrainsDescendants
+
+example : treeStep .descendantsDrained = .statusPublished :=
+  descendantDrainPublishesStatus
+
+example : treeStep .statusPublished = .supervisorReaped :=
+  treeStatusPrecedesSupervisorReap
+
 #print axioms BoundedProcessCapture.sharedBudgetConserved
 #print axioms BoundedProcessCapture.retainedBytesWithinBudget
 #print axioms BoundedProcessCapture.discardedReadReportsOverflow
@@ -130,3 +159,11 @@ example : captureStep .stoppingGroup = .supervisorReaped :=
 #print axioms BoundedProcessCapture.workerStatusPreservesLifetimeToken
 #print axioms BoundedProcessCapture.workerStatusStartsGroupStop
 #print axioms BoundedProcessCapture.groupStopPrecedesSupervisorReap
+#print axioms BoundedProcessCapture.groupOnlyStopMissesDetachedDescendant
+#print axioms BoundedProcessCapture.adoptedDescendantIsDirectChild
+#print axioms BoundedProcessCapture.drainedCustodyHasNoDirectChild
+#print axioms BoundedProcessCapture.ownershipConfirmationStartsWorker
+#print axioms BoundedProcessCapture.treeStopRequestsSupervisor
+#print axioms BoundedProcessCapture.treeStopDrainsDescendants
+#print axioms BoundedProcessCapture.descendantDrainPublishesStatus
+#print axioms BoundedProcessCapture.treeStatusPrecedesSupervisorReap

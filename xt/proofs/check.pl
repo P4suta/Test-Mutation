@@ -71,7 +71,7 @@ verify_axioms( 'Contracts', 'Measurement',
 capture_rules('BoundedProcessCaptureRules');
 checked('BoundedProcessCapture');
 verify_axioms( 'BoundedProcessCaptureContracts', 'BoundedProcessCapture',
-    qw(sharedBudgetConserved retainedBytesWithinBudget discardedReadReportsOverflow overflowStopsRetention unconfirmedCaptureHasNoSignalTarget reapedCaptureHasNoSignalTarget stopTargetsOwnedGroup confirmedStartupTargetsOwnedGroup unconfirmedStartupTargetsExactSupervisor startupRegistersBeforeSignals failedStartupReapsSupervisor deadlinesUseMonotonicTime cleanupDrainHasFiniteBound startupHandshakeHasFiniteWait boundedReapUsesNonblockingPolling boundedReapUsesMonotonicTime interruptedReapStillChecksDeadline startupObservationUsesSharedDeadline startupSignalFailureRemainsRetryable startupFailureUsesSharedDeadline finishUsesSharedDeadline activeExitUsesSharedDeadline everyCleanupPathUsesBoundedReap registeredStartupBeginsSupervision workerStatusPreservesLifetimeToken workerStatusStartsGroupStop groupStopPrecedesSupervisorReap)
+    qw(sharedBudgetConserved retainedBytesWithinBudget discardedReadReportsOverflow overflowStopsRetention unconfirmedCaptureHasNoSignalTarget reapedCaptureHasNoSignalTarget stopTargetsOwnedGroup confirmedStartupTargetsOwnedGroup unconfirmedStartupTargetsExactSupervisor startupRegistersBeforeSignals failedStartupReapsSupervisor deadlinesUseMonotonicTime cleanupDrainHasFiniteBound startupHandshakeHasFiniteWait boundedReapUsesNonblockingPolling boundedReapUsesMonotonicTime interruptedReapStillChecksDeadline startupObservationUsesSharedDeadline startupSignalFailureRemainsRetryable startupFailureUsesSharedDeadline finishUsesSharedDeadline activeExitUsesSharedDeadline everyCleanupPathUsesBoundedReap registeredStartupBeginsSupervision workerStatusPreservesLifetimeToken workerStatusStartsGroupStop groupStopPrecedesSupervisorReap groupOnlyStopMissesDetachedDescendant adoptedDescendantIsDirectChild drainedCustodyHasNoDirectChild ownershipConfirmationStartsWorker treeStopRequestsSupervisor treeStopDrainsDescendants descendantDrainPublishesStatus treeStatusPrecedesSupervisorReap)
 );
 windows_capture_rules('BoundedWindowsProcessCaptureRules');
 checked('BoundedWindowsProcessCapture');
@@ -145,11 +145,14 @@ for my $case (
         'everyCleanupPathUsesBoundedReap'
     ],
     [ PrematureSupervisorObservation => 'workerStatusStartsGroupStop' ],
-    [ MissingWorkerStatusStop        => 'workerStatusStartsGroupStop', 'groupStopPrecedesSupervisorReap' ],
-    [ MissingWorkerStatusChannel     => 'workerStatusPreservesLifetimeToken' ],
-    [ PrematureSupervisorReap        => 'groupStopPrecedesSupervisorReap' ],
-    [ UnwaitedWorkerStatus           => 'workerStatusPreservesLifetimeToken' ],
-    [ ReleasedSupervisorToken        => 'workerStatusPreservesLifetimeToken' ],
+    [
+        MissingWorkerStatusStop => 'workerStatusStartsGroupStop',
+        'groupStopPrecedesSupervisorReap', 'treeStatusPrecedesSupervisorReap'
+    ],
+    [ MissingWorkerStatusChannel => 'workerStatusPreservesLifetimeToken' ],
+    [ PrematureSupervisorReap    => 'groupStopPrecedesSupervisorReap',    'treeStatusPrecedesSupervisorReap' ],
+    [ UnwaitedWorkerStatus       => 'workerStatusPreservesLifetimeToken', 'treeStopDrainsDescendants' ],
+    [ ReleasedSupervisorToken    => 'workerStatusPreservesLifetimeToken' ],
     [
         WallClockCaptureDeadline => 'deadlinesUseMonotonicTime',
         'boundedReapUsesMonotonicTime',
@@ -164,6 +167,18 @@ for my $case (
     [ LatchedFailedStartupStop       => 'startupSignalFailureRemainsRetryable' ],
     [ EarlyEintrReapRetry            => 'interruptedReapStillChecksDeadline', 'everyCleanupPathUsesBoundedReap' ],
     [ UnboundedStartupObservation    => 'startupObservationUsesSharedDeadline' ],
+    [ ReleasedWorkerBeforeOwnership  => 'ownershipConfirmationStartsWorker' ],
+    [ MissingCaptureSubreaper        => 'treeStopRequestsSupervisor' ],
+    [ BypassedDescendantCleanup      => 'treeStopDrainsDescendants' ],
+    [
+        StatusBeforeDescendantDrain => 'treeStopDrainsDescendants',
+        'descendantDrainPublishesStatus'
+    ],
+    [ GroupTargetedDescendantCleanup => 'treeStopDrainsDescendants' ],
+    [ IncompleteDescendantDrain      => 'treeStopDrainsDescendants' ],
+    [ BlockingDescendantDrain        => 'treeStopDrainsDescendants' ],
+    [ WallClockDescendantDrain       => 'treeStopDrainsDescendants' ],
+    [ UnconfirmedCaptureSubreaper    => 'treeStopRequestsSupervisor' ],
   )
 {
     my ( $variant, @obligations ) = @$case;
