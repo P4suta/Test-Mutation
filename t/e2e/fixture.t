@@ -25,6 +25,23 @@ subtest 'the helper rejects another exit status' => sub {
     is Gate::outcomes( sub { ran( 2, $root, '--no-such-option' ) } ), [ 'pass', 'pass' ], 'the expected usage error';
 };
 
+subtest 'the helper rejects a contained process failure' => sub {
+    no warnings 'redefine';
+    local *Fixture::_spawn = sub {    ## no critic (Variables::ProtectPrivateVars)
+        return {
+            exit           => 0,
+            signal         => 9,
+            stdout         => q{},
+            stderr         => q{},
+            overflowed     => 1,
+            timed_out      => 0,
+            cleanup_errors => [],
+        };
+    };
+    is Gate::outcomes( sub { ran( 0, $root, 'list' ) }), [ 'fail', 'pass' ],
+      'overflow cannot look like the expected exit status';
+};
+
 subtest 'the helper rejects a run that leaves an entry behind' => sub {
     my ($id) = ran( 0, $root, 'list' )->{stdout} =~ /\A([0-9a-f]{12})/;
     my $leaving = sub ( $code, @arguments ) { return ( 'exec', $id, '--', $^X, '-e', $code, @arguments ) };
