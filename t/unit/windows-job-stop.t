@@ -94,6 +94,14 @@ fake_unregister(HANDLE wait, HANDLE completion)
 {
     (void)wait;
     unregister_completion = completion;
+    if (mode == 5) {
+        SetLastError(ERROR_IO_PENDING);
+        return FALSE;
+    }
+    if (mode == 6) {
+        SetLastError(ERROR_GEN_FAILURE);
+        return FALSE;
+    }
     return TRUE;
 }
 
@@ -241,6 +249,20 @@ main(void)
     if (callback_wait == INFINITE || callback_wait > TM_STOP_TIMEOUT_MILLISECONDS
         || stream_wait == INFINITE || stream_wait > TM_STOP_TIMEOUT_MILLISECONDS)
         return 51;
+
+    mode = 5;
+    prepare_release(&process);
+    tm_release(&process);
+    if (!freed || unregister_completion != (HANDLE)6 || !callback_event_closed || !callback_waited)
+        return 60;
+
+    mode = 6;
+    prepare_release(&process);
+    tm_release(&process);
+    if (freed || unregister_completion != (HANDLE)6 || !callback_event_closed)
+        return 70;
+    if (callback_waited || stream_waited || !job_closed)
+        return 71;
     return 0;
 }
 C
