@@ -40,6 +40,19 @@ subtest 'the gate rejects unbounded capture around mutant-loaded subprocesses' =
       ['t/example.t:1 redirects STDERR to an unbounded regular file'], 'a literal null prefix is not an exemption';
     is violations("sub run { if (1) { open STDOUT, '>', 'stdout.txt' or die \$! } }\n"),
       ['t/example.t:1 redirects STDOUT to an unbounded regular file'], 'a nested capture site is reported once';
+    is violations("open my \$memory, '>', \\my \$bytes or die \$!; local *STDOUT = \$memory;\n"),
+      ['t/example.t:1 binds STDOUT to an unbounded handle'], 'a lexical scalar handle';
+    my $split_limits = <<'PERL';
+my $one = BoundedOutput->new(limit => 1024);
+my ($stdout, $unused_error) = $one->handles;
+my $two = BoundedOutput->new(limit => 1024);
+my ($unused_output, $stderr) = $two->handles;
+local *STDOUT = $stdout;
+local *STDERR = $stderr;
+PERL
+    is violations($split_limits),
+      [ 't/example.t:5 binds STDOUT to an unbounded handle', 't/example.t:6 binds STDERR to an unbounded handle' ],
+      'separate per-stream limits are not a shared limit';
     is violations("my \$output = qx{perl child.pl 2>&1};\n"),
       ['t/example.t:1 captures a command through an unbounded command substitution'], 'command substitution';
     my $open3 = <<'PERL';
@@ -72,6 +85,13 @@ PERL
     is violations("my \$version = qx{git --version 2>/dev/null};\n"), [], 'a silenced fixed-output probe';
     is violations("open my \$ps, q{-|}, 'ps', '-axo', 'pid=,command=' or die \$!; my \@rows = <\$ps>;\n"), [],
       'a bounded external process snapshot';
+    my $bounded_handles = <<'PERL';
+my $capture = BoundedOutput->new(limit => 4 * 1024 * 1024);
+my ($stdout, $stderr) = $capture->handles;
+local *STDOUT = $stdout;
+local *STDERR = $stderr;
+PERL
+    is violations($bounded_handles), [], 'two handles share one explicit in-process byte limit';
 };
 
 subtest 'the gate rejects capture in reachable support without scanning unrelated helpers' => sub {
@@ -130,6 +150,6 @@ my $exceptions = {
 };
 Gate::findings( 'self-mutation capture', SelfMutationCaptureGate::apply_exceptions( \@found, $exceptions ) );
 Gate::checked( 'self-mutation files', scalar @$files, at_least => 80 );
-Gate::checked( 'capture patterns',    20,             at_least => 20 );
+Gate::checked( 'capture patterns',    23,             at_least => 23 );
 
 done_testing;
