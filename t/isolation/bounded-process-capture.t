@@ -1,6 +1,7 @@
 use strict;
 use warnings;
 use File::Temp ();
+use POSIX      ();
 use Test::More;
 use Time::HiRes ();
 use lib 't/lib';
@@ -52,6 +53,46 @@ ok kill( 0,  $unrelated ),  'the owned group stop leaves an unrelated child aliv
 
 kill 'KILL', $unrelated;
 waitpid $unrelated, 0;
+
+subtest 'output overflow stops a descendant that created another session' => sub {
+    my $detached = File::Temp->new;
+    my $overflow = capture_owned_process(
+        output_limit => 4096,
+        timeout      => 2,
+        code         => sub {
+            my $child = fork;
+            die "fork detached session: $!\n" if !defined $child;
+            if ( !$child ) {
+                my $session = POSIX::setsid();
+                POSIX::_exit(126) if !defined $session || $session != $$;
+                open my $record, '>', $detached->filename or POSIX::_exit(126);
+                print {$record} $$ or POSIX::_exit(126);
+                close $record      or POSIX::_exit(126);
+                close STDOUT;
+                close STDERR;
+                Time::HiRes::sleep(30);
+                POSIX::_exit(0);
+            }
+            for ( 1 .. 200 ) {
+                last if -s $detached->filename;
+                Time::HiRes::sleep(0.01);
+            }
+            die "detached session did not start\n" if !-s $detached->filename;
+            syswrite STDERR, 'overflow' x 1024;
+            return 0;
+        },
+    );
+    is $overflow->{overflowed}, 1, 'the detached-session case reaches bounded cleanup';
+    open my $record, '<', $detached->filename or die "read detached session marker: $!\n";
+    my $pid = readline $record;
+    close $record or die "close detached session marker: $!\n";
+    for ( 1 .. 100 ) {
+        last if !kill 0, $pid;
+        Time::HiRes::sleep(0.01);
+    }
+    ok !kill( 0, $pid ), 'bounded cleanup reaches the descendant outside the original process group';
+    kill 'KILL', $pid if kill 0, $pid;
+};
 
 my $interrupted = File::Temp->new;
 my $supervisor  = fork;
