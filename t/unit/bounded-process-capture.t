@@ -180,6 +180,35 @@ subtest 'a bounded snapshot can request a signal for the exact child' => sub {
       'the requested signal ends only the observed child';
 };
 
+subtest 'bounded snapshots can request later signals for the exact child' => sub {
+    my ( $requested_hup, $requested_term ) = ( 0, 0 );
+    my $signaled = capture_owned_process(
+        output_limit => 64,
+        timeout      => 2,
+        signal_when  => sub {
+            my ( $stdout, $stderr ) = @_;
+            if ( !$requested_hup && $stdout eq "ready\n" ) {
+                $requested_hup = 1;
+                return 'HUP';
+            }
+            if ( !$requested_term && $stdout eq "ready\ncontinued\n" ) {
+                $requested_term = 1;
+                return 'TERM';
+            }
+            return;
+        },
+        code => sub {
+            $SIG{HUP} = sub { print STDOUT "continued\n" };
+            print STDOUT "ready\n";
+            Time::HiRes::sleep(3) while 1;
+            return 0;
+        },
+    );
+    is [ $signaled->@{qw(stdout signal timed_out overflowed)} ],
+      [ "ready\ncontinued\n", 15, 0, 0 ],
+      'each requested signal reaches only the observed child';
+};
+
 subtest 'a capture error still reaps the owned child' => sub {
     my $marker = File::Temp->new;
     my $lived  = eval {
