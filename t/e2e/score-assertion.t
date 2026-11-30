@@ -2,7 +2,7 @@ use v5.36;
 use Test2::V0;
 use Cwd ();
 use lib 't/e2e/lib', 't/lib';
-use BoundedProcessCapture qw(capture_owned_process);
+use BoundedCommandCapture qw(capture_command);
 use Fixture               qw(copy_of run_fixture write_file);
 
 my $library      = Cwd::abs_path('lib');
@@ -10,13 +10,12 @@ my $OUTPUT_LIMIT = 4 * 1024 * 1024;
 my $TIMEOUT      = 300;
 
 sub run_test ( $root, $file ) {
-    my $result = capture_owned_process(
+    my $result = capture_command(
+        command      => [ $^X, "-I$library", $file ],
+        cwd          => $root,
+        environment  => {%ENV},
         output_limit => $OUTPUT_LIMIT,
         timeout      => $TIMEOUT,
-        code         => sub {
-            chdir $root or die "chdir $root: $!";
-            exec {$^X} $^X, "-I$library", $file or die "exec $file: $!";
-        },
     );
     my @failures;
     push @failures, "signal $result->{signal}" if $result->{signal};
