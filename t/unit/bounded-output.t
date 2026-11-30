@@ -39,4 +39,12 @@ ok $binmode, 'the CLI can select a stream layer on the tied handle';
 ok $printed, 'the controlled handle remains writable';
 is $controlled->stdout, 'ready', 'the controlled write is retained';
 
+my $closing = BoundedOutput->new( limit => 8 );
+my ( $closed_handle, $open_handle ) = $closing->handles;
+ok close($closed_handle), 'one captured stream can be closed';
+like dies { print {$closed_handle} 'lost' }, qr/\Acaptured stdout is closed\n\z/,
+  'a closed captured stream rejects later writes';
+ok print( {$open_handle} 'kept' ), 'closing one stream leaves the other stream open';
+is [ $closing->stdout, $closing->stderr ], [ q{}, 'kept' ], 'only content from the open stream is retained';
+
 done_testing;
