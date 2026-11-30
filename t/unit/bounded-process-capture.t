@@ -159,4 +159,23 @@ subtest 'the deadline stops a quiet child' => sub {
     is [ $timed->@{qw(timed_out overflowed signal)} ], [ 1, 0, 9 ], 'timeout stops the child without overflow';
 };
 
+subtest 'a bounded snapshot can request a signal for the exact child' => sub {
+    my $signaled = capture_owned_process(
+        output_limit => 64,
+        timeout      => 2,
+        signal_when  => sub {
+            my ( $stdout, $stderr ) = @_;
+            return $stdout eq "ready\n" && $stderr eq q{} ? 'TERM' : undef;
+        },
+        code => sub {
+            print STDOUT "ready\n";
+            Time::HiRes::sleep(3);
+            return 0;
+        },
+    );
+    is [ $signaled->@{qw(stdout signal timed_out overflowed)} ],
+      [ "ready\n", 15, 0, 0 ],
+      'the requested signal ends only the observed child';
+};
+
 done_testing;
