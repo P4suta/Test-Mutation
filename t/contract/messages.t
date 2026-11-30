@@ -59,6 +59,7 @@ BEGIN {
 }
 
 use lib 't/contract/lib', 't/e2e/lib', 't/lib';
+use BoundedProcessCapture qw(capture_owned_process);
 use Capability;
 use Gate;
 use Invariants;
@@ -211,11 +212,19 @@ sub on_standard_error ($code) {
 # A process of its own that loads the shim with a specification, and what it writes.
 sub shim_says ( $spec, $before ) {
     local $ENV{TEST_MUTATION_SPEC} = $spec;
-    my $code = "$before open STDERR, '>&', \\*STDOUT; require Test::Mutation::Shim; Test::Mutation::Shim->import;";
-    open my $output, q{-|}, $^X, '-Ilib', '-e', $code or die "start: $!";
-    my $text = do { local $/ = undef; readline $output };
-    CORE::close($output);
-    return defined $text ? $text : q{};
+    my $code   = "$before open STDERR, '>&', \\*STDOUT; require Test::Mutation::Shim; Test::Mutation::Shim->import;";
+    my $result = capture_owned_process(
+        output_limit => 4 * 1024 * 1024,
+        timeout      => 30,
+        code         => sub { exec {$^X} $^X, '-Ilib', '-e', $code or die "start: $!" },
+    );
+    my @failures;
+    push @failures, "signal $result->{signal}" if $result->{signal};
+    push @failures, 'output limit'             if $result->{overflowed};
+    push @failures, 'time limit'               if $result->{timed_out};
+    push @failures, map { "cleanup: $_" } $result->{cleanup_errors}->@*;
+    die 'shim probe escaped containment: ' . join( ', ', @failures ) . "\n" if @failures;
+    return $result->{stdout} . $result->{stderr};
 }
 
 subtest 'invalid generated code identifies the mutant and its source' => sub {
