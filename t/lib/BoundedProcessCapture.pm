@@ -14,6 +14,30 @@ our $DELIVER   = sub { return CORE::kill $_[0], $_[1] };
 my %SIGNAL = map { $_ => 1 } qw(HUP INT QUIT PIPE TERM);
 my %ACTIVE;
 
+sub _block_signals {
+    my $blocked = POSIX::SigSet->new;
+    defined $blocked->fillset or die "fill capture signal mask: $!\n";
+    my $previous = POSIX::SigSet->new;
+    defined POSIX::sigprocmask( POSIX::SIG_BLOCK(), $blocked, $previous )
+      or die "block capture signals: $!\n";
+    return $previous;
+}
+
+sub _restore_signals {
+    my ($previous) = @_;
+    defined POSIX::sigprocmask( POSIX::SIG_SETMASK(), $previous )
+      or die "restore capture signals: $!\n";
+    return;
+}
+
+sub _restore_start_signals {
+    my ($capture) = @_;
+    return if !defined $capture->{signal_mask};
+    _restore_signals( $capture->{signal_mask} );
+    delete $capture->{signal_mask};
+    return;
+}
+
 sub _owned_child_target {
     my ( $pid, $ready, $reaped ) = @_;
     return if !$ready || $reaped || $pid < 2 || $pid > POSIX::INT_MAX();
@@ -175,6 +199,8 @@ sub _stop_starting {
 
 sub _abort_start {
     my ( $capture, $primary, @handles ) = @_;
+    eval { _restore_start_signals($capture); 1 }
+      or push @{ $capture->{cleanup_errors} }, "restore failed capture startup: $@";
     eval { _stop_starting($capture); 1 }
       or push @{ $capture->{cleanup_errors} }, "stop failed capture startup: $@";
     _close_capture( $capture->{cleanup_errors}, @handles );
@@ -186,6 +212,7 @@ sub _abort_start {
         };
         push @{ $capture->{cleanup_errors} }, $@ if !$waited;
     }
+    delete $ACTIVE{ $capture->{pid} } if $capture->{reaped};
     warn "capture cleanup: $_\n" for @{ $capture->{cleanup_errors} };
     die $primary;    ## no critic (ErrorHandling::RequireCarping)
 }
@@ -195,9 +222,15 @@ sub _start {
     pipe my $output, my $output_writer or die "create output pipe: $!\n";
     pipe my $errors, my $error_writer  or die "create error pipe: $!\n";
     pipe my $ready,  my $ready_writer  or die "create ownership pipe: $!\n";
-    my $pid = fork;
-    die "fork capture child: $!\n" if !defined $pid;
+    my $previous = _block_signals();
+    my $pid      = fork;
+    if ( !defined $pid ) {
+        my $error = $!;
+        _restore_signals($previous);
+        die "fork capture child: $error\n";
+    }
     if ( !$pid ) {
+        eval { _restore_signals($previous); 1 } or POSIX::_exit(125);
         _become_child(
             {
                 arg           => $arg,
@@ -212,21 +245,28 @@ sub _start {
     }
 
     my $capture = {
-        pid            => $pid,
-        owned          => 0,
-        output         => $output,
-        errors         => $errors,
-        reaped         => 0,
-        stopped        => 0,
-        cleanup_errors => [],
+        pid             => $pid,
+        owned           => 0,
+        output          => $output,
+        errors          => $errors,
+        reaped          => 0,
+        stopped         => 0,
+        starting        => 1,
+        signal_mask     => $previous,
+        startup_handles => [ $ready, $ready_writer, $output_writer, $error_writer ],
+        cleanup_errors  => [],
     };
+    $ACTIVE{$pid} = { owner => $$, capture => $capture };
     my $started = eval {
+        _restore_start_signals($capture);
         close $ready_writer or die "close ownership writer: $!\n";
         _confirm_owned( $ready, $capture );
         close $output_writer or die "close output writer: $!\n";
         close $error_writer  or die "close error writer: $!\n";
         binmode $output;
         binmode $errors;
+        $capture->{starting} = 0;
+        delete $capture->{startup_handles};
         1;
     };
     _abort_start( $capture, $@, $ready, $ready_writer, $output_writer, $error_writer, $output, $errors ) if !$started;
@@ -324,15 +364,14 @@ sub capture_owned_process {
     die "a positive timeout is required\n"      if !$arg{timeout}      || $arg{timeout} <= 0;
     die "signal_when must be code\n"            if defined $arg{signal_when} && ref $arg{signal_when} ne 'CODE';
     my $capture = _start( \%arg );
-    $ACTIVE{ $capture->{pid} } = { owner => $$, capture => $capture };
     my ( $result, $error );
     my $finished = eval {
         $result = _finish( $capture, \%arg );
         1;
     };
-    $error = $@ if !$finished;
-    delete $ACTIVE{ $capture->{pid} };
-    die $error if !$finished;    ## no critic (ErrorHandling::RequireCarping)
+    $error = $@                       if !$finished;
+    delete $ACTIVE{ $capture->{pid} } if $capture->{reaped};
+    die $error                        if !$finished;           ## no critic (ErrorHandling::RequireCarping)
     return $result;
 }
 
@@ -341,8 +380,14 @@ sub _cleanup_active {
         my $active = $ACTIVE{$pid};
         next if $active->{owner} != $$;
         my $capture = $active->{capture};
-        eval { _stop($capture); 1 } or push @{ $capture->{cleanup_errors} }, "stop interrupted capture: $@";
-        _close_capture( $capture->{cleanup_errors}, @{$capture}{qw(output errors)} );
+        my $stop    = $capture->{starting} ? \&_stop_starting : \&_stop;
+        eval { _restore_start_signals($capture); 1 }
+          or push @{ $capture->{cleanup_errors} }, "restore interrupted capture: $@";
+        eval { $stop->($capture); 1 }
+          or push @{ $capture->{cleanup_errors} }, "stop interrupted capture: $@";
+        my @startup = $capture->{startup_handles} ? @{ $capture->{startup_handles} } : ();
+        _close_capture( $capture->{cleanup_errors}, @startup, @{$capture}{qw(output errors)} );
+
         if ( !$capture->{reaped} ) {
             my $waited = eval {
                 $capture->{status} = _wait_child( $capture->{pid} );
