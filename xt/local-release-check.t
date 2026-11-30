@@ -188,6 +188,7 @@ subtest 'the local release tasks run a cold measurement in a bounded container' 
     is $tasks->{gate}{run},        $inside . 'prove -l xt',     'author tests use the private campaign launcher';
     is [ sort( ( $tasks->{gate}{depends} || [] )->@* ) ], [qw(discover-fast test test-shim)],
       'the author tests wait for the campaigns that their distribution checks repeat or compete with';
+    is $tasks->{'discover-fast'}{depends}, ['test'], 'fast discovery waits for its overlapping component tests';
     is $tasks->{'discover-fast'}{run}, $inside . 'prove -l -j4 xt/discovery',
       'fast discovery uses the private campaign launcher';
     is $tasks->{discover}{run}, $inside . 'prove -l -j4 xt/discovery',
@@ -197,6 +198,8 @@ subtest 'the local release tasks run a cold measurement in a bounded container' 
       'installed-driver verification uses the private campaign launcher';
     is $tasks->{'record-release-check'}{run}, 'sh xt/bin/record-release-check',
       'the recording task executes the checked release script';
+    is $tasks->{check}{run}, [ 'mise run check-components', 'mise run e2e' ],
+      'one local machine runs the separately hosted CI jobs without resource contention';
     my @release = $tasks->{'release-gate'}{run}->@*;
     is $release[-1], 'mise run mutation-gate', 'the full inventory runs after compatibility and installation checks';
     my @steps = $tasks->{'mutation-gate'}{run}->@*;
