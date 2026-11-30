@@ -1,16 +1,17 @@
 package Kills;
 use v5.36;
-use File::Find ();
-use File::Path ();
-use File::Spec ();
-use File::Temp ();
-use POSIX      ();
+use File::Find            ();
+use File::Path            ();
+use File::Spec            ();
+use File::Temp            ();
+use BoundedProcessCapture qw(capture_owned_process);
 use Judge;
 use Test::Mutation::Runner;
 
 # The false-kill oracle: a killing test runs again with its mutant, and its output names the cause of the failure.
 
-my $SECONDS = 60;
+my $SECONDS      = 60;
+my $OUTPUT_LIMIT = 4 * 1024 * 1024;
 
 # A kill of these classes measures no behavior, and each one is a finding of its mutator.
 my %FALSE = (
@@ -39,36 +40,25 @@ sub command ( $config, $test ) {
     return [ $config->perl, @switches, taint_switch("$root/$test"), ( map { "-I$_" } $config->lib->@* ), $test ];
 }
 
-sub _slurp ($path) {
-    open my $handle, '<:raw', $path or die "read $path: $!\n";
-    my $text = do { local $/ = undef; readline $handle };
-    close $handle or die "close $path: $!\n";
-    return defined $text ? $text : q{};
-}
-
-# The code runs in a child in the root of the project, with both output handles on one file.
-# The child leads a group of its own, so the bound stops every process that the code starts.
-sub _bounded ( $root, $seconds, $code ) {
-    my $output = File::Temp->new;
-    my $pid    = fork;
-    die "fork: $!\n" if !defined $pid;
-    if ( !$pid ) {
-        setpgrp 0, 0;
-        my $ready =
-             chdir($root)
-          && open( STDIN,  '<', File::Spec->devnull )
-          && open( STDOUT, '>', $output->filename )
-          && open STDERR, '>&', \*STDOUT;
-        my $status = $ready ? eval { $code->() } : undef;
-        POSIX::_exit( defined $status ? $status : 125 );
-    }
-    my $stopped = 0;
-    local $SIG{ALRM} = sub { $stopped = 1; kill 'KILL', -$pid };
-    alarm $seconds;
-    waitpid $pid, 0;
-    my $status = $?;
-    alarm 0;
-    return { status => $stopped ? undef : $status >> 8, timed_out => $stopped, output => _slurp( $output->filename ) };
+# The code runs in an owned process group with one shared output and time bound.
+sub _bounded ( $root, $seconds, $code, $output_limit = $OUTPUT_LIMIT ) {
+    my $result = capture_owned_process(
+        output_limit => $output_limit,
+        timeout      => $seconds,
+        code         => sub {
+            chdir $root or die "chdir $root: $!\n";
+            return $code->();
+        },
+    );
+    die join( "\n", $result->{cleanup_errors}->@* ) . "\n" if $result->{cleanup_errors}->@*;
+    my $bounded = $result->{timed_out} || $result->{overflowed};
+    die "the bounded oracle ended on signal $result->{signal}\n" if $result->{signal} && !$bounded;
+    return {
+        status     => $bounded ? undef : $result->{exit},
+        timed_out  => $bounded ? 1     : 0,
+        overflowed => $result->{overflowed},
+        output     => $result->{stdout} . $result->{stderr},
+    };
 }
 
 # The exit status of a test that runs without a mutant.
