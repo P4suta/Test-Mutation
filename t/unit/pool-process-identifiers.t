@@ -65,7 +65,7 @@ sub channel_bytes ($peer) {
 
 sub supervisor_waits (@results) {
     return sub ( $pid, $flags ) {
-        die "unexpected supervisor wait for PID $pid\n" unless @results && !$flags && $results[0][0] == $pid;
+        die "unexpected supervisor wait for PID $pid\n" if !@results || $flags != 0 || $results[0][0] != $pid;
         my $error = ( shift @results )->[1];
         return $pid unless defined $error;
         $OS_ERROR = $error;    ## no critic (Variables::RequireLocalizedPunctuationVars)
@@ -76,8 +76,8 @@ sub supervisor_waits (@results) {
 subtest 'the simulated kernel rejects repeated waits and bounds its recorded operations' => sub {
     @requests = ();
     local $kernel{wait} = supervisor_waits( [ 42, Errno::ECHILD() ] );
-    is CORE::GLOBAL::waitpid( 42, 0 ), -1, 'the supervisor was already reaped';
-    is 0 + $OS_ERROR, Errno::ECHILD(), 'the failed wait reports ECHILD';
+    is CORE::GLOBAL::waitpid( 42, 0 ), -1,              'the supervisor was already reaped';
+    is 0 + $OS_ERROR,                  Errno::ECHILD(), 'the failed wait reports ECHILD';
     like dies { CORE::GLOBAL::waitpid( 42, 0 ) }, qr/unexpected supervisor wait for PID 42/,
       'a second wait for the same supervisor fails immediately';
 
@@ -85,6 +85,27 @@ subtest 'the simulated kernel rejects repeated waits and bounds its recorded ope
     like dies { CORE::GLOBAL::kill( 0, 42 ) for 1 .. 100 }, qr/too many simulated process operations/,
       'a looping caller cannot accumulate an unlimited signal trace';
     cmp_ok scalar @requests, '<', 100, 'recording stops before retaining every operation';
+};
+
+subtest 'finishing a supervisor retries EINTR and preserves other wait results' => sub {
+    posix_channels() or return;
+    for my $error ( undef, Errno::ECHILD(), Errno::EINVAL() ) {
+        my ( $process, $peer ) = controller(42);
+        my $reply = pack 'CCN', 1, 0, 7 << 8;
+        syswrite( $peer, $reply ) == length $reply or die "write supervisor result: $!";
+        local $kernel{wait} = supervisor_waits( [ 42, Errno::EINTR() ], [ 42, $error ] );
+        @requests = ();
+        my $result;
+        my $caught = dies { $result = Test::Mutation::Pool::Posix::finish($process) };
+        if ( defined $error && $error == Errno::EINVAL() ) {
+            is $caught, object { call id => 'process-wait-failed' }, 'a different wait error reaches the caller';
+        }
+        else {
+            is $caught, undef, 'the wait succeeds when the supervisor exited or was already reaped';
+            is $result, { status => 7 << 8, requested => 0 }, 'the caller receives the status from the channel';
+        }
+        is \@requests, [ [ wait => 42, 0 ], [ wait => 42, 0 ] ], 'only the interrupted blocking wait was retried';
+    }
 };
 
 subtest 'the supervisor signals its own group and its unreaped command' => sub {
