@@ -1,5 +1,6 @@
 use v5.36;
 use Test2::V0;
+use Time::HiRes ();
 use lib 't/lib';
 use BoundedProcessCapture qw(capture_owned_process);
 use Capability;
@@ -145,7 +146,7 @@ subtest 'the deadline stops a quiet child' => sub {
                 output_limit => 32,
                 timeout      => 0.05,
                 code         => sub {
-                    select undef, undef, undef, 3;
+                    Time::HiRes::sleep(3);
                     return 0;
                 },
             );

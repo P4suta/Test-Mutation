@@ -3,10 +3,11 @@ use strict;
 use warnings;
 use Errno ();
 use Exporter 'import';
-use File::Spec ();
-use IO::Handle ();
-use IO::Select ();
-use POSIX      ();
+use File::Spec  ();
+use IO::Handle  ();
+use IO::Select  ();
+use POSIX       ();
+use Time::HiRes ();
 
 our @EXPORT_OK = qw(capture_owned_process);
 our $DELIVER   = sub { return CORE::kill $_[0], $_[1] };
@@ -30,14 +31,26 @@ sub _confirm_owned {
 }
 
 sub _drain {
-    my ( $output, $errors, $limit, $stop ) = @_;
+    my ( $output, $errors, $limit, $timeout, $stop ) = @_;
     my $ready      = IO::Select->new( $output, $errors );
     my %stream     = ( fileno($output) => 'stdout', fileno($errors) => 'stderr' );
     my %bytes      = ( stdout          => q{},      stderr          => q{} );
     my $remaining  = $limit;
     my $overflowed = 0;
+    my $timed_out  = 0;
+    my $deadline   = Time::HiRes::time() + $timeout;
+
     while ( $ready->count ) {
-        for my $handle ( $ready->can_read ) {
+        my $wait = defined $deadline ? $deadline - Time::HiRes::time() : undef;
+        if ( defined $wait && $wait <= 0 ) {
+            $timed_out = 1;
+            $deadline  = undef;
+            $stop->();
+            next;
+        }
+        my @readable = defined $wait ? $ready->can_read($wait) : $ready->can_read;
+        next if !@readable;
+        for my $handle (@readable) {
             my $read = sysread $handle, my $chunk, 65_536;
             next                                     if !defined $read && $! == Errno::EINTR();
             die "read captured process output: $!\n" if !defined $read;
@@ -56,6 +69,7 @@ sub _drain {
         }
     }
     $bytes{overflowed} = $overflowed;
+    $bytes{timed_out}  = $timed_out;
     return \%bytes;
 }
 
@@ -129,14 +143,17 @@ sub capture_owned_process {
     close $error_writer  or die "close error writer: $!\n";
     binmode $output;
     binmode $errors;
-    my $reaped = 0;
-    my $stop   = sub {
+    my $reaped  = 0;
+    my $stopped = 0;
+    my $stop    = sub {
+        return if $stopped;
+        $stopped = 1;
         my $target = _owned_group_target( $pid, $owned, $reaped );
         return if !defined $target;
         $DELIVER->( 'KILL', $target );
         return;
     };
-    my $bytes  = _drain( $output, $errors, $arg{output_limit}, $stop );
+    my $bytes  = _drain( $output, $errors, $arg{output_limit}, $arg{timeout}, $stop );
     my $status = _wait_child($pid);
     $reaped = 1;
     return {
@@ -145,7 +162,7 @@ sub capture_owned_process {
         stdout         => $bytes->{stdout},
         stderr         => $bytes->{stderr},
         overflowed     => $bytes->{overflowed},
-        timed_out      => 0,
+        timed_out      => $bytes->{timed_out},
         cleanup_errors => [],
     };
 }
