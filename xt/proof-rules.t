@@ -302,6 +302,7 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
         [ 'return -$pid;',                        'return $pid;',                         qr/some pid/ ],
         [ '!$ready || $reaped',                   '$ready || $reaped',   qr/ready = false/, '_owned_group_target' ],
         [ '!$ready || $reaped',                   '!$ready || !$reaped', qr/reaped = true/, '_owned_group_target' ],
+        [ 'return 1 if !$waited;', 'return 1 if $waited == $capture->{pid};', qr/observed = pid/, '_observe_child' ],
       )
     {
         my ( $before, $after, $model, $scope ) = @$case;
@@ -314,14 +315,20 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
     }
 
     my $signals_normally = $capture;
-    $signals_normally =~ s/my \$status;/_stop(\$capture); my \$status;/ or die 'missing normal completion boundary';
+    $signals_normally =~ s/my \$status = \$capture->\{status\};/_stop(\$capture); my \$status = \$capture->{status};/
+      or die 'missing normal completion boundary';
     like ProofRules::capture_lean($signals_normally), qr/def normalStop : Bool := true/,
       'a stop on the successful path reaches the formal rule';
 
     for my $case (
         [ 'my $session = POSIX::setsid();', 'my $session = $$;', qr/dedicated capture session/ ],
         [ 'waitpid $pid, 0',                'waitpid -1, 0',     qr/exact capture child wait/ ],
-        [ 'my $waited = eval {',            '$capture->{reaped} = 1; my $waited = eval {', qr/confirmed capture reap/ ],
+        [
+            'waitpid $capture->{pid}, POSIX::WNOHANG()',
+            'waitpid $capture->{pid}, 0',
+            qr/nonblocking capture observation/
+        ],
+        [ 'my $waited = eval {', '$capture->{reaped} = 1; my $waited = eval {', qr/confirmed capture reap/ ],
       )
     {
         my ( $before, $after, $failure ) = @$case;
