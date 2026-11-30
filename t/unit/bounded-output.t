@@ -69,6 +69,7 @@ is [ $closing->stdout, $closing->stderr ], [ q{}, 'kept' ], 'only content from t
 my $unicode = BoundedOutput->new( limit => 3 );
 my ( $unicode_output, $unicode_error ) = $unicode->handles;
 my $wide = chr 0x3042;
+ok binmode( $unicode_output, ':raw' ), 'the captured stream accepts raw output';
 ok print( {$unicode_output} $wide ), 'one three-byte UTF-8 character fits the limit';
 like dies { print {$unicode_error} q{!} }, qr/\Acaptured output exceeds 3-byte limit\n\z/,
   'the next byte is rejected after one three-byte character';
