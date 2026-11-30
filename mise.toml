@@ -53,9 +53,9 @@ run = "sh xt/bin/run-in-private-container prove -l xt"
 
 [tasks.discover-fast]
 description = "Compare runs of the engine with independent oracles, each axis value once"
-# The files run side by side: each one works in scratch directories of its own.
+# Each file owns the campaign resources until its engine deadline has finished.
 depends = ["test"]
-run = "sh xt/bin/run-in-private-container prove -l -j4 xt/discovery"
+run = "sh xt/bin/run-in-private-container prove -l xt/discovery"
 
 [tasks.discover]
 description = "Compare runs of the engine with independent oracles over every seed and every product of the axes"
