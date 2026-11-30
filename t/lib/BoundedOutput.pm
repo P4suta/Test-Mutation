@@ -45,4 +45,8 @@ sub PRINT ( $self, @values ) {
     return $self->{capture}->_append( $self->{stream}, @values );
 }
 
+sub PRINTF ( $self, $format, @values ) {
+    return $self->PRINT( sprintf $format, @values );
+}
+
 1;
