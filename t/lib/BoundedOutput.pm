@@ -49,4 +49,10 @@ sub PRINTF ( $self, $format, @values ) {
     return $self->PRINT( sprintf $format, @values );
 }
 
+sub WRITE ( $self, $content, $length, $offset = 0 ) {
+    my $slice = substr $content, $offset, $length;
+    $self->PRINT($slice);
+    return length $slice;
+}
+
 1;
