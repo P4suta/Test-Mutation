@@ -30,17 +30,20 @@ sub _capture_windows (%arg) {
     require BoundedWindowsProcessCapture;
     my %environment = map { $_ => undef } keys %ENV;
     @environment{ keys $arg{environment}->%* } = values $arg{environment}->%*;
-    my $result = eval {
-        BoundedWindowsProcessCapture::capture_windows_process(
+    my ( $result, $error );
+    my $completed = eval {
+        $result = BoundedWindowsProcessCapture::capture_windows_process(
             command      => $arg{command},
             cwd          => $arg{cwd},
             env          => \%environment,
             output_limit => $arg{output_limit},
             timeout      => $arg{timeout},
         );
+        1;
     };
-    return $result if $result;
-    my $error = $@ || 'unknown launch error';
+    $error = $@    if !$completed;
+    return $result if $completed;
+    die $error     if !BoundedWindowsProcessCapture::is_launch_failure($error);
     $error =~ s/\n\z//;
     return {
         exit       => 127,

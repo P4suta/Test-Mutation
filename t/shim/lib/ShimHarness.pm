@@ -152,17 +152,20 @@ sub _run_windows {
     require BoundedWindowsProcessCapture;
     my %variables = map { $_ => undef } keys %ENV;
     @variables{ keys %{$environment} } = values %{$environment};
-    my $result = eval {
-        BoundedWindowsProcessCapture::capture_windows_process(
+    my ( $result, $error );
+    my $completed = eval {
+        $result = BoundedWindowsProcessCapture::capture_windows_process(
             command      => $command,
             cwd          => $cwd,
             env          => \%variables,
             output_limit => $OUTPUT_LIMIT,
             timeout      => $TIMEOUT,
         );
+        1;
     };
-    if ( !$result ) {
-        my $error = $@ || 'unknown launch error';
+    $error = $@ if !$completed;
+    if ( !$completed ) {
+        die $error if !BoundedWindowsProcessCapture::is_launch_failure($error);
         $error =~ s/\n\z//;
         $result = {
             exit       => 127,

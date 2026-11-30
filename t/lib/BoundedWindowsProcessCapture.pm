@@ -14,6 +14,10 @@ our $NOW       = sub { return Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MON
 my $VERSION     = '0.001';
 my $INPUT_LIMIT = 1024 * 1024;
 
+sub is_launch_failure ($error) {
+    return "$error" =~ /\Astart Windows capture: Windows error \d+\n?\z/;
+}
+
 sub _characters ($value) {
     return $value if utf8::is_utf8($value) || $value !~ /[^\x00-\x7f]/;
     require Win32;
