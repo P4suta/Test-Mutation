@@ -62,15 +62,15 @@ if ( !$supervisor ) {
         output_limit => 4096,
         timeout      => 20,
         code         => sub {
-            my $descendant = fork;
-            die "fork interrupted descendant: $!\n" if !defined $descendant;
-            if ( !$descendant ) {
+            my $interrupted_descendant = fork;
+            die "fork interrupted descendant: $!\n" if !defined $interrupted_descendant;
+            if ( !$interrupted_descendant ) {
                 Time::HiRes::sleep(30);
                 exit 0;
             }
             open my $record, '>', $interrupted->filename or die "write interrupted marker: $!\n";
-            print {$record} "$$\n$descendant\n" or die "record interrupted processes: $!\n";
-            close $record                       or die "close interrupted marker: $!\n";
+            print {$record} "$$\n$interrupted_descendant\n" or die "record interrupted processes: $!\n";
+            close $record                                   or die "close interrupted marker: $!\n";
             Time::HiRes::sleep(30);
             return 0;
         },
