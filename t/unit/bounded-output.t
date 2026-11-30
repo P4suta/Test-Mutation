@@ -63,6 +63,8 @@ my ( $closed_handle, $open_handle ) = $closing->handles;
 ok close($closed_handle), 'one captured stream can be closed';
 like dies { print {$closed_handle} 'lost' }, qr/\Acaptured stdout is closed\n\z/,
   'a closed captured stream rejects later writes';
+like dies { syswrite $closed_handle, 'lost' }, qr/\Acaptured stdout is closed\n\z/,
+  'a closed captured stream rejects later byte writes';
 ok print( {$open_handle} 'kept' ), 'closing one stream leaves the other stream open';
 is [ $closing->stdout, $closing->stderr ], [ q{}, 'kept' ], 'only content from the open stream is retained';
 
