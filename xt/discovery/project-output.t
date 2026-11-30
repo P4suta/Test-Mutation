@@ -13,9 +13,11 @@ local $BoundedProcessCapture::DELIVER = sub {    ## no critic (Variables::Prohib
     return CORE::kill $signal, $target < 0 ? -$target : $target;
 };
 
-my $project = Discovery::Project->new( prove_output_limit => 8 );
-$project->write( 't/long-test-name.t', "1..1\nok 1 - passes\n" );
-is $project->proves('t/long-test-name.t'), {}, 'prove output beyond the shared limit supplies no partial verdict';
+subtest 'the project rejects a partial verdict beyond the shared output bound' => sub {
+    my $project = Discovery::Project->new( prove_output_limit => 8 );
+    $project->write( 't/long-test-name.t', "1..1\nok 1 - passes\n" );
+    is $project->proves('t/long-test-name.t'), {}, 'prove output beyond the shared limit supplies no partial verdict';
+};
 
 Gate::checked( 'discovery prove capture cases', 1, at_least => 1 );
 done_testing;

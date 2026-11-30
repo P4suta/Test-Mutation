@@ -37,27 +37,29 @@ is [ $signaled->@{qw(stderr signal hung)} ], [ "ready\n", 15, 0 ],
 is $signals[0][0], 'TERM', 'the observer names the requested signal';
 cmp_ok $signals[0][1], '>', 1, 'the observer signal names the exact positive child';
 
-@signals = ();
-my $emitting = $project->write(
-    'emit.pl',
-    <<'PERL'
+subtest 'the discovery runner rejects output beyond its shared bound' => sub {
+    @signals = ();
+    my $emitting = $project->write(
+        'emit.pl',
+        <<'PERL'
 use v5.36;
 print STDOUT 'O' x 20;
 print STDERR 'E' x 20;
 PERL
-);
-my $run = Discovery::Engine->new( command => $emitting )->execute(
-    $project,
-    $project->directory('temporary'),
-    deadline     => 1,
-    output_limit => 32,
-);
+    );
+    my $run = Discovery::Engine->new( command => $emitting )->execute(
+        $project,
+        $project->directory('temporary'),
+        deadline     => 1,
+        output_limit => 32,
+    );
 
-is $run->{overflowed}, 1, 'the discovery runner reports output beyond its capture limit';
-is length( $run->{stdout} ) + length( $run->{stderr} ), 32,
-  'the discovery runner retains no more than one shared limit';
-is [ Discovery::Check::findings( ['completes'], run => Discovery::Engine->new->normalize($run) ) ],
-  ['the run exceeds its output limit'], 'an overflow cannot become a valid discovery result';
+    is $run->{overflowed}, 1, 'the discovery runner reports output beyond its capture limit';
+    is length( $run->{stdout} ) + length( $run->{stderr} ), 32,
+      'the discovery runner retains no more than one shared limit';
+    is [ Discovery::Check::findings( ['completes'], run => Discovery::Engine->new->normalize($run) ) ],
+      ['the run exceeds its output limit'], 'an overflow cannot become a valid discovery result';
+};
 
 Gate::checked( 'discovery output capture cases', 6, at_least => 6 );
 done_testing;
