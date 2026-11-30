@@ -300,6 +300,8 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
       'startup failure waits for the exact child before releasing registration';
     like $capture_rules, qr/def groupStopKeepsLeaderToken : Bool := true/,
       'group stop does not reap the leader before using its identifier';
+    like $capture_rules, qr/def monotonicDeadline : Bool := true/,   'capture deadlines use the monotonic clock';
+    like $capture_rules, qr/def boundedCleanupDrain : Bool := true/, 'post-stop output draining has a finite deadline';
 
     for my $case (
         [ 'length($chunk) < $state->{remaining}', 'length($chunk) > $state->{remaining}', qr/count > remaining/ ],
@@ -339,6 +341,18 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
       or die 'missing startup signal restoration';
     like ProofRules::capture_lean($late_registration), qr/startupRegisteredBeforeSignals : Bool := false/,
       'late startup registration reaches the formal rule';
+
+    my $wall_clock = $capture;
+    $wall_clock =~ s/Time::HiRes::clock_gettime\( Time::HiRes::CLOCK_MONOTONIC\(\) \)/Time::HiRes::time()/
+      or die 'missing monotonic capture clock';
+    like ProofRules::capture_lean($wall_clock), qr/monotonicDeadline : Bool := false/,
+      'a wall-clock deadline reaches the formal rule';
+
+    my $unbounded_cleanup = $capture;
+    $unbounded_cleanup =~ s/\$cleanup_deadline = _now\(\) \+ \$CLEANUP_TIMEOUT;/\$cleanup_deadline = undef;/
+      or die 'missing cleanup deadline';
+    like ProofRules::capture_lean($unbounded_cleanup), qr/boundedCleanupDrain : Bool := false/,
+      'removing one cleanup deadline reaches the formal rule';
 
     my $signals_normally = $capture;
     $signals_normally =~ s/my \$status = \$capture->\{status\};/_stop(\$capture); my \$status = \$capture->{status};/
