@@ -48,6 +48,7 @@ run = "sh xt/bin/run-in-private-container prove -l t/e2e"
 
 [tasks.gate]
 description = "Run the structural gates over the library"
+depends = ["test", "test-shim", "discover-fast"]
 run = "sh xt/bin/run-in-private-container prove -l xt"
 
 [tasks.discover-fast]
