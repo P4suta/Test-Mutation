@@ -42,6 +42,7 @@ sub TIEHANDLE ( $class, $capture, $stream ) {
 }
 
 sub PRINT ( $self, @values ) {
+    die "captured $self->{stream} is closed\n" if $self->{closed};
     return $self->{capture}->_append( $self->{stream}, @values );
 }
 
@@ -57,6 +58,11 @@ sub WRITE ( $self, $content, $length, $offset = 0 ) {
 
 sub BINMODE ( $self, $layer = undef ) {
     $self->{layer} = $layer;
+    return 1;
+}
+
+sub CLOSE ($self) {
+    $self->{closed} = 1;
     return 1;
 }
 
