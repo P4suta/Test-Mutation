@@ -3,11 +3,14 @@ use Test2::V0;
 use Cwd         ();
 use File::Temp  ();
 use Time::HiRes ();
-use lib 't/e2e/lib';
-use Fixture qw(copy_of write_file);
+use lib 't/e2e/lib', 't/lib';
+use BoundedProcessCapture qw(capture_owned_process);
+use Fixture               qw(copy_of write_file);
 
-my $library = Cwd::abs_path('lib');
-my $command = Cwd::abs_path('bin') . '/mutation';
+my $library      = Cwd::abs_path('lib');
+my $command      = Cwd::abs_path('bin') . '/mutation';
+my $OUTPUT_LIMIT = 4 * 1024 * 1024;
+my $TIMEOUT      = 45;
 
 sub processes_under ($root) {
     open my $ps, q{-|}, 'ps', '-axo', 'pid=,command=' or die "ps: $!";
@@ -50,24 +53,26 @@ TEST
         my $scratch = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
         local $ENV{TMPDIR} = $scratch;
 
-        my $pid = fork;
-        die "fork: $!" if !defined $pid;
-        if ( !$pid ) {
-            chdir $root or die "chdir: $!";
-            open STDIN,  '<', '/dev/null'        or die "stdin: $!";
-            open STDOUT, '>', "$root/stdout.txt" or die "stdout: $!";
-            open STDERR, '>', "$root/stderr.txt" or die "stderr: $!";
-            exec {$^X} $^X, "-I$library", $command, '--jobs', 2, '--format', 'terminal' or die "exec: $!";
-        }
-
         my $child;
-        ok wait_for(
-            sub { $child = text_of( $ready->filename ); return $child =~ /\A[1-9][0-9]*\z/ && kill 0, $child } ),
-          'the slow test is running';
-        kill $signal, $pid;
-        waitpid $pid, 0;
-        is $? >> 8, $status_of{$signal}, 'the exit status names the signal';
-        like text_of("$root/stderr.txt"), qr/^mutation: interrupted by SIG$signal$/m, 'and so does standard error';
+        my $observed;
+        my $run = capture_owned_process(
+            output_limit => $OUTPUT_LIMIT,
+            timeout      => $TIMEOUT,
+            signal_when  => sub {
+                $child = text_of( $ready->filename );
+                return if $child !~ /\A[1-9][0-9]*\z/ || !kill 0, $child;
+                $observed = 1;
+                return $signal;
+            },
+            code => sub {
+                chdir $root or die "chdir: $!";
+                exec {$^X} $^X, "-I$library", $command, '--jobs', 2, '--format', 'terminal' or die "exec: $!";
+            },
+        );
+        ok $observed, 'the slow test is running before the signal';
+        is [ $run->@{qw(exit signal overflowed timed_out cleanup_errors)} ],
+          [ $status_of{$signal}, 0, 0, 0, [] ], 'the contained driver exits cleanly with the signal status';
+        like $run->{stderr}, qr/^mutation: interrupted by SIG$signal$/m, 'and standard error names the signal';
 
         ok wait_for( sub { !( $child && kill 0, $child ) && !processes_under($scratch)->@* } ),
           'no process of the run is left'
@@ -79,37 +84,33 @@ TEST
 subtest 'a signal during the mutant runs keeps the finished results' => sub {
     my $root    = copy_of('calc');
     my $scratch = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
-    local $ENV{TMPDIR}                 = $scratch;
-    local $ENV{MUTATION_INTERRUPT_LOG} = "$root/stderr.txt";
+    local $ENV{TMPDIR} = $scratch;
     write_file( "$root/t/interrupt.t", <<'TEST' );
 use Test::More tests => 3;
 use Calc;
-open my $progress, '<', $ENV{MUTATION_INTERRUPT_LOG} or die "read progress: $!";
-my $finished = grep { /^\[ *\d+\/\d+\].*\b[1-9]\d* killed\b/ } <$progress>;
-close $progress or die "close progress: $!";
-kill 'TERM', $ENV{MUTATION_INTERRUPT_PID} or die "interrupt the driver: $!" if $finished;
 is Calc::add( 1, 1 ), 2, 'adds';
 ok Calc::is_positive(1), 'recognizes positive numbers';
 is Calc::describe(-1), 'negative', 'describes a negative number';
 TEST
 
-    my $pid = fork;
-    die "fork: $!" if !defined $pid;
-    if ( !$pid ) {
-        chdir $root or die "chdir: $!";
-        open STDIN,  '<', '/dev/null'        or die "stdin: $!";
-        open STDOUT, '>', "$root/stdout.txt" or die "stdout: $!";
-        open STDERR, '>', "$root/stderr.txt" or die "stderr: $!";
-        local $ENV{MUTATION_INTERRUPT_PID} = $$;
-        exec {$^X} $^X, "-I$library", $command, '--jobs', 1, '--test',
-          't/interrupt.t', '--format', 'terminal', '--format', 'json'
-          or die "exec: $!";
-    }
-
-    waitpid $pid, 0;
-    is $? >> 8, 143, 'the exit status names the signal';
-    like text_of("$root/stderr.txt"), qr/^mutation: interrupted by SIGTERM$/m, 'standard error names the signal';
-    my $summary = text_of("$root/stdout.txt");
+    my $run = capture_owned_process(
+        output_limit => $OUTPUT_LIMIT,
+        timeout      => $TIMEOUT,
+        signal_when  => sub {
+            my $stderr = $_[1];
+            return $stderr =~ /^\[ *\d+\/\d+\].*\b[1-9]\d* killed\b/m ? 'TERM' : undef;
+        },
+        code => sub {
+            chdir $root or die "chdir: $!";
+            exec {$^X} $^X, "-I$library", $command, '--jobs', 1, '--test',
+              't/interrupt.t', '--format', 'terminal', '--format', 'json'
+              or die "exec: $!";
+        },
+    );
+    is [ $run->@{qw(exit signal overflowed timed_out cleanup_errors)} ], [ 143, 0, 0, 0, [] ],
+      'the contained driver exits cleanly with the signal status';
+    like $run->{stderr}, qr/^mutation: interrupted by SIGTERM$/m, 'standard error names the signal';
+    my $summary = $run->{stdout};
     like $summary, qr/^\d+ mutants: .*\b[1-9]\d* pending$/m,    'the summary counts the mutants that did not run';
     like $summary, qr/^The run was interrupted by SIGTERM\.$/m, 'the summary names the signal';
     my $json = text_of("$root/mutation-report/mutation.json");
