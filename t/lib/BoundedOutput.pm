@@ -55,4 +55,9 @@ sub WRITE ( $self, $content, $length, $offset = 0 ) {
     return length $slice;
 }
 
+sub BINMODE ( $self, $layer = undef ) {
+    $self->{layer} = $layer;
+    return 1;
+}
+
 1;
