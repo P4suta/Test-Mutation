@@ -35,6 +35,7 @@ sub _command_line ($command) {
 }
 
 sub _launch_arguments ( $command, $cwd, $environment ) {
+    $cwd = _characters($cwd);
     my %variables = map { uc( _characters($_) ) => _characters( $ENV{$_} ) } grep { defined $ENV{$_} } keys %ENV;
     for my $key ( keys %$environment ) {
         my $name = uc _characters($key);
@@ -47,7 +48,7 @@ sub _launch_arguments ( $command, $cwd, $environment ) {
     my $search = defined $variables{PATH} ? $variables{PATH} : q{};
     my $path   = join q{;}, map { File::Spec::Win32->rel2abs( $_, $cwd ) } $cwd, split /;/, $search;
     my $block  = join "\0", map { "$_=$variables{$_}" } sort keys %variables;
-    return ( _wide($program), _wide($path), _wide( _command_line( \@command ) ), _wide( $block . "\0" ) );
+    return ( _wide($program), _wide($path), _wide( _command_line( \@command ) ), _wide( $block . "\0" ), _wide($cwd) );
 }
 
 sub _retain ( $state, $index, $chunk ) {
@@ -87,9 +88,10 @@ sub _start ( $arg, $input ) {
     XSLoader::load( 'Test::Mutation', $VERSION ) unless Test::Mutation::Pool::Windows->can('_new_port');
     my $cwd  = defined $arg->{cwd} ? $arg->{cwd} : Cwd::getcwd();
     my $port = Test::Mutation::Pool::Windows::_new_port();
-    my ( $program, $path, $command, $environment ) = _launch_arguments( $arg->{command}, $cwd, $arg->{env} || {} );
+    my ( $program, $path, $command, $environment, $directory ) =
+      _launch_arguments( $arg->{command}, $cwd, $arg->{env} || {} );
     my ( $process, $error ) =
-      Test::Mutation::Pool::Windows::_launch( $port, $program, $path, $command, $environment, _wide($cwd), 0, 0,
+      Test::Mutation::Pool::Windows::_launch( $port, $program, $path, $command, $environment, $directory, 0, 0,
         $input );
     ## use critic
     Carp::croak("start Windows capture: Windows error $error\n") if !$process;
