@@ -491,6 +491,14 @@ subtest 'bounded capture proofs have independent generated inputs' => sub {
     like $checker, qr/BoundedProcessCaptureContracts/,        'the checker replays the independent contracts';
     like $checker, qr/BoundedWindowsProcessCaptureRules/,     'the checker compiles the Windows source rules';
     like $checker, qr/BoundedWindowsProcessCaptureContracts/, 'the checker replays the Windows contracts';
+    like $checker, qr/MissingExtendedStartupInfo/,            'the checker rejects an inactive creation attribute list';
+    like $checker, qr/RetrylessWindowsJobStop/,               'the checker rejects an active-process polling exit';
+    like $checker, qr/BreakawayWindowsJob/,                   'the checker rejects a Job breakaway flag';
+
+    my $windows_model = Test::Mutation::Source::read_bytes('xt/proofs/BoundedWindowsProcessCapture.lean');
+    like $windows_model, qr/inductive JobDrainPhase/,        'the Windows proof models Job cleanup states';
+    like $windows_model, qr/theorem activeDescendantsRetry/, 'a positive active count stays in polling';
+    like $windows_model, qr/theorem creationContainsRoot/,   'extended non-breakaway creation is contained';
 };
 
 Gate::checked( 'production modules linked to the proof', scalar keys %source, at_least => 7 );
