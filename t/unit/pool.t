@@ -6,6 +6,7 @@ use File::Temp  ();
 use POSIX       ();
 use Time::HiRes ();
 use lib 't/lib';
+use BoundedOutput;
 use Capability;
 use ManualClock;
 use FixtureProcess qw(has_exited read_pid release_script);
@@ -386,16 +387,17 @@ PERL
 subtest 'a forced end works and stays quiet without the ps command' => sub {
     my $empty = "$dir/empty";
     mkdir $empty or die "mkdir: $!";
-    my $path = script( 'no-ps.t', q{$| = 1; print "1..1\n"; sleep 30;} );
-    open my $saved, '>&', \*STDERR          or die "save: $!";
-    open STDERR,    '>',  "$dir/driver.err" or die "redirect: $!";
+    my $path    = script( 'no-ps.t', q{$| = 1; print "1..1\n"; sleep 30;} );
+    my $capture = BoundedOutput->new( limit => 4_194_304 );
+    my ( $output, $errors ) = $capture->handles;
     my $result = do {
+        local *STDOUT    = $output;
+        local *STDERR    = $errors;
         local $ENV{PATH} = $empty;
         run_one( $path, timeout => 0.5 );
     };
-    open STDERR, '>&', $saved or die "restore: $!";
-    is $result->{timed_out}, 1, 'the time limit ends the test';
-    is -s "$dir/driver.err", 0, 'the driver prints no warning';
+    is $result->{timed_out}, 1,   'the time limit ends the test';
+    is $capture->stderr,     q{}, 'the driver prints no warning';
 };
 
 subtest 'a forced end reaches a child in the process group' => sub {
