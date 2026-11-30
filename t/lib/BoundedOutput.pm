@@ -71,6 +71,10 @@ sub BINMODE ( $self, $layer = undef ) {
     return 1;
 }
 
+sub FILENO ($self) {
+    return;
+}
+
 sub CLOSE ($self) {
     $self->{closed} = 1;
     return 1;
