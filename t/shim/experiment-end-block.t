@@ -21,7 +21,10 @@ write_file( "$root/lib/Broken.pm", "package Broken;\nsub value { 1 +* }\n1;\n" )
 sub ending {
     my ( $script, @switches ) = @_;
     write_file( "$root/script.pl", $script );
-    my $run = run_bare( root => $root, args => [ '-Ilib', '-MEnder', @switches, 'script.pl' ] );
+    my ( $run, $error );
+    eval { $run = run_bare( root => $root, args => [ '-Ilib', '-MEnder', @switches, 'script.pl' ] ); 1 }
+      or $error = $@;
+    return $error if defined $error;
     return join q{ }, ( map { "$_;" } split /\n/, $run->{stdout} ), "exit=$run->{status}", "signal=$run->{signal}";
 }
 
@@ -68,7 +71,8 @@ if ( $^O eq 'MSWin32' ) {
     is ending("use POSIX ();\nPOSIX::_exit(21);\n"), 'exit=21 signal=0', 'a native abrupt exit writes no END record';
 }
 else {
-    is ending("kill 'TERM', \$\$;\nsleep 5;\n"), 'exit=0 signal=15', 'a process that a signal ended runs no END block';
+    like ending("kill 'TERM', \$\$;\nsleep 5;\n"), qr/was not contained: terminated by signal 15/,
+      'a process that a signal ended is rejected';
 }
 
 done_testing;

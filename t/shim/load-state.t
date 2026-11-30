@@ -13,12 +13,16 @@ sub run_with_mutant {
     write_file( "$root/mutant.pm",      $case{mutant} );
     write_file( "$root/script.pl",      $case{script} );
     write_spec( "$root/spec", targets => [ [ "$root/lib/Foo/Bar.pm", "$root/mutant.pm" ] ] );
-    my $run = run_perl(
-        root => $root,
-        env  => { TEST_MUTATION_SPEC => "$root/spec", TEST_MUTATION_RECORD => "$root/records" },
-        args => [ '-I' . lib_dir(), '-MTest::Mutation::Shim', '-Ilib', 'script.pl' ],
-    );
-    return ( $run, [ map { join q{ }, $_->[0], defined $_->[2] ? $_->[2] : () } @{ records($root) } ], $root );
+    my ( $run, $error );
+    eval {
+        $run = run_perl(
+            root => $root,
+            env  => { TEST_MUTATION_SPEC => "$root/spec", TEST_MUTATION_RECORD => "$root/records" },
+            args => [ '-I' . lib_dir(), '-MTest::Mutation::Shim', '-Ilib', 'script.pl' ],
+        );
+        1;
+    } or $error = $@;
+    return ( $run, [ map { join q{ }, $_->[0], defined $_->[2] ? $_->[2] : () } @{ records($root) } ], $root, $error );
 }
 
 subtest 'a mutant that fails to compile is recorded as a load failure' => sub {
@@ -32,16 +36,18 @@ subtest 'a mutant that fails to compile is recorded as a load failure' => sub {
 };
 
 subtest 'a compile failure is visible in a process that never reaches its end' => sub {
-    my ( $run, $kinds ) = run_with_mutant(
+    my ( $run, $kinds, undef, $error ) = run_with_mutant(
         mutant => "package Foo::Bar;\nsub answer { return 42 +* }\n1;\n",
         script => "my \$ok = eval { require Foo::Bar; 1 };\nkill 'KILL', \$\$;\n",
     );
+    like $error, qr/was not contained: terminated by signal 9/, 'the harness rejects the signaled program';
     is_deeply $kinds, ['seen opened'], 'the hook opened the file before the process died';
 
-    ( $run, $kinds ) = run_with_mutant(
+    ( $run, $kinds, undef, $error ) = run_with_mutant(
         mutant => "package Foo::Bar;\nsub answer { return 41 }\n1;\n",
         script => "require Foo::Bar;\nkill 'KILL', \$\$;\n",
     );
+    like $error, qr/was not contained: terminated by signal 9/, 'the harness rejects the second signaled program';
     is_deeply $kinds, [ 'seen opened', 'seen' ], 'a mutant that compiles is recorded when it compiles';
 };
 

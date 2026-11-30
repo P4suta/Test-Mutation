@@ -64,8 +64,7 @@ PERL
     is $bare->{stderr}, "a diagnostic\n",       'the standard error of a probe is kept';
     is $bare->{status}, 3,                      'the exit status of a probe is kept';
     is $bare->{signal}, 0,                      'a probe that exits ended by no signal';
-    is run_perl( root => $root, args => ['environment.pl'] )->{signal}, 0,
-      'a shim probe keeps its clean signal state';
+    is run_perl( root => $root, args => ['environment.pl'] )->{signal}, 0, 'a shim probe keeps its clean signal state';
 
     my $cleared = run_bare( root => $root, clear => 1, env => { ADDED => 'added' }, args => ['environment.pl'] );
     is $cleared->{stdout}, 'none,none,none,added', 'a probe with a cleared environment gets the named variables alone';
