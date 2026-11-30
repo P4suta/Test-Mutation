@@ -112,10 +112,61 @@ sub _bounded_handle_violations ( $path, $document ) {
     return @violations;
 }
 
-sub _slurps ( $code, $handle ) {
-    my $read = qr{(?:readline\s*[(]?\s*\Q$handle\E\b|<\s*\Q$handle\E\s*>)};
-    return 1 if $code =~ /local\s+\$\/(?:\s*=\s*undef)?\s*;[^}]*$read/s;
-    return 1 if $code =~ /(?:my\s+)?\@\w+\s*=\s*$read/s;
+sub _read_token ( $statement, $handle ) {
+    my @tokens = _significant_tokens($statement);
+    for my $index ( 0 .. $#tokens ) {
+        my $token = $tokens[$index];
+        return $token
+          if $token->isa('PPI::Token::QuoteLike::Readline')
+          && $token->content eq "<$handle>"
+          && _nearest_statement($token) == $statement;
+        next if !$token->isa('PPI::Token::Word') || $token->content ne 'readline';
+        next if _nearest_statement($token) != $statement;
+        return $token
+          if grep { $_->isa('PPI::Token::Symbol') && $_->content eq $handle } @tokens[ $index + 1 .. $#tokens ];
+    }
+    return;
+}
+
+sub _list_context ( $statement, $read ) {
+    my @tokens = _significant_tokens($statement);
+    my ($read_index) = grep { $tokens[$_] == $read } 0 .. $#tokens;
+    return 0 if !defined $read_index;
+    my ($array_index) =
+      grep { $tokens[$_]->isa('PPI::Token::Symbol') && $tokens[$_]->content =~ /\A@/ } 0 .. $read_index - 1;
+    return 0 if !defined $array_index;
+    return
+      scalar grep { $tokens[$_]->isa('PPI::Token::Operator') && $tokens[$_]->content eq q{=} }
+      $array_index + 1 .. $read_index - 1;
+}
+
+sub _record_separator_local ($statement) {
+    my @tokens = _significant_tokens($statement);
+    return
+      if !grep { $_->isa('PPI::Token::Word') && $_->content eq 'local' && _nearest_statement($_) == $statement }
+      @tokens;
+    my ($separator) =
+      grep { $_->isa('PPI::Token::Magic') && $_->content eq '$/' && _nearest_statement($_) == $statement } @tokens;
+    return $separator;
+}
+
+sub _before ( $one, $other ) {
+    my ( $one_line,   $one_column )   = $one->location->@[ 0, 1 ];
+    my ( $other_line, $other_column ) = $other->location->@[ 0, 1 ];
+    return $one_line < $other_line || $one_line == $other_line && $one_column < $other_column;
+}
+
+sub _slurps ( $document, $handle ) {
+    my @statements = @{ $document->find('PPI::Statement') || [] };
+    my @locals     = map { [ $_, _record_separator_local($_) ] } @statements;
+    @locals = grep { defined $_->[1] } @locals;
+    for my $statement (@statements) {
+        my $read = _read_token( $statement, $handle ) or next;
+        return 1 if _list_context( $statement, $read );
+        my $scope = _lexical_scope($statement);
+        return 1
+          if grep { _visible_from( _lexical_scope( $_->[0] ), $scope ) && _before( $_->[1], $read ) } @locals;
+    }
     return 0;
 }
 
@@ -185,7 +236,7 @@ sub apply_exceptions ( $findings, $exceptions ) {
     return \@blocking;
 }
 
-sub _open_violation ( $path, $code, $statement ) {
+sub _open_violation ( $path, $document, $statement ) {
     my @tokens = _significant_tokens($statement);
     my ($open_index) = grep {
              $tokens[$_]->isa('PPI::Token::Word')
@@ -202,7 +253,7 @@ sub _open_violation ( $path, $code, $statement ) {
         return if _fixed_pipe_probe( @tokens[ $mode_index + 1 .. $#tokens ] );
         my ($handle) = reverse map { $_->content }
           grep { $_->isa('PPI::Token::Symbol') } @tokens[ $open_index + 1 .. $mode_index - 1 ];
-        return if !defined $handle || !_slurps( $code, $handle );
+        return if !defined $handle || !_slurps( $document, $handle );
         return "$path:" . _line( $tokens[$open_index] ) . ' captures a child through an unbounded single pipe';
     }
     return if $mode !~ /\A>/ || $mode =~ /\A>&/;
@@ -223,7 +274,7 @@ sub violations ( $path, $code ) {
     my $document = _document($code);
     my @violations;
     for my $statement ( @{ $document->find('PPI::Statement') || [] } ) {
-        my $open = _open_violation( $path, $code, $statement );
+        my $open = _open_violation( $path, $document, $statement );
         push @violations, $open if defined $open;
     }
     for my $command ( @{ $document->find('PPI::Token::QuoteLike::Command') || [] } ) {
