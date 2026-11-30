@@ -8,7 +8,8 @@ use Capability;
 
 my $root   = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
 my $result = capture_command(
-    command      => [ $^X, '-e', 'print "$ENV{ONLY}\\r\\n"; print STDERR "error\\r\\n"; exit 7' ],
+    command =>
+      [ $^X, '-e', 'binmode STDOUT; binmode STDERR; print "$ENV{ONLY}\\r\\n"; print STDERR "error\\r\\n"; exit 7' ],
     cwd          => $root,
     environment  => { ONLY => 'value' },
     output_limit => 1024,
@@ -25,7 +26,7 @@ is $result,
     timed_out      => 0,
     cleanup_errors => [],
   },
-  'the POSIX adapter returns the portable text contract';
+  'the command adapter returns the portable text contract';
 
 subtest 'undefined environment entries delete inherited values' => sub {
     local $ENV{TEST_CAPTURE_DELETE} = 'parent';
