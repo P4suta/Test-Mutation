@@ -129,7 +129,8 @@ sub _signal_requested {
 sub _begin_cleanup {
     my ( $state, $control ) = @_;
     $control->{stop}->();
-    $state->{cleanup_deadline} = _now() + $CLEANUP_TIMEOUT if !defined $state->{cleanup_deadline};
+    $control->{cleanup_deadline} = _now() + $CLEANUP_TIMEOUT if !defined $control->{cleanup_deadline};
+    $state->{cleanup_deadline}   = $control->{cleanup_deadline};
     return;
 }
 
@@ -455,26 +456,25 @@ sub _signal_root {
 sub _finish {
     my ( $capture, $arg ) = @_;
     my ( $bytes, $primary );
+    my $control = {
+        limit    => $arg->{output_limit},
+        timeout  => $arg->{timeout},
+        stop     => sub { _stop($capture) },
+        complete => sub {
+            ( $capture->{worker_status} ) = @_;
+            $capture->{worker_done} = 1;
+        },
+        signal_when    => $arg->{signal_when},
+        signal_root    => sub { _signal_root( $capture, @_ ) },
+        cleanup_errors => $capture->{cleanup_errors},
+    };
     my $drained = eval {
-        $bytes = _drain(
-            @{$capture}{qw(output errors status_pipe)},
-            {
-                limit    => $arg->{output_limit},
-                timeout  => $arg->{timeout},
-                stop     => sub { _stop($capture) },
-                complete => sub {
-                    ( $capture->{worker_status} ) = @_;
-                    $capture->{worker_done} = 1;
-                },
-                signal_when    => $arg->{signal_when},
-                signal_root    => sub { _signal_root( $capture, @_ ) },
-                cleanup_errors => $capture->{cleanup_errors},
-            }
-        );
+        $bytes = _drain( @{$capture}{qw(output errors status_pipe)}, $control );
         1;
     };
     $primary = $@ if !$drained;
-    my $cleanup_deadline = _now() + $CLEANUP_TIMEOUT;
+    my $cleanup_deadline = $control->{cleanup_deadline};
+    $cleanup_deadline = _now() + $CLEANUP_TIMEOUT if !defined $cleanup_deadline;
     if ( !$drained ) {
         eval { _stop($capture); 1 } or push @{ $capture->{cleanup_errors} }, "stop failed capture: $@";
         _close_capture( $capture->{cleanup_errors}, @{$capture}{qw(output errors status_pipe)} );
