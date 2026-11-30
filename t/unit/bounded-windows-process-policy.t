@@ -51,4 +51,8 @@ my $normal = observe($completed);
 is [ $normal->@{qw(exit stdout stderr timed_out overflowed)}, $completed->ended ],
   [ 7, 'out', 'err', 0, 0, 1 ], 'root exit ends the whole Windows job once';
 
+my $failed = BoundedWindowsCaptureProcess->new( read_error => "observation failed\n" );
+like dies { observe($failed) }, qr/\Aobservation failed\n/, 'the observation exception remains primary';
+is $failed->ended, 1, 'an observation exception ends the whole Windows job once';
+
 done_testing;
