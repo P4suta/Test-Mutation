@@ -83,8 +83,8 @@ sub _bounded_handle_violations ( $path, $document ) {
             push @captures, { variable => $1, scope => $scope };
             next;
         }
-        if ( $content =~ /\Amy\s*[(]\s*(\$\w+)\s*,\s*(\$\w+)\s*[)]\s*=\s*(\$\w+)->handles\s*;\z/s ) {
-            push @handles, { stdout => $1, stderr => $2, capture => $3, scope => $scope };
+        if ( $content =~ /\Amy\s*[(]\s*(\$\w+)(?:\s*,\s*(\$\w+))?\s*[)]\s*=\s*(\$\w+)->handles\s*;\z/s ) {
+            push @handles, { stdout => $1, stderr => $2 // q{}, capture => $3, scope => $scope };
             next;
         }
         next if $content !~ /\Alocal\s+[*](STDOUT|STDERR)\s*=\s*(\$\w+)\s*;\z/s;
@@ -95,11 +95,12 @@ sub _bounded_handle_violations ( $path, $document ) {
     my @violations;
     for my $binding (@bindings) {
         my ($peer) = grep { $_->{scope} == $binding->{scope} && $_->{stream} ne $binding->{stream} } @bindings;
+        my $stream = lc $binding->{stream};
+        my $other  = $stream eq 'stdout' ? 'stderr' : 'stdout';
         my ($pair) = grep {
                  _visible_from( $_->{scope}, $binding->{scope} )
-              && $_->{stdout} eq ( $binding->{stream} eq 'STDOUT' ? $binding->{handle} : $peer ? $peer->{handle} : q{} )
-              && $_->{stderr} eq
-              ( $binding->{stream} eq 'STDERR' ? $binding->{handle} : $peer ? $peer->{handle} : q{} )
+              && $_->{$stream} eq $binding->{handle}
+              && ( !$peer || $_->{$other} eq $peer->{handle} )
         } @handles;
         my ($capture) =
           $pair
