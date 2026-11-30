@@ -36,29 +36,29 @@ run = "prove -l xt/perl-files.t"
 
 [tasks.test]
 description = "Run the unit, assumption, and contract tests, and the fast subset of the mutant quality harness"
-run = "prove -lr t/unit t/assumptions t/contract t/discovery"
+run = "sh xt/bin/run-in-private-container prove -lr t/unit t/assumptions t/contract t/discovery"
 
 [tasks.test-shim]
 description = "Run the shim tests"
-run = "prove -l t/shim"
+run = "sh xt/bin/run-in-private-container prove -l t/shim"
 
 [tasks.e2e]
 description = "Run the end-to-end tests"
-run = "prove -l t/e2e"
+run = "sh xt/bin/run-in-private-container prove -l t/e2e"
 
 [tasks.gate]
 description = "Run the structural gates over the library"
-run = "prove -l xt"
+run = "sh xt/bin/run-in-private-container prove -l xt"
 
 [tasks.discover-fast]
 description = "Compare runs of the engine with independent oracles, each axis value once"
 # The files run side by side: each one works in scratch directories of its own.
-run = "prove -l -j4 xt/discovery"
+run = "sh xt/bin/run-in-private-container prove -l -j4 xt/discovery"
 
 [tasks.discover]
 description = "Compare runs of the engine with independent oracles over every seed and every product of the axes"
 env = { DISCOVERY_TIER = "full" }
-run = "prove -l -j4 xt/discovery"
+run = "sh xt/bin/run-in-private-container prove -l -j4 xt/discovery"
 
 [tasks.mutation]
 description = "Measure the committed Test::Mutation source in a private Linux container"
@@ -156,7 +156,7 @@ run = '''
 
 [tasks.coverage]
 description = "Measure statement and branch coverage against the release floors"
-run = "perl xt/bin/measure-coverage"
+run = "sh xt/bin/run-in-private-container perl xt/bin/measure-coverage"
 
 [tasks.realworld]
 description = "Run the tool on real distributions inside a container and judge every record"
@@ -176,7 +176,7 @@ run = ["perl Makefile.PL", "perl xt/bin/distribution-manifest", "make dist"]
 
 [tasks.verify-install]
 description = "Install the distribution archive in an empty prefix and confirm a repaired test gap"
-run = "prove -lv xt/install"
+run = "sh xt/bin/run-in-private-container prove -lv xt/install"
 
 [tasks.audit]
 description = "Check the locked dependencies against the CPAN security advisories"

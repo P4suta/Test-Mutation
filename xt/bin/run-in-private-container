@@ -1,0 +1,60 @@
+#!/bin/sh
+set -eu
+
+if [ "$#" -eq 0 ]; then
+	echo 'The private campaign launcher needs a command.' >&2
+	exit 2
+fi
+
+case "$(uname -s)" in
+Linux) exec "$@" ;;
+Darwin) ;;
+*)
+	echo 'The campaign needs Linux containment or Docker Desktop on macOS.' >&2
+	exit 2
+	;;
+esac
+
+root=$(git rev-parse --show-toplevel)
+cd "${root}"
+common=$(git rev-parse --git-common-dir)
+case "${common}" in
+/*) ;;
+*) common=${root}/${common} ;;
+esac
+common=$(cd "${common}" && pwd -P)
+
+image=$(docker build --quiet --target measure-self --file xt/realworld/Dockerfile .)
+case "${image}" in
+sha256:*) digest=${image#sha256:} ;;
+*) exit 1 ;;
+esac
+test "${#digest}" -eq 64
+case "${digest}" in
+*[!0123456789abcdef]*) exit 1 ;;
+*) ;;
+esac
+
+run_private() {
+	if [ "${common}" != "${root}" ] && [ "${common#"${root}"/}" = "${common}" ]; then
+		exec docker run --init --rm --network=none --read-only --cap-drop=ALL \
+			--security-opt=no-new-privileges --user=1000:1000 \
+			--cpus=3 --memory=4g --memory-swap=4g --pids-limit=1024 \
+			--tmpfs /work:exec,size=3g,uid=1000,gid=1000,mode=0755 \
+			--tmpfs /tmp:exec,size=512m,mode=1777 \
+			--mount "type=bind,source=${root},target=/repo,readonly" \
+			--mount "type=bind,source=${common},target=${common},readonly" \
+			--workdir /repo --env TEST_MUTATION_CAPTURE_ISOLATED=1 \
+			--entrypoint sh "${image}" -ec 'mkdir -p /work/home /work/tmp; exec "$@"' sh "$@"
+	fi
+	exec docker run --init --rm --network=none --read-only --cap-drop=ALL \
+		--security-opt=no-new-privileges --user=1000:1000 \
+		--cpus=3 --memory=4g --memory-swap=4g --pids-limit=1024 \
+		--tmpfs /work:exec,size=3g,uid=1000,gid=1000,mode=0755 \
+		--tmpfs /tmp:exec,size=512m,mode=1777 \
+		--mount "type=bind,source=${root},target=/repo,readonly" \
+		--workdir /repo --env TEST_MUTATION_CAPTURE_ISOLATED=1 \
+		--entrypoint sh "${image}" -ec 'mkdir -p /work/home /work/tmp; exec "$@"' sh "$@"
+}
+
+run_private "$@"
