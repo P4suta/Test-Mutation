@@ -51,6 +51,7 @@ subtest 'the POSIX harness rejects containment failures' => sub {
 };
 
 subtest 'the Windows harness uses its test-owned boundary' => sub {
+    plan skip_all => 'the Windows harness requires native Windows' if $^O ne 'MSWin32';
     require BoundedWindowsProcessCapture;
     require Test::Mutation::Pool;
     no warnings qw(once redefine);
