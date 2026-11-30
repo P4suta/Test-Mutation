@@ -1,6 +1,9 @@
 package SelfMutationCaptureGate;
 use v5.36;
+use File::Find ();
+use File::Spec ();
 use PPI;
+use Test::Mutation::Project;
 
 sub _document ($code) {
     return PPI::Document->new( \$code, feature_mods => { signatures => 1 } ) || die "the code does not parse\n";
@@ -21,6 +24,57 @@ sub _significant_tokens ($statement) {
 
 sub _fixed_output_probe ($command) {
     return $command =~ /\A(?:qx\{git\s+--version\}|`git\s+--version`)\z/ ? 1 : 0;
+}
+
+sub _source ( $root, $path ) {
+    my $name = File::Spec->catfile( $root, split m{/}, $path );
+    open my $handle, '<:encoding(UTF-8)', $name or die "read $path: $!";
+    my $source = do { local $/ = undef; readline $handle };
+    close $handle or die "close $path: $!";
+    return $source;
+}
+
+sub _support_modules ($root) {
+    my %module;
+    my $tests = File::Spec->catdir( $root, 't' );
+    return \%module if !-d $tests;
+    File::Find::find(
+        {
+            no_chdir => 1,
+            wanted   => sub {
+                return if !-f || $File::Find::name !~ /[.]pm\z/;
+                my $path = File::Spec->abs2rel( $File::Find::name, $root );
+                $path =~ tr{\\}{/};
+                return if $path =~ m{\At/(?:fixtures|corpus)/};
+                my ($name) = $path =~ m{\At/(?:.*/)?lib/(.+)[.]pm\z};
+                return if !defined $name;
+                $name =~ s{/}{::}g;
+                push $module{$name}->@*, $path;
+            },
+        },
+        $tests,
+    );
+    return \%module;
+}
+
+sub _included_modules ($code) {
+    return map { $_->module }
+      grep { defined $_->module } @{ _document($code)->find('PPI::Statement::Include') || [] };
+}
+
+sub reachable_files ( $root, $include, $exclude ) {
+    $root = File::Spec->rel2abs($root);
+    my $modules = _support_modules($root);
+    my @pending = Test::Mutation::Project::files( $root, $include, $exclude )->@*;
+    my %seen;
+    while ( defined( my $file = shift @pending ) ) {
+        next if $seen{$file}++;
+        my $source = _source( $root, $file );
+        for my $module ( _included_modules($source) ) {
+            push @pending, grep { !$seen{$_} } @{ $modules->{$module} || [] };
+        }
+    }
+    return [ sort keys %seen ];
 }
 
 sub _open_violation ( $path, $statement ) {
