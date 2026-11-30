@@ -8,7 +8,7 @@ use File::Find            ();
 use File::Path            ();
 use File::Temp            ();
 use Time::HiRes           ();
-use BoundedProcessCapture qw(capture_owned_process);
+use BoundedCommandCapture qw(capture_command);
 use Discovery::Registration;
 
 # A generated project stands in a scratch directory of its own, next to the registry of the processes its tests start.
@@ -143,13 +143,12 @@ sub proves_with ( $self, @arguments ) {
         print {$handle} $PROVE or die "write $script: $!";
         close $handle          or die "close $script: $!";
     }
-    my $captured = capture_owned_process(
+    my $captured = capture_command(
+        command      => [ $^X, $script, @arguments ],
+        cwd          => $self->{root},
+        environment  => {%ENV},
         output_limit => defined $self->{prove_output_limit} ? $self->{prove_output_limit} : $PROVE_OUTPUT_LIMIT,
         timeout      => $PROVE_SECONDS,
-        code         => sub {
-            chdir $self->{root} or die "chdir $self->{root}: $!\n";
-            exec {$^X} $^X, $script, @arguments or die "exec prove: $!\n";
-        },
     );
     die join( "\n", $captured->{cleanup_errors}->@* ) . "\n" if $captured->{cleanup_errors}->@*;
     return {} if $captured->{overflowed} || $captured->{timed_out};
