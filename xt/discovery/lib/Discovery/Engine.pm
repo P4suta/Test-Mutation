@@ -142,7 +142,7 @@ sub _position ($location) {
 
 sub normalize ( $self, $raw ) {
     my %run = (
-        $raw->%{qw(exit signal hung seconds stdout stderr)},
+        $raw->%{qw(exit signal hung seconds stdout stderr overflowed)},
         reported          => 0,
         mutants           => {},
         status            => {},

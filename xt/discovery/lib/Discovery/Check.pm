@@ -69,6 +69,7 @@ sub _unique (@texts) {
 sub _completes ($arg) {
     my $run  = $arg->{run};
     my $exit = defined $arg->{expected_exit} ? $arg->{expected_exit} : 0;
+    return 'the run exceeds its output limit'       if $run->{overflowed};
     return 'the run exceeds its deadline'           if $run->{hung};
     return "the run ends by signal $run->{signal}"  if $run->{signal};
     return 'the unmodified run fails'               if $run->{baseline_failures}->@*;
@@ -303,6 +304,7 @@ sub _cache ($arg) {
 # The status of an internal error states a defect of the tool, so it is a finding unless `internal` says that the fault is one.
 sub _fault ($arg) {
     my $run = $arg->{run};
+    return 'the run exceeds its output limit'      if $run->{overflowed};
     return 'the run exceeds its deadline'          if $run->{hung};
     return "the run ends by signal $run->{signal}" if $run->{signal};
     my %named = map { $_ => 1 } Discovery::Engine::exits();
