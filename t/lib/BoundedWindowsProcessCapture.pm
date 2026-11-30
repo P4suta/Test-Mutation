@@ -51,7 +51,10 @@ sub _launch_arguments ( $command, $cwd, $environment ) {
     }
     my @command = map { _characters($_) } @$command;
     my $program = $command[0];
-    $program = File::Spec::Win32->rel2abs( $program, $cwd ) if $program =~ m{[/:\\]};
+    if ( $program =~ m{[/:\\]} ) {
+        $program = File::Spec::Win32->rel2abs( $program, $cwd );
+        $command[0] = $program;
+    }
     my $search = defined $variables{PATH} ? $variables{PATH} : q{};
     my $path   = join q{;}, map { File::Spec::Win32->rel2abs( $_, $cwd ) } $cwd, split /;/, $search;
     my $block  = join "\0", map { "$_=$variables{$_}" } sort keys %variables;
