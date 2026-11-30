@@ -1,5 +1,6 @@
 use v5.36;
 use Test2::V0;
+use IO::Handle ();
 use lib 't/lib';
 use BoundedOutput;
 
@@ -23,5 +24,19 @@ my $sliced = BoundedOutput->new( limit => 5 );
 my ( undef, $write_handle ) = $sliced->handles;
 is syswrite( $write_handle, 'xxERRyy', 3, 2 ), 3,     'the error handle accepts a byte slice';
 is $sliced->stderr,                            'ERR', 'only the requested byte slice is retained';
+
+my $controlled = BoundedOutput->new( limit => 5 );
+my ($control_handle) = $controlled->handles;
+my ( $autoflush_error, $binmode, $printed );
+{
+    local *STDOUT = $control_handle;
+    $autoflush_error = dies { STDOUT->autoflush(1) };
+    $binmode         = binmode STDOUT, ':encoding(UTF-8)';
+    $printed         = print STDOUT 'ready';
+}
+is $autoflush_error, undef, 'the CLI can enable autoflush on the tied handle';
+ok $binmode, 'the CLI can select a stream layer on the tied handle';
+ok $printed, 'the controlled handle remains writable';
+is $controlled->stdout, 'ready', 'the controlled write is retained';
 
 done_testing;
