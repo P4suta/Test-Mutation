@@ -135,4 +135,27 @@ subtest 'overflow requests one stop for the owned group' => sub {
     cmp_ok $signals[0][1], '<=', -2, 'the stop target is an owned process group';
 };
 
+subtest 'the deadline stops a quiet child' => sub {
+    my ( $timed, $error );
+    {
+        local $SIG{ALRM} = sub { die "timed capture stalled\n" };
+        alarm 2;
+        $timed = eval {
+            capture_owned_process(
+                output_limit => 32,
+                timeout      => 0.05,
+                code         => sub {
+                    select undef, undef, undef, 3;
+                    return 0;
+                },
+            );
+        };
+        $error = $@;
+        alarm 0;
+    }
+    is $error, q{}, 'the capture observes its own deadline';
+    return if !$timed;
+    is [ $timed->@{qw(timed_out overflowed signal)} ], [ 1, 0, 9 ], 'timeout stops the child without overflow';
+};
+
 done_testing;
