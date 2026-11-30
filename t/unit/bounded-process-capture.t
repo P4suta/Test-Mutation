@@ -267,4 +267,47 @@ subtest 'a capture error still reaps the owned child' => sub {
     }
 };
 
+subtest 'a startup error stops and reaps the forked child' => sub {
+    for my $after_handshake ( 0, 1 ) {
+        my $marker  = File::Temp->new;
+        my $confirm = BoundedProcessCapture->can('_confirm_owned');
+        my $lived   = eval {
+            no warnings 'redefine';
+            local *BoundedProcessCapture::_confirm_owned = sub (@arguments) {    ## no critic (Variables::ProtectPrivateVars)
+                $confirm->(@arguments) if $after_handshake;
+                for ( 1 .. 100 ) {
+                    last if -s $marker->filename;
+                    Time::HiRes::sleep(0.01);
+                }
+                die "startup probe failed\n";
+            };
+            capture_owned_process(
+                output_limit => 64,
+                timeout      => 2,
+                code         => sub {
+                    open my $record, '>', $marker->filename or die "write startup marker: $!\n";
+                    print {$record} $$ or die "record startup child: $!\n";
+                    close $record      or die "close startup marker: $!\n";
+                    Time::HiRes::sleep(3);
+                    return 0;
+                },
+            );
+            1;
+        };
+        my $error = $@;
+        ok !$lived, 'the startup error leaves the capture';
+        like $error, qr/startup probe failed/, 'the startup error remains visible';
+        open my $record, '<', $marker->filename or die "read startup marker: $!\n";
+        my $pid = readline $record;
+        close $record or die "close startup marker: $!\n";
+        my $waited = waitpid $pid, POSIX::WNOHANG();
+        is $waited, -1, 'the failed startup already reaped the exact child';
+
+        if ( !$waited ) {
+            CORE::kill 'KILL', $pid;
+            waitpid $pid, 0;
+        }
+    }
+};
+
 done_testing;
