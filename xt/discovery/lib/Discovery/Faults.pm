@@ -152,6 +152,7 @@ my $run = \&Test::Mutation::Runner::run;
                 $listener->( $event, $data );
                 my $name = $event eq 'phase' ? "phase:$data->{name}" : $event;
                 print STDERR "discovery-phase $data->{name}\n" if $event eq 'phase';
+                print STDERR "discovery-event $event\n" if $event eq 'copy_started' || $event eq 'copy_finished';
                 print STDERR "discovery-measured-mutant\n" if $event eq 'mutant';
                 die "the listener dies\n" if defined $ENV{DISCOVERY_DIES_AT} && $name eq $ENV{DISCOVERY_DIES_AT};
                 return;
