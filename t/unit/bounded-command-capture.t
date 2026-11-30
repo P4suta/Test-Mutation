@@ -1,0 +1,64 @@
+use v5.36;
+use Test2::V0;
+use Cwd        ();
+use File::Temp ();
+use lib 't/lib';
+use BoundedCommandCapture qw(capture_command);
+
+my $root = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+my $result = capture_command(
+    command      => [ $^X, '-e', 'print "$ENV{ONLY}\\r\\n"; print STDERR "error\\r\\n"; exit 7' ],
+    cwd          => $root,
+    environment  => { ONLY => 'value' },
+    output_limit => 1024,
+    timeout      => 10,
+);
+
+is $result,
+  {
+    exit           => 7,
+    signal         => 0,
+    stdout         => "value\n",
+    stderr         => "error\n",
+    overflowed     => 0,
+    timed_out      => 0,
+    cleanup_errors => [],
+  },
+  'the POSIX adapter returns the portable text contract';
+
+subtest 'the Windows adapter supplies the same contract' => sub {
+    my %arguments;
+    no warnings 'redefine';
+    local $BoundedCommandCapture::WINDOWS = 1;    ## no critic (Variables::ProhibitPackageVars)
+    local *BoundedCommandCapture::_capture_windows = sub (%given) {    ## no critic (Variables::ProtectPrivateVars)
+        %arguments = %given;
+        return {
+            exit       => 9,
+            stdout     => "output\r\n",
+            stderr     => "diagnostic\r\n",
+            overflowed => 1,
+            timed_out  => 0,
+        };
+    };
+    my $captured = capture_command(
+        command      => [ 'perl.exe', '-e', '1' ],
+        cwd          => $root,
+        environment  => { ONLY => 'windows' },
+        output_limit => 32,
+        timeout      => 2,
+    );
+    is $captured,
+      {
+        exit           => 9,
+        signal         => 0,
+        stdout         => "output\n",
+        stderr         => "diagnostic\n",
+        overflowed     => 1,
+        timed_out      => 0,
+        cleanup_errors => [],
+      },
+      'the Windows result fills platform-independent fields and normalizes newlines';
+    is $arguments{environment}, { ONLY => 'windows' }, 'the adapter receives the complete child environment';
+};
+
+done_testing;
