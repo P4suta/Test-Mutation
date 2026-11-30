@@ -45,28 +45,36 @@ sub _restore_start_signals {
 
 sub _owned_child_target {
     my ( $pid, $ready, $reaped ) = @_;
-    return if !$ready || $reaped || $pid < 2 || $pid > POSIX::INT_MAX();
+    return if !defined $pid || !$ready || $reaped || $pid < 2 || $pid > POSIX::INT_MAX();
     return $pid;
 }
 
 sub _owned_group_target {
     my ( $pid, $ready, $reaped ) = @_;
-    return if !$ready || $reaped || $pid < 2 || $pid > POSIX::INT_MAX();
+    return if !defined $pid || !$ready || $reaped || $pid < 2 || $pid > POSIX::INT_MAX();
     return -$pid;
 }
 
 sub _confirm_owned {
     my ( $ready, $capture ) = @_;
+    my $record = q{};
     while (1) {
-        my $read = sysread $ready, my $byte, 1;
+        my $read = sysread $ready, my $chunk, 32;
         next                               if !defined $read && $! == Errno::EINTR();
         die "read capture ownership: $!\n" if !defined $read;
-        my $owned = $read == 1 && $byte eq q{.} ? 1 : 0;
-        $capture->{owned} = 1 if $owned;
-        close $ready or die "close capture ownership: $!\n";
-        return $owned;
+        last                               if !$read;
+        $record .= $chunk;
+        die "invalid capture ownership handshake\n" if length($record) > 32;
+        next if $record !~ /\n\z/;
+        my ($worker) = $record =~ /\A([1-9][0-9]*)\n\z/;
+        die "invalid capture ownership handshake\n"
+          if !defined $worker || $worker > POSIX::INT_MAX();
+        $capture->{owned}    = 1;
+        $capture->{root_pid} = 0 + $worker;
+        last;
     }
-    return;
+    close $ready or die "close capture ownership: $!\n";
+    return $capture->{owned};
 }
 
 sub _capture_read {
@@ -85,6 +93,24 @@ sub _capture_read {
     return length($chunk) > $kept ? 1 : 0;
 }
 
+sub _capture_status {
+    my ( $ready, $handle, $state ) = @_;
+    my $read = sysread $handle, my $chunk, 32;
+    return 0                                if !defined $read && $! == Errno::EINTR();
+    die "read captured worker status: $!\n" if !defined $read;
+    if ($read) {
+        $state->{status_bytes} .= $chunk;
+        die "invalid captured worker status\n" if length( $state->{status_bytes} ) > 32;
+        return 0 if $state->{status_bytes} !~ /\n\z/;
+        my ($status) = $state->{status_bytes} =~ /\A([0-9]+)\n\z/;
+        die "invalid captured worker status\n" if !defined $status;
+        $state->{worker_status} = 0 + $status;
+    }
+    $ready->remove($handle);
+    close $handle or die "close captured worker status: $!\n";
+    return defined $state->{worker_status} ? 1 : 0;
+}
+
 sub _signal_requested {
     my ( $observe, $bytes, $deliver ) = @_;
     my $signal = $observe->( @{$bytes}{qw(stdout stderr)} );
@@ -94,63 +120,97 @@ sub _signal_requested {
     return 1;
 }
 
+sub _begin_cleanup {
+    my ( $state, $control ) = @_;
+    $control->{stop}->();
+    $state->{cleanup_deadline} = _now() + $CLEANUP_TIMEOUT if !defined $state->{cleanup_deadline};
+    return;
+}
+
+sub _expire_cleanup {
+    my ( $ready, $state, $control ) = @_;
+    return 0 if !defined $state->{cleanup_deadline} || $state->{cleanup_deadline} > _now();
+    for my $handle ( $ready->handles ) {
+        $ready->remove($handle);
+        push @{ $control->{cleanup_errors} }, "close expired capture output: $!" if !close $handle;
+    }
+    $state->{cleanup_expired} = 1;
+    return 1;
+}
+
+sub _next_wait {
+    my ( $state, $signal_when ) = @_;
+    my $next = defined $state->{cleanup_deadline} ? $state->{cleanup_deadline} : $state->{deadline};
+    my $wait = defined $next                      ? $next - _now()             : undef;
+    $wait = 0.02 if defined $signal_when && ( !defined $wait || $wait > 0.02 );
+    return $wait;
+}
+
+sub _drain_handle {
+    my ( $ready, $handle, $state, $control ) = @_;
+    if ( fileno($handle) == $state->{status_handle} ) {
+        if ( _capture_status( $ready, $handle, $state ) ) {
+            $control->{complete}->( $state->{worker_status} );
+            _begin_cleanup( $state, $control );
+        }
+        return;
+    }
+    return if !_capture_read( $ready, $handle, $state ) || $state->{overflowed};
+    $state->{overflowed} = 1;
+    _begin_cleanup( $state, $control );
+    return;
+}
+
 sub _drain {
-    my ( $output, $errors, $control ) = @_;
-    my $ready = IO::Select->new( $output, $errors );
+    my ( $output, $errors, $status, $control ) = @_;
+    my $ready = IO::Select->new( $output, $errors, $status );
     my $state = {
-        stream    => { fileno($output) => 'stdout', fileno($errors) => 'stderr' },
-        bytes     => { stdout          => q{},      stderr          => q{} },
-        remaining => $control->{limit},
+        stream        => { fileno($output) => 'stdout', fileno($errors) => 'stderr' },
+        status_handle => fileno($status),
+        status_bytes  => q{},
+        bytes         => { stdout => q{}, stderr => q{} },
+        remaining     => $control->{limit},
+        overflowed    => 0,
+        timed_out     => 0,
+        deadline      => _now() + $control->{timeout},
     };
-    my $overflowed = 0;
-    my $timed_out  = 0;
-    my $deadline   = _now() + $control->{timeout};
-    my $cleanup_deadline;
     my $signal_when = $control->{signal_when};
 
     while ( $ready->count ) {
-        my $now = _now();
-        if ( defined $cleanup_deadline && $cleanup_deadline <= $now ) {
-            for my $handle ( $ready->handles ) {
-                $ready->remove($handle);
-                push @{ $control->{cleanup_errors} }, "close expired capture output: $!" if !close $handle;
-            }
-            $state->{cleanup_expired} = 1;
-            last;
-        }
-        my $next = defined $cleanup_deadline ? $cleanup_deadline : $deadline;
-        my $wait = defined $next             ? $next - $now      : undef;
+        last if _expire_cleanup( $ready, $state, $control );
+        my $wait = _next_wait( $state, $signal_when );
         if ( defined $wait && $wait <= 0 ) {
-            $timed_out = 1;
-            $deadline  = undef;
-            $control->{stop}->();
-            $cleanup_deadline = _now() + $CLEANUP_TIMEOUT;
+            $state->{timed_out} = 1;
+            $state->{deadline}  = undef;
+            _begin_cleanup( $state, $control );
             next;
         }
-        $wait = 0.02 if defined $signal_when && ( !defined $wait || $wait > 0.02 );
         my @readable = defined $wait ? $ready->can_read($wait) : $ready->can_read;
-        for my $handle (@readable) {
-            if ( _capture_read( $ready, $handle, $state ) && !$overflowed ) {
-                $overflowed = 1;
-                $control->{stop}->();
-                $cleanup_deadline = _now() + $CLEANUP_TIMEOUT;
-            }
-        }
+        _drain_handle( $ready, $_, $state, $control ) for @readable;
         _signal_requested( $signal_when, $state->{bytes}, $control->{signal_root} ) if defined $signal_when;
     }
-    $state->{bytes}{overflowed}      = $overflowed;
-    $state->{bytes}{timed_out}       = $timed_out;
+    $state->{bytes}{overflowed}      = $state->{overflowed};
+    $state->{bytes}{timed_out}       = $state->{timed_out};
     $state->{bytes}{cleanup_expired} = $state->{cleanup_expired} ? 1 : 0;
+    $state->{bytes}{worker_status}   = $state->{worker_status};
     return $state->{bytes};
 }
 
-sub _become_child {
+sub _write_record {
+    my ( $handle, $record ) = @_;
+    while ( length $record ) {
+        my $written = syswrite $handle, $record;
+        next     if !defined $written && $! == Errno::EINTR();
+        return 0 if !defined $written || !$written;
+        substr $record, 0, $written, q{};
+    }
+    return 1;
+}
+
+sub _become_worker {
     my ($child) = @_;
-    my $session = POSIX::setsid();
-    POSIX::_exit(125) if !defined $session || $session != $$ || getpgrp(0) != $$;
-    close $child->{ready};
-    syswrite( $child->{ready_writer}, q{.} ) == 1 or POSIX::_exit(125);
-    close $child->{ready_writer}                  or POSIX::_exit(125);
+    close $child->{ready_writer};
+    close $child->{status_writer};
     close $child->{output};
     close $child->{errors};
     open STDIN,  '<',  File::Spec->devnull     or POSIX::_exit(125);
@@ -158,6 +218,7 @@ sub _become_child {
     open STDERR, '>&', $child->{error_writer}  or POSIX::_exit(125);
     close $child->{output_writer};
     close $child->{error_writer};
+    eval { _restore_signals( $child->{signal_mask} ); 1 } or POSIX::_exit(125);
     binmode STDOUT;
     binmode STDERR;
     STDOUT->autoflush(1);
@@ -169,6 +230,31 @@ sub _become_child {
         POSIX::_exit(125);
     }
     POSIX::_exit( defined $status ? $status : 125 );
+    return;
+}
+
+sub _become_supervisor {
+    my ($child) = @_;
+    my $session = POSIX::setsid();
+    POSIX::_exit(125) if !defined $session || $session != $$ || getpgrp(0) != $$;
+    close $child->{ready};
+    close $child->{output};
+    close $child->{errors};
+    close $child->{status};
+    my $worker = fork;
+    POSIX::_exit(125)      if !defined $worker;
+    _become_worker($child) if !$worker;
+    close $child->{output_writer};
+    close $child->{error_writer};
+    _write_record( $child->{ready_writer}, "$worker\n" ) or CORE::kill 'KILL', -$$;
+    close $child->{ready_writer} or CORE::kill 'KILL', -$$;
+    eval { _restore_signals( $child->{signal_mask} ); 1 } or CORE::kill 'KILL', -$$;
+    my $status = eval { _wait_child($worker) };
+    CORE::kill 'KILL', -$$ if $@;
+    local $SIG{PIPE} = 'IGNORE';
+    _write_record( $child->{status_writer}, "$status\n" ) or CORE::kill 'KILL', -$$;
+    close $child->{status_writer} or CORE::kill 'KILL', -$$;
+    POSIX::pause() while 1;
     return;
 }
 
@@ -225,8 +311,8 @@ sub _abort_start {
     _close_capture( $capture->{cleanup_errors}, @handles );
     if ( !$capture->{reaped} ) {
         my $waited = eval {
-            $capture->{status} = _wait_child( $capture->{pid} );
-            $capture->{reaped} = 1;
+            $capture->{supervisor_status} = _wait_child( $capture->{pid} );
+            $capture->{reaped}            = 1;
             1;
         };
         push @{ $capture->{cleanup_errors} }, $@ if !$waited;
@@ -241,6 +327,7 @@ sub _start {
     pipe my $output, my $output_writer or die "create output pipe: $!\n";
     pipe my $errors, my $error_writer  or die "create error pipe: $!\n";
     pipe my $ready,  my $ready_writer  or die "create ownership pipe: $!\n";
+    pipe my $status, my $status_writer or die "create worker status pipe: $!\n";
     my $previous = _block_signals();
     my $pid      = fork;
     if ( !defined $pid ) {
@@ -249,8 +336,7 @@ sub _start {
         die "fork capture child: $error\n";
     }
     if ( !$pid ) {
-        eval { _restore_signals($previous); 1 } or POSIX::_exit(125);
-        _become_child(
+        _become_supervisor(
             {
                 arg           => $arg,
                 output        => $output,
@@ -259,6 +345,9 @@ sub _start {
                 error_writer  => $error_writer,
                 ready         => $ready,
                 ready_writer  => $ready_writer,
+                status        => $status,
+                status_writer => $status_writer,
+                signal_mask   => $previous,
             }
         );
     }
@@ -268,27 +357,33 @@ sub _start {
         owned           => 0,
         output          => $output,
         errors          => $errors,
+        status_pipe     => $status,
         reaped          => 0,
         stopped         => 0,
         starting        => 1,
         signal_mask     => $previous,
-        startup_handles => [ $ready, $ready_writer, $output_writer, $error_writer ],
+        startup_handles => [ $ready, $ready_writer, $output_writer, $error_writer, $status_writer ],
         cleanup_errors  => [],
     };
     $ACTIVE{$pid} = { owner => $$, capture => $capture };
     my $started = eval {
         _restore_start_signals($capture);
-        close $ready_writer or die "close ownership writer: $!\n";
-        _confirm_owned( $ready, $capture );
-        close $output_writer or die "close output writer: $!\n";
-        close $error_writer  or die "close error writer: $!\n";
+        close $ready_writer                or die "close ownership writer: $!\n";
+        _confirm_owned( $ready, $capture ) or die "capture ownership was not confirmed\n";
+        close $output_writer               or die "close output writer: $!\n";
+        close $error_writer                or die "close error writer: $!\n";
+        close $status_writer               or die "close worker status writer: $!\n";
         binmode $output;
         binmode $errors;
+        binmode $status;
         $capture->{starting} = 0;
         delete $capture->{startup_handles};
         1;
     };
-    _abort_start( $capture, $@, $ready, $ready_writer, $output_writer, $error_writer, $output, $errors ) if !$started;
+    _abort_start(
+        $capture,      $@,             $ready,  $ready_writer, $output_writer,
+        $error_writer, $status_writer, $output, $errors,       $status
+    ) if !$started;
     return $capture;
 }
 
@@ -299,8 +394,8 @@ sub _observe_child {
         my $waited = waitpid $capture->{pid}, POSIX::WNOHANG();
         return 1 if !$waited;
         if ( $waited == $capture->{pid} ) {
-            $capture->{status} = $?;
-            $capture->{reaped} = 1;
+            $capture->{supervisor_status} = $?;
+            $capture->{reaped}            = 1;
             return 0;
         }
         next if $waited < 0 && $! == Errno::EINTR();
@@ -324,7 +419,7 @@ sub _stop {
 
 sub _signal_root {
     my ( $capture, $signal ) = @_;
-    my $target = _owned_child_target( @{$capture}{qw(pid owned reaped)} );
+    my $target = _owned_child_target( @{$capture}{qw(root_pid owned worker_done)} );
     return if !defined $target;
     $DELIVER->( $signal, $target );
     return;
@@ -335,11 +430,15 @@ sub _finish {
     my ( $bytes, $primary );
     my $drained = eval {
         $bytes = _drain(
-            @{$capture}{qw(output errors)},
+            @{$capture}{qw(output errors status_pipe)},
             {
-                limit          => $arg->{output_limit},
-                timeout        => $arg->{timeout},
-                stop           => sub { _stop($capture) },
+                limit    => $arg->{output_limit},
+                timeout  => $arg->{timeout},
+                stop     => sub { _stop($capture) },
+                complete => sub {
+                    ( $capture->{worker_status} ) = @_;
+                    $capture->{worker_done} = 1;
+                },
                 signal_when    => $arg->{signal_when},
                 signal_root    => sub { _signal_root( $capture, @_ ) },
                 cleanup_errors => $capture->{cleanup_errors},
@@ -350,15 +449,16 @@ sub _finish {
     $primary = $@ if !$drained;
     if ( !$drained ) {
         eval { _stop($capture); 1 } or push @{ $capture->{cleanup_errors} }, "stop failed capture: $@";
-        _close_capture( $capture->{cleanup_errors}, @{$capture}{qw(output errors)} );
+        _close_capture( $capture->{cleanup_errors}, @{$capture}{qw(output errors status_pipe)} );
     }
     my $cleanup_expired = $drained && $bytes->{cleanup_expired};
     push @{ $capture->{cleanup_errors} }, 'capture cleanup deadline expired' if $cleanup_expired;
-    my $status = $capture->{status};
+    my $supervisor_status = $capture->{supervisor_status};
     if ( !$capture->{reaped} && !$cleanup_expired ) {
         my $waited = eval {
-            $status = _wait_child( $capture->{pid} );
-            $capture->{reaped} = 1;
+            $supervisor_status            = _wait_child( $capture->{pid} );
+            $capture->{supervisor_status} = $supervisor_status;
+            $capture->{reaped}            = 1;
             1;
         };
         push @{ $capture->{cleanup_errors} }, $@ if !$waited;
@@ -367,6 +467,7 @@ sub _finish {
         warn "capture cleanup: $_\n" for @{ $capture->{cleanup_errors} };
         die $primary;    ## no critic (ErrorHandling::RequireCarping)
     }
+    my $status = defined $capture->{worker_status} ? $capture->{worker_status} : $supervisor_status;
     die join( "\n", @{ $capture->{cleanup_errors} } ) . "\n" if !defined $status;
     return {
         exit           => $status >> 8,
@@ -408,12 +509,12 @@ sub _cleanup_active {
         eval { $stop->($capture); 1 }
           or push @{ $capture->{cleanup_errors} }, "stop interrupted capture: $@";
         my @startup = $capture->{startup_handles} ? @{ $capture->{startup_handles} } : ();
-        _close_capture( $capture->{cleanup_errors}, @startup, @{$capture}{qw(output errors)} );
+        _close_capture( $capture->{cleanup_errors}, @startup, @{$capture}{qw(output errors status_pipe)} );
 
         if ( !$capture->{reaped} ) {
             my $waited = eval {
-                $capture->{status} = _wait_child( $capture->{pid} );
-                $capture->{reaped} = 1;
+                $capture->{supervisor_status} = _wait_child( $capture->{pid} );
+                $capture->{reaped}            = 1;
                 1;
             };
             push @{ $capture->{cleanup_errors} }, $@ if !$waited;

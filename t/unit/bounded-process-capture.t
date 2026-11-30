@@ -10,11 +10,6 @@ use Capability;
 
 Capability::need( 'posix-processes', $^O ne 'MSWin32', 'owned process groups require POSIX' );
 
-local $BoundedProcessCapture::DELIVER = sub {
-    my ( $signal, $target ) = @_;
-    return CORE::kill $signal, $target < 0 ? -$target : $target;
-};
-
 my $result = capture_owned_process(
     output_limit => 64,
     timeout      => 2,
@@ -67,15 +62,16 @@ subtest 'both streams drain while the child is running' => sub {
 };
 
 subtest 'the captured child owns its process group' => sub {
-    my $owned = capture_owned_process(
+    my $parent_group = getpgrp 0;
+    my $owned        = capture_owned_process(
         output_limit => 32,
         timeout      => 1,
         code         => sub {
-            print STDOUT getpgrp(0) == $$ ? 'owned' : 'shared';
+            print STDOUT getpgrp(0) != $parent_group && getpgrp(0) != $$ ? 'supervised' : 'shared';
             return 0;
         },
     );
-    is $owned->{stdout}, 'owned', 'the child group cannot include an unrelated process';
+    is $owned->{stdout}, 'supervised', 'a private supervisor owns the worker group';
 };
 
 subtest 'both streams share one output limit' => sub {
@@ -112,7 +108,7 @@ subtest 'overflow requests one stop for the owned group' => sub {
         local $BoundedProcessCapture::DELIVER = sub {
             my ( $signal, $target ) = @_;
             push @signals, [ $signal, $target ];
-            return CORE::kill $signal, -$target;
+            return CORE::kill $signal, $target;
         };
         local $SIG{ALRM} = sub { die "overflow capture stalled\n" };
         alarm 2;
