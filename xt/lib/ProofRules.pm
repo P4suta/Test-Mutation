@@ -420,7 +420,11 @@ sub capture_budget_rules ($capture) {
     my $expire = body( $capture, '_expire_cleanup' );
     my $wait   = body( $capture, '_next_wait' );
     die 'unknown capture cleanup deadline'
-      unless in_order( $begin, '$control->{stop}->();', 'return;}' )
+      unless in_order(
+        $begin, '$control->{stop}->();',
+        '$control->{cleanup_deadline}=',
+        '$state->{cleanup_deadline}=$control->{cleanup_deadline};', 'return;}'
+      )
       && in_order(
         $expire,
         'return0if!defined$state->{cleanup_deadline}||$state->{cleanup_deadline}>_now();',
@@ -440,7 +444,8 @@ sub capture_budget_rules ($capture) {
       );
     my $bounded_cleanup =
       count_fragment( $begin,
-        '$state->{cleanup_deadline}=_now()+$CLEANUP_TIMEOUTif!defined$state->{cleanup_deadline};' ) == 1;
+        '$control->{cleanup_deadline}=_now()+$CLEANUP_TIMEOUTif!defined$control->{cleanup_deadline};' ) == 1
+      && count_fragment( $begin, '$state->{cleanup_deadline}=$control->{cleanup_deadline};' ) == 1;
 
     my %operator = ( '<'  => '<', '>'  => '>', '<=' => '≤', '>=' => '≥', '==' => '=', '!=' => '≠' );
     my %update   = ( '-=' => '-', '+=' => '+' );
@@ -476,19 +481,28 @@ sub capture_observation_rule ($capture) {
       /my\$waited=waitpid\$capture->\{pid\},POSIX::WNOHANG\(\);return1if(!\$waited|\$waited==\$capture->\{pid\});/;
     die 'unknown nonblocking capture observation' unless defined $live;
     die 'unknown observed capture exit'
-      unless in_order(
+      unless index( $observe, '{my($capture,$deadline)=@_;' ) == 0
+      && in_order(
         $observe,
-        '{my($capture)=@_;return0if$capture->{reaped};while(1){',
+        'return0if$capture->{reaped};while(1){',
         'my$waited=waitpid$capture->{pid},POSIX::WNOHANG();',
         "return1if$live;",
         'if($waited==$capture->{pid}){$capture->{supervisor_status}=$?;$capture->{reaped}=1;return0;}',
-        'nextif$waited<0&&$!==Errno::EINTR();',
+        'if($waited<0&&$!==Errno::EINTR()){',
         'push@{$capture->{cleanup_errors}},"observe capture child: $!";',
         'return0;}return;}'
       );
+    my $deadline_checked = in_order(
+        $observe,                   'if($waited<0&&$!==Errno::EINTR()){',
+        'if($deadline-_now()<=0){', 'push@{$capture->{cleanup_errors}},\'capture cleanup deadline expired\';',
+        'return1;}',                'next;}'
+    );
     my $condition = $live eq '!$waited' ? 'observed = 0' : 'observed = pid';
-    return 'def activeCleanupGroup (pid limit observed : Int) (ready reaped : Bool) : Option Int := '
-      . "if $condition then ownedGroup pid limit ready reaped else none";
+    return (
+        'def activeCleanupGroup (pid limit observed : Int) (ready reaped : Bool) : Option Int := '
+          . "if $condition then ownedGroup pid limit ready reaped else none",
+        $deadline_checked ? 1 : 0
+    );
 }
 
 sub capture_startup_target_rule ($capture) {
@@ -498,37 +512,51 @@ sub capture_startup_target_rule ($capture) {
     die 'unknown startup capture target'
       unless defined $confirmed
       && defined $fallback
+      && ( count_fragment( $startup, '_observe_child($capture,$deadline)' ) == 1
+        || count_fragment( $startup, '_observe_child($capture)' ) == 1 )
       && in_order(
-        $startup, '{my($capture)=@_;', 'returnif!_observe_child($capture);',
-        'my$owned=$capture->{owned};',
+        $startup, '{my($capture,$deadline)=@_;', 'returnif!_observe_child(', 'my$owned=$capture->{owned};',
         'my$group=eval{getpgrp$capture->{pid}};',
         '$owned=1ifdefined$group&&$group==$capture->{pid};',
         'return$owned?'
       );
     my %target = ( _owned_group_target => 'ownedGroup', _owned_child_target => 'ownedRoot' );
-    return 'def startupTarget (pid limit : Int) (live confirmed reaped : Bool) : Option Int := '
-      . "if live = true then if confirmed = true then $target{$confirmed} pid limit true reaped else $target{$fallback} pid limit true reaped else none";
+    return (
+        'def startupTarget (pid limit : Int) (live confirmed reaped : Bool) : Option Int := '
+          . "if live = true then if confirmed = true then $target{$confirmed} pid limit true reaped else $target{$fallback} pid limit true reaped else none",
+        count_fragment( $startup, '_observe_child($capture,$deadline)' ) == 1 ? 1 : 0
+    );
 }
 
 sub capture_startup_lifecycle_rules ($capture) {
-    my $confirm = body( $capture, '_confirm_owned' );
+    my $confirm        = body( $capture, '_confirm_owned' );
+    my $bounded_read   = count_fragment( $confirm, 'my@readable=$select->can_read($remaining);' ) == 1;
+    my $unbounded_read = count_fragment( $confirm, 'my@readable=$select->can_read;' ) == 1;
     die 'unknown worker ownership handshake'
       unless in_order(
+        $confirm,                                                    '{my($ready,$capture,$deadline)=@_;',
+        'my$select=IO::Select->new($ready);',                        'my$remaining=$deadline-_now();',
+        'die"capture ownership deadline expired\n"if$remaining<=0;', 'my($worker)=$record=~/\A([1-9][0-9]*)\n\z/;',
+        'if!defined$worker||$worker>POSIX::INT_MAX();',              '$capture->{owned}=1;',
+        '$capture->{root_pid}=0+$worker;',                           'return$capture->{owned};}'
+      ) && ( $bounded_read || $unbounded_read );
+    my $finite_handshake = $bounded_read
+      && in_order(
         $confirm,
-        'my($worker)=$record=~/\A([1-9][0-9]*)\n\z/;',
-        'if!defined$worker||$worker>POSIX::INT_MAX();',
-        '$capture->{owned}=1;', '$capture->{root_pid}=0+$worker;',
-        'return$capture->{owned};}'
+        'my@readable=$select->can_read($remaining);',
+        'nextif!@readable&&_now()<$deadline;',
+        'die"capture ownership deadline expired\n"if!@readable;'
       );
 
     my $start    = body( $capture, '_start' );
     my @boundary = map { index( $start, $_ ) } (
         'my$previous=_block_signals();',                'my$pid=fork;',
         '$ACTIVE{$pid}={owner=>$$,capture=>$capture};', '_restore_start_signals($capture);',
-        '_confirm_owned($ready,$capture)'
+        '_confirm_owned($ready,$capture,'
     );
     die 'unknown startup capture registration' if grep { $_ < 0 } @boundary;
     my $registered = 1;
+
     for my $index ( 1 .. $#boundary ) {
         $registered = 0 if $boundary[ $index - 1 ] >= $boundary[$index];
     }
@@ -545,19 +573,26 @@ sub capture_startup_lifecycle_rules ($capture) {
     my $abort = body( $capture, '_abort_start' );
     die 'unknown startup capture cleanup'
       unless in_order(
-        $abort,                             'eval{_restore_start_signals($capture);1}',
-        'eval{_stop_starting($capture);1}', '_close_capture($capture->{cleanup_errors},@handles);',
-        'if(!$capture->{reaped}){',         'delete$ACTIVE{$capture->{pid}}if$capture->{reaped};',
-        'die$primary;}'
+        $abort,                                                 'my$deadline=_now()+$CLEANUP_TIMEOUT;',
+        'eval{_restore_start_signals($capture);1}',             'eval{_stop_starting(',
+        '_close_capture($capture->{cleanup_errors},@handles);', 'if(!$capture->{reaped}){',
+        'delete$ACTIVE{$capture->{pid}}if$capture->{reaped};',  'die$primary;}'
       );
-    my $reaps = in_order(
-        $abort,                  '$capture->{supervisor_status}=_wait_child($capture->{pid});',
-        '$capture->{reaped}=1;', 'delete$ACTIVE{$capture->{pid}}if$capture->{reaped};'
+    my $reaps           = in_order( $abort, 'if(!$capture->{reaped}){', 'my$waited=eval{', 'delete$ACTIVE{' );
+    my $shares_deadline = in_order(
+        $abort,
+        'my$deadline=_now()+$CLEANUP_TIMEOUT;',
+        'my$waited=eval{_reap_until($capture,$deadline);1};',
+        'delete$ACTIVE{$capture->{pid}}if$capture->{reaped};'
     );
 
     return (
-        'def startupRegisteredBeforeSignals : Bool := ' . ( $registered ? 'true' : 'false' ),
-        'def startupFailureReaps : Bool := ' .            ( $reaps      ? 'true' : 'false' ),
+        'def startupRegisteredBeforeSignals : Bool := ' . ( $registered       ? 'true' : 'false' ),
+        'def startupFailureReaps : Bool := ' .            ( $reaps            ? 'true' : 'false' ),
+        'def startupHandshakeFinite : Bool := ' .         ( $finite_handshake ? 'true' : 'false' ),
+        'def startupFailureSharesDeadline : Bool := ' .   ( $shares_deadline  ? 'true' : 'false' ),
+        'def startupStopSharesDeadline : Bool := '
+          . ( count_fragment( $abort, '_stop_starting($capture,$deadline)' ) == 1 ? 'true' : 'false' ),
     );
 }
 
@@ -581,12 +616,45 @@ sub check_capture_identity_operations ($capture) {
       unless in_order( $wait, '{my($pid)=@_;', 'my$waited=waitpid$pid,0;', 'return$?if$waited==$pid;',
         'nextif$waited<0&&$!==Errno::EINTR();' );
 
+    my $bounded_wait = body( $capture, '_wait_child_until' );
+    my ($wait_mode) = $bounded_wait =~ /my\$waited=waitpid\$pid,(POSIX::WNOHANG\(\)|0);/;
+    die 'unknown bounded capture child wait'
+      unless defined $wait_mode
+      && in_order( $bounded_wait, '{my($pid,$deadline)=@_;', 'return$?if$waited==$pid;',
+        'Time::HiRes::sleep($remaining<0.01?$remaining:0.01);' )
+      && count_fragment( $bounded_wait, 'my$interrupted=$waited<0&&$!==Errno::EINTR();' ) == 1
+      && count_fragment( $bounded_wait, 'die"wait for capture child: $!\n"if$waited<0&&!$interrupted;' ) == 1
+      && count_fragment( $bounded_wait, 'my$remaining=$deadline-_now();' ) == 1
+      && count_fragment( $bounded_wait, 'die"capture cleanup deadline expired\n"if$remaining<=0;' ) == 1
+      && count_fragment( $bounded_wait, 'nextif$interrupted;' ) == 1;
+    my $interrupt_bounded = in_order(
+        $bounded_wait,
+        'my$interrupted=$waited<0&&$!==Errno::EINTR();',
+        'die"wait for capture child: $!\n"if$waited<0&&!$interrupted;',
+        'my$remaining=$deadline-_now();',
+        'die"capture cleanup deadline expired\n"if$remaining<=0;',
+        'nextif$interrupted;'
+    );
+    my $reap = body( $capture, '_reap_until' );
+    die 'unknown bounded capture reap'
+      unless in_order(
+        $reap,
+        '{my($capture,$deadline)=@_;',
+        'return$capture->{supervisor_status}if$capture->{reaped};',
+        'my$status=_wait_child_until($capture->{pid},$deadline);',
+        '$capture->{supervisor_status}=$status;',
+        '$capture->{reaped}=1;',
+        'return$status;}'
+      );
+
     my @operations = sort map { $_->content } process_calls($capture);
     die 'unverified capture process call: ' . join( q{ }, @operations )
-      unless join( q{ }, @operations ) eq join( q{ }, ('CORE::kill') x 7, ('waitpid') x 2 );
+      unless join( q{ }, @operations ) eq join( q{ }, ('CORE::kill') x 7, ('waitpid') x 3 );
     die 'unknown capture signal adapter'
       if index( compact($capture), 'our$DELIVER=sub{returnCORE::kill$_[0],$_[1]};' ) < 0;
-    return;
+    my $clock = body( $capture, '_now' );
+    return ( $wait_mode eq 'POSIX::WNOHANG()' ? 1 : 0, $clock =~ /CLOCK_MONOTONIC/ ? 1 : 0,
+        $interrupt_bounded ? 1 : 0 );
 }
 
 sub check_capture_signal_paths ($capture) {
@@ -603,13 +671,29 @@ sub check_capture_signal_paths ($capture) {
     my $keeps_token = count_fragment( $stop, '_observe_child($capture)' ) == 0
       && index( $stop, '$capture->{reaped}=1;' ) < 0;
 
+    my $starting = body( $capture, '_stop_starting' );
+    die 'unknown startup capture stop'
+      unless in_order(
+        $starting,
+        '{my($capture,$deadline)=@_;returnif$capture->{stopped};',
+        'my$target=_startup_target(',
+        'returnif!defined$target;',
+        'local$!=0;',
+        q{my$sent=$DELIVER->('KILL',$target);},
+        '$capture->{stopped}=1',
+        'push@{$capture->{cleanup_errors}},"stop starting capture $target: $!"if!$sent&&$!!=Errno::ESRCH();',
+        'return;}'
+      );
+    my $startup_retry    = count_fragment( $starting, '$capture->{stopped}=1if$sent||$!==Errno::ESRCH();' ) == 1;
+    my $startup_deadline = count_fragment( $starting, 'my$target=_startup_target($capture,$deadline);' ) == 1;
+
     my $signal_root = body( $capture, '_signal_root' );
     die 'unknown explicit capture root signal'
       unless in_order( $signal_root, '{my($capture,$signal)=@_;', 'my$target=_owned_child_target(',
         'returnif!defined$target;', '$DELIVER->($signal,$target);', 'return;}' )
       && $signal_root =~ /_owned_child_target\(\@\{\$capture\}\{qw\(root_pid\s+owned\s+worker_done\)\}\)/
       && count_fragment( $signal_root, '$DELIVER->' ) == 1;
-    return $keeps_token;
+    return ( $keeps_token, $startup_retry, $startup_deadline );
 }
 
 sub check_active_capture_cleanup ($capture) {
@@ -625,17 +709,26 @@ sub check_active_capture_cleanup ($capture) {
     my $cleanup = body( $capture, '_cleanup_active' );
     die 'unknown interrupted capture cleanup'
       unless in_order(
-        $cleanup,                                   'formy$pid(sort{$a<=>$b}keys%ACTIVE){',
-        'my$active=$ACTIVE{$pid};',                 'nextif$active->{owner}!=$$;',
-        'my$capture=$active->{capture};',           'my$stop=$capture->{starting}?\&_stop_starting:\&_stop;',
-        'eval{_restore_start_signals($capture);1}', 'eval{$stop->($capture);1}',
-        'if(!$capture->{reaped}){',                 '$capture->{supervisor_status}=_wait_child($capture->{pid});',
-        '$capture->{reaped}=1;',                    'delete$ACTIVE{$pid};',
-        'return;}'
-      ) && count_fragment( $cleanup, '$stop->($capture)' ) == 1;
+        $cleanup,                                                 'my$deadline=_now()+$CLEANUP_TIMEOUT;',
+        'my@active;',                                             'formy$pid(sort{$a<=>$b}keys%ACTIVE){',
+        'my$active=$ACTIVE{$pid};',                               'nextif$active->{owner}!=$$;',
+        'my$capture=$active->{capture};',                         'push@active,[$pid,$capture];',
+        'my$stop=$capture->{starting}?\&_stop_starting:\&_stop;', 'eval{_restore_start_signals($capture);1}',
+        'eval{$stop->(',                                          '_close_capture(',
+        'formy$active(@active){',                                 'my($pid,$capture)=@{$active};',
+        'if(!$capture->{reaped}){',                               'my$waited=eval{',
+        'delete$ACTIVE{$pid}if$capture->{reaped};',               'return;}'
+      ) && count_fragment( $cleanup, '$stop->' ) == 1;
     die 'unknown active capture exit hook'
       if index( compact($capture), 'END{my$status=$?;_cleanup_active();$?=$status;}' ) < 0;
-    return;
+    my $shares_reap_deadline = in_order(
+        $cleanup, 'my$deadline=_now()+$CLEANUP_TIMEOUT;',
+        'formy$active(@active){',
+        'my$waited=eval{_reap_until($capture,$deadline);1};',
+        'delete$ACTIVE{$pid}if$capture->{reaped};'
+    ) ? 1 : 0;
+    my $shares_stop_deadline = count_fragment( $cleanup, '$stop->($capture,$deadline)' ) == 1 ? 1 : 0;
+    return ( $shares_reap_deadline, $shares_stop_deadline );
 }
 
 sub capture_supervisor_rules ($capture) {
@@ -673,38 +766,64 @@ sub capture_supervisor_rules ($capture) {
     my $begin = body( $capture, '_begin_cleanup' );
     my $worker_stops =
       in_order( $drain_handle, '$control->{complete}->($state->{worker_status});', '_begin_cleanup($state,$control);' )
-      && in_order( $begin, '$control->{stop}->();', '$state->{cleanup_deadline}=' );
+      && in_order( $begin, '$control->{stop}->();', '$control->{cleanup_deadline}=', '$state->{cleanup_deadline}=' );
 
-    my $finish = body( $capture, '_finish' );
-    die 'unknown confirmed supervisor reap'
-      unless in_order(
-        $finish,                                               '$bytes=_drain(',
-        'my$supervisor_status=$capture->{supervisor_status};', 'if(!$capture->{reaped}&&!$cleanup_expired){',
-        '$supervisor_status=_wait_child($capture->{pid});',    '$capture->{supervisor_status}=$supervisor_status;',
-        '$capture->{reaped}=1;'
-      ) && count_fragment( $finish, '$capture->{reaped}=1;' ) == 1;
-    my $drain_at         = index( $finish, '$bytes=_drain(' );
-    my $wait_at          = index( $finish, '_wait_child($capture->{pid})' );
-    my $reaps_after_stop = $worker_stops && $drain_at >= 0 && $wait_at > $drain_at;
+    my $finish     = body( $capture, '_finish' );
+    my $known_reap = in_order(
+        $finish,
+        'my$control={',
+        '$bytes=_drain(',
+        '$control);',
+        'my$cleanup_deadline=$control->{cleanup_deadline};',
+        '$cleanup_deadline=_now()+$CLEANUP_TIMEOUTif!defined$cleanup_deadline;',
+        'my$cleanup_expired=$drained&&$bytes->{cleanup_expired};',
+        'my$supervisor_status=$capture->{supervisor_status};',
+        'if(!$capture->{reaped}&&!$cleanup_expired){',
+        'my$waited=eval{',
+        'my$status=defined$capture->{worker_status}?$capture->{worker_status}:$supervisor_status;'
+    ) && index( $finish, '$capture->{reaped}=1;' ) < 0;
+    die 'unknown confirmed supervisor reap' if !$known_reap;
+    my $finish_shares_deadline = in_order(
+        $finish, '$bytes=_drain(', '$control);',
+        'my$cleanup_deadline=$control->{cleanup_deadline};',
+        'my$waited=eval{$supervisor_status=_reap_until($capture,$cleanup_deadline);1};'
+    );
+    my $drain_at = index( $finish, '$bytes=_drain(' );
+    my $reap_at  = index( $finish, '_reap_until($capture,$cleanup_deadline)' );
+    my $reaps_after_stop =
+         $worker_stops
+      && $drain_at >= 0
+      && $reap_at > $drain_at
+      && index( $finish, '_wait_child($capture->{pid})' ) < 0;
 
     return (
-        'def workerStatusAfterExactWait : Bool := ' .      ( $worker_wait        ? 'true' : 'false' ),
-        'def supervisorHoldsLifetimeToken : Bool := ' .    ( $holds_token        ? 'true' : 'false' ),
-        'def workerStatusIndependentOfOutput : Bool := ' . ( $status_independent ? 'true' : 'false' ),
-        'def workerStatusStopsGroup : Bool := ' .          ( $worker_stops       ? 'true' : 'false' ),
-        'def supervisorReapedAfterGroupStop : Bool := ' .  ( $reaps_after_stop   ? 'true' : 'false' ),
+        'def workerStatusAfterExactWait : Bool := ' .      ( $worker_wait            ? 'true' : 'false' ),
+        'def supervisorHoldsLifetimeToken : Bool := ' .    ( $holds_token            ? 'true' : 'false' ),
+        'def workerStatusIndependentOfOutput : Bool := ' . ( $status_independent     ? 'true' : 'false' ),
+        'def workerStatusStopsGroup : Bool := ' .          ( $worker_stops           ? 'true' : 'false' ),
+        'def supervisorReapedAfterGroupStop : Bool := ' .  ( $reaps_after_stop       ? 'true' : 'false' ),
+        'def finishSharesDeadline : Bool := ' .            ( $finish_shares_deadline ? 'true' : 'false' ),
     );
 }
 
 sub capture_process_rules ($capture) {
-    my ( $ready, $reaped, $target ) = capture_group_decision($capture);
-    capture_observation_rule($capture);
-    my $startup   = capture_startup_target_rule($capture);
+    my ( $ready, $reaped, $target )           = capture_group_decision($capture);
+    my ( undef, $observation_deadline )       = capture_observation_rule($capture);
+    my ( $startup, $startup_target_deadline ) = capture_startup_target_rule($capture);
     my @lifecycle = capture_startup_lifecycle_rules($capture);
-    check_capture_identity_operations($capture);
-    my $keeps_token = check_capture_signal_paths($capture);
-    check_active_capture_cleanup($capture);
+    my ( $reap_nonblocking, $reap_monotonic, $reap_interrupt_deadline ) = check_capture_identity_operations($capture);
+    my ( $keeps_token, $startup_retry, $startup_stop_deadline )         = check_capture_signal_paths($capture);
+    my ( $active_reap_deadline, $active_stop_deadline )                 = check_active_capture_cleanup($capture);
     my @supervisor = capture_supervisor_rules($capture);
+    my $abort_stop_deadline =
+      grep { $_ eq 'def startupStopSharesDeadline : Bool := true' } @lifecycle;
+    my $startup_observation_deadline =
+         $observation_deadline
+      && $startup_target_deadline
+      && $startup_stop_deadline
+      && $abort_stop_deadline
+      && $active_stop_deadline;
+    my $active_shares_deadline = $active_reap_deadline && $active_stop_deadline;
     return (
         'def captureChild (pid limit : Int) : Prop := 2 ≤ pid ∧ pid ≤ limit',
         'instance (pid limit : Int) : Decidable (captureChild pid limit) := '
@@ -715,7 +834,13 @@ sub capture_process_rules ($capture) {
         $startup,
         @lifecycle,
         @supervisor,
-        'def groupStopKeepsSupervisorToken : Bool := ' . ( $keeps_token ? 'true' : 'false' ),
+        'def groupStopKeepsSupervisorToken : Bool := ' .     ( $keeps_token                  ? 'true' : 'false' ),
+        'def reapUsesNonblockingWait : Bool := ' .           ( $reap_nonblocking             ? 'true' : 'false' ),
+        'def reapUsesMonotonicDeadline : Bool := ' .         ( $reap_monotonic               ? 'true' : 'false' ),
+        'def activeCleanupSharesDeadline : Bool := ' .       ( $active_shares_deadline       ? 'true' : 'false' ),
+        'def startupStopRetriesDeliveryFailure : Bool := ' . ( $startup_retry                ? 'true' : 'false' ),
+        'def reapChecksDeadlineAfterInterrupt : Bool := ' .  ( $reap_interrupt_deadline      ? 'true' : 'false' ),
+        'def startupObservationChecksDeadline : Bool := ' .  ( $startup_observation_deadline ? 'true' : 'false' ),
     );
 }
 
@@ -768,29 +893,42 @@ sub windows_end_rules ($capture) {
       && defined $deadline
       && defined $root
       && in_order(
-        $body,
-        "if(!\$ended_job&&($overflow||\$remaining${deadline}0)){",
-        '$state->{timed_out}=1if!$state->{overflowed};',
-        '$process->end_job;',
-        '$ended_job=1;}',
-        '_drain_streams($process,$state);',
-        '$exit=$process->exit_codeif!defined$exit;',
-        "if($root\$exit&&!\$ended_job){",
-        '$process->end_job;',
-        '$ended_job=1;}',
-        'if(!$completed&&!$ended_job){eval{$process->end_job;1}'
+        $body,                                           "if(!\$ended_job&&($overflow||\$remaining${deadline}0)){",
+        '$state->{timed_out}=1if!$state->{overflowed};', '$cleanup_deadline=_end_job($process);',
+        '$ended_job=1;}',                                'my$wait=',
+        '_drain_streams($process,$state);',              '$exit=$process->exit_codeif!defined$exit;',
+        "if($root\$exit&&!\$ended_job){",                '$cleanup_deadline=_end_job($process);',
+        '$ended_job=1;}',                                'if(!$completed&&!$ended_job){eval{$process->end_job;1}'
       )
-      && count_fragment( $body, '$process->end_job;' ) == 3;
+      && count_fragment( $body, '_end_job($process)' ) == 2
+      && count_fragment( $body, '$process->end_job;' ) == 1;
+    my $end_job = body( $capture, '_end_job' );
+    die 'unknown Windows Job deadline boundary'
+      unless $end_job eq '{$process->end_job;return$NOW->()+$CLEANUP_TIMEOUT;}';
+    my $cleanup_wait = body( $capture, '_cleanup_wait' );
+    die 'unknown Windows stream cleanup deadline'
+      unless in_order(
+        $cleanup_wait,
+        'return$remainingif!defined$cleanup_deadline;',
+        'my$cleanup_remaining=$cleanup_deadline-$NOW->();',
+        'if$cleanup_remaining<=0;',
+        'return$cleanup_remainingif$remaining<=0||$cleanup_remaining<$remaining;',
+        'return$remaining;}'
+      );
+    my $bounded_stream = count_fragment( $body, 'my$wait=_cleanup_wait($remaining,$cleanup_deadline);' ) == 1;
+    die 'unknown Windows stream cleanup wait'
+      unless $bounded_stream || count_fragment( $body, 'my$wait=$remaining;' ) == 1;
     my $source = compact($capture);
     my ($clock) =
       $source =~ /our\$NOW=sub\{returnTime::HiRes::(clock_gettime\(Time::HiRes::CLOCK_MONOTONIC\(\)\)|time\(\))\};/;
     die 'unknown Windows capture deadline clock' unless defined $clock;
     my $monotonic = $clock =~ /CLOCK_MONOTONIC/ ? 1 : 0;
     return (
-        'def monotonicDeadline : Bool := ' .   ( $monotonic                          ? 'true' : 'false' ),
-        'def overflowRequestsEnd : Bool := ' . ( $overflow eq '$state->{overflowed}' ? 'true' : 'false' ),
-        'def deadlineRequestsEnd : Bool := ' . ( $deadline eq '<='                   ? 'true' : 'false' ),
-        'def rootExitRequestsEnd : Bool := ' . ( $root eq 'defined'                  ? 'true' : 'false' ),
+        'def monotonicDeadline : Bool := ' .    ( $monotonic                          ? 'true' : 'false' ),
+        'def overflowRequestsEnd : Bool := ' .  ( $overflow eq '$state->{overflowed}' ? 'true' : 'false' ),
+        'def deadlineRequestsEnd : Bool := ' .  ( $deadline eq '<='                   ? 'true' : 'false' ),
+        'def rootExitRequestsEnd : Bool := ' .  ( $root eq 'defined'                  ? 'true' : 'false' ),
+        'def boundedStreamCleanup : Bool := ' . ( $bounded_stream                     ? 'true' : 'false' ),
     );
 }
 
@@ -799,6 +937,86 @@ sub native_compact ($source) {
     $source =~ s{//[^\r\n]*}{}g;
     $source =~ s/\s+//g;
     return $source;
+}
+
+sub windows_quiesce_rules ($job) {
+    my ($remaining) = $job =~ /staticDWORDtm_remaining\(ULONGLONGstarted\)\{(.*)\}staticBOOLtm_quiesce/s;
+    die 'unknown Windows release deadline'
+      unless defined $remaining
+      && in_order(
+        $remaining,
+        'ULONGLONGelapsed=GetTickCount64()-started;',
+        'returnelapsed>=TM_STOP_TIMEOUT_MILLISECONDS?0:TM_STOP_TIMEOUT_MILLISECONDS-(DWORD)elapsed;'
+      );
+    my ($quiesce) =
+      $job =~ /staticBOOLtm_quiesce\(tm_stream\*stream,ULONGLONGstarted\)\{(.*)\}staticBOOLtm_unregister/s;
+    die 'unknown Windows stream quiescence' unless defined $quiesce;
+    my ($stream_wait) = $quiesce =~ /WaitForSingleObject\(stream->read\.hEvent,(tm_remaining\(started\)|INFINITE)\)/;
+    my ($overlapped_wait) = $quiesce =~ /GetOverlappedResult\(stream->pipe,&stream->read,&size,(FALSE|TRUE)\)/;
+    die 'unknown Windows stream completion observation'
+      unless defined $stream_wait
+      && defined $overlapped_wait
+      && in_order(
+        $quiesce,
+        'if(!stream->pending)returnTRUE;',
+        'CancelIoEx(stream->pipe,&stream->read)',
+        'if(waited!=WAIT_OBJECT_0)returnFALSE;',
+        'stream->pending=FALSE;', 'returnTRUE;'
+      );
+    return (
+        'def releaseObservationIsNonblocking : Bool := ' . ( $overlapped_wait eq 'FALSE' ? 'true' : 'false' ),
+        'def releaseStreamsWaitIsBounded : Bool := ' . ( $stream_wait eq 'tm_remaining(started)' ? 'true' : 'false' ),
+    );
+}
+
+sub windows_unregister_rules ($job) {
+    my ($unregister) =
+      $job =~ /staticBOOLtm_unregister\(tm_process\*process,ULONGLONGstarted\)\{(.*)\}staticvoidtm_release/s;
+    die 'unknown Windows callback quiescence' unless defined $unregister;
+    my ($unregister_target) = $unregister =~ /UnregisterWaitEx\(process->root_wait,(completion|INVALID_HANDLE_VALUE)\)/;
+    my ($callback_wait)     = $unregister =~ /WaitForSingleObject\(completion,(tm_remaining\(started\)|INFINITE)\)/;
+    die 'unknown Windows callback completion observation'
+      unless defined $unregister_target
+      && defined $callback_wait
+      && in_order(
+        $unregister,                             'completion=CreateEventW(NULL,TRUE,FALSE,NULL);',
+        'if(!completion)returnFALSE;',           'if(!UnregisterWaitEx(',
+        'if(error!=ERROR_IO_PENDING){',          'waited=WaitForSingleObject(',
+        'if(waited!=WAIT_OBJECT_0)returnFALSE;', 'tm_close(completion);',
+        'process->root_wait=NULL;',              'returnTRUE;'
+      );
+    return (
+        'def releaseUnregisterUsesCompletionEvent : Bool := '
+          . ( $unregister_target eq 'completion' ? 'true' : 'false' ),
+        'def releaseCallbackWaitIsBounded : Bool := '
+          . ( $callback_wait eq 'tm_remaining(started)' ? 'true' : 'false' ),
+    );
+}
+
+sub windows_release_rules ($job) {
+    my ($release) = $job =~ /staticvoidtm_release\(tm_process\*process\)\{(.*)\}staticDWORDtm_standard/s;
+    die 'unknown Windows Job release'
+      unless defined $release && in_order( $release, 'tm_stop(process);', 'tm_close(process->job);' );
+    my $shares_deadline = in_order(
+        $release, 'started=GetTickCount64();', 'tm_stop(process);',
+        'if(!tm_unregister(process,started)){',
+        'if(!tm_quiesce(&process->streams[i],started)){'
+    ) && count_fragment( $release, 'GetTickCount64()' ) == 1;
+    my $retains_storage =
+      index( $release, 'if(!tm_unregister(process,started)){tm_close(process->job);process->job=NULL;return;}' ) >= 0
+      && index( $release,
+        'if(!tm_quiesce(&process->streams[i],started)){tm_close(process->job);process->job=NULL;return;}' ) >= 0
+      && in_order(
+        $release,
+        'if(!tm_unregister(process,started)){',
+        'if(!tm_quiesce(&process->streams[i],started)){',
+        'tm_close(process->root);', 'HeapFree(GetProcessHeap(),0,process);'
+      )
+      && count_fragment( $release, 'HeapFree(GetProcessHeap(),0,process);' ) == 1;
+    return (
+        'def releaseSharesDeadline : Bool := ' .        ( $shares_deadline ? 'true' : 'false' ),
+        'def quiesceFailureRetainsStorage : Bool := ' . ( $retains_storage ? 'true' : 'false' ),
+    );
 }
 
 sub windows_native_rules ( $job_source, $xs_source ) {
@@ -844,9 +1062,7 @@ sub windows_native_rules ( $job_source, $xs_source ) {
         "if($active){process->stopped=TRUE;returnERROR_SUCCESS;}",
         'Sleep(1);'
     );
-    my ($release) = $job =~ /staticvoidtm_release\(tm_process\*process\)\{(.*)\}staticDWORDtm_standard/s;
-    die 'unknown Windows Job release'
-      unless defined $release && in_order( $release, 'tm_stop(process);', 'tm_close(process->job);' );
+    my @release_rules = ( windows_quiesce_rules($job), windows_unregister_rules($job), windows_release_rules($job), );
 
     my $xs = native_compact($xs_source);
     my ($end_job) = $xs =~ /voidend_job\(object\)(.*)voidDESTROY\(object\)/s;
@@ -866,6 +1082,7 @@ sub windows_native_rules ( $job_source, $xs_source ) {
         'def stopWaitsForNoActiveProcesses : Bool := '
           . ( $active eq '!accounting.ActiveProcesses' ? 'true' : 'false' ),
         'def activeProcessesRetry : Bool := ' . ( $active_retry ? 'true' : 'false' ),
+        @release_rules,
     );
 }
 
