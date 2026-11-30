@@ -1,0 +1,78 @@
+package BoundedCommandCapture;
+use v5.36;
+use Carp ();
+use Cwd  ();
+use Exporter 'import';
+
+our @EXPORT_OK = qw(capture_command);
+our $WINDOWS   = $^O eq 'MSWin32' ? 1 : 0;
+
+sub _capture_posix (%arg) {
+    require BoundedProcessCapture;
+    return BoundedProcessCapture::capture_owned_process(
+        output_limit => $arg{output_limit},
+        timeout      => $arg{timeout},
+        code         => sub {
+            chdir $arg{cwd} or die "chdir $arg{cwd}: $!\n";
+            %ENV = $arg{environment}->%*;    ## no critic (Variables::RequireLocalizedPunctuationVars)
+            {
+                no warnings 'exec';          ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+                exec { $arg{command}[0] } $arg{command}->@*;
+            }
+            print {*STDERR} "exec $arg{command}[0]: $!\n" or 1;
+            return 127;
+        },
+    );
+}
+
+sub _capture_windows (%arg) {
+    require BoundedWindowsProcessCapture;
+    my %environment = map { $_ => undef } keys %ENV;
+    @environment{ keys $arg{environment}->%* } = values $arg{environment}->%*;
+    my $result = eval {
+        BoundedWindowsProcessCapture::capture_windows_process(
+            command      => $arg{command},
+            cwd          => $arg{cwd},
+            env          => \%environment,
+            output_limit => $arg{output_limit},
+            timeout      => $arg{timeout},
+        );
+    };
+    return $result if $result;
+    my $error = $@ || 'unknown launch error';
+    $error =~ s/\n\z//;
+    return {
+        exit       => 127,
+        stdout     => q{},
+        stderr     => "exec $arg{command}[0]: $error\n",
+        overflowed => 0,
+        timed_out  => 0,
+    };
+}
+
+sub _normalize ($result) {
+    my %normalized = (
+        exit           => $result->{exit},
+        signal         => defined $result->{signal} ? $result->{signal} : 0,
+        stdout         => defined $result->{stdout} ? $result->{stdout} : q{},
+        stderr         => defined $result->{stderr} ? $result->{stderr} : q{},
+        overflowed     => $result->{overflowed}     ? 1                 : 0,
+        timed_out      => $result->{timed_out}      ? 1                 : 0,
+        cleanup_errors => $result->{cleanup_errors} || [],
+    );
+    s/\r\n/\n/g for @normalized{qw(stdout stderr)};
+    return \%normalized;
+}
+
+sub capture_command (%arg) {
+    Carp::croak("a command is required\n")               if ref $arg{command} ne 'ARRAY' || !$arg{command}->@*;
+    Carp::croak("a positive output limit is required\n") if !$arg{output_limit}          || $arg{output_limit} <= 0;
+    Carp::croak("a positive timeout is required\n")      if !$arg{timeout}               || $arg{timeout} <= 0;
+    Carp::croak("environment must be a hash\n") if defined $arg{environment} && ref $arg{environment} ne 'HASH';
+    $arg{cwd}         = Cwd::getcwd() if !defined $arg{cwd};
+    $arg{environment} = {%ENV}        if !defined $arg{environment};
+    my $result = $WINDOWS ? _capture_windows(%arg) : _capture_posix(%arg);
+    return _normalize($result);
+}
+
+1;

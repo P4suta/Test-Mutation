@@ -5,7 +5,7 @@ use File::Temp ();
 use lib 't/lib';
 use BoundedCommandCapture qw(capture_command);
 
-my $root = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+my $root   = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
 my $result = capture_command(
     command      => [ $^X, '-e', 'print "$ENV{ONLY}\\r\\n"; print STDERR "error\\r\\n"; exit 7' ],
     cwd          => $root,
@@ -29,7 +29,7 @@ is $result,
 subtest 'the Windows adapter supplies the same contract' => sub {
     my %arguments;
     no warnings 'redefine';
-    local $BoundedCommandCapture::WINDOWS = 1;    ## no critic (Variables::ProhibitPackageVars)
+    local $BoundedCommandCapture::WINDOWS          = 1;                ## no critic (Variables::ProhibitPackageVars)
     local *BoundedCommandCapture::_capture_windows = sub (%given) {    ## no critic (Variables::ProtectPrivateVars)
         %arguments = %given;
         return {
