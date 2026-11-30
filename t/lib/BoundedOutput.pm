@@ -1,8 +1,9 @@
 package BoundedOutput;
 use v5.36;
-use Encode ();
-use Symbol ();
-use utf8   ();
+use Encode     ();
+use File::Spec ();
+use Symbol     ();
+use utf8       ();
 
 sub new ( $class, %arg ) {
     return bless {
@@ -14,7 +15,8 @@ sub new ( $class, %arg ) {
 
 sub _handle ( $self, $stream ) {
     my $handle = Symbol::gensym();
-    tie *{$handle}, __PACKAGE__, $self, $stream;
+    open $handle, '>', File::Spec->devnull or die "open null descriptor: $!\n";
+    tie *{$handle}, __PACKAGE__, $self, $stream, fileno $handle;
     return $handle;
 }
 
@@ -44,14 +46,16 @@ sub stderr ($self) {
     return $self->{content}{stderr};
 }
 
-sub TIEHANDLE ( $class, $capture, $stream ) {
-    return bless { capture => $capture, stream => $stream }, $class;
+sub TIEHANDLE ( $class, $capture, $stream, $descriptor ) {
+    return bless { capture => $capture, stream => $stream, descriptor => $descriptor }, $class;
 }
 
 sub PRINT ( $self, @values ) {
     die "captured $self->{stream} is closed\n" if $self->{closed};
     my $content = join( defined $, ? $, : q{}, @values );
     $content .= $\ if defined $\;
+    $content = Encode::encode( 'UTF-8', $content )
+      if defined $self->{layer} && $self->{layer} =~ /encoding[(]UTF-8[)]/i;
     return $self->{capture}->_append( $self->{stream}, $content );
 }
 
@@ -72,7 +76,7 @@ sub BINMODE ( $self, $layer = undef ) {
 }
 
 sub FILENO ($self) {
-    return;
+    return $self->{closed} ? undef : $self->{descriptor};
 }
 
 sub CLOSE ($self) {
