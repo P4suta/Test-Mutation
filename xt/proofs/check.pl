@@ -7,7 +7,9 @@ my $inputs = Cwd::getcwd();
 my $work   = File::Temp::tempdir( CLEANUP => 1 );
 chdir $work or die "enter $work: $!";
 local $ENV{LEAN_PATH} = $work;
-File::Copy::copy( "$inputs/$_", $_ ) or die "copy $_: $!" for qw(Measurement.lean Contracts.lean);
+File::Copy::copy( "$inputs/$_", $_ )
+  or die "copy $_: $!"
+  for qw(Measurement.lean Contracts.lean BoundedProcessCapture.lean BoundedProcessCaptureContracts.lean);
 
 sub run_lean ($module) {
     open my $process, q{-|}, 'lean', '-DwarningAsError=true', '-o', "$module.olean", "$module.lean"
@@ -30,29 +32,69 @@ sub rules ($variant) {
     return;
 }
 
+sub capture_rules ($variant) {
+    File::Copy::copy( "$inputs/$variant.lean", 'BoundedProcessCaptureRules.lean' )
+      or die "copy $variant: $!";
+    checked('BoundedProcessCaptureRules');
+    return;
+}
+
+my %allowed_axiom = map { $_ => 1 } qw(propext Classical.choice Quot.sound);
+
+sub verify_axioms ( $module, $namespace, @obligations ) {
+    my $axioms   = checked($module);
+    my %expected = map { $_ => 1 } @obligations;
+    for my $line ( split /\n/, $axioms ) {
+        my ( $name, $uses ) =
+          $line =~ /\A'\Q$namespace\E\.(\w+)' (?:does not depend on any axioms|depends on axioms: \[([^\]]*)\])\z/;
+        die "unexpected axiom report: $line" unless defined $name && delete $expected{$name};
+        die "unverified axiom in $name: $uses" if defined $uses && grep { !$allowed_axiom{$_} } split /, /, $uses;
+        say "Verified $namespace.$name";
+    }
+    die 'missing proof obligations: ' . join( ', ', sort keys %expected ) if %expected;
+    return;
+}
+
 rules('Rules');
 checked('Measurement');
-my $axioms   = checked('Contracts');
-my %expected = map { $_ => 1 }
-  qw(shardPosition sameVerdicts preparedBound twoConfirmations specificProcessTargets passiveProcessTargets ownedGroupTarget unreapedCommandTarget reservedCommandGroup liveCommandFallback confirmedAdoptedChild exhaustedChildWait);
-my %allowed = map { $_ => 1 } qw(propext Classical.choice Quot.sound);
-for my $line ( split /\n/, $axioms ) {
-    my ( $name, $uses ) =
-      $line =~ /\A'Measurement\.(\w+)' (?:does not depend on any axioms|depends on axioms: \[([^\]]*)\])\z/;
-    die "unexpected axiom report: $line" unless defined $name && delete $expected{$name};
-    die "unverified axiom in $name: $uses" if defined $uses && grep { !$allowed{$_} } split /, /, $uses;
-    say "Verified $name";
-}
-die 'missing proof obligations: ' . join( ', ', sort keys %expected ) if %expected;
-system( 'leanchecker', qw(Rules Measurement Contracts) ) == 0 or die "kernel replay failed: $?";
+verify_axioms( 'Contracts', 'Measurement',
+    qw(shardPosition sameVerdicts preparedBound twoConfirmations specificProcessTargets passiveProcessTargets ownedGroupTarget unreapedCommandTarget reservedCommandGroup liveCommandFallback confirmedAdoptedChild exhaustedChildWait)
+);
+capture_rules('BoundedProcessCaptureRules');
+checked('BoundedProcessCapture');
+verify_axioms( 'BoundedProcessCaptureContracts', 'BoundedProcessCapture',
+    qw(sharedBudgetConserved retainedBytesWithinBudget discardedReadReportsOverflow overflowStopsRetention unconfirmedCaptureHasNoSignalTarget reapedCaptureHasNoSignalTarget stopTargetsOwnedGroup normalCompletionSendsNoSignal)
+);
+system( 'leanchecker',
+    qw(Rules Measurement Contracts BoundedProcessCaptureRules BoundedProcessCapture BoundedProcessCaptureContracts) )
+  == 0
+  or die "kernel replay failed: $?";
 
-open my $model, '<', 'Measurement.lean' or die "read model: $!";
-my ( %declaration, $theorem );
-while ( readline $model ) {
-    $theorem = $1 if /\A(?:private )?(?:def|theorem|structure|inductive) (\w+)/;
-    $declaration{$.} = $theorem;
+sub declarations ($path) {
+    open my $model, '<', $path or die "read $path: $!";
+    my ( %declaration, $theorem );
+    while ( readline $model ) {
+        $theorem = $1 if /\A(?:private )?(?:def|theorem|structure|inductive) (\w+)/;
+        $declaration{$.} = $theorem;
+    }
+    close $model or die "close $path: $!";
+    return \%declaration;
 }
-close $model or die "close model: $!";
+
+sub rejects_at ( $variant, $module, $rules, $declaration, $obligations ) {
+    $rules->($variant);
+    my ( $status, $diagnostic ) = run_lean($module);
+    my @lines      = $diagnostic =~ /^\Q$module\E\.lean:(\d+):\d+: error\b/gm;
+    my %allowed    = map  { $_                            => 1 } @$obligations;
+    my %found      = map  { ( $declaration->{$_} || q{} ) => 1 } @lines;
+    my @unexpected = grep { !$allowed{$_} } keys %found;
+    die "unexpected result for $variant ($status)\n$diagnostic"
+      if $status != ( 1 << 8 ) || !@lines || @unexpected || !$found{ $obligations->[0] };
+    say "Rejected $variant at " . join( ', ', sort keys %found );
+    return;
+}
+
+my $measurement_declaration = declarations('Measurement.lean');
 for my $case (
     [ WrongShard      => 'sameVerdicts' ],
     [ ExtraJob        => 'preparedBound' ],
@@ -67,11 +109,21 @@ for my $case (
   )
 {
     my ( $variant, $obligation ) = @$case;
-    rules($variant);
-    my ( $status, $diagnostic ) = run_lean('Measurement');
-    my @lines = $diagnostic =~ /^Measurement\.lean:(\d+):\d+: error\b/gm;
-    die "unexpected result for $variant ($status)\n$diagnostic"
-      if $status != ( 1 << 8 ) || !@lines || grep { ( $declaration{$_} || q{} ) ne $obligation } @lines;
-    say "Rejected $variant at $obligation";
+    rejects_at( $variant, 'Measurement', \&rules, $measurement_declaration, [$obligation] );
+}
+
+my $capture_declaration = declarations('BoundedProcessCapture.lean');
+for my $case (
+    [ OverRetainedCaptureRead => 'readConservesSharedBudget',    'overflowStopsRetention' ],
+    [ GrowingCaptureBudget    => 'readConservesSharedBudget',    'overflowStopsRetention' ],
+    [ MissedCaptureOverflow   => 'discardedReadReportsOverflow', 'overflowStopsRetention' ],
+    [ PositiveCaptureGroup    => 'stopTargetsOwnedGroup' ],
+    [ UnconfirmedCaptureGroup => 'unconfirmedCaptureHasNoSignalTarget' ],
+    [ ReapedCaptureGroup      => 'reapedCaptureHasNoSignalTarget' ],
+    [ NormalCompletionStop    => 'normalCompletionSendsNoSignal' ],
+  )
+{
+    my ( $variant, @obligations ) = @$case;
+    rejects_at( $variant, 'BoundedProcessCapture', \&capture_rules, $capture_declaration, \@obligations );
 }
 chdir $inputs or die "leave $work: $!";
