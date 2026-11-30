@@ -108,15 +108,15 @@ my ( $detached, $detached_error );
             output_limit => 4096,
             timeout      => 0.1,
             code         => sub {
-                my $descendant = fork;
-                die "fork detached descendant: $!\n" if !defined $descendant;
-                if ( !$descendant ) {
+                my $detached_child = fork;
+                die "fork detached descendant: $!\n" if !defined $detached_child;
+                if ( !$detached_child ) {
                     Time::HiRes::sleep(30);
                     exit 0;
                 }
                 open my $record, '>', $orphaned->filename or die "write detached marker: $!\n";
-                print {$record} "$$\n$descendant\n" or die "record detached processes: $!\n";
-                close $record                       or die "close detached marker: $!\n";
+                print {$record} "$$\n$detached_child\n" or die "record detached processes: $!\n";
+                close $record                           or die "close detached marker: $!\n";
                 return 23;
             },
         );
@@ -148,17 +148,17 @@ my $completed = capture_owned_process(
     output_limit => 4096,
     timeout      => 2,
     code         => sub {
-        my $descendant = fork;
-        die "fork silent descendant: $!\n" if !defined $descendant;
-        if ( !$descendant ) {
+        my $silent_child = fork;
+        die "fork silent descendant: $!\n" if !defined $silent_child;
+        if ( !$silent_child ) {
             close STDOUT;
             close STDERR;
             Time::HiRes::sleep(30);
             exit 0;
         }
         open my $record, '>', $silent->filename or die "write silent marker: $!\n";
-        print {$record} $descendant or die "record silent descendant: $!\n";
-        close $record               or die "close silent marker: $!\n";
+        print {$record} $silent_child or die "record silent descendant: $!\n";
+        close $record                 or die "close silent marker: $!\n";
         return 24;
     },
 );
@@ -175,16 +175,16 @@ ok !kill( 0, $silent_descendant ), 'root completion stops descendants that close
 kill 'KILL', $silent_descendant if kill 0, $silent_descendant;
 
 for my $after_handshake ( 0, 1 ) {
-    my $starting   = File::Temp->new;
-    my $supervisor = fork;
-    die "fork startup supervisor: $!\n" if !defined $supervisor;
-    if ( !$supervisor ) {
+    my $starting           = File::Temp->new;
+    my $startup_supervisor = fork;
+    die "fork startup supervisor: $!\n" if !defined $startup_supervisor;
+    if ( !$startup_supervisor ) {
         local $SIG{TERM} = sub { exit 143 };
         my $confirm = BoundedProcessCapture->can('_confirm_owned');
         no warnings 'redefine';
-        local *BoundedProcessCapture::_confirm_owned = sub {
-            my ( $ready, $capture ) = @_;
-            $confirm->( $ready, $capture ) if $after_handshake;
+        local *BoundedProcessCapture::_confirm_owned = sub {    ## no critic (Variables::ProtectPrivateVars)
+            my ( $ready, $capture, $deadline ) = @_;
+            $confirm->( $ready, $capture, $deadline ) if $after_handshake;
             open my $record, '>', $starting->filename or die "write startup interrupt marker: $!\n";
             print {$record} $capture->{pid} or die "record startup interrupt child: $!\n";
             close $record                   or die "close startup interrupt marker: $!\n";
@@ -213,8 +213,8 @@ for my $after_handshake ( 0, 1 ) {
         Time::HiRes::sleep(0.01);
     }
     ok defined $starting_pid, 'the startup interrupt observes the forked child';
-    kill 'TERM', $supervisor;
-    waitpid $supervisor, 0;
+    kill 'TERM', $startup_supervisor;
+    waitpid $startup_supervisor, 0;
     for ( 1 .. 100 ) {
         last if !defined $starting_pid || !kill 0, $starting_pid;
         Time::HiRes::sleep(0.01);
