@@ -17,6 +17,7 @@ sub write_source ( $root, $path, $source ) {
     open my $handle, '>:encoding(UTF-8)', "$root/$path" or die "write $path: $!";
     print {$handle} $source or die "write $path: $!";
     close $handle           or die "close $path: $!";
+    return;
 }
 
 subtest 'the gate rejects unbounded capture around mutant-loaded subprocesses' => sub {

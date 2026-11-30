@@ -87,9 +87,10 @@ sub _bounded_handle_violations ( $path, $document ) {
             push @handles, { stdout => $1, stderr => $2 // q{}, capture => $3, scope => $scope };
             next;
         }
-        next if $content !~ /\Alocal\s+[*](STDOUT|STDERR)\s*=\s*(\$\w+)\s*;\z/s;
+        my ( $stream, $handle ) = $content =~ /\Alocal\s+[*](STDOUT|STDERR)\s*=\s*(\$\w+)\s*;\z/s;
+        next if !defined $stream;
         my ($first) = $statement->tokens;
-        push @bindings, { stream => $1, handle => $2, scope => $scope, line => _line($first) };
+        push @bindings, { stream => $stream, handle => $handle, scope => $scope, line => _line($first) };
     }
 
     my @violations;
