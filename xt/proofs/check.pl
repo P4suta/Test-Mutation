@@ -71,12 +71,12 @@ verify_axioms( 'Contracts', 'Measurement',
 capture_rules('BoundedProcessCaptureRules');
 checked('BoundedProcessCapture');
 verify_axioms( 'BoundedProcessCaptureContracts', 'BoundedProcessCapture',
-    qw(sharedBudgetConserved retainedBytesWithinBudget discardedReadReportsOverflow overflowStopsRetention unconfirmedCaptureHasNoSignalTarget reapedCaptureHasNoSignalTarget stopTargetsOwnedGroup confirmedStartupTargetsOwnedGroup unconfirmedStartupTargetsExactSupervisor startupRegistersBeforeSignals failedStartupReapsSupervisor deadlinesUseMonotonicTime cleanupDrainHasFiniteBound registeredStartupBeginsSupervision workerStatusPreservesLifetimeToken workerStatusStartsGroupStop groupStopPrecedesSupervisorReap)
+    qw(sharedBudgetConserved retainedBytesWithinBudget discardedReadReportsOverflow overflowStopsRetention unconfirmedCaptureHasNoSignalTarget reapedCaptureHasNoSignalTarget stopTargetsOwnedGroup confirmedStartupTargetsOwnedGroup unconfirmedStartupTargetsExactSupervisor startupRegistersBeforeSignals failedStartupReapsSupervisor deadlinesUseMonotonicTime cleanupDrainHasFiniteBound startupHandshakeHasFiniteWait boundedReapUsesNonblockingPolling boundedReapUsesMonotonicTime interruptedReapStillChecksDeadline startupObservationUsesSharedDeadline startupSignalFailureRemainsRetryable startupFailureUsesSharedDeadline finishUsesSharedDeadline activeExitUsesSharedDeadline everyCleanupPathUsesBoundedReap registeredStartupBeginsSupervision workerStatusPreservesLifetimeToken workerStatusStartsGroupStop groupStopPrecedesSupervisorReap)
 );
 windows_capture_rules('BoundedWindowsProcessCaptureRules');
 checked('BoundedWindowsProcessCapture');
 verify_axioms( 'BoundedWindowsProcessCaptureContracts', 'BoundedWindowsProcessCapture',
-    qw(sharedStreamBudgetConserved retainedBytesWithinSharedBudget outputLimitRequestsJobEnd deadlineRequestsJobEnd deadlineUsesMonotonicTime rootExitRequestsJobEnd creationContainsRoot activeDescendantsRetry zeroActiveCompletesDrain rootExitUsesWholeJobDrain)
+    qw(sharedStreamBudgetConserved retainedBytesWithinSharedBudget outputLimitRequestsJobEnd deadlineRequestsJobEnd deadlineUsesMonotonicTime rootExitRequestsJobEnd jobEndBoundsStreamDrain creationContainsRoot activeDescendantsRetry zeroActiveCompletesDrain rootExitUsesWholeJobDrain nativeReleaseWaitsAreBounded jobStopAdvancesNativeRelease callbackCompletionAdvancesRelease streamCompletionAdvancesRelease failedCallbackQuiescenceRetainsStorage failedStreamQuiescenceRetainsStorage)
 );
 system( 'leanchecker',
     qw(Rules Measurement Contracts BoundedProcessCaptureRules BoundedProcessCapture BoundedProcessCaptureContracts) )
@@ -130,24 +130,40 @@ for my $case (
 
 my $capture_declaration = declarations('BoundedProcessCapture.lean');
 for my $case (
-    [ OverRetainedCaptureRead        => 'readConservesSharedBudget',    'overflowStopsRetention' ],
-    [ GrowingCaptureBudget           => 'readConservesSharedBudget',    'overflowStopsRetention' ],
-    [ MissedCaptureOverflow          => 'discardedReadReportsOverflow', 'overflowStopsRetention' ],
-    [ PositiveCaptureGroup           => 'stopTargetsOwnedGroup',        'confirmedStartupTargetsOwnedGroup' ],
-    [ UnconfirmedCaptureGroup        => 'unconfirmedCaptureHasNoSignalTarget' ],
-    [ ReapedCaptureGroup             => 'reapedCaptureHasNoSignalTarget' ],
-    [ LateCaptureRegistration        => 'startupRegistersBeforeSignals', 'registeredStartupBeginsSupervision' ],
-    [ StartupConfirmedChild          => 'confirmedStartupTargetsOwnedGroup' ],
-    [ StartupUnconfirmedGroup        => 'unconfirmedStartupTargetsExactSupervisor' ],
-    [ UnreapedStartupFailure         => 'failedStartupReapsSupervisor' ],
+    [ OverRetainedCaptureRead => 'readConservesSharedBudget',    'overflowStopsRetention' ],
+    [ GrowingCaptureBudget    => 'readConservesSharedBudget',    'overflowStopsRetention' ],
+    [ MissedCaptureOverflow   => 'discardedReadReportsOverflow', 'overflowStopsRetention' ],
+    [ PositiveCaptureGroup    => 'stopTargetsOwnedGroup',        'confirmedStartupTargetsOwnedGroup' ],
+    [ UnconfirmedCaptureGroup => 'unconfirmedCaptureHasNoSignalTarget' ],
+    [ ReapedCaptureGroup      => 'reapedCaptureHasNoSignalTarget' ],
+    [ LateCaptureRegistration => 'startupRegistersBeforeSignals', 'registeredStartupBeginsSupervision' ],
+    [ StartupConfirmedChild   => 'confirmedStartupTargetsOwnedGroup' ],
+    [ StartupUnconfirmedGroup => 'unconfirmedStartupTargetsExactSupervisor' ],
+    [
+        UnreapedStartupFailure => 'failedStartupReapsSupervisor',
+        'startupFailureUsesSharedDeadline',
+        'everyCleanupPathUsesBoundedReap'
+    ],
     [ PrematureSupervisorObservation => 'workerStatusStartsGroupStop' ],
     [ MissingWorkerStatusStop        => 'workerStatusStartsGroupStop', 'groupStopPrecedesSupervisorReap' ],
     [ MissingWorkerStatusChannel     => 'workerStatusPreservesLifetimeToken' ],
     [ PrematureSupervisorReap        => 'groupStopPrecedesSupervisorReap' ],
     [ UnwaitedWorkerStatus           => 'workerStatusPreservesLifetimeToken' ],
     [ ReleasedSupervisorToken        => 'workerStatusPreservesLifetimeToken' ],
-    [ WallClockCaptureDeadline       => 'deadlinesUseMonotonicTime' ],
+    [
+        WallClockCaptureDeadline => 'deadlinesUseMonotonicTime',
+        'boundedReapUsesMonotonicTime',
+        'everyCleanupPathUsesBoundedReap'
+    ],
     [ UnboundedCaptureCleanup        => 'cleanupDrainHasFiniteBound' ],
+    [ UnboundedOwnershipHandshake    => 'startupHandshakeHasFiniteWait' ],
+    [ BlockingCaptureReap            => 'boundedReapUsesNonblockingPolling', 'everyCleanupPathUsesBoundedReap' ],
+    [ IndependentStartupReapDeadline => 'startupFailureUsesSharedDeadline',  'everyCleanupPathUsesBoundedReap' ],
+    [ IndependentFinishReapDeadline  => 'finishUsesSharedDeadline',          'everyCleanupPathUsesBoundedReap' ],
+    [ IndependentActiveReapDeadline  => 'activeExitUsesSharedDeadline',      'everyCleanupPathUsesBoundedReap' ],
+    [ LatchedFailedStartupStop       => 'startupSignalFailureRemainsRetryable' ],
+    [ EarlyEintrReapRetry            => 'interruptedReapStillChecksDeadline', 'everyCleanupPathUsesBoundedReap' ],
+    [ UnboundedStartupObservation    => 'startupObservationUsesSharedDeadline' ],
   )
 {
     my ( $variant, @obligations ) = @$case;
@@ -156,16 +172,30 @@ for my $case (
 
 my $windows_capture_declaration = declarations('BoundedWindowsProcessCapture.lean');
 for my $case (
-    [ OverRetainedWindowsRead    => 'readConservesSharedBudget' ],
-    [ GrowingWindowsBudget       => 'readConservesSharedBudget' ],
-    [ WallClockWindowsDeadline   => 'deadlineUsesMonotonicTime' ],
-    [ MissedWindowsOverflowEnd   => 'outputLimitRequestsJobEnd' ],
-    [ MissedWindowsDeadlineEnd   => 'deadlineRequestsJobEnd' ],
-    [ MissedWindowsRootExitEnd   => 'rootExitRequestsJobEnd',   'rootExitUsesWholeJobDrain' ],
-    [ RootOnlyWindowsJobStop     => 'zeroActiveCompletesDrain', 'rootExitUsesWholeJobDrain' ],
-    [ MissingExtendedStartupInfo => 'creationContainsRoot',     'rootExitUsesWholeJobDrain' ],
-    [ RetrylessWindowsJobStop    => 'activeDescendantsRetry',   'rootExitUsesWholeJobDrain' ],
-    [ BreakawayWindowsJob        => 'creationContainsRoot',     'rootExitUsesWholeJobDrain' ],
+    [ OverRetainedWindowsRead              => 'readConservesSharedBudget' ],
+    [ GrowingWindowsBudget                 => 'readConservesSharedBudget' ],
+    [ WallClockWindowsDeadline             => 'deadlineUsesMonotonicTime' ],
+    [ MissedWindowsOverflowEnd             => 'outputLimitRequestsJobEnd' ],
+    [ MissedWindowsDeadlineEnd             => 'deadlineRequestsJobEnd' ],
+    [ MissedWindowsRootExitEnd             => 'rootExitRequestsJobEnd', 'rootExitUsesWholeJobDrain' ],
+    [ UnboundedWindowsStreamCleanup        => 'jobEndBoundsStreamDrain' ],
+    [ RootOnlyWindowsJobStop               => 'zeroActiveCompletesDrain',     'rootExitUsesWholeJobDrain' ],
+    [ MissingExtendedStartupInfo           => 'creationContainsRoot',         'rootExitUsesWholeJobDrain' ],
+    [ RetrylessWindowsJobStop              => 'activeDescendantsRetry',       'rootExitUsesWholeJobDrain' ],
+    [ MissingWindowsCompletionEvent        => 'nativeReleaseWaitsAreBounded', 'callbackCompletionAdvancesRelease' ],
+    [ UnboundedWindowsCallbackWait         => 'nativeReleaseWaitsAreBounded', 'callbackCompletionAdvancesRelease' ],
+    [ BlockingWindowsOverlappedObservation => 'nativeReleaseWaitsAreBounded', 'streamCompletionAdvancesRelease' ],
+    [ UnboundedWindowsEventWait            => 'nativeReleaseWaitsAreBounded', 'streamCompletionAdvancesRelease' ],
+    [ PerStreamWindowsReleaseDeadline      => 'nativeReleaseWaitsAreBounded', 'jobStopAdvancesNativeRelease' ],
+    [
+        FreedFailedWindowsUnregister => 'failedCallbackQuiescenceRetainsStorage',
+        'failedStreamQuiescenceRetainsStorage'
+    ],
+    [
+        FreedFailedWindowsStreamQuiesce => 'failedCallbackQuiescenceRetainsStorage',
+        'failedStreamQuiescenceRetainsStorage'
+    ],
+    [ BreakawayWindowsJob => 'creationContainsRoot', 'rootExitUsesWholeJobDrain' ],
   )
 {
     my ( $variant, @obligations ) = @$case;
