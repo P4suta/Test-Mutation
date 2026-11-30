@@ -21,35 +21,51 @@ example (state : Capture) (first next : Stream) (count nextCount : Nat)
   overflowStopsRetention state first next count nextCount overflow
 
 example (pid limit : Int) :
-    signalTarget .stopping .stopGroup pid limit false = none :=
+    ownedGroup pid limit false false = none :=
   unconfirmedCaptureHasNoSignalTarget pid limit
 
-example (pid limit : Int) (ready : Bool) (request : SignalRequest) :
-    signalTarget .reaped request pid limit ready = none :=
-  reapedCaptureHasNoSignalTarget pid limit ready request
+example (pid limit : Int) (ready : Bool) :
+    ownedGroup pid limit ready true = none :=
+  reapedCaptureHasNoSignalTarget pid limit ready
 
 example (pid limit target : Int) (ready : Bool)
-    (sent : signalTarget .stopping .stopGroup pid limit ready = some target) :
+    (sent : ownedGroup pid limit ready false = some target) :
     target = -pid :=
   stopTargetsOwnedGroup pid limit target ready sent
 
-example (pid limit : Int) (ready : Bool) (request : SignalRequest) :
-    signalTarget .completed request pid limit ready = none :=
-  normalCompletionSendsNoSignal pid limit ready request
+example (pid limit target : Int)
+    (sent : startupTarget pid limit true true false = some target) :
+    target = -pid :=
+  confirmedStartupTargetsOwnedGroup pid limit target sent
 
-example (pid limit observed target : Int) (ready reaped : Bool)
-    (sent : activeCleanupGroup pid limit observed ready reaped = some target) :
-    observed = 0 :=
-  activeCleanupRequiresLiveObservation pid limit observed target ready reaped sent
+example (pid limit target : Int)
+    (sent : startupTarget pid limit true false false = some target) :
+    target = pid :=
+  unconfirmedStartupTargetsExactSupervisor pid limit target sent
 
-example (pid limit observed target : Int) (ready reaped : Bool)
-    (sent : activeCleanupGroup pid limit observed ready reaped = some target) :
-    observed = 0 ∧ captureChild pid limit ∧ ready = true ∧ reaped = false ∧ target = -pid :=
-  activeCleanupTargetsOwnedUnreapedGroup pid limit observed target ready reaped sent
+example : startupRegisteredBeforeSignals = true :=
+  startupRegistersBeforeSignals
 
-example (pid limit : Int) (ready reaped : Bool) :
-    activeCleanupGroup pid limit pid ready reaped = none :=
-  observedExitHasNoCleanupTarget pid limit ready reaped
+example : startupFailureReaps = true :=
+  failedStartupReapsSupervisor
+
+example : monotonicDeadline = true :=
+  deadlinesUseMonotonicTime
+
+example : boundedCleanupDrain = true :=
+  cleanupDrainHasFiniteBound
+
+example : captureStep .starting = .supervising :=
+  registeredStartupBeginsSupervision
+
+example : captureStep .supervising = .workerStatusReady :=
+  workerStatusPreservesLifetimeToken
+
+example : captureStep .workerStatusReady = .stoppingGroup :=
+  workerStatusStartsGroupStop
+
+example : captureStep .stoppingGroup = .supervisorReaped :=
+  groupStopPrecedesSupervisorReap
 
 #print axioms BoundedProcessCapture.sharedBudgetConserved
 #print axioms BoundedProcessCapture.retainedBytesWithinBudget
@@ -58,7 +74,13 @@ example (pid limit : Int) (ready reaped : Bool) :
 #print axioms BoundedProcessCapture.unconfirmedCaptureHasNoSignalTarget
 #print axioms BoundedProcessCapture.reapedCaptureHasNoSignalTarget
 #print axioms BoundedProcessCapture.stopTargetsOwnedGroup
-#print axioms BoundedProcessCapture.normalCompletionSendsNoSignal
-#print axioms BoundedProcessCapture.activeCleanupRequiresLiveObservation
-#print axioms BoundedProcessCapture.activeCleanupTargetsOwnedUnreapedGroup
-#print axioms BoundedProcessCapture.observedExitHasNoCleanupTarget
+#print axioms BoundedProcessCapture.confirmedStartupTargetsOwnedGroup
+#print axioms BoundedProcessCapture.unconfirmedStartupTargetsExactSupervisor
+#print axioms BoundedProcessCapture.startupRegistersBeforeSignals
+#print axioms BoundedProcessCapture.failedStartupReapsSupervisor
+#print axioms BoundedProcessCapture.deadlinesUseMonotonicTime
+#print axioms BoundedProcessCapture.cleanupDrainHasFiniteBound
+#print axioms BoundedProcessCapture.registeredStartupBeginsSupervision
+#print axioms BoundedProcessCapture.workerStatusPreservesLifetimeToken
+#print axioms BoundedProcessCapture.workerStatusStartsGroupStop
+#print axioms BoundedProcessCapture.groupStopPrecedesSupervisorReap
