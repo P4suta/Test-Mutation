@@ -1,5 +1,6 @@
 use v5.36;
 use Test2::V0;
+use Errno       ();
 use File::Temp  ();
 use POSIX       ();
 use Time::HiRes ();
@@ -267,6 +268,39 @@ subtest 'a capture error still reaps the owned child' => sub {
         CORE::kill 'KILL', $pid;
         waitpid $pid, 0;
     }
+};
+
+subtest 'a failed group stop still has a finite cleanup deadline' => sub {
+    my ( $lived, $error, $elapsed );
+    {
+        local $BoundedProcessCapture::CLEANUP_TIMEOUT = 0.05;
+        local $BoundedProcessCapture::DELIVER         = sub {
+            $! = Errno::EPERM();
+            return 0;
+        };
+        local $SIG{ALRM} = sub { die "failed stop capture stalled\n" };
+        my $started = Time::HiRes::time();
+        alarm 2;
+        $lived = eval {
+            capture_owned_process(
+                output_limit => 64,
+                timeout      => 0.05,
+                code         => sub {
+                    Time::HiRes::sleep(3);
+                    return 0;
+                },
+            );
+            1;
+        };
+        $error   = $@;
+        $elapsed = Time::HiRes::time() - $started;
+        alarm 0;
+    }
+    ok !$lived, 'the failed stop leaves the capture';
+    like $error, qr/stop capture group .* Operation not permitted/, 'the stop failure remains visible';
+    like $error, qr/capture cleanup deadline expired/,              'the cleanup deadline remains visible';
+    cmp_ok $elapsed, '<', 1, 'cleanup returns before the captured child exits';
+    BoundedProcessCapture->can('_cleanup_active')->();
 };
 
 subtest 'a startup error stops and reaps the forked child' => sub {
