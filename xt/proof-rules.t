@@ -414,7 +414,7 @@ subtest 'bounded capture proofs have independent generated inputs' => sub {
         my $path = "$directory/$name.lean";
         ok -f $path, "$name is generated";
         next if !-f $path;
-        like Test::Mutation::Source::read_bytes($path), qr/namespace BoundedProcessCapture/,
+        like Test::Mutation::Source::read_bytes($path), qr/namespace Bounded(?:Windows)?ProcessCapture/,
           "$name remains separate from the production Pool model";
     }
 

@@ -4,8 +4,11 @@ use lib 'lib', 't/lib', 'xt/lib';
 use ProofRules;
 use Test::Mutation::Source ();
 
-my %source         = ProofRules::sources()->%*;
-my $capture_source = Test::Mutation::Source::read_bytes('t/lib/BoundedProcessCapture.pm');
+my %source                 = ProofRules::sources()->%*;
+my $capture_source         = Test::Mutation::Source::read_bytes('t/lib/BoundedProcessCapture.pm');
+my $windows_capture_source = Test::Mutation::Source::read_bytes('t/lib/BoundedWindowsProcessCapture.pm');
+my $windows_job_source     = Test::Mutation::Source::read_bytes('native/job.h');
+my $windows_xs_source      = Test::Mutation::Source::read_bytes('native/Mutation.xs.MSWin32');
 die "usage: measurement-proof-rules DIRECTORY\n" unless @ARGV == 1 && -d $ARGV[0];
 
 sub write_rules ( $name, $source ) {
@@ -24,12 +27,27 @@ sub write_capture_rules ( $name, $source ) {
     return;
 }
 
+sub write_windows_capture_rules ( $name, $capture, $job = $windows_job_source ) {
+    my $rules = ProofRules::windows_capture_lean( $capture, $job, $windows_xs_source );
+    open my $output, '>:encoding(UTF-8)', "$ARGV[0]/$name.lean" or die "create $name: $!";
+    print {$output} $rules or die "write $name: $!";
+    close $output          or die "close $name: $!";
+    return;
+}
+
 sub altered_capture ( $name, $before, $after, $scope = undef ) {
     my $altered = $capture_source;
     my $start   = defined $scope ? index( $altered, "sub $scope" ) : 0;
     my $at      = index $altered, $before, $start;
     die "expected capture source change for $name" if $start < 0 || $at < 0;
     substr $altered, $at, length($before), $after;
+    return $altered;
+}
+
+sub altered_windows_source ( $name, $source, $before, $after ) {
+    my $altered = $source;
+    my $changed = $altered =~ s/\Q$before\E/$after/;
+    die "expected Windows source change for $name" unless $changed;
     return $altered;
 }
 
@@ -85,3 +103,24 @@ for my $case (
     my ( $name, $before, $after, $scope ) = @$case;
     write_capture_rules( $name, altered_capture( $name, $before, $after, $scope ) );
 }
+
+write_windows_capture_rules( 'BoundedWindowsProcessCaptureRules', $windows_capture_source );
+for my $case (
+    [ OverRetainedWindowsRead  => 'length($chunk) < $state->{remaining}', 'length($chunk) > $state->{remaining}' ],
+    [ GrowingWindowsBudget     => '$state->{remaining} -= $kept',         '$state->{remaining} += $kept' ],
+    [ MissedWindowsOverflowEnd => '$state->{overflowed} ||',              '!$state->{overflowed} ||' ],
+    [ MissedWindowsDeadlineEnd => '$remaining <= 0',                      '$remaining > 0' ],
+    [ MissedWindowsRootExitEnd => 'defined $exit && !$ended_job',         '!defined $exit && !$ended_job' ],
+  )
+{
+    my ( $name, $before, $after ) = @$case;
+    my $altered = altered_windows_source( $name, $windows_capture_source, $before, $after );
+    write_windows_capture_rules( $name, $altered );
+}
+
+my $root_only_job = altered_windows_source(
+    'RootOnlyWindowsJobStop', $windows_job_source,
+    'if (!accounting.ActiveProcesses)',
+    'if (accounting.ActiveProcesses)'
+);
+write_windows_capture_rules( 'RootOnlyWindowsJobStop', $windows_capture_source, $root_only_job );
