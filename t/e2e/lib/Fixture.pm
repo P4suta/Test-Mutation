@@ -10,7 +10,7 @@ use lib 't/lib';
 use Test2::API              qw(context);
 use Test::Mutation          ();
 use Test::Mutation::Signals ();
-use BoundedProcessCapture   qw(capture_owned_process);
+use BoundedCommandCapture   qw(capture_command);
 
 our @EXPORT_OK =
   qw(copy_of interrupt_on_marker leftovers ran ran_from run_fixture tree_digest statuses with_driver_shims write_file);
@@ -88,18 +88,16 @@ sub with_driver_shims ($driver) {
 }
 
 sub _spawn ( $library, $root, $temporary, @arguments ) {
-    return capture_owned_process(
-        output_limit => $OUTPUT_LIMIT,
-        timeout      => $TIMEOUT,
-        code         => sub {
-            chdir $root or die "chdir $root: $!";
-            local $ENV{TMPDIR} = $temporary;
-            with_driver_shims(
-                sub (@switches) {
-                    exec {$^X} $^X, "-I$library", @switches, $COMMAND, @arguments or die "exec: $!";
-                }
+    return with_driver_shims(
+        sub (@switches) {
+            return capture_command(
+                command      => [ $^X, "-I$library", @switches, $COMMAND, @arguments ],
+                cwd          => $root,
+                environment  => { %ENV, TMPDIR => $temporary },
+                output_limit => $OUTPUT_LIMIT,
+                timeout      => $TIMEOUT,
             );
-        },
+        }
     );
 }
 
