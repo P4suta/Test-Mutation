@@ -1,5 +1,6 @@
 package BoundedLinuxProcessTree;
-use v5.36;
+use strict;
+use warnings;
 use Config qw(%Config);
 use Errno  ();
 use Exporter 'import';
@@ -18,7 +19,8 @@ sub _calls {
     return $CALLS{$cpu};
 }
 
-sub _read_proc ($path) {
+sub _read_proc {
+    my ($path) = @_;
     open my $handle, '<:raw', $path or return;
     my $text = q{};
     while (1) {
@@ -67,7 +69,8 @@ sub _reap_exited {
     return;
 }
 
-sub reap_descendants_until ($deadline) {
+sub reap_descendants_until {
+    my ($deadline) = @_;
     while (1) {
         return 1 if _reap_exited();
         my $children = _children();
