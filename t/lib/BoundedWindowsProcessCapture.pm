@@ -1,0 +1,151 @@
+package BoundedWindowsProcessCapture;
+use v5.36;
+use Carp   ();
+use Cwd    ();
+use Encode ();
+use Exporter 'import';
+use File::Spec::Win32 ();
+use Time::HiRes       ();
+use XSLoader          ();
+
+our @EXPORT_OK = qw(capture_windows_process);
+
+my $VERSION     = '0.001';
+my $INPUT_LIMIT = 1024 * 1024;
+
+sub _characters ($value) {
+    return $value if utf8::is_utf8($value) || $value !~ /[^\x00-\x7f]/;
+    require Win32;
+    return Encode::decode( 'cp' . Win32::GetACP(), $value );
+}
+
+sub _wide ($value) {
+    return Encode::encode( 'UTF-16LE', _characters($value) . "\0" );
+}
+
+sub _quote ($argument) {
+    return $argument if length($argument) && $argument !~ /[\s"]/;
+    $argument                                          =~ s{(\\*)"}{$1$1\\"}g;
+    $argument                                          =~ s{(\\+)\z}{$1$1};
+    return qq{"$argument"};
+}
+
+sub _command_line ($command) {
+    return join q{ }, map { _quote($_) } @$command;
+}
+
+sub _launch_arguments ( $command, $cwd, $environment ) {
+    my %variables = map { uc( _characters($_) ) => _characters( $ENV{$_} ) } grep { defined $ENV{$_} } keys %ENV;
+    for my $key ( keys %$environment ) {
+        my $name = uc _characters($key);
+        if ( defined $environment->{$key} ) { $variables{$name} = _characters( $environment->{$key} ) }
+        else                                { delete $variables{$name} }
+    }
+    my @command = map { _characters($_) } @$command;
+    my $program = $command[0];
+    $program = File::Spec::Win32->rel2abs( $program, $cwd ) if $program =~ m{[/:\\]};
+    my $search = defined $variables{PATH} ? $variables{PATH} : q{};
+    my $path   = join q{;}, map { File::Spec::Win32->rel2abs( $_, $cwd ) } $cwd, split /;/, $search;
+    my $block  = join "\0", map { "$_=$variables{$_}" } sort keys %variables;
+    return ( _wide($program), _wide($path), _wide( _command_line( \@command ) ), _wide( $block . "\0" ) );
+}
+
+sub _retain ( $state, $index, $chunk ) {
+    my $kept = length($chunk) < $state->{remaining} ? length($chunk) : $state->{remaining};
+    $state->{bytes}[$index] .= substr $chunk, 0, $kept if $kept;
+    $state->{remaining} -= $kept;
+    return length($chunk) > $kept ? 1 : 0;
+}
+
+sub _drain_streams ( $process, $state ) {
+    for my $index ( 0, 1 ) {
+        next if !$state->{open}[$index];
+        while (1) {
+            my @read = $process->read_stream($index);
+            last if !@read;
+            if ( !defined $read[0] ) {
+                $state->{open}[$index] = 0;
+                last;
+            }
+            $state->{overflowed} = 1 if _retain( $state, $index, $read[0] );
+        }
+    }
+    return;
+}
+
+sub _validate (%arg) {
+    Carp::croak("a command is required\n")               if ref $arg{command} ne 'ARRAY' || !@{ $arg{command} };
+    Carp::croak("a positive output limit is required\n") if !$arg{output_limit}          || $arg{output_limit} <= 0;
+    Carp::croak("a positive timeout is required\n")      if !$arg{timeout}               || $arg{timeout} <= 0;
+    my $input = defined $arg{input} ? $arg{input} : q{};
+    Carp::croak("Windows capture input must contain bytes\n")                if utf8::is_utf8($input);
+    Carp::croak("Windows capture input exceeds ${INPUT_LIMIT}-byte limit\n") if length($input) > $INPUT_LIMIT;
+    Carp::croak("on_start must be code\n") if defined $arg{on_start} && ref $arg{on_start} ne 'CODE';
+    return $input;
+}
+
+sub _start ( $arg, $input ) {
+    ## no critic (Subroutines::ProtectPrivateSubs)
+    XSLoader::load( 'Test::Mutation', $VERSION ) unless Test::Mutation::Pool::Windows->can('_new_port');
+    my $cwd  = defined $arg->{cwd} ? $arg->{cwd} : Cwd::getcwd();
+    my $port = Test::Mutation::Pool::Windows::_new_port();
+    my ( $program, $path, $command, $environment ) = _launch_arguments( $arg->{command}, $cwd, $arg->{env} || {} );
+    my ( $process, $error ) =
+      Test::Mutation::Pool::Windows::_launch( $port, $program, $path, $command, $environment, _wide($cwd), 0, 0,
+        $input );
+    ## use critic
+    Carp::croak("start Windows capture: Windows error $error\n") if !$process;
+    return ( $process, $port );
+}
+
+sub _capture ( $process, $port, $arg ) {
+    my $state = {
+        bytes      => [ q{}, q{} ],
+        open       => [ 1,   1 ],
+        remaining  => $arg->{output_limit},
+        overflowed => 0,
+        timed_out  => 0,
+    };
+    my $deadline = Time::HiRes::time() + $arg->{timeout};
+    my ( $exit, $ended_job, $primary );
+    my $completed = eval {
+        $arg->{on_start}->() if $arg->{on_start};
+        while ( !defined $exit || grep { $_ } @{ $state->{open} } ) {
+            my $remaining = $deadline - Time::HiRes::time();
+            if ( !$ended_job && ( $state->{overflowed} || $remaining <= 0 ) ) {
+                $state->{timed_out} = 1 if !$state->{overflowed};
+                $process->end_job;
+                $ended_job = 1;
+            }
+            my $milliseconds = $remaining <= 0 ? 0 : $remaining < 0.05 ? int( $remaining * 1000 ) : 50;
+            Test::Mutation::Pool::Windows::_wait( $port, $milliseconds );    ## no critic (Subroutines::ProtectPrivateSubs)
+            _drain_streams( $process, $state );
+            $exit = $process->exit_code if !defined $exit;
+            if ( defined $exit && !$ended_job ) {
+                $process->end_job;
+                $ended_job = 1;
+            }
+        }
+        1;
+    };
+    $primary = $@ if !$completed;
+    if ( !$completed && !$ended_job ) {
+        eval { $process->end_job; 1 } or Carp::carp("Windows capture cleanup: $@");
+    }
+    Carp::croak($primary) if !$completed;
+    return {
+        exit       => $exit,
+        stdout     => $state->{bytes}[0],
+        stderr     => $state->{bytes}[1],
+        overflowed => $state->{overflowed},
+        timed_out  => $state->{timed_out},
+    };
+}
+
+sub capture_windows_process (%arg) {
+    my $input = _validate(%arg);
+    my ( $process, $port ) = _start( \%arg, $input );
+    return _capture( $process, $port, \%arg );
+}
+
+1;
