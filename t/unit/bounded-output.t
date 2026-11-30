@@ -55,4 +55,13 @@ like dies { print {$unicode_error} q{!} }, qr/\Acaptured output exceeds 3-byte l
   'the next byte is rejected after one three-byte character';
 is [ $unicode->stdout, $unicode->stderr ], [ $wide, q{} ], 'the captured streams retain the character without overflow';
 
+my $separated = BoundedOutput->new( limit => 11 );
+my ($separator_handle) = $separated->handles;
+{
+    local $, = q{:};
+    local $\ = "\n";
+    print {$separator_handle} 'alpha', 'beta';
+}
+is $separated->stdout, "alpha:beta\n", 'PRINT preserves the configured field and record separators';
+
 done_testing;
