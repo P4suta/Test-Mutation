@@ -60,15 +60,13 @@ sub _retain ( $state, $index, $chunk ) {
 sub _drain_streams ( $process, $state ) {
     for my $index ( 0, 1 ) {
         next if !$state->{open}[$index];
-        while (1) {
-            my @read = $process->read_stream($index);
-            last if !@read;
-            if ( !defined $read[0] ) {
-                $state->{open}[$index] = 0;
-                last;
-            }
-            $state->{overflowed} = 1 if _retain( $state, $index, $read[0] );
+        my @read = $process->read_stream($index);
+        next if !@read;
+        if ( !defined $read[0] ) {
+            $state->{open}[$index] = 0;
+            next;
         }
+        $state->{overflowed} = 1 if _retain( $state, $index, $read[0] );
     }
     return;
 }
