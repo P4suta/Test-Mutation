@@ -11,10 +11,12 @@ use POSIX      ();
 our @EXPORT_OK = qw(capture_owned_process);
 
 sub _drain {
-    my ( $output, $errors ) = @_;
-    my $ready  = IO::Select->new( $output, $errors );
-    my %stream = ( fileno($output) => 'stdout', fileno($errors) => 'stderr' );
-    my %bytes  = ( stdout          => q{},      stderr          => q{} );
+    my ( $output, $errors, $limit ) = @_;
+    my $ready      = IO::Select->new( $output, $errors );
+    my %stream     = ( fileno($output) => 'stdout', fileno($errors) => 'stderr' );
+    my %bytes      = ( stdout          => q{},      stderr          => q{} );
+    my $remaining  = $limit;
+    my $overflowed = 0;
     while ( $ready->count ) {
         for my $handle ( $ready->can_read ) {
             my $read = sysread $handle, my $chunk, 65_536;
@@ -25,9 +27,13 @@ sub _drain {
                 close $handle or die "close captured process output: $!\n";
                 next;
             }
-            $bytes{ $stream{ fileno($handle) } } .= $chunk;
+            my $kept = length($chunk) < $remaining ? length($chunk) : $remaining;
+            $bytes{ $stream{ fileno($handle) } } .= substr $chunk, 0, $kept if $kept;
+            $remaining -= $kept;
+            $overflowed = 1 if length($chunk) > $kept;
         }
     }
+    $bytes{overflowed} = $overflowed;
     return \%bytes;
 }
 
@@ -74,7 +80,7 @@ sub capture_owned_process {
     close $error_writer  or die "close error writer: $!\n";
     binmode $output;
     binmode $errors;
-    my $bytes = _drain( $output, $errors );
+    my $bytes = _drain( $output, $errors, $arg{output_limit} );
     waitpid( $pid, 0 ) == $pid or die "wait for capture child: $!\n";
     my $status = $?;
     return {
@@ -82,7 +88,7 @@ sub capture_owned_process {
         signal         => $status & 127,
         stdout         => $bytes->{stdout},
         stderr         => $bytes->{stderr},
-        overflowed     => 0,
+        overflowed     => $bytes->{overflowed},
         timed_out      => 0,
         cleanup_errors => [],
     };
