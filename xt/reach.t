@@ -103,9 +103,10 @@ my $tasks = $data->{tasks};
 
 # The fast gate runs on every change, and the release gate adds the campaigns that take minutes.
 # The runs on real distributions need a container, so a task of their own belongs to the release gate.
-my $HEAVY   = qr{\Axt/(?:install|mutants|release|realworld)/};
-my $fast    = proves( commands( $tasks, 'check' ) );
-my $release = proves( commands( $tasks, 'release-gate' ) );
+my $HEAVY    = qr{\Axt/(?:install|mutants|release|realworld)/};
+my $fast     = proves( commands( $tasks, 'check' ) );
+my $release  = proves( commands( $tasks, 'release-gate' ) );
+my $isolated = proves( commands( $tasks, 'capture-isolation' ) );
 
 my $workflow = CPAN::Meta::YAML->read_string( slurp('.github/workflows/check.yml') )->[0];
 is [ sort keys $workflow->{on}->%* ], [qw(merge_group pull_request)],
@@ -156,17 +157,27 @@ my $driver          = proves(@driver_commands);
 my ($workers)       = map { /\bprove\b[^\n]*?\s(?:-j\s*|--jobs[=\s]+)(\d+)\b/ } @driver_commands;
 cmp_ok $workers || 1, '>=', 2, 'each driver runs independent test files in parallel';
 
-my @tests = grep { !m{\At/(?:fixtures|corpus)/} } map { Library::tests($_)->@* } 't', 'xt';
-my @heavy = grep { $_ =~ $HEAVY } @tests;
+my @tests          = grep { !m{\At/(?:fixtures|corpus)/} } map { Library::tests($_)->@* } 't', 'xt';
+my @heavy          = grep { $_ =~ $HEAVY } @tests;
+my @isolated_tests = grep { reached( $isolated, $_ ) } @tests;
+is \@isolated_tests, ['t/isolation/bounded-process-capture.t'],
+  'only the process-group safety test requires a private PID namespace';
+
+# The safety test cannot run in a hosted interpreter process because a regression could signal unrelated processes.
 my @found = (
     ( map { "$_ is in no task of the fast gate" } grep { !reached( $fast, $_ ) } grep { $_ !~ $HEAVY } @tests ),
     ( map { "$_ is in no task of the release gate" } grep { !reached( $release, $_ ) } @heavy ),
-    ( map { "$_ is not in the driver job" } grep { !reached( $driver, $_ ) } grep { m{\At/} } @tests ),
+    (
+        map  { "$_ is not in the driver job" }
+        grep { !reached( $isolated, $_ ) }
+        grep { !reached( $driver,   $_ ) } grep { m{\At/} } @tests
+    ),
 );
-is \@found, [], 'every test file belongs to a task, and every test of the tool runs on the other interpreters';
-Gate::checked( 'test files',                 scalar @tests,      at_least => 60 );
-Gate::checked( 'commands of the fast gate',  scalar $fast->@*,   at_least => 4 );
-Gate::checked( 'commands of the driver job', scalar $driver->@*, at_least => 1 );
-Gate::checked( 'tests of the release gate',  scalar @heavy,      at_least => 3 );
+is \@found, [], 'every test belongs to a task, and every non-isolated tool test runs on the other interpreters';
+Gate::checked( 'test files',                             scalar @tests,        at_least => 60 );
+Gate::checked( 'commands of the fast gate',              scalar $fast->@*,     at_least => 4 );
+Gate::checked( 'commands of the driver job',             scalar $driver->@*,   at_least => 1 );
+Gate::checked( 'commands of the private namespace gate', scalar $isolated->@*, at_least => 1 );
+Gate::checked( 'tests of the release gate',              scalar @heavy,        at_least => 3 );
 
 done_testing;
