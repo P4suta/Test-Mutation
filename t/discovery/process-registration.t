@@ -73,6 +73,7 @@ subtest 'a fixture owns its liveness until cleanup requests release' => sub {
 subtest 'the independent check detects the saboteur and the actual detached zoo processes' => sub {
     Capability::has( 'posix-processes', $^O ne 'MSWin32', 'the zoo includes POSIX process groups and sessions' )
       or return;
+    die "detached process fixtures require a private PID namespace\n" if !$ENV{TEST_MUTATION_CAPTURE_ISOLATED};
     require Discovery::Check;
     require Discovery::Known;
     require Discovery::Saboteur;
@@ -84,17 +85,21 @@ subtest 'the independent check detects the saboteur and the actual detached zoo 
     my @members = qw(child-leaves-group daemonize);
     my $built   = $zoo->build( $project, @members );
     my $root    = $project->root;
-    for my $name (@members) {
-        my @command = ( $^X, "-I$root/lib", "$root/$built->{$name}{test}" );
-        my $result  = capture_owned_process(
-            output_limit => 1024 * 1024,
-            timeout      => 15,
-            code         => sub { exec { $command[0] } @command or die "start $name: $!" },
-        );
-        is [ $result->@{qw(exit signal overflowed timed_out cleanup_errors)} ], [ 0, 0, 0, 0, [] ],
-          "$name stays inside its process boundary";
-        my @tap = split /(?<=\n)/, $result->{stdout};
-        ok scalar( grep { /\Aok / } @tap ), "$name executed its normal assertions";
+    {
+        no warnings 'redefine';
+        local *BoundedProcessCapture::adopt_descendants = sub { return 0 };    ## no critic (Variables::ProtectPrivateVars)
+        for my $name (@members) {
+            my @command = ( $^X, "-I$root/lib", "$root/$built->{$name}{test}" );
+            my $result  = capture_owned_process(
+                output_limit => 1024 * 1024,
+                timeout      => 15,
+                code         => sub { exec { $command[0] } @command or die "start $name: $!" },
+            );
+            is [ $result->@{qw(exit signal overflowed timed_out cleanup_errors)} ], [ 0, 0, 0, 0, [] ],
+              "$name stays inside its process boundary";
+            my @tap = split /(?<=\n)/, $result->{stdout};
+            ok scalar( grep { /\Aok / } @tap ), "$name executed its normal assertions";
+        }
     }
     my $saboteurs = Discovery::Saboteur::of('I2');
     my ($leak) = values %$saboteurs;
