@@ -93,12 +93,13 @@ signature_for run => (
         InstanceOf ['Test::Mutation::Config'],
         CodeRef,
         Dict [
-            paths          => Optional [ Maybe [PathSelection] ],
-            selection      => Optional [ InstanceOf ['Test::Mutation::Selection'] ],
-            baseline_only  => Optional [Bool],
-            detector_hints => Optional [ HashRef [Str] ],
-            reports        => Optional [Bool],
-            summary        => Optional [ Maybe [Str] ]
+            paths                => Optional [ Maybe [PathSelection] ],
+            selection            => Optional [ InstanceOf ['Test::Mutation::Selection'] ],
+            baseline_only        => Optional [Bool],
+            detector_hints       => Optional [ HashRef [Str] ],
+            report_mutant_starts => Optional [Bool],
+            reports              => Optional [Bool],
+            summary              => Optional [ Maybe [Str] ]
         ],
         { default => sub { {} } }
     ],
@@ -106,6 +107,7 @@ signature_for run => (
 );
 
 sub run ( $config, $notify, $options = {} ) {
+    my $report_mutant_starts = $options->{report_mutant_starts};
     ( $config, $options ) = _recheck( $config, $options ) if $config->undetected && !$options->{baseline_only};
     my %events   = ( analyzed => 'resolved', baseline => 'baseline_finished', mutant => 'mutant_finished' );
     my $listener = sub ( $event, $data ) {
@@ -115,24 +117,26 @@ sub run ( $config, $notify, $options = {} ) {
     };
     my $started = Time::HiRes::time();
     Test::Mutation::Event::phase( $listener, 'resolve' );
-    my $project  = Test::Mutation::Tree::physical( $config->root );
-    my %options  = $options->%*;
+    my $project = Test::Mutation::Tree::physical( $config->root );
+    my %options = $options->%*;
+    delete $options{report_mutant_starts};
     my $hints    = delete $options{detector_hints};
     my @filters  = ( $config->since, $config->shard, $config->mutant->@*, @options{qw(paths selection)} );
     my $filtered = grep { defined } @filters;
     my $run      = {
-        config         => $config,
-        options        => \%options,
-        detector_hints => $config->cache || $filtered ? {} : $hints,
-        project        => $project,
-        root           => $project,
-        listener       => $listener,
-        jobs           => $config->jobs,
-        sequence       => 0,
-        first          => {},
-        warnings       => {},
-        free           => {},
-        stats          => { map { $_ => 0 } qw(copies walks compiles spawns listings baseline_tests verifications) },
+        config               => $config,
+        options              => \%options,
+        detector_hints       => $config->cache || $filtered ? {} : $hints,
+        report_mutant_starts => $report_mutant_starts,
+        project              => $project,
+        root                 => $project,
+        listener             => $listener,
+        jobs                 => $config->jobs,
+        sequence             => 0,
+        first                => {},
+        warnings             => {},
+        free                 => {},
+        stats => { map { $_ => 0 } qw(copies walks compiles spawns listings baseline_tests verifications) },
     };
     my $release = sub {
         Test::Mutation::Try::with_cleanup(
@@ -1607,6 +1611,8 @@ sub _execute_jobs ( $run, $baseline, $next_job, $entries, $cache ) {
                     my $job = $next_job->() or return;
                     $cache->{checkpoint} ||= Test::Mutation::Store::checkpoints( $cache->{path} ) if $cache;
                     $unfinished{ $job->{mutant}->id } = $job;
+                    $run->{listener}->( 'mutant_started', { mutant => $job->{mutant} } )
+                      if $run->{report_mutant_starts};
                     my $task = $job->{tests}->@* ? _next_test( $run, $job, $baseline ) : _next_code( $run, $job );
                     if ($task) { push $schedule->{ready}->@*, $task }
                     else       { $finish->($job) }
@@ -2521,6 +2527,7 @@ The suggested test must establish C<Killed> against the current mutant.
 An inconclusive trial starts the ordinary test order from a clean workspace with the full timeout budget.
 The listener receives C<phase> with its name and time, C<resolved>, C<copy_started>, C<copy_finished>, C<baseline_started>, C<baseline_test>, C<baseline_finished>, C<mutants_started>, C<mutant_finished>, C<mutants_finished>, C<tick>, and C<finished>.
 The original C<analyzed>, C<baseline>, and C<mutant> notifications remain available.
+With C<report_mutant_starts>, the listener receives C<mutant_started> with the mutant when it enters the active schedule.
 The final event contains the measurement tally.
 Each C<phase> event gives the stage name and its start time.
 

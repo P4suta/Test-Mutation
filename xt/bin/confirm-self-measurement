@@ -15,8 +15,13 @@ if (@ARGV) {
 }
 
 my $observe = sub ( $event, $data ) {
-    return if $event ne 'mutant' || $data->{status} eq 'Killed';
-    say STDERR join q{ }, 'Provisional', $data->{status}, $data->{mutant}->id;
+    if ( $event eq 'mutant_started' ) {
+        say STDERR 'Started ', $data->{mutant}->id;
+    }
+    elsif ( $event eq 'mutant' ) {
+        my $status = $data->{status};
+        say STDERR $status eq 'Killed' ? 'Completed ' : "Provisional $status ", $data->{mutant}->id;
+    }
     return;
 };
 
