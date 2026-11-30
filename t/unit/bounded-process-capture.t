@@ -329,9 +329,11 @@ subtest 'a capture error still reaps the owned child' => sub {
 subtest 'a failed group stop still has a finite cleanup deadline' => sub {
     my ( $lived, $error, $elapsed );
     {
-        local $BoundedProcessCapture::CLEANUP_TIMEOUT = 0.05;
-        local $BoundedProcessCapture::DELIVER         = sub {
-            $! = Errno::EPERM();    ## no critic (Variables::RequireLocalizedPunctuationVars)
+        no warnings 'redefine';
+        local *BoundedProcessCapture::adopt_descendants = sub { return 0 };    ## no critic (Variables::ProtectPrivateVars)
+        local $BoundedProcessCapture::CLEANUP_TIMEOUT   = 0.05;
+        local $BoundedProcessCapture::DELIVER           = sub {
+            $! = Errno::EPERM();                                               ## no critic (Variables::RequireLocalizedPunctuationVars)
             return 0;
         };
         local $SIG{ALRM} = sub { die "failed stop capture stalled\n" };
