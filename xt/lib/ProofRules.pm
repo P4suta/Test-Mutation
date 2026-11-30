@@ -569,6 +569,131 @@ sub capture_lean ($source) {
       capture_process_rules($capture), 'end BoundedProcessCapture', q{};
 }
 
+sub windows_budget_rules ($capture) {
+    my $retain = body( $capture, '_retain' );
+    my ($keep) =
+      $retain =~
+      /my\$kept=length\(\$chunk\)(<=|>=|==|!=|<|>)\$state->\{remaining\}\?length\(\$chunk\):\$state->\{remaining\};/;
+    my ($spend)    = $retain =~ /\$state->\{remaining\}(-=|\+=)\$kept;/;
+    my ($overflow) = $retain =~ /returnlength\(\$chunk\)(<=|>=|==|!=|<|>)\$kept\?1:0;/;
+    die 'unknown Windows shared output budget'
+      unless defined $keep
+      && defined $spend
+      && defined $overflow
+      && in_order( $retain, 'my$kept=length($chunk)', '$state->{bytes}[$index].=substr$chunk,0,$keptif$kept;',
+        '$state->{remaining}', 'returnlength($chunk)' );
+
+    my $drain = body( $capture, '_drain_streams' );
+    die 'unknown Windows stream budget consumer'
+      unless in_order(
+        $drain, 'formy$index(0,1){',
+        'my@read=$process->read_stream($index);',
+        '$state->{overflowed}=1if_retain($state,$index,$read[0]);', 'return;}'
+      );
+
+    my %operator = ( '<'  => '<', '>'  => '>', '<=' => '≤', '>=' => '≥', '==' => '=', '!=' => '≠' );
+    my %update   = ( '-=' => '-', '+=' => '+' );
+    return (
+        "def keepBytes (count remaining : Nat) : Nat := if count $operator{$keep} remaining then count else remaining",
+        "def remainingBytes (remaining kept : Nat) : Nat := remaining $update{$spend} kept",
+        "def readOverflow (count kept : Nat) : Bool := count $operator{$overflow} kept",
+    );
+}
+
+sub windows_end_rules ($capture) {
+    my $body = body( $capture, '_capture' );
+    my ( $overflow, $deadline ) =
+      $body =~ /if\(!\$ended_job&&\((!?\$state->\{overflowed\})\|\|\$remaining(<=|>=|==|!=|<|>)0\)\)\{/;
+    my ($root) = $body =~ /if\((!?defined)\$exit&&!\$ended_job\)\{/;
+    die 'unknown Windows capture end policy'
+      unless defined $overflow
+      && defined $deadline
+      && defined $root
+      && in_order(
+        $body,
+        "if(!\$ended_job&&($overflow||\$remaining${deadline}0)){",
+        '$state->{timed_out}=1if!$state->{overflowed};',
+        '$process->end_job;',
+        '$ended_job=1;}',
+        '_drain_streams($process,$state);',
+        '$exit=$process->exit_codeif!defined$exit;',
+        "if($root\$exit&&!\$ended_job){",
+        '$process->end_job;',
+        '$ended_job=1;}',
+        'if(!$completed&&!$ended_job){eval{$process->end_job;1}'
+      )
+      && count_fragment( $body, '$process->end_job;' ) == 3;
+    return (
+        'def overflowRequestsEnd : Bool := ' . ( $overflow eq '$state->{overflowed}' ? 'true' : 'false' ),
+        'def deadlineRequestsEnd : Bool := ' . ( $deadline eq '<='                   ? 'true' : 'false' ),
+        'def rootExitRequestsEnd : Bool := ' . ( $root eq 'defined'                  ? 'true' : 'false' ),
+    );
+}
+
+sub native_compact ($source) {
+    $source =~ s{/\*.*?\*/}{}gs;
+    $source =~ s{//[^\r\n]*}{}g;
+    $source =~ s/\s+//g;
+    return $source;
+}
+
+sub windows_native_rules ( $job_source, $xs_source ) {
+    my $job = native_compact($job_source);
+    die 'unknown Windows Job assignment at creation'
+      unless count_fragment( $job, 'PROC_THREAD_ATTRIBUTE_JOB_LIST' ) == 1
+      && in_order(
+        $job,
+        'limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;',
+        'SetInformationJobObject(process->job,JobObjectExtendedLimitInformation,&limits,sizeof(limits))',
+        'UpdateProcThreadAttribute(startup.lpAttributeList,0,PROC_THREAD_ATTRIBUTE_JOB_LIST,&process->job,sizeof(HANDLE),NULL,NULL)',
+        'CreateProcessW('
+      );
+    die 'unknown Windows Job breakaway policy' if index( $job, 'CREATE_BREAKAWAY_FROM_JOB' ) >= 0;
+
+    my ($stop) = $job =~ /staticDWORDtm_stop\(tm_process\*process\)\{(.*)\}staticvoidtm_release/s;
+    die 'missing Windows whole-Job stop' unless defined $stop;
+    my ($active) = $stop =~ /if\((!?accounting\.ActiveProcesses)\)\{process->stopped=TRUE;returnERROR_SUCCESS;\}/;
+    die 'unknown Windows whole-Job stop'
+      unless defined $active
+      && in_order(
+        $stop,
+        'TerminateJobObject(process->job,1)',
+        'WaitForSingleObject(process->root,INFINITE)',
+        'QueryInformationJobObject(process->job,JobObjectBasicAccountingInformation,&accounting,sizeof(accounting),NULL)',
+        "if($active){process->stopped=TRUE;returnERROR_SUCCESS;}"
+      );
+    my ($release) = $job =~ /staticvoidtm_release\(tm_process\*process\)\{(.*)\}staticDWORDtm_standard/s;
+    die 'unknown Windows Job release'
+      unless defined $release && in_order( $release, 'tm_stop(process);', 'tm_close(process->job);' );
+
+    my $xs = native_compact($xs_source);
+    my ($end_job) = $xs =~ /voidend_job\(object\)(.*)voidDESTROY\(object\)/s;
+    die 'unknown end_job native boundary'
+      unless defined $end_job && count_fragment( $end_job, 'tm_stop(tm_pointer(object,TM_PROCESS))' ) == 1;
+    my ($destroy) = $xs =~ /voidDESTROY\(object\)(.*)MODULE=Test::MutationPACKAGE=Test::Mutation::Pool::Windows::Port/s;
+    die 'unknown Windows Process release boundary'
+      unless defined $destroy && count_fragment( $destroy, 'tm_release(tm_pointer(object,TM_PROCESS))' ) == 1;
+
+    return (
+        'def jobAssignedAtCreation : Bool := true',
+        'def jobBreakawayDisabled : Bool := true',
+        'def endJobCallsNativeStop : Bool := true',
+        'def stopTerminatesJob : Bool := true',
+        'def stopWaitsForRoot : Bool := true',
+        'def stopWaitsForNoActiveProcesses : Bool := '
+          . ( $active eq '!accounting.ActiveProcesses' ? 'true' : 'false' ),
+    );
+}
+
+sub windows_capture_lean ( $capture_source, $job_source, $xs_source ) {
+    my $capture = PPI::Document->new( \$capture_source ) || die 'cannot parse bounded Windows process capture';
+    die 'unknown bounded Windows process capture package'
+      unless index( compact($capture), 'packageBoundedWindowsProcessCapture;' ) == 0;
+    return join "\n", 'namespace BoundedWindowsProcessCapture', windows_budget_rules($capture),
+      windows_end_rules($capture), windows_native_rules( $job_source, $xs_source ),
+      'end BoundedWindowsProcessCapture', q{};
+}
+
 sub lean ($source) {
     my %doc = map { $_ => PPI::Document->new( \$source->{$_} ) || die "cannot parse $_" } keys %$source;
     check_cleanup_owner( $doc{Try} );
