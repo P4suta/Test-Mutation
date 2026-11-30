@@ -111,7 +111,6 @@ sub run ( $config, $notify, $options = {} ) {
     ( $config, $options ) = _recheck( $config, $options ) if $config->undetected && !$options->{baseline_only};
     my %events   = ( analyzed => 'resolved', baseline => 'baseline_finished', mutant => 'mutant_finished' );
     my $listener = sub ( $event, $data ) {
-        return if $event eq 'mutant_started' && !$report_mutant_starts;
         $notify->( $event,          $data );
         $notify->( $events{$event}, $data ) if exists $events{$event};
         return;
@@ -125,18 +124,19 @@ sub run ( $config, $notify, $options = {} ) {
     my @filters  = ( $config->since, $config->shard, $config->mutant->@*, @options{qw(paths selection)} );
     my $filtered = grep { defined } @filters;
     my $run      = {
-        config         => $config,
-        options        => \%options,
-        detector_hints => $config->cache || $filtered ? {} : $hints,
-        project        => $project,
-        root           => $project,
-        listener       => $listener,
-        jobs           => $config->jobs,
-        sequence       => 0,
-        first          => {},
-        warnings       => {},
-        free           => {},
-        stats          => { map { $_ => 0 } qw(copies walks compiles spawns listings baseline_tests verifications) },
+        config               => $config,
+        options              => \%options,
+        detector_hints       => $config->cache || $filtered ? {} : $hints,
+        report_mutant_starts => $report_mutant_starts,
+        project              => $project,
+        root                 => $project,
+        listener             => $listener,
+        jobs                 => $config->jobs,
+        sequence             => 0,
+        first                => {},
+        warnings             => {},
+        free                 => {},
+        stats => { map { $_ => 0 } qw(copies walks compiles spawns listings baseline_tests verifications) },
     };
     my $release = sub {
         Test::Mutation::Try::with_cleanup(
@@ -1591,6 +1591,11 @@ sub _mutants ( $run, $mutants, $baseline, $sample_only = 0 ) {
     return Test::Mutation::Verdict::conclude_inventory( \@entries );
 }
 
+sub _start_job ( $run, $job, $baseline ) {
+    $run->{listener}->( 'mutant_started', { mutant => $job->{mutant} } ) if $run->{report_mutant_starts};
+    return $job->{tests}->@* ? _next_test( $run, $job, $baseline ) : _next_code( $run, $job );
+}
+
 sub _execute_jobs ( $run, $baseline, $next_job, $entries, $cache ) {
     my ( %unfinished, @checkpoints );
     my $schedule = { ready => [], active => {}, retrying => {}, locked => {}, compatible => {} };
@@ -1611,8 +1616,7 @@ sub _execute_jobs ( $run, $baseline, $next_job, $entries, $cache ) {
                     my $job = $next_job->() or return;
                     $cache->{checkpoint} ||= Test::Mutation::Store::checkpoints( $cache->{path} ) if $cache;
                     $unfinished{ $job->{mutant}->id } = $job;
-                    $run->{listener}->( 'mutant_started', { mutant => $job->{mutant} } );
-                    my $task = $job->{tests}->@* ? _next_test( $run, $job, $baseline ) : _next_code( $run, $job );
+                    my $task = _start_job( $run, $job, $baseline );
                     if ($task) { push $schedule->{ready}->@*, $task }
                     else       { $finish->($job) }
                 }
