@@ -6,6 +6,7 @@ use Errno             ();
 use File::Basename    ();
 use File::Spec::Win32 ();
 use File::Temp        ();
+use BoundedOutput;
 use Capability;
 use Fixture qw(copy_of write_file);
 use Samples;
@@ -375,22 +376,21 @@ subtest 'a run reports its progress to the errors of the world and its result to
 };
 
 subtest 'main plans and acts in the world of the process' => sub {
-    my $here = Cwd::getcwd();
-    my ( $output, $errors ) = ( q{}, q{} );
+    my $here    = Cwd::getcwd();
+    my $capture = BoundedOutput->new( limit => 4_194_304 );
+    my ( $output_handle, $error_handle ) = $capture->handles;
     chdir $root or die "chdir: $!";
     my @status = do {
-        local *STDOUT;    ## no critic (Variables::RequireInitializationForLocalVars)
-        local *STDERR;    ## no critic (Variables::RequireInitializationForLocalVars)
-        open STDOUT, '>', \$output or die "stdout: $!";
-        open STDERR, '>', \$errors or die "stderr: $!";
+        local *STDOUT              = $output_handle;
+        local *STDERR              = $error_handle;
         local $ENV{GITHUB_ACTIONS} = 'false';
         map { Test::Mutation::CLI::main( $_->@* ) } ['--version'], [ 'list', '--shard', '1/21' ], [ 'list', '--bogus' ];
     };
     chdir $here or die "chdir: $!";
     is \@status, [ 0, 0, 2 ], 'the status of each command';
-    like $output, qr/\Amutation [0-9.]+\n[0-9a-f]{12}  lib\/Calc[.]pm:5:10  [^\n]+\n1 mutant\n\z/,
+    like $capture->stdout, qr/\Amutation [0-9.]+\n[0-9a-f]{12}  lib\/Calc[.]pm:5:10  [^\n]+\n1 mutant\n\z/,
       'the output of the process, and the project in its directory';
-    is $errors, "mutation: --bogus names no option; the nearest is --jobs\n", 'the errors of the process';
+    is $capture->stderr, "mutation: --bogus names no option; the nearest is --jobs\n", 'the errors of the process';
 
     my @warnings;
     my @without = do {
