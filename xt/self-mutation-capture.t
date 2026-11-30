@@ -1,11 +1,22 @@
 use v5.36;
 use Test2::V0;
+use File::Path ();
+use File::Temp ();
 use lib 't/lib', 'xt/lib';
 use Gate;
 use SelfMutationCaptureGate;
+use Test::Mutation::Settings;
 
 sub violations ($code) {
     return SelfMutationCaptureGate::violations( 't/example.t', $code );
+}
+
+sub write_source ( $root, $path, $source ) {
+    my ($directory) = "$root/$path" =~ m{\A(.*)/};
+    File::Path::make_path($directory);
+    open my $handle, '>:encoding(UTF-8)', "$root/$path" or die "write $path: $!";
+    print {$handle} $source or die "write $path: $!";
+    close $handle           or die "close $path: $!";
 }
 
 subtest 'the gate rejects unbounded capture around mutant-loaded subprocesses' => sub {
@@ -47,6 +58,41 @@ PERL
     is violations("# qx{perl child.pl}\nmy \$description = 'open3';\n"),  [], 'comments and strings';
 };
 
-Gate::checked( 'capture patterns', 12, at_least => 12 );
+subtest 'the gate rejects capture in reachable support without scanning unrelated helpers' => sub {
+    my $root = File::Temp::tempdir( CLEANUP => 1 );
+    write_source( $root, 't/a.t',             "use Used;\n" );
+    write_source( $root, 't/fixtures/skip.t', "use Unused;\n" );
+    write_source( $root, 't/lib/Used.pm',     "package Used; use Nested; open STDERR, '>', \\my \$errors; 1;\n" );
+    write_source( $root, 't/lib/Nested.pm',   "package Nested; 1;\n" );
+    write_source( $root, 't/lib/Unused.pm',   "package Unused; open STDOUT, '>', 'unused.out'; 1;\n" );
+    my $files = SelfMutationCaptureGate::reachable_files( $root, ['t/**/*.t'], ['t/fixtures/**'] );
+    is $files, [ 't/a.t', 't/lib/Nested.pm', 't/lib/Used.pm' ], 'only selected tests and their support modules';
+    my @found;
+
+    for my $file (@$files) {
+        open my $handle, '<:encoding(UTF-8)', "$root/$file" or die "read $file: $!";
+        my $code = do { local $/ = undef; readline $handle };
+        close $handle or die "close $file: $!";
+        push @found, SelfMutationCaptureGate::violations( $file, $code )->@*;
+    }
+    is \@found, ['t/lib/Used.pm:1 redirects STDERR to an unbounded scalar'], 'reachable capture is rejected';
+};
+
+my $config = Test::Mutation::Settings::configure(
+    root  => q{.},
+    given => { origin     => 'call', name => undef, entries => {} },
+    facts => { processors => 1, env => {} },
+);
+my $files = SelfMutationCaptureGate::reachable_files( $config->root, $config->test, $config->test_exclude );
+my @found;
+for my $file (@$files) {
+    open my $handle, '<:encoding(UTF-8)', $config->root . "/$file" or die "read $file: $!";
+    my $code = do { local $/ = undef; readline $handle };
+    close $handle or die "close $file: $!";
+    push @found, SelfMutationCaptureGate::violations( $file, $code )->@*;
+}
+Gate::findings( 'self-mutation capture', \@found );
+Gate::checked( 'self-mutation files', scalar @$files, at_least => 80 );
+Gate::checked( 'capture patterns',    12,             at_least => 12 );
 
 done_testing;
