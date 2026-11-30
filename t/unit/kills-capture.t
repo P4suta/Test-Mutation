@@ -13,7 +13,7 @@ local $BoundedProcessCapture::DELIVER = sub {
 };
 
 my $root = File::Temp::tempdir( CLEANUP => 1 );
-my $run  = Kills::_bounded(
+my $run  = Kills::_bounded(                       ## no critic (Subroutines::ProtectPrivateSubs)
     $root, 2,
     sub {
         print STDOUT 'o' x 600;
