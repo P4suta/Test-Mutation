@@ -2,6 +2,7 @@ use v5.36;
 use Test2::V0;
 use lib 't/lib', 'xt/discovery/lib';
 use Capability;
+use Discovery::Check;
 use Discovery::Engine;
 use Discovery::Project;
 use Gate;
@@ -54,6 +55,8 @@ my $run = Discovery::Engine->new( command => $emitting )->execute(
 is $run->{overflowed}, 1, 'the discovery runner reports output beyond its capture limit';
 is length( $run->{stdout} ) + length( $run->{stderr} ), 32,
   'the discovery runner retains no more than one shared limit';
+is [ Discovery::Check::findings( ['completes'], run => Discovery::Engine->new->normalize($run) ) ],
+  ['the run exceeds its output limit'], 'an overflow cannot become a valid discovery result';
 
-Gate::checked( 'discovery output capture cases', 5, at_least => 5 );
+Gate::checked( 'discovery output capture cases', 6, at_least => 6 );
 done_testing;
