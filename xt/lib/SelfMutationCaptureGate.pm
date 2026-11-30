@@ -56,6 +56,60 @@ sub _nearest_statement ($element) {
     return $parent;
 }
 
+sub _lexical_scope ($statement) {
+    my $scope = $statement->parent;
+    $scope = $scope->parent
+      while $scope && !$scope->isa('PPI::Structure::Block') && !$scope->isa('PPI::Document');
+    return $scope;
+}
+
+sub _visible_from ( $outer, $inner ) {
+    my $scope = $inner;
+    while ($scope) {
+        return 1 if $scope == $outer;
+        $scope = $scope->parent;
+    }
+    return 0;
+}
+
+sub _bounded_handle_violations ( $path, $document ) {
+    my ( @captures, @handles, @bindings );
+    my $positive_limit = qr{[1-9][0-9_]*(?:\s*[*]\s*[1-9][0-9_]*)*};
+    for my $statement ( @{ $document->find('PPI::Statement') || [] } ) {
+        my $content = $statement->content;
+        my $scope   = _lexical_scope($statement);
+        if ( $content =~ /\Amy\s+(\$\w+)\s*=\s*BoundedOutput->new\s*[(]\s*limit\s*=>\s*($positive_limit)\s*[)]\s*;\z/s )
+        {
+            push @captures, { variable => $1, scope => $scope };
+            next;
+        }
+        if ( $content =~ /\Amy\s*[(]\s*(\$\w+)\s*,\s*(\$\w+)\s*[)]\s*=\s*(\$\w+)->handles\s*;\z/s ) {
+            push @handles, { stdout => $1, stderr => $2, capture => $3, scope => $scope };
+            next;
+        }
+        next if $content !~ /\Alocal\s+[*](STDOUT|STDERR)\s*=\s*(\$\w+)\s*;\z/s;
+        my ($first) = $statement->tokens;
+        push @bindings, { stream => $1, handle => $2, scope => $scope, line => _line($first) };
+    }
+
+    my @violations;
+    for my $binding (@bindings) {
+        my ($peer) = grep { $_->{scope} == $binding->{scope} && $_->{stream} ne $binding->{stream} } @bindings;
+        my ($pair) = grep {
+                 _visible_from( $_->{scope}, $binding->{scope} )
+              && $_->{stdout} eq ( $binding->{stream} eq 'STDOUT' ? $binding->{handle} : $peer ? $peer->{handle} : q{} )
+              && $_->{stderr} eq
+              ( $binding->{stream} eq 'STDERR' ? $binding->{handle} : $peer ? $peer->{handle} : q{} )
+        } @handles;
+        my ($capture) =
+          $pair
+          ? grep { $_->{variable} eq $pair->{capture} && _visible_from( $_->{scope}, $pair->{scope} ) } @captures
+          : ();
+        push @violations, "$path:$binding->{line} binds $binding->{stream} to an unbounded handle" if !$capture;
+    }
+    return @violations;
+}
+
 sub _slurps ( $code, $handle ) {
     my $read = qr{(?:readline\s*[(]?\s*\Q$handle\E\b|<\s*\Q$handle\E\s*>)};
     return 1 if $code =~ /local\s+\$\/(?:\s*=\s*undef)?\s*;[^}]*$read/s;
@@ -178,6 +232,7 @@ sub violations ( $path, $code ) {
         next if $word->content !~ /(?:\A|::)open3\z/;
         push @violations, "$path:" . _line($word) . ' captures a child through unbounded open3 pipes';
     }
+    push @violations, _bounded_handle_violations( $path, $document );
     my %seen;
     return [ grep { !$seen{$_}++ } @violations ];
 }
