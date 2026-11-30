@@ -217,7 +217,11 @@ subtest 'draining more data does not retry a busy database at the same instant' 
         push @checkpoints, sub ($may_wait) { push @attempts, $clock->now if !$may_wait; return $may_wait };
         return 1;
     };
-    my $clock = ManualClock->new( steps => [$pending] );
+    my $while_running = sub {
+        die "the pool waited after the last task finished with a writable checkpoint\n" if defined $result;
+        return 0;
+    };
+    my $clock = ManualClock->new( steps => [ $pending, $while_running ] );
     Test::Mutation::Pool::run(
         jobs        => 1,
         clock       => $clock,
@@ -227,6 +231,7 @@ subtest 'draining more data does not retry a busy database at the same instant' 
     );
     is $result->{passed}, 1,   'the noisy test finishes while the checkpoint is pending';
     is \@attempts,        [0], 'all reads at the same instant share one write attempt';
+    is \@checkpoints,     [],  'the pool saves the checkpoint before returning';
 };
 
 subtest 'a test that ignores the request to end meets force when its grace ends and no earlier' => sub {
