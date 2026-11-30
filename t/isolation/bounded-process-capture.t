@@ -98,4 +98,98 @@ for ( 1 .. 100 ) {
 ok !grep( { kill 0, $_ } @interrupted ), 'an interrupted capture stops its owned process group';
 kill 'KILL', -$interrupted[0] if grep { kill 0, $_ } @interrupted;
 
+my $orphaned = File::Temp->new;
+my ( $detached, $detached_error );
+{
+    local $SIG{ALRM} = sub { die "descendant capture stalled\n" };
+    alarm 3;
+    $detached = eval {
+        capture_owned_process(
+            output_limit => 4096,
+            timeout      => 0.1,
+            code         => sub {
+                my $descendant = fork;
+                die "fork detached descendant: $!\n" if !defined $descendant;
+                if ( !$descendant ) {
+                    Time::HiRes::sleep(30);
+                    exit 0;
+                }
+                open my $record, '>', $orphaned->filename or die "write detached marker: $!\n";
+                print {$record} "$$\n$descendant\n" or die "record detached processes: $!\n";
+                close $record                       or die "close detached marker: $!\n";
+                return 23;
+            },
+        );
+    };
+    $detached_error = $@;
+    alarm 0;
+}
+is $detached_error, q{}, 'a completed root cannot leave capture blocked on a descendant';
+my @detached_processes;
+if ( open my $record, '<', $orphaned->filename ) {
+    @detached_processes = <$record>;
+    close $record or die "close detached record: $!\n";
+    chomp @detached_processes;
+}
+is scalar @detached_processes, 2, 'the completed root records its descendant';
+if ($detached) {
+    is [ $detached->@{qw(exit signal timed_out)} ], [ 23, 0, 1 ],
+      'descendant cleanup preserves the completed root status';
+}
+for ( 1 .. 100 ) {
+    last if !grep { kill 0, $_ } @detached_processes;
+    Time::HiRes::sleep(0.01);
+}
+ok !grep( { kill 0, $_ } @detached_processes ), 'the lifetime token retains authority over root descendants';
+kill 'KILL', -$detached_processes[0] if @detached_processes && grep { kill 0, $_ } @detached_processes;
+
+for my $after_handshake ( 0, 1 ) {
+    my $starting   = File::Temp->new;
+    my $supervisor = fork;
+    die "fork startup supervisor: $!\n" if !defined $supervisor;
+    if ( !$supervisor ) {
+        local $SIG{TERM} = sub { exit 143 };
+        my $confirm = BoundedProcessCapture->can('_confirm_owned');
+        no warnings 'redefine';
+        local *BoundedProcessCapture::_confirm_owned = sub {
+            my ( $ready, $capture ) = @_;
+            $confirm->( $ready, $capture ) if $after_handshake;
+            open my $record, '>', $starting->filename or die "write startup interrupt marker: $!\n";
+            print {$record} $capture->{pid} or die "record startup interrupt child: $!\n";
+            close $record                   or die "close startup interrupt marker: $!\n";
+            Time::HiRes::sleep(30);
+            return 1;
+        };
+        capture_owned_process(
+            output_limit => 4096,
+            timeout      => 20,
+            code         => sub {
+                Time::HiRes::sleep(30);
+                return 0;
+            },
+        );
+        exit 0;
+    }
+
+    my $starting_pid;
+    for ( 1 .. 200 ) {
+        if ( -s $starting->filename ) {
+            open my $record, '<', $starting->filename or die "read startup interrupt marker: $!\n";
+            $starting_pid = readline $record;
+            close $record or die "close startup interrupt record: $!\n";
+            last;
+        }
+        Time::HiRes::sleep(0.01);
+    }
+    ok defined $starting_pid, 'the startup interrupt observes the forked child';
+    kill 'TERM', $supervisor;
+    waitpid $supervisor, 0;
+    for ( 1 .. 100 ) {
+        last if !defined $starting_pid || !kill 0, $starting_pid;
+        Time::HiRes::sleep(0.01);
+    }
+    ok !defined $starting_pid || !kill( 0, $starting_pid ), 'an interrupted startup reaps its forked child';
+    kill 'KILL', -$starting_pid if defined $starting_pid && kill 0, $starting_pid;
+}
+
 done_testing;
