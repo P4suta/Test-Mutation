@@ -313,6 +313,8 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
     like $capture_rules, qr/def startupHandshakeFinite : Bool := true/, 'the ownership handshake has a finite deadline';
     like $capture_rules, qr/def reapUsesNonblockingWait : Bool := true/,
       'capture cleanup polls the exact supervisor without blocking';
+    like $capture_rules, qr/def reapUsesMonotonicDeadline : Bool := true/,
+      'capture cleanup computes its remaining time from the monotonic clock';
     like $capture_rules, qr/def startupFailureSharesDeadline : Bool := true/,
       'startup failure cleanup shares one deadline';
     like $capture_rules, qr/def finishSharesDeadline : Bool := true/,
@@ -424,6 +426,8 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
       or die 'missing monotonic capture clock';
     like ProofRules::capture_lean($wall_clock), qr/monotonicDeadline : Bool := false/,
       'a wall-clock deadline reaches the formal rule';
+    like ProofRules::capture_lean($wall_clock), qr/reapUsesMonotonicDeadline : Bool := false/,
+      'a wall-clock reap deadline reaches the formal rule';
 
     my $unbounded_cleanup = $capture;
     $unbounded_cleanup =~
