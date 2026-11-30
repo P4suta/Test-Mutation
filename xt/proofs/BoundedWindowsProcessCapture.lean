@@ -72,6 +72,24 @@ theorem deadlineUsesMonotonicTime : monotonicDeadline = true := by
 theorem rootExitRequestsJobEnd : endRequested .rootExit = true := by
   simp [endRequested, rootExitRequestsEnd]
 
+inductive CaptureCleanupPhase where
+  | running
+  | jobEnded
+  | drainingStreams
+  | complete
+  | failed
+  deriving DecidableEq
+
+def captureCleanupStep : CaptureCleanupPhase → CaptureCleanupPhase
+  | .running => .jobEnded
+  | .jobEnded => if boundedStreamCleanup then .drainingStreams else .failed
+  | .drainingStreams => .complete
+  | .complete => .complete
+  | .failed => .failed
+
+theorem jobEndBoundsStreamDrain : captureCleanupStep .jobEnded = .drainingStreams := by
+  simp [captureCleanupStep, boundedStreamCleanup]
+
 inductive JobCreationState where
   | detached
   | contained
@@ -127,5 +145,60 @@ theorem rootExitUsesWholeJobDrain :
   simp [rootExitRequestsEnd, jobAssignedAtCreation, extendedStartupInfoPresent, jobBreakawayDisabled,
     endJobCallsNativeStop, stopTerminatesJob, stopWaitsForRoot, stopWaitsForNoActiveProcesses,
     activeProcessesRetry]
+
+inductive NativeReleasePhase where
+  | stoppingJob
+  | unregisteringCallback
+  | drainingStreams
+  | released
+  | retained
+  deriving DecidableEq
+
+def nativeReleaseStep (phase : NativeReleasePhase) (quiesced : Bool) : NativeReleasePhase :=
+  match phase with
+  | .stoppingJob => if releaseSharesDeadline then .unregisteringCallback else .retained
+  | .unregisteringCallback =>
+      if releaseUnregisterUsesCompletionEvent && releaseCallbackWaitIsBounded then
+        if quiesced then .drainingStreams else .retained
+      else
+        .retained
+  | .drainingStreams =>
+      if releaseStreamsWaitIsBounded && releaseObservationIsNonblocking then
+        if quiesced then .released else .retained
+      else
+        .retained
+  | .released => .released
+  | .retained => .retained
+
+theorem nativeReleaseWaitsAreBounded :
+    releaseUnregisterUsesCompletionEvent = true ∧
+      releaseCallbackWaitIsBounded = true ∧
+      releaseObservationIsNonblocking = true ∧
+      releaseStreamsWaitIsBounded = true ∧
+      releaseSharesDeadline = true := by
+  simp [releaseUnregisterUsesCompletionEvent, releaseCallbackWaitIsBounded,
+    releaseObservationIsNonblocking, releaseStreamsWaitIsBounded, releaseSharesDeadline]
+
+theorem jobStopAdvancesNativeRelease : nativeReleaseStep .stoppingJob true = .unregisteringCallback := by
+  simp [nativeReleaseStep, releaseSharesDeadline]
+
+theorem callbackCompletionAdvancesRelease :
+    nativeReleaseStep .unregisteringCallback true = .drainingStreams := by
+  simp [nativeReleaseStep, releaseUnregisterUsesCompletionEvent, releaseCallbackWaitIsBounded]
+
+theorem streamCompletionAdvancesRelease : nativeReleaseStep .drainingStreams true = .released := by
+  simp [nativeReleaseStep, releaseStreamsWaitIsBounded, releaseObservationIsNonblocking]
+
+theorem failedCallbackQuiescenceRetainsStorage :
+    nativeReleaseStep .unregisteringCallback false = .retained ∧
+      quiesceFailureRetainsStorage = true := by
+  simp [nativeReleaseStep, releaseUnregisterUsesCompletionEvent, releaseCallbackWaitIsBounded,
+    quiesceFailureRetainsStorage]
+
+theorem failedStreamQuiescenceRetainsStorage :
+    nativeReleaseStep .drainingStreams false = .retained ∧
+      quiesceFailureRetainsStorage = true := by
+  simp [nativeReleaseStep, releaseStreamsWaitIsBounded, releaseObservationIsNonblocking,
+    quiesceFailureRetainsStorage]
 
 end BoundedWindowsProcessCapture
