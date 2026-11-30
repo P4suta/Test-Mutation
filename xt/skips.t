@@ -39,13 +39,19 @@ subtest 'the gate rejects a test that skips on its own' => sub {
 
 my @files = map { Library::tests($_)->@* } 't', 'xt';
 my @found;
+my @ungated_signal_callbacks;
 for my $file ( grep { !m{\At/(?:fixtures|corpus)/} } @files ) {
     open my $handle, '<:encoding(UTF-8)', $file or die "read $file: $!";
     my $code = do { local $/ = undef; readline $handle };
     close $handle or die "close $file: $!";
     push @found, map { "$file: $_" } direct_skips($code)->@*;
+    push @ungated_signal_callbacks, $file
+      if $file ne __FILE__
+      && $code =~ /(?:\b(?:signal_when|during)\s*=>\s*sub\b|Discovery::Faults::signalled)/
+      && $code !~ /Capability::(?:need|has)\s*\(\s*'posix-processes'/;
 }
 is \@found, [], 'no test skips without naming a capability';
+is \@ungated_signal_callbacks, [], 'every test with a signal callback names its POSIX capability';
 Gate::checked( 'test files', scalar @files, at_least => 80 );
 
 done_testing;
