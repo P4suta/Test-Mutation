@@ -360,6 +360,44 @@ subtest 'an observer failure cannot bypass the cleanup deadline' => sub {
     BoundedProcessCapture->can('_cleanup_active')->();
 };
 
+subtest 'output cleanup and supervisor reap share one deadline' => sub {
+    my $reap_deadline;
+    my $capture = {
+        pid            => 2,
+        owned          => 1,
+        reaped         => 0,
+        stopped        => 1,
+        worker_status  => 0,
+        cleanup_errors => [],
+        output         => undef,
+        errors         => undef,
+        status_pipe    => undef,
+    };
+    {
+        no warnings 'redefine';
+        local *BoundedProcessCapture::_drain = sub {    ## no critic (Variables::ProtectPrivateVars)
+            my ( undef, undef, undef, $control ) = @_;
+            $control->{cleanup_deadline} = 41;
+            return {
+                stdout          => q{},
+                stderr          => q{},
+                overflowed      => 0,
+                timed_out       => 0,
+                cleanup_expired => 0,
+            };
+        };
+        local *BoundedProcessCapture::_now        = sub { return 100 };    ## no critic (Variables::ProtectPrivateVars)
+        local *BoundedProcessCapture::_reap_until = sub {                  ## no critic (Variables::ProtectPrivateVars)
+            my ( $active, $deadline ) = @_;
+            $reap_deadline = $deadline;
+            $active->{reaped} = 1;
+            return 0;
+        };
+        BoundedProcessCapture->can('_finish')->( $capture, { output_limit => 64, timeout => 1 } );
+    }
+    is $reap_deadline, 41, 'reap receives the original output cleanup deadline';
+};
+
 subtest 'END cleanup has one finite deadline for every active child' => sub {
     my $start   = BoundedProcessCapture->can('_start');
     my $capture = $start->(
