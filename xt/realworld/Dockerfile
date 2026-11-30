@@ -28,8 +28,10 @@ ENTRYPOINT ["sh", "-ec", "\
     set --; \
     for hint in /hints/*.json; do if [ -f \"$hint\" ]; then set -- \"$@\" \"$hint\"; fi; done; \
     status=0; \
-    perl xt/bin/confirm-self-measurement \"$@\" >&2 || status=$?; \
-    if [ -f mutation-report/mutation.json ] && [ ! -L mutation-report/mutation.json ]; then \
+    events=/sys/fs/cgroup/memory.events; \
+    if [ ! -r \"$events\" ]; then events=/sys/fs/cgroup/memory/memory.oom_control; fi; \
+    memory_checked=$(sh xt/bin/run-with-memory-check \"$events\" perl xt/bin/confirm-self-measurement \"$@\") || status=$?; \
+    if [ \"$memory_checked\" = checked ] && [ -f mutation-report/mutation.json ] && [ ! -L mutation-report/mutation.json ]; then \
         cat mutation-report/mutation.json; \
     fi; \
     exit \"$status\"", "sh"]

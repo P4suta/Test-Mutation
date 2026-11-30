@@ -2,7 +2,8 @@ use v5.36;
 use Test2::V0;
 use Encode     ();
 use File::Temp ();
-use lib 't/contract/lib';
+use lib 't/contract/lib', 't/e2e/lib';
+use Fixture ();
 use Samples;
 use World;
 use Test::Mutation::Report::Live;
@@ -82,6 +83,63 @@ subtest 'progress and the score select color for their own streams' => sub {
         is [ map { /\e\[/ ? 1 : 0 } $seen->@{qw(stdout stderr)} ], $expected,
           "terminal flags $out and $err with @$option select the expected report and progress colors";
     }
+};
+
+subtest 'the measurement observer requests per-mutant progress and receives each observation' => sub {
+    my $sample  = Samples::result( statuses => ['Killed'] );
+    my ($entry) = $sample->entries->@*;
+    my $id      = $entry->{mutant}->id;
+    my ( @requests, @events, @exits );
+    no warnings 'redefine';
+    local *Test::Mutation::Runner::run = sub ( $config, $listener, $options ) {
+        push @requests, $options->{report_mutant_starts} ? 1 : 0;
+        $listener->( 'mutant_started', { mutant => $entry->{mutant} } ) if $options->{report_mutant_starts};
+        $listener->( 'mutant',         $entry );
+        return $sample;
+    };
+    my $observe = sub ( $event, $data ) {
+        push @events, [ $event, $data->{mutant}->id ] if $event eq 'mutant_started' || $event eq 'mutant';
+        return;
+    };
+    for my $command ( sub { Test::Mutation::CLI::main_with_measurement_observer( {}, $observe, @_ ) },
+        \&Test::Mutation::CLI::main )
+    {
+        local *STDOUT;    ## no critic (Variables::RequireInitializationForLocalVars)
+        local *STDERR;    ## no critic (Variables::RequireInitializationForLocalVars)
+        open STDOUT, '>:raw', "$dir/observer-report"     or die "open report: $!";
+        open STDERR, '>:raw', "$dir/observer-diagnostic" or die "open diagnostic: $!";
+        push @exits, $command->( 'run', '--root', $dir, '--format', 'terminal' );
+        close STDERR or die "close diagnostic: $!";
+        close STDOUT or die "close report: $!";
+    }
+    is \@exits,    [ 0, 0 ], 'the observer preserves the command exit status';
+    is \@requests, [ 1, 0 ], 'only the observer requests start events';
+    is \@events,   [ [ 'mutant_started', $id ], [ 'mutant', $id ] ], 'the observer sees start and verdict in order';
+};
+
+subtest 'every measured mutant starts before its verdict reaches the observer' => sub {
+    my $project = Fixture::copy_of('calc');
+    my @timeline;
+    my $observe = sub ( $event, $data ) {
+        push @timeline, [ $event, $data->{mutant}->id ] if $event eq 'mutant_started' || $event eq 'mutant';
+        return;
+    };
+    my $exit;
+    {
+        local *STDOUT;    ## no critic (Variables::RequireInitializationForLocalVars)
+        local *STDERR;    ## no critic (Variables::RequireInitializationForLocalVars)
+        open STDOUT, '>:raw', "$dir/schedule-report"     or die "open report: $!";
+        open STDERR, '>:raw', "$dir/schedule-diagnostic" or die "open diagnostic: $!";
+        $exit = Test::Mutation::CLI::main_with_measurement_observer( {}, $observe,
+            'run', '--root', $project, '--jobs', 1, '--no-cache', '--format', 'terminal' );
+        close STDERR or die "close diagnostic: $!";
+        close STDOUT or die "close report: $!";
+    }
+    is $exit, 0, 'the real measurement completed';
+    my @verdicts = map { $_->[1] } grep { $_->[0] eq 'mutant' } @timeline;
+    ok @verdicts, 'the fixture measured at least one mutant';
+    is \@timeline, [ map { ( [ 'mutant_started', $_ ], [ 'mutant', $_ ] ) } @verdicts ],
+      'each mutant starts once and reaches its verdict before the next mutant starts';
 };
 
 subtest 'baseline accepts progress color and reports each unmodified failure' => sub {

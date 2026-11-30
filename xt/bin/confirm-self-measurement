@@ -14,5 +14,16 @@ if (@ARGV) {
     $detectors = SelfMeasurement::detector_hints( $selection, @ARGV );
 }
 
-exit Test::Mutation::CLI::main_with_detector_hints( $detectors,
+my $observe = sub ( $event, $data ) {
+    if ( $event eq 'mutant_started' ) {
+        say STDERR 'Started ', $data->{mutant}->id;
+    }
+    elsif ( $event eq 'mutant' ) {
+        my $status = $data->{status};
+        say STDERR $status eq 'Killed' ? 'Completed ' : "Provisional $status ", $data->{mutant}->id;
+    }
+    return;
+};
+
+exit Test::Mutation::CLI::main_with_measurement_observer( $detectors, $observe,
     '--no-cache', '--format', 'terminal', '--format', 'json', '--min-score', '100' );

@@ -183,11 +183,11 @@ jobs:
           if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $env:SHA256) {
             throw 'The downloaded CPAN archive has a different SHA-256'
           }
-          $prefix = Join-Path $env:RUNNER_TEMP 'mutation install'
-          $env:PERL_CPANM_HOME = Join-Path $env:RUNNER_TEMP 'cpanm'
-          cpanm --from https://cpan.metacpan.org -L $prefix $archive
+          $env:TEST_MUTATION_DISTRIBUTION = $archive
+          # DBD::SQLite needs short file names when it tests accented paths on Windows.
+          $env:TMPDIR = Join-Path $env:LOCALAPPDATA 'Temp'
+          perl -S prove -lv xt/install
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          perl xt/bin/check-installed-driver $prefix
 
   verified:
     name: Bind the tested archive to its source and build

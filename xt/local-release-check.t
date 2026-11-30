@@ -151,6 +151,32 @@ subtest 'the pre-push gate checks the same clean commit on every interpreter' =>
 my $dirty = record();
 isnt $dirty->[0], 0,   'a dirty checkout is refused before testing';
 is $dirty->[1],   q{}, 'a dirty checkout starts no gate and changes no status';
+subtest 'a memory event invalidates a successful self measurement' => sub {
+    my $dockerfile = Test::Mutation::Source::read_bytes('xt/realworld/Dockerfile');
+    like $dockerfile, qr{sh xt/bin/run-with-memory-check .*perl xt/bin/confirm-self-measurement},
+      'the container checks memory events around the measurement';
+    like $dockerfile, qr{if \[ .*?\$memory_checked.*? = checked \] && \[ -f mutation-report/mutation.json \]},
+      'only a memory check can authorize the container to return a report';
+    my $guard    = Cwd::abs_path('xt/bin') . '/run-with-memory-check';
+    my $counters = "$scratch/memory.events";
+    my $run      = sub ( $before, $after, $status ) {
+        write_file( $counters, $before );
+        my $command = 'printf "%s" "$2" > "$1"; printf "checked\\n"; exit "$3"';
+        return run_in_project( 'sh', '-c', 'log=$1; shift; "$@" > "$log"',
+            'fixture', $log, 'sh', $guard, $counters, 'sh', '-c', $command, 'child', $counters, $after, $status );
+    };
+    my $normal = "oom 0\noom_kill 0\nmax 0\n";
+    is $run->( $normal, "max 2\noom 0\noom_kill 0\n", 0 ), [ 0, "checked\n" ],
+      'reclaim without exhaustion permits a clean result';
+    is $run->( $normal, $normal, 19 ), [ 19, "checked\n" ],
+      'an ordinary measurement failure can still return a diagnostic report';
+    is $run->( $normal,        "oom 1\noom_kill 0\n", 0 ), [ 1, q{} ], 'an allocation failure withholds the report';
+    is $run->( $normal,        "oom 0\noom_kill 1\n", 0 ), [ 1, q{} ], 'a killed child withholds the report';
+    is $run->( "oom_kill 0\n", "oom_kill 1\n",        0 ), [ 1, q{} ], 'the legacy memory controller reports OOM kills';
+    is $run->( "oom\noom_kill 0\n", $normal, 0 ), [ 1, q{} ], 'a malformed counter cannot authorize a report';
+    is $run->( "max 1\n",           $normal, 0 ), [ 1, q{} ], 'a missing counter refuses to start the measurement';
+    is Test::Mutation::Source::read_bytes($counters), "max 1\n", 'the child cannot run without memory accounting';
+};
 subtest 'the local release tasks run a cold measurement in a bounded container' => sub {
     my $config = TOML::Tiny::from_toml( Test::Mutation::Source::read_bytes('mise.toml') );
     my $tasks  = $config->{tasks};
