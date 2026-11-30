@@ -27,6 +27,22 @@ is $result,
   },
   'the POSIX adapter returns the portable text contract';
 
+subtest 'undefined environment entries delete inherited values' => sub {
+    local $ENV{TEST_CAPTURE_DELETE} = 'parent';
+    my $deleted = capture_command(
+        command => [
+            $^X, '-e',
+            'print join q{|}, exists $ENV{TEST_CAPTURE_DELETE} ? q{present} : q{absent}, $ENV{TEST_CAPTURE_KEEP}'
+        ],
+        cwd          => $root,
+        environment  => { TEST_CAPTURE_DELETE => undef, TEST_CAPTURE_KEEP => 'child' },
+        output_limit => 1024,
+        timeout      => 10,
+    );
+    is [ $deleted->@{qw(exit stdout stderr)} ], [ 0, 'absent|child', q{} ],
+      'the explicit child environment removes undefined names instead of defining empty values';
+};
+
 subtest 'the POSIX adapter forwards bounded signal observation' => sub {
     Capability::has( 'posix-processes', $^O ne 'MSWin32', 'signal observation sends a POSIX signal' ) or return;
     my $signaled = capture_command(
