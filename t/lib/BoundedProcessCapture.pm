@@ -91,8 +91,7 @@ sub _drain {
                 $control->{stop}->();
             }
         }
-        $signal_when = undef
-          if defined $signal_when && _signal_requested( $signal_when, $state->{bytes}, $control->{signal_root} );
+        _signal_requested( $signal_when, $state->{bytes}, $control->{signal_root} ) if defined $signal_when;
     }
     $state->{bytes}{overflowed} = $overflowed;
     $state->{bytes}{timed_out}  = $timed_out;
