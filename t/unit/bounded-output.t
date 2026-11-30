@@ -1,5 +1,6 @@
 use v5.36;
 use Test2::V0;
+use Encode     ();
 use IO::Handle ();
 use lib 't/lib';
 use BoundedOutput;
@@ -66,6 +67,12 @@ ok print( {$unicode_output} $wide ), 'one three-byte UTF-8 character fits the li
 like dies { print {$unicode_error} q{!} }, qr/\Acaptured output exceeds 3-byte limit\n\z/,
   'the next byte is rejected after one three-byte character';
 is [ $unicode->stdout, $unicode->stderr ], [ $wide, q{} ], 'the captured streams retain the character without overflow';
+
+my $encoded = BoundedOutput->new( limit => 3 );
+my ($encoded_output) = $encoded->handles;
+ok binmode( $encoded_output, ':raw:encoding(UTF-8)' ), 'the captured stream accepts UTF-8 encoding';
+ok print( {$encoded_output} $wide ),                   'the encoded character fits its three-byte limit';
+is $encoded->stdout, Encode::encode( 'UTF-8', $wide ), 'the encoding layer stores the emitted bytes';
 
 my $separated = BoundedOutput->new( limit => 11 );
 my ($separator_handle) = $separated->handles;
