@@ -18,6 +18,14 @@ ok scalar( grep { ( $_->{with}{distribution} || q{} ) eq 'strawberry' } @windows
 my $smoke = join "\n", map { $_->{run} || q{} } @windows_steps;
 like $smoke, qr/\bgmake install\b/,                      'the Windows smoke installs its compiled driver';
 like $smoke, qr{\bperl xt/bin/check-installed-driver\b}, 'the installed command and API run the consumer example';
+like $smoke, qr/\bgmake test TEST_FILES=/,               'the Windows smoke runs focused source tests';
+
+for my $test (
+    qw(t/unit/windows-job-stop.t t/unit/bounded-windows-process-capture.t t/unit/bounded-windows-process-policy.t t/unit/bounded-command-capture.t t/shim/harness.t t/e2e/windows-exec.t)
+  )
+{
+    like $smoke, qr/\Q$test\E/, "the Windows smoke includes $test";
+}
 my $tasks = TOML::Tiny::from_toml( Test::Mutation::Source::read_bytes('mise.toml') )->{tasks};
 is $tasks->{'check-ci-interpreters'}{run}, 'perl xt/bin/check-ci-interpreters',
   'the interpreter checks are available locally';
