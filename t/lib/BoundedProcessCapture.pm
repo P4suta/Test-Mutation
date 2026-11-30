@@ -270,7 +270,7 @@ sub _become_supervisor {
     my ( $status, $stopping );
     my $waited = eval {
         ( $status, $stopping ) = _supervise_worker( $worker, $child->{stop} );
-        reap_descendants_until( _now() + $CLEANUP_TIMEOUT ) if $tree_owned && !$child->{arg}{allow_detached};
+        reap_descendants_until( _now() + $CLEANUP_TIMEOUT ) if $tree_owned;
         1;
     };
     CORE::kill 'KILL', -$$ if !$waited;
