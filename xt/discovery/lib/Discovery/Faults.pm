@@ -47,8 +47,8 @@ my $MEASURED = qr/^discovery-measured-mutant$/m;
 # Each deadline marks the next phase that the signal must precede.
 my %MOMENT = (
     'the copy' => {
-        reached => sub ($at) { return _exists("$at->{temporary}/mutation-*/tree/*/data/filler-*") },
-        before  => qr/^discovery-phase baseline$/m,
+        reached => sub ($at) { return _holds( $at->{stderr}, qr/^discovery-event copy_started$/m ) },
+        before  => qr/^discovery-event copy_finished$/m,
     },
     'the analysis' => {
         reached => sub ($at) { return _holds( $at->{stderr}, qr/^discovery-phase analyze$/m ) },
