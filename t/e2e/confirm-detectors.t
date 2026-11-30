@@ -3,7 +3,7 @@ use Test2::V0;
 use Cwd        ();
 use File::Temp ();
 use lib 't/e2e/lib', 't/lib';
-use BoundedProcessCapture        qw(capture_owned_process);
+use BoundedCommandCapture        qw(capture_command);
 use Fixture                      qw(ran with_driver_shims write_file);
 use Test::Mutation::Report::Json ();
 use Test::Mutation::Source       ();
@@ -26,14 +26,16 @@ sub addition ($measurement) {
 }
 
 sub confirm (@hints) {
-    my $result = capture_owned_process(
-        output_limit => $OUTPUT_LIMIT,
-        timeout      => $TIMEOUT,
-        code         => sub {
-            chdir $project or die "enter $project: $!";
-            with_driver_shims(
-                sub (@switches) { exec {$^X} $^X, @switches, $script, @hints or die "run the measurement: $!" } );
-        },
+    my $result = with_driver_shims(
+        sub (@switches) {
+            return capture_command(
+                command      => [ $^X, @switches, $script, @hints ],
+                cwd          => $project,
+                environment  => {%ENV},
+                output_limit => $OUTPUT_LIMIT,
+                timeout      => $TIMEOUT,
+            );
+        }
     );
     my @failures;
     push @failures, "signal $result->{signal}" if $result->{signal};
