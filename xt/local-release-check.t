@@ -186,6 +186,8 @@ subtest 'the local release tasks run a cold measurement in a bounded container' 
     is $tasks->{'test-shim'}{run}, $inside . 'prove -l t/shim', 'shim tests use the private campaign launcher';
     is $tasks->{e2e}{run},         $inside . 'prove -l t/e2e',  'end-to-end tests use the private campaign launcher';
     is $tasks->{gate}{run},        $inside . 'prove -l xt',     'author tests use the private campaign launcher';
+    is [ sort( ( $tasks->{gate}{depends} || [] )->@* ) ], [qw(discover-fast test test-shim)],
+      'the author tests wait for the campaigns that their distribution checks repeat or compete with';
     is $tasks->{'discover-fast'}{run}, $inside . 'prove -l -j4 xt/discovery',
       'fast discovery uses the private campaign launcher';
     is $tasks->{discover}{run}, $inside . 'prove -l -j4 xt/discovery',
