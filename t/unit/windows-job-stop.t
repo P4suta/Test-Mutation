@@ -29,6 +29,8 @@ static BOOL overlapped_wait;
 static BOOL freed;
 static BOOL job_closed;
 static BOOL callback_event_closed;
+static BOOL callback_waited;
+static BOOL stream_waited;
 static DWORD callback_wait;
 static DWORD stream_wait;
 
@@ -45,10 +47,12 @@ fake_wait(HANDLE process, DWORD milliseconds)
 {
     last_wait = milliseconds;
     if (process == (HANDLE)6) {
+        callback_waited = TRUE;
         callback_wait = milliseconds;
         return mode == 2 ? WAIT_TIMEOUT : WAIT_OBJECT_0;
     }
     if (process == (HANDLE)3) {
+        stream_waited = TRUE;
         stream_wait = milliseconds;
         return mode == 3 ? WAIT_TIMEOUT : WAIT_OBJECT_0;
     }
@@ -171,6 +175,8 @@ reset_process(tm_process *process)
     freed = FALSE;
     job_closed = FALSE;
     callback_event_closed = FALSE;
+    callback_waited = FALSE;
+    stream_waited = FALSE;
     callback_wait = 0;
     stream_wait = 0;
 }
@@ -210,7 +216,7 @@ main(void)
         return 31;
     if (unregister_completion != (HANDLE)6)
         return 32;
-    if (!callback_wait || callback_wait == INFINITE || callback_wait > TM_STOP_TIMEOUT_MILLISECONDS)
+    if (!callback_waited || callback_wait == INFINITE || callback_wait > TM_STOP_TIMEOUT_MILLISECONDS)
         return 33;
     if (callback_event_closed || overlapped_wait || !job_closed)
         return 34;
@@ -220,7 +226,7 @@ main(void)
     tm_release(&process);
     if (freed || unregister_completion != (HANDLE)6 || !callback_event_closed)
         return 40;
-    if (!stream_wait || stream_wait == INFINITE || stream_wait > TM_STOP_TIMEOUT_MILLISECONDS)
+    if (!stream_waited || stream_wait == INFINITE || stream_wait > TM_STOP_TIMEOUT_MILLISECONDS)
         return 41;
     if (overlapped_wait || !job_closed)
         return 42;
@@ -230,7 +236,10 @@ main(void)
     tm_release(&process);
     if (!freed || unregister_completion != (HANDLE)6 || !callback_event_closed)
         return 50;
-    if (overlapped_wait || callback_wait > TM_STOP_TIMEOUT_MILLISECONDS || stream_wait > TM_STOP_TIMEOUT_MILLISECONDS)
+    if (overlapped_wait || !callback_waited || !stream_waited)
+        return 51;
+    if (callback_wait == INFINITE || callback_wait > TM_STOP_TIMEOUT_MILLISECONDS
+        || stream_wait == INFINITE || stream_wait > TM_STOP_TIMEOUT_MILLISECONDS)
         return 51;
     return 0;
 }
