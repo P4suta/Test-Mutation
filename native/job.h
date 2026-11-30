@@ -17,6 +17,10 @@ typedef struct {
     tm_stream streams[2];
 } tm_process;
 
+#ifndef TM_STOP_TIMEOUT_MILLISECONDS
+#define TM_STOP_TIMEOUT_MILLISECONDS 5000
+#endif
+
 static VOID CALLBACK
 tm_root_exited(PVOID port, BOOLEAN timed_out)
 {
@@ -77,12 +81,20 @@ static DWORD
 tm_stop(tm_process *process)
 {
     JOBOBJECT_BASIC_ACCOUNTING_INFORMATION accounting;
+    ULONGLONG started;
+    DWORD waited;
     if (!process->root || process->stopped)
         return ERROR_SUCCESS;
     if (!TerminateJobObject(process->job, 1))
         return GetLastError();
-    if (WaitForSingleObject(process->root, INFINITE) == WAIT_FAILED)
+    started = GetTickCount64();
+    waited = WaitForSingleObject(process->root, TM_STOP_TIMEOUT_MILLISECONDS);
+    if (waited == WAIT_FAILED)
         return GetLastError();
+    if (waited == WAIT_TIMEOUT)
+        return ERROR_TIMEOUT;
+    if (waited != WAIT_OBJECT_0)
+        return ERROR_GEN_FAILURE;
     for (;;) {
         if (!QueryInformationJobObject(process->job, JobObjectBasicAccountingInformation,
                                        &accounting, sizeof(accounting), NULL))
@@ -91,6 +103,8 @@ tm_stop(tm_process *process)
             process->stopped = TRUE;
             return ERROR_SUCCESS;
         }
+        if (GetTickCount64() - started >= TM_STOP_TIMEOUT_MILLISECONDS)
+            return ERROR_TIMEOUT;
         Sleep(1);
     }
 }
