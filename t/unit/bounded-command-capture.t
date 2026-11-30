@@ -26,6 +26,16 @@ is $result,
   },
   'the POSIX adapter returns the portable text contract';
 
+my $signaled = capture_command(
+    command      => [ $^X, '-e', '$| = 1; print "ready\\n"; sleep 5' ],
+    cwd          => $root,
+    environment  => {%ENV},
+    output_limit => 1024,
+    timeout      => 2,
+    signal_when  => sub ( $stdout, $stderr ) { return $stdout eq "ready\n" && $stderr eq q{} ? 'TERM' : undef },
+);
+is [ $signaled->@{qw(signal timed_out)} ], [ 15, 0 ], 'the POSIX adapter forwards bounded signal observation';
+
 subtest 'the Windows adapter supplies the same contract' => sub {
     my %arguments;
     no warnings 'redefine';
@@ -59,6 +69,17 @@ subtest 'the Windows adapter supplies the same contract' => sub {
       },
       'the Windows result fills platform-independent fields and normalizes newlines';
     is $arguments{environment}, { ONLY => 'windows' }, 'the adapter receives the complete child environment';
+
+    like dies {
+        capture_command(
+            command      => ['perl.exe'],
+            cwd          => $root,
+            environment  => {},
+            output_limit => 32,
+            timeout      => 2,
+            signal_when  => sub { return 'TERM' },
+        );
+    }, qr/signal observation requires POSIX/, 'Windows callers must gate signal observation explicitly';
 };
 
 done_testing;
