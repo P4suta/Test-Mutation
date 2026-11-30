@@ -28,6 +28,8 @@ subtest 'the gate rejects unbounded capture around mutant-loaded subprocesses' =
       ['t/example.t:1 captures a child through an unbounded single pipe'], 'a single-pipe slurp';
     is violations("open my \$output, q{-|}, \$^X, 'child.pl' or die \$!; local \$/; readline \$output;\n"),
       ['t/example.t:1 captures a child through an unbounded single pipe'], 'a quote-like single-pipe mode';
+    is violations("open my \$output, q{-|}, \$^X, 'child.pl' or die \$!; my \@all = readline \$output;\n"),
+      ['t/example.t:1 captures a child through an unbounded single pipe'], 'a list-context pipe slurp';
     is violations("open STDOUT, '>', File::Spec->devnull . '.log' or die \$!;\n"),
       ['t/example.t:1 redirects STDOUT to an unbounded regular file'], 'a devnull prefix is not an exemption';
     is violations("sub run { if (1) { open STDOUT, '>', 'stdout.txt' or die \$! } }\n"),
@@ -61,6 +63,8 @@ PERL
     is violations("open my \$probe, '-|', 'git', '--version' or die \$!; readline \$probe;\n"), [],
       'a single bounded read from an external probe';
     is violations("my \$version = qx{git --version 2>/dev/null};\n"), [], 'a silenced fixed-output probe';
+    is violations("open my \$ps, q{-|}, 'ps', '-axo', 'pid=,command=' or die \$!; my \@rows = <\$ps>;\n"), [],
+      'a bounded external process snapshot';
 };
 
 subtest 'the gate rejects capture in reachable support without scanning unrelated helpers' => sub {
@@ -98,6 +102,6 @@ for my $file (@$files) {
 }
 Gate::findings( 'self-mutation capture', \@found );
 Gate::checked( 'self-mutation files', scalar @$files, at_least => 80 );
-Gate::checked( 'capture patterns',    15,             at_least => 15 );
+Gate::checked( 'capture patterns',    17,             at_least => 17 );
 
 done_testing;
