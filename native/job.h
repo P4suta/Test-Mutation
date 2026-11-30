@@ -139,6 +139,31 @@ tm_quiesce(tm_stream *stream, ULONGLONG started)
     return TRUE;
 }
 
+static BOOL
+tm_unregister(tm_process *process, ULONGLONG started)
+{
+    HANDLE completion;
+    DWORD error, waited;
+    if (!process->root_wait)
+        return TRUE;
+    completion = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!completion)
+        return FALSE;
+    if (!UnregisterWaitEx(process->root_wait, completion)) {
+        error = GetLastError();
+        if (error != ERROR_IO_PENDING) {
+            tm_close(completion);
+            return FALSE;
+        }
+    }
+    waited = WaitForSingleObject(completion, tm_remaining(started));
+    if (waited != WAIT_OBJECT_0)
+        return FALSE;
+    tm_close(completion);
+    process->root_wait = NULL;
+    return TRUE;
+}
+
 static void
 tm_release(tm_process *process)
 {
@@ -148,8 +173,11 @@ tm_release(tm_process *process)
         return;
     started = GetTickCount64();
     tm_stop(process);
-    if (process->root_wait)
-        UnregisterWaitEx(process->root_wait, NULL);
+    if (!tm_unregister(process, started)) {
+        tm_close(process->job);
+        process->job = NULL;
+        return;
+    }
     for (i = 0; i < 2; ++i) {
         if (!tm_quiesce(&process->streams[i], started)) {
             tm_close(process->job);
