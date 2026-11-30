@@ -3,7 +3,6 @@ use warnings;
 use Test::More;
 use Cwd ();
 use lib 't/shim/lib', 't/lib';
-use Capability;
 use ShimHarness qw(project write_file run_bare run_command run_perl);
 
 # The experiments observe the interpreter itself, so their helper keeps the modules of the environment out of a probe.
@@ -36,7 +35,7 @@ sub capture_result {
 }
 
 subtest 'the POSIX harness rejects containment failures' => sub {
-    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'the POSIX harness owns a process group' ) or return;
+    plan skip_all => 'the POSIX harness owns a process group' if $^O eq 'MSWin32';
     my ($captured) = capture_result( exit => 7 );
     is_deeply [ @{$captured}{qw(status signal stdout stderr)} ], [ 7, 0, 'captured output', 'captured error' ],
       'a contained nonzero exit keeps the command result';
