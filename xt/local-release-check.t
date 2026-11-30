@@ -151,6 +151,26 @@ subtest 'the pre-push gate checks the same clean commit on every interpreter' =>
 my $dirty = record();
 isnt $dirty->[0], 0,   'a dirty checkout is refused before testing';
 is $dirty->[1],   q{}, 'a dirty checkout starts no gate and changes no status';
+subtest 'a memory event invalidates a successful self measurement' => sub {
+    my $dockerfile = Test::Mutation::Source::read_bytes('xt/realworld/Dockerfile');
+    like $dockerfile, qr{sh xt/bin/run-with-memory-check .*perl xt/bin/confirm-self-measurement},
+      'the container checks memory events around the measurement';
+    my $guard  = Cwd::abs_path('xt/bin') . '/run-with-memory-check';
+    my $events = "$scratch/memory.events";
+    my $run    = sub ( $before, $after, $status ) {
+        write_file( $events, $before );
+        my $command = 'printf "%s" "$2" > "$1"; exit "$3"';
+        return run_in_project( 'sh', $guard, $events, 'sh', '-c', $command, 'child', $events, $after, $status )->[0];
+    };
+    my $normal = "oom 0\noom_kill 0\nmax 0\n";
+    is $run->( $normal, "max 2\noom 0\noom_kill 0\n", 0 ),  0,  'reclaim without exhaustion permits a clean result';
+    is $run->( $normal, $normal,                      19 ), 19, 'an ordinary measurement failure keeps its exit status';
+    is $run->( $normal, "oom 1\noom_kill 0\n",        0 ),  1,  'an allocation failure refuses the result';
+    is $run->( $normal, "oom 0\noom_kill 1\n",        0 ),  1,  'a killed child refuses the result';
+    is $run->( "oom_kill 0\n", "oom_kill 1\n",        0 ),  1,  'the legacy memory controller reports OOM kills';
+    is $run->( "max 1\n",      $normal,               0 ),  1,  'a missing counter refuses to start the measurement';
+    is Test::Mutation::Source::read_bytes($events), "max 1\n", 'the child cannot run without memory accounting';
+};
 subtest 'the local release tasks run a cold measurement in a bounded container' => sub {
     my $config = TOML::Tiny::from_toml( Test::Mutation::Source::read_bytes('mise.toml') );
     my $tasks  = $config->{tasks};
