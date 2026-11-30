@@ -9,6 +9,7 @@ use Time::HiRes       ();
 use XSLoader          ();
 
 our @EXPORT_OK = qw(capture_windows_process);
+our $NOW       = sub { return Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) };
 
 my $VERSION     = '0.001';
 my $INPUT_LIMIT = 1024 * 1024;
@@ -106,12 +107,12 @@ sub _capture ( $process, $port, $arg ) {
         overflowed => 0,
         timed_out  => 0,
     };
-    my $deadline = Time::HiRes::time() + $arg->{timeout};
+    my $deadline = $NOW->() + $arg->{timeout};
     my ( $exit, $ended_job, $primary );
     my $completed = eval {
         $arg->{on_start}->() if $arg->{on_start};
         while ( !defined $exit || grep { $_ } @{ $state->{open} } ) {
-            my $remaining = $deadline - Time::HiRes::time();
+            my $remaining = $deadline - $NOW->();
             if ( !$ended_job && ( $state->{overflowed} || $remaining <= 0 ) ) {
                 $state->{timed_out} = 1 if !$state->{overflowed};
                 $process->end_job;
