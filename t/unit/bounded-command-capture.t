@@ -4,6 +4,7 @@ use Cwd        ();
 use File::Temp ();
 use lib 't/lib';
 use BoundedCommandCapture qw(capture_command);
+use Capability;
 
 my $root   = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
 my $result = capture_command(
@@ -26,15 +27,18 @@ is $result,
   },
   'the POSIX adapter returns the portable text contract';
 
-my $signaled = capture_command(
-    command      => [ $^X, '-e', '$| = 1; print "ready\\n"; sleep 5' ],
-    cwd          => $root,
-    environment  => {%ENV},
-    output_limit => 1024,
-    timeout      => 2,
-    signal_when  => sub ( $stdout, $stderr ) { return $stdout eq "ready\n" && $stderr eq q{} ? 'TERM' : undef },
-);
-is [ $signaled->@{qw(signal timed_out)} ], [ 15, 0 ], 'the POSIX adapter forwards bounded signal observation';
+subtest 'the POSIX adapter forwards bounded signal observation' => sub {
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'signal observation sends a POSIX signal' ) or return;
+    my $signaled = capture_command(
+        command      => [ $^X, '-e', '$| = 1; print "ready\\n"; sleep 5' ],
+        cwd          => $root,
+        environment  => {%ENV},
+        output_limit => 1024,
+        timeout      => 2,
+        signal_when  => sub ( $stdout, $stderr ) { return $stdout eq "ready\n" && $stderr eq q{} ? 'TERM' : undef },
+    );
+    is [ $signaled->@{qw(signal timed_out)} ], [ 15, 0 ], 'the signal ends the command without a timeout';
+};
 
 subtest 'the Windows adapter supplies the same contract' => sub {
     my %arguments;
