@@ -11,6 +11,13 @@ use Time::HiRes ();
 
 our @EXPORT_OK = qw(capture_owned_process);
 our $DELIVER   = sub { return CORE::kill $_[0], $_[1] };
+my %SIGNAL = map { $_ => 1 } qw(HUP INT QUIT PIPE TERM);
+
+sub _owned_child_target {
+    my ( $pid, $ready, $reaped ) = @_;
+    return if !$ready || $reaped || $pid < 2 || $pid > POSIX::INT_MAX();
+    return $pid;
+}
 
 sub _owned_group_target {
     my ( $pid, $ready, $reaped ) = @_;
@@ -30,47 +37,66 @@ sub _confirm_owned {
     return;
 }
 
+sub _capture_read {
+    my ( $ready, $handle, $state ) = @_;
+    my $read = sysread $handle, my $chunk, 65_536;
+    return 0                                 if !defined $read && $! == Errno::EINTR();
+    die "read captured process output: $!\n" if !defined $read;
+    if ( !$read ) {
+        $ready->remove($handle);
+        close $handle or die "close captured process output: $!\n";
+        return 0;
+    }
+    my $kept = length($chunk) < $state->{remaining} ? length($chunk) : $state->{remaining};
+    $state->{bytes}{ $state->{stream}{ fileno($handle) } } .= substr $chunk, 0, $kept if $kept;
+    $state->{remaining} -= $kept;
+    return length($chunk) > $kept ? 1 : 0;
+}
+
+sub _signal_requested {
+    my ( $observe, $bytes, $deliver ) = @_;
+    my $signal = $observe->( @{$bytes}{qw(stdout stderr)} );
+    return 0                               if !defined $signal;
+    die "invalid capture signal $signal\n" if !$SIGNAL{$signal};
+    $deliver->($signal);
+    return 1;
+}
+
 sub _drain {
-    my ( $output, $errors, $limit, $timeout, $stop ) = @_;
-    my $ready      = IO::Select->new( $output, $errors );
-    my %stream     = ( fileno($output) => 'stdout', fileno($errors) => 'stderr' );
-    my %bytes      = ( stdout          => q{},      stderr          => q{} );
-    my $remaining  = $limit;
-    my $overflowed = 0;
-    my $timed_out  = 0;
-    my $deadline   = Time::HiRes::time() + $timeout;
+    my ( $output, $errors, $control ) = @_;
+    my $ready = IO::Select->new( $output, $errors );
+    my $state = {
+        stream    => { fileno($output) => 'stdout', fileno($errors) => 'stderr' },
+        bytes     => { stdout          => q{},      stderr          => q{} },
+        remaining => $control->{limit},
+    };
+    my $overflowed  = 0;
+    my $timed_out   = 0;
+    my $deadline    = Time::HiRes::time() + $control->{timeout};
+    my $signal_when = $control->{signal_when};
 
     while ( $ready->count ) {
         my $wait = defined $deadline ? $deadline - Time::HiRes::time() : undef;
         if ( defined $wait && $wait <= 0 ) {
             $timed_out = 1;
             $deadline  = undef;
-            $stop->();
+            $control->{stop}->();
             next;
         }
+        $wait = 0.02 if defined $signal_when && ( !defined $wait || $wait > 0.02 );
         my @readable = defined $wait ? $ready->can_read($wait) : $ready->can_read;
-        next if !@readable;
         for my $handle (@readable) {
-            my $read = sysread $handle, my $chunk, 65_536;
-            next                                     if !defined $read && $! == Errno::EINTR();
-            die "read captured process output: $!\n" if !defined $read;
-            if ( !$read ) {
-                $ready->remove($handle);
-                close $handle or die "close captured process output: $!\n";
-                next;
-            }
-            my $kept = length($chunk) < $remaining ? length($chunk) : $remaining;
-            $bytes{ $stream{ fileno($handle) } } .= substr $chunk, 0, $kept if $kept;
-            $remaining -= $kept;
-            if ( length($chunk) > $kept && !$overflowed ) {
+            if ( _capture_read( $ready, $handle, $state ) && !$overflowed ) {
                 $overflowed = 1;
-                $stop->();
+                $control->{stop}->();
             }
         }
+        $signal_when = undef
+          if defined $signal_when && _signal_requested( $signal_when, $state->{bytes}, $control->{signal_root} );
     }
-    $bytes{overflowed} = $overflowed;
-    $bytes{timed_out}  = $timed_out;
-    return \%bytes;
+    $state->{bytes}{overflowed} = $overflowed;
+    $state->{bytes}{timed_out}  = $timed_out;
+    return $state->{bytes};
 }
 
 sub _become_child {
@@ -117,6 +143,7 @@ sub capture_owned_process {
     die "capture code is required\n"            if ref $arg{code} ne 'CODE';
     die "a positive output limit is required\n" if !$arg{output_limit} || $arg{output_limit} <= 0;
     die "a positive timeout is required\n"      if !$arg{timeout}      || $arg{timeout} <= 0;
+    die "signal_when must be code\n"            if defined $arg{signal_when} && ref $arg{signal_when} ne 'CODE';
 
     pipe my $output, my $output_writer or die "create output pipe: $!\n";
     pipe my $errors, my $error_writer  or die "create error pipe: $!\n";
@@ -153,7 +180,23 @@ sub capture_owned_process {
         $DELIVER->( 'KILL', $target );
         return;
     };
-    my $bytes  = _drain( $output, $errors, $arg{output_limit}, $arg{timeout}, $stop );
+    my $signal_root = sub {
+        my ($signal) = @_;
+        my $target = _owned_child_target( $pid, $owned, $reaped );
+        return if !defined $target;
+        $DELIVER->( $signal, $target );
+        return;
+    };
+    my $bytes = _drain(
+        $output, $errors,
+        {
+            limit       => $arg{output_limit},
+            timeout     => $arg{timeout},
+            stop        => $stop,
+            signal_when => $arg{signal_when},
+            signal_root => $signal_root,
+        }
+    );
     my $status = _wait_child($pid);
     $reaped = 1;
     return {
