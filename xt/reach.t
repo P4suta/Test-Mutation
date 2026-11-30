@@ -74,6 +74,9 @@ subtest 'the gate rejects a test file that no command reaches' => sub {
     is reached( proves('prove --recurse t'),   't/e2e/a.t' ),  1, 'the long switch walks down too';
     is reached( proves('prove -l txt'),        't/a.t' ),      0, 'a path that only starts alike reaches nothing';
     is reached( proves('perl -S prove -lr t'), 't/unit/a.t' ), 1, 'the selected Perl runs prove';
+    is proves('sh xt/bin/check-capture-isolation prove -l t/isolation'),
+      [ { paths => ['t/isolation'], recursive => 0 } ],
+      'the private PID namespace wrapper exposes the tests that it runs';
     is proves('perl -S cpm install prove'), [], 'another program cannot claim test coverage';
 
     my %tasks = (
