@@ -291,6 +291,9 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
     like $capture_rules, qr/ready = true ∧ reaped = false/,  'only a confirmed unreaped child owns a target';
     like $capture_rules, qr/some \(-pid\)/,                  'the stop target is the owned process group';
     like $capture_rules, qr/def normalStop : Bool := false/, 'normal completion requests no stop';
+    like $capture_rules,
+      qr/def activeCleanupGroup \(pid limit observed : Int\) \(ready reaped : Bool\) : Option Int := if observed = 0 then ownedGroup pid limit ready reaped else none/,
+      'active cleanup signals only after a nonblocking observation reports the child live';
 
     for my $case (
         [ 'length($chunk) < $state->{remaining}', 'length($chunk) > $state->{remaining}', qr/count > remaining/ ],
@@ -333,7 +336,7 @@ subtest 'bounded capture proofs have independent generated inputs' => sub {
     is system( $^X, 'xt/bin/measurement-proof-rules', $directory ), 0,
       'the proof input generator accepts the bounded capture source';
     for my $name (
-        qw(BoundedProcessCaptureRules OverRetainedCaptureRead GrowingCaptureBudget MissedCaptureOverflow PositiveCaptureGroup UnconfirmedCaptureGroup ReapedCaptureGroup NormalCompletionStop)
+        qw(BoundedProcessCaptureRules OverRetainedCaptureRead GrowingCaptureBudget MissedCaptureOverflow PositiveCaptureGroup UnconfirmedCaptureGroup ReapedCaptureGroup NormalCompletionStop ReusedCaptureGroup)
       )
     {
         my $path = "$directory/$name.lean";
