@@ -280,11 +280,12 @@ sub _wait_child_until {
     my ( $pid, $deadline ) = @_;
     while (1) {
         my $waited = waitpid $pid, POSIX::WNOHANG();
-        return $?                          if $waited == $pid;
-        next                               if $waited < 0 && $! == Errno::EINTR();
-        die "wait for capture child: $!\n" if $waited < 0;
+        return $? if $waited == $pid;
+        my $interrupted = $waited < 0 && $! == Errno::EINTR();
+        die "wait for capture child: $!\n" if $waited < 0 && !$interrupted;
         my $remaining = $deadline - _now();
         die "capture cleanup deadline expired\n" if $remaining <= 0;
+        next                                     if $interrupted;
         Time::HiRes::sleep( $remaining < 0.01 ? $remaining : 0.01 );
     }
     return;
@@ -309,8 +310,8 @@ sub _close_capture {
 }
 
 sub _startup_target {
-    my ($capture) = @_;
-    return if !_observe_child($capture);
+    my ( $capture, $deadline ) = @_;
+    return if !_observe_child( $capture, $deadline );
     my $owned = $capture->{owned};
     if ( !$owned ) {
         my $group = eval { getpgrp $capture->{pid} };
@@ -322,9 +323,9 @@ sub _startup_target {
 }
 
 sub _stop_starting {
-    my ($capture) = @_;
+    my ( $capture, $deadline ) = @_;
     return if $capture->{stopped};
-    my $target = _startup_target($capture);
+    my $target = _startup_target( $capture, $deadline );
     return if !defined $target;
     local $! = 0;
     my $sent = $DELIVER->( 'KILL', $target );
@@ -338,7 +339,7 @@ sub _abort_start {
     my $deadline = _now() + $CLEANUP_TIMEOUT;
     eval { _restore_start_signals($capture); 1 }
       or push @{ $capture->{cleanup_errors} }, "restore failed capture startup: $@";
-    eval { _stop_starting($capture); 1 }
+    eval { _stop_starting( $capture, $deadline ); 1 }
       or push @{ $capture->{cleanup_errors} }, "stop failed capture startup: $@";
     _close_capture( $capture->{cleanup_errors}, @handles );
     if ( !$capture->{reaped} ) {
@@ -417,7 +418,7 @@ sub _start {
 }
 
 sub _observe_child {
-    my ($capture) = @_;
+    my ( $capture, $deadline ) = @_;
     return 0 if $capture->{reaped};
     while (1) {
         my $waited = waitpid $capture->{pid}, POSIX::WNOHANG();
@@ -427,7 +428,13 @@ sub _observe_child {
             $capture->{reaped}            = 1;
             return 0;
         }
-        next if $waited < 0 && $! == Errno::EINTR();
+        if ( $waited < 0 && $! == Errno::EINTR() ) {
+            if ( $deadline - _now() <= 0 ) {
+                push @{ $capture->{cleanup_errors} }, 'capture cleanup deadline expired';
+                return 1;
+            }
+            next;
+        }
         push @{ $capture->{cleanup_errors} }, "observe capture child: $!";
         return 0;
     }
@@ -533,7 +540,7 @@ sub _cleanup_active {
         my $stop = $capture->{starting} ? \&_stop_starting : \&_stop;
         eval { _restore_start_signals($capture); 1 }
           or push @{ $capture->{cleanup_errors} }, "restore interrupted capture: $@";
-        eval { $stop->($capture); 1 }
+        eval { $stop->( $capture, $deadline ); 1 }
           or push @{ $capture->{cleanup_errors} }, "stop interrupted capture: $@";
         my @startup = $capture->{startup_handles} ? @{ $capture->{startup_handles} } : ();
         _close_capture( $capture->{cleanup_errors}, @startup, @{$capture}{qw(output errors status_pipe)} );
