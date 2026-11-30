@@ -96,4 +96,38 @@ subtest 'both streams share one output limit' => sub {
       'each retained stream is its original prefix';
 };
 
+subtest 'overflow requests one stop for the owned group' => sub {
+    my @signals;
+    my ( $over, $error );
+    {
+        local $BoundedProcessCapture::DELIVER = sub {
+            my ( $signal, $target ) = @_;
+            push @signals, [ $signal, $target ];
+            return CORE::kill $signal, -$target;
+        };
+        local $SIG{ALRM} = sub { die "overflow capture stalled\n" };
+        alarm 2;
+        $over = eval {
+            capture_owned_process(
+                output_limit => 1024,
+                timeout      => 1,
+                code         => sub {
+                    while (1) {
+                        syswrite STDERR, 'warning' x 1024;
+                    }
+                },
+            );
+        };
+        $error = $@;
+        alarm 0;
+    }
+    is $error, q{}, 'overflow returns without waiting for the writer';
+    return if !$over;
+    is $over->{overflowed},       1,      'the capture reports overflow';
+    is length( $over->{stderr} ), 1024,   'the retained diagnostic ends at the limit';
+    is scalar @signals,           1,      'only one stop is requested';
+    is $signals[0][0],            'KILL', 'overflow requests an unconditional stop';
+    cmp_ok $signals[0][1], '<=', -2, 'the stop target is an owned process group';
+};
+
 done_testing;
