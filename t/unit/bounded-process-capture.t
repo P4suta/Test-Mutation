@@ -548,16 +548,16 @@ subtest 'captured code cannot run before ownership confirmation returns' => sub 
 
 subtest 'a startup error stops and reaps the forked child' => sub {
     for my $after_handshake ( 0, 1 ) {
-        my $marker  = File::Temp->new;
-        my $confirm = BoundedProcessCapture->can('_confirm_owned');
-        my $lived   = eval {
+        my $marker     = File::Temp->new;
+        my $confirm    = BoundedProcessCapture->can('_confirm_owned');
+        my $supervisor = 0;
+        my $worker     = 0;
+        my $lived      = eval {
             no warnings 'redefine';
             local *BoundedProcessCapture::_confirm_owned = sub (@arguments) {    ## no critic (Variables::ProtectPrivateVars)
+                $supervisor = $arguments[1]{pid};
                 $confirm->(@arguments) if $after_handshake;
-                for ( 1 .. 100 ) {
-                    last if -s $marker->filename;
-                    Time::HiRes::sleep(0.01);
-                }
+                $worker = $arguments[1]{root_pid} || 0;
                 die "startup probe failed\n";
             };
             capture_owned_process(
@@ -576,16 +576,9 @@ subtest 'a startup error stops and reaps the forked child' => sub {
         my $error = $@;
         ok !$lived, 'the startup error leaves the capture';
         like $error, qr/startup probe failed/, 'the startup error remains visible';
-        open my $record, '<', $marker->filename or die "read startup marker: $!\n";
-        my $pid = readline $record;
-        close $record or die "close startup marker: $!\n";
-        my $waited = waitpid $pid, POSIX::WNOHANG();
-        is $waited, -1, 'the failed startup already reaped the exact child';
-
-        if ( !$waited ) {
-            CORE::kill 'KILL', $pid;
-            waitpid $pid, 0;
-        }
+        ok !-s $marker->filename,                 'the startup error never releases captured code';
+        ok !CORE::kill( 0, $supervisor ),         'the startup error reaps the supervisor lifetime token';
+        ok !$worker || !CORE::kill( 0, $worker ), 'the startup error also ends the blocked worker';
     }
 };
 

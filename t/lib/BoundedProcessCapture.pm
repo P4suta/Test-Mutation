@@ -220,6 +220,10 @@ sub _become_worker {
     close $child->{status_writer};
     close $child->{output};
     close $child->{errors};
+    my ( $started, $record );
+    do { $started = sysread $child->{start}, $record, 1 } while !defined $started && $! == Errno::EINTR();
+    POSIX::_exit(125) if !$started || $record ne 'G';
+    close $child->{start} or POSIX::_exit(125);
     open STDIN,  '<',  File::Spec->devnull     or POSIX::_exit(125);
     open STDOUT, '>&', $child->{output_writer} or POSIX::_exit(125);
     open STDERR, '>&', $child->{error_writer}  or POSIX::_exit(125);
@@ -244,6 +248,7 @@ sub _become_supervisor {
     my ($child) = @_;
     my $session = POSIX::setsid();
     POSIX::_exit(125) if !defined $session || $session != $$ || getpgrp(0) != $$;
+    close $child->{start_writer};
     close $child->{ready};
     close $child->{output};
     close $child->{errors};
@@ -251,6 +256,7 @@ sub _become_supervisor {
     my $worker = fork;
     POSIX::_exit(125)      if !defined $worker;
     _become_worker($child) if !$worker;
+    close $child->{start} or CORE::kill 'KILL', -$$;
     close $child->{output_writer};
     close $child->{error_writer};
     _write_record( $child->{ready_writer}, "$worker\n" ) or CORE::kill 'KILL', -$$;
@@ -357,8 +363,10 @@ sub _start {
     pipe my $errors, my $error_writer  or die "create error pipe: $!\n";
     pipe my $ready,  my $ready_writer  or die "create ownership pipe: $!\n";
     pipe my $status, my $status_writer or die "create worker status pipe: $!\n";
+    pipe my $start,  my $start_writer  or die "create worker start pipe: $!\n";
     my $previous = _block_signals();
     my $pid      = fork;
+
     if ( !defined $pid ) {
         my $error = $!;
         _restore_signals($previous);
@@ -376,6 +384,8 @@ sub _start {
                 ready_writer  => $ready_writer,
                 status        => $status,
                 status_writer => $status_writer,
+                start         => $start,
+                start_writer  => $start_writer,
                 signal_mask   => $previous,
             }
         );
@@ -391,8 +401,9 @@ sub _start {
         stopped         => 0,
         starting        => 1,
         signal_mask     => $previous,
-        startup_handles => [ $ready, $ready_writer, $output_writer, $error_writer, $status_writer ],
-        cleanup_errors  => [],
+        startup_handles =>
+          [ $ready, $ready_writer, $output_writer, $error_writer, $status_writer, $start, $start_writer ],
+        cleanup_errors => [],
     };
     $ACTIVE{$pid} = { owner => $$, capture => $capture };
     my $started = eval {
@@ -400,9 +411,12 @@ sub _start {
         close $ready_writer or die "close ownership writer: $!\n";
         _confirm_owned( $ready, $capture, _now() + $arg->{timeout} )
           or die "capture ownership was not confirmed\n";
-        close $output_writer or die "close output writer: $!\n";
-        close $error_writer  or die "close error writer: $!\n";
-        close $status_writer or die "close worker status writer: $!\n";
+        close $start                        or die "close worker start reader: $!\n";
+        _write_record( $start_writer, 'G' ) or die "release captured worker: $!\n";
+        close $start_writer                 or die "close worker start writer: $!\n";
+        close $output_writer                or die "close output writer: $!\n";
+        close $error_writer                 or die "close error writer: $!\n";
+        close $status_writer                or die "close worker status writer: $!\n";
         binmode $output;
         binmode $errors;
         binmode $status;
@@ -411,8 +425,8 @@ sub _start {
         1;
     };
     _abort_start(
-        $capture,      $@,             $ready,  $ready_writer, $output_writer,
-        $error_writer, $status_writer, $output, $errors,       $status
+        $capture,       $@,     $ready,        $ready_writer, $output_writer, $error_writer,
+        $status_writer, $start, $start_writer, $output,       $errors,        $status
     ) if !$started;
     return $capture;
 }
