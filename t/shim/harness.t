@@ -77,6 +77,20 @@ subtest 'the Windows harness uses its test-owned boundary' => sub {
     eval { ShimHarness::_run_windows( $root, {}, ['noisy.exe'] ); 1 }                                ## no critic (Subroutines::ProtectPrivateSubs)
       or $error = $@;
     like $error, qr/output limit exceeded/, 'the Windows harness rejects output beyond its test-owned limit';
+
+    local *BoundedWindowsProcessCapture::capture_windows_process = sub {
+        die "start Windows capture: Windows error 2\n";
+    };
+    my $missing = ShimHarness::_run_windows( $root, {}, ['missing.exe'] );                           ## no critic (Subroutines::ProtectPrivateSubs)
+    is $missing->{status}, 127, 'the Windows harness maps a launch failure to command-not-found';
+
+    local *BoundedWindowsProcessCapture::capture_windows_process = sub {
+        die "Windows capture cleanup failed\n";
+    };
+    $error = undef;
+    eval { ShimHarness::_run_windows( $root, {}, ['perl.exe'] ); 1 }                                 ## no critic (Subroutines::ProtectPrivateSubs)
+      or $error = $@;
+    like $error, qr/\AWindows capture cleanup failed/, 'the Windows harness propagates a capture failure';
 };
 
 write_file( "$root/environment.pl", <<'PERL' );

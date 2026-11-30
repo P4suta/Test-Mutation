@@ -86,4 +86,34 @@ subtest 'the Windows adapter supplies the same contract' => sub {
     }, qr/signal observation requires POSIX/, 'Windows callers must gate signal observation explicitly';
 };
 
+subtest 'the Windows adapter distinguishes launch failure from capture failure' => sub {
+    require BoundedWindowsProcessCapture;
+    no warnings 'redefine';
+    local $BoundedCommandCapture::WINDOWS                        = 1;      ## no critic (Variables::ProhibitPackageVars)
+    local *BoundedWindowsProcessCapture::capture_windows_process = sub {
+        die "start Windows capture: Windows error 2\n";
+    };
+    my $missing = capture_command(
+        command      => ['missing.exe'],
+        cwd          => $root,
+        environment  => {},
+        output_limit => 32,
+        timeout      => 2,
+    );
+    is $missing->{exit}, 127, 'a launch failure retains the portable command-not-found status';
+
+    local *BoundedWindowsProcessCapture::capture_windows_process = sub {
+        die "Windows capture cleanup failed\n";
+    };
+    like dies {
+        capture_command(
+            command      => ['perl.exe'],
+            cwd          => $root,
+            environment  => {},
+            output_limit => 32,
+            timeout      => 2,
+        );
+    }, qr/\AWindows capture cleanup failed/, 'a capture failure reaches the caller';
+};
+
 done_testing;
