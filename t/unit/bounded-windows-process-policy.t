@@ -44,7 +44,7 @@ is [ $timed->@{qw(timed_out overflowed)}, $timeout->ended ], [ 1, 0, 1 ],
   'the deadline ends the whole Windows job once';
 
 my $completed = BoundedWindowsCaptureProcess->new(
-    streams => [ [ ['out'], [undef] ], [ ['err'], [undef] ] ],
+    streams => [ [ ['o'], ['ut'], [undef] ], [ ['e'], ['rr'], [undef] ] ],
     exit    => 7,
 );
 my $normal = observe($completed);
