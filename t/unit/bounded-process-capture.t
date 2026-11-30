@@ -1,5 +1,7 @@
 use v5.36;
 use Test2::V0;
+use File::Temp  ();
+use POSIX       ();
 use Time::HiRes ();
 use lib 't/lib';
 use BoundedProcessCapture qw(capture_owned_process);
@@ -176,6 +178,37 @@ subtest 'a bounded snapshot can request a signal for the exact child' => sub {
     is [ $signaled->@{qw(stdout signal timed_out overflowed)} ],
       [ "ready\n", 15, 0, 0 ],
       'the requested signal ends only the observed child';
+};
+
+subtest 'a capture error still reaps the owned child' => sub {
+    my $marker = File::Temp->new;
+    my $lived  = eval {
+        capture_owned_process(
+            output_limit => 64,
+            timeout      => 2,
+            signal_when  => sub { die "observer failed\n" },
+            code         => sub {
+                open my $record, '>', $marker->filename or die "write child marker: $!\n";
+                print {$record} $$ or die "record child: $!\n";
+                close $record      or die "close child marker: $!\n";
+                Time::HiRes::sleep(3);
+                return 0;
+            },
+        );
+        1;
+    };
+    my $error = $@;
+    ok !$lived, 'the observation error leaves the capture';
+    like $error, qr/observer failed/, 'the primary error remains visible';
+    open my $record, '<', $marker->filename or die "read child marker: $!\n";
+    my $pid = readline $record;
+    close $record or die "close child marker: $!\n";
+    my $waited = waitpid $pid, POSIX::WNOHANG();
+    is $waited, -1, 'the capture already reaped the exact child';
+    if ( !$waited ) {
+        CORE::kill 'KILL', $pid;
+        waitpid $pid, 0;
+    }
 };
 
 done_testing;
