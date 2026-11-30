@@ -3,11 +3,12 @@ use strict;
 use warnings;
 use Errno ();
 use Exporter 'import';
-use File::Spec  ();
-use IO::Handle  ();
-use IO::Select  ();
-use POSIX       ();
-use Time::HiRes ();
+use File::Spec              ();
+use IO::Handle              ();
+use IO::Select              ();
+use POSIX                   ();
+use Time::HiRes             ();
+use BoundedLinuxProcessTree qw(adopt_descendants reap_descendants_until);
 
 our @EXPORT_OK       = qw(capture_owned_process);
 our $DELIVER         = sub { return CORE::kill $_[0], $_[1] };
@@ -72,11 +73,12 @@ sub _confirm_owned {
         $record .= $chunk;
         die "invalid capture ownership handshake\n" if length($record) > 32;
         next if $record !~ /\n\z/;
-        my ($worker) = $record =~ /\A([1-9][0-9]*)\n\z/;
+        my ( $worker, $tree_owned ) = $record =~ /\A([1-9][0-9]*)\t([01])\n\z/;
         die "invalid capture ownership handshake\n"
-          if !defined $worker || $worker > POSIX::INT_MAX();
-        $capture->{owned}    = 1;
-        $capture->{root_pid} = 0 + $worker;
+          if !defined $worker || $worker > POSIX::INT_MAX() || !defined $tree_owned;
+        $capture->{owned}      = 1;
+        $capture->{root_pid}   = 0 + $worker;
+        $capture->{tree_owned} = 0 + $tree_owned;
         last;
     }
     close $ready or die "close capture ownership: $!\n";
@@ -218,6 +220,7 @@ sub _become_worker {
     my ($child) = @_;
     close $child->{ready_writer};
     close $child->{status_writer};
+    close $child->{stop};
     close $child->{output};
     close $child->{errors};
     my ( $started, $record );
@@ -248,7 +251,9 @@ sub _become_supervisor {
     my ($child) = @_;
     my $session = POSIX::setsid();
     POSIX::_exit(125) if !defined $session || $session != $$ || getpgrp(0) != $$;
+    my $tree_owned = adopt_descendants();
     close $child->{start_writer};
+    close $child->{stop_writer};
     close $child->{ready};
     close $child->{output};
     close $child->{errors};
@@ -259,25 +264,48 @@ sub _become_supervisor {
     close $child->{start} or CORE::kill 'KILL', -$$;
     close $child->{output_writer};
     close $child->{error_writer};
-    _write_record( $child->{ready_writer}, "$worker\n" ) or CORE::kill 'KILL', -$$;
+    _write_record( $child->{ready_writer}, "$worker\t$tree_owned\n" ) or CORE::kill 'KILL', -$$;
     close $child->{ready_writer} or CORE::kill 'KILL', -$$;
     eval { _restore_signals( $child->{signal_mask} ); 1 } or CORE::kill 'KILL', -$$;
-    my $status = eval { _wait_child($worker) };
-    CORE::kill 'KILL', -$$ if $@;
+    my ( $status, $stopping );
+    my $waited = eval {
+        ( $status, $stopping ) = _supervise_worker( $worker, $child->{stop} );
+        reap_descendants_until( _now() + $CLEANUP_TIMEOUT ) if $tree_owned && !$child->{arg}{allow_detached};
+        1;
+    };
+    CORE::kill 'KILL', -$$ if !$waited;
     local $SIG{PIPE} = 'IGNORE';
     _write_record( $child->{status_writer}, "$status\n" ) or CORE::kill 'KILL', -$$;
     close $child->{status_writer} or CORE::kill 'KILL', -$$;
+    POSIX::_exit(0) if $stopping;
     POSIX::pause() while 1;
     return;
 }
 
-sub _wait_child {
-    my ($pid) = @_;
+sub _supervise_worker {
+    my ( $pid, $stop ) = @_;
+    my $events    = IO::Select->new($stop);
+    my $stopping  = 0;
+    my $requested = 0;
     while (1) {
-        my $waited = waitpid $pid, 0;
-        return $? if $waited == $pid;
-        next      if $waited < 0 && $! == Errno::EINTR();
-        die "wait for capture child: $!\n";
+        my $waited = waitpid $pid, POSIX::WNOHANG();
+        if ( $waited == $pid ) {
+            close $stop or die "close capture stop request: $!\n";
+            return ( $?, $stopping );
+        }
+        next                               if $waited < 0 && $! == Errno::EINTR();
+        die "wait for capture child: $!\n" if $waited < 0;
+        my @ready = $events->can_read(0.01);
+        next if !@ready;
+        my $read = sysread $stop, my $record, 2;
+        next                                  if !defined $read && $! == Errno::EINTR();
+        die "read capture stop request: $!\n" if !defined $read;
+        die "invalid capture stop request\n"  if $read && $record ne "K\n";
+        $stopping = 1;
+        next if $requested++;
+        local $! = 0;
+        my $sent = CORE::kill 'KILL', $pid;
+        die "stop captured worker $pid: $!\n" if !$sent && $! != Errno::ESRCH();
     }
     return;
 }
@@ -364,6 +392,7 @@ sub _start {
     pipe my $ready,  my $ready_writer  or die "create ownership pipe: $!\n";
     pipe my $status, my $status_writer or die "create worker status pipe: $!\n";
     pipe my $start,  my $start_writer  or die "create worker start pipe: $!\n";
+    pipe my $stop,   my $stop_writer   or die "create worker stop pipe: $!\n";
     my $previous = _block_signals();
     my $pid      = fork;
 
@@ -386,6 +415,8 @@ sub _start {
                 status_writer => $status_writer,
                 start         => $start,
                 start_writer  => $start_writer,
+                stop          => $stop,
+                stop_writer   => $stop_writer,
                 signal_mask   => $previous,
             }
         );
@@ -400,9 +431,10 @@ sub _start {
         reaped          => 0,
         stopped         => 0,
         starting        => 1,
+        stop_writer     => $stop_writer,
         signal_mask     => $previous,
         startup_handles =>
-          [ $ready, $ready_writer, $output_writer, $error_writer, $status_writer, $start, $start_writer ],
+          [ $ready, $ready_writer, $output_writer, $error_writer, $status_writer, $start, $start_writer, $stop ],
         cleanup_errors => [],
     };
     $ACTIVE{$pid} = { owner => $$, capture => $capture };
@@ -411,6 +443,7 @@ sub _start {
         close $ready_writer or die "close ownership writer: $!\n";
         _confirm_owned( $ready, $capture, _now() + $arg->{timeout} )
           or die "capture ownership was not confirmed\n";
+        close $stop                         or die "close worker stop reader: $!\n";
         close $start                        or die "close worker start reader: $!\n";
         _write_record( $start_writer, 'G' ) or die "release captured worker: $!\n";
         close $start_writer                 or die "close worker start writer: $!\n";
@@ -425,8 +458,8 @@ sub _start {
         1;
     };
     _abort_start(
-        $capture,       $@,     $ready,        $ready_writer, $output_writer, $error_writer,
-        $status_writer, $start, $start_writer, $output,       $errors,        $status
+        $capture, $@,            $ready, $ready_writer, $output_writer, $error_writer, $status_writer,
+        $start,   $start_writer, $stop,  $stop_writer,  $output,        $errors,       $status
     ) if !$started;
     return $capture;
 }
@@ -458,12 +491,25 @@ sub _observe_child {
 sub _stop {
     my ($capture) = @_;
     return if $capture->{stopped};
+    if ( $capture->{tree_owned} && !$capture->{worker_done} ) {
+        return if $capture->{stop_requested};
+        local $SIG{PIPE} = 'IGNORE';
+        if ( _write_record( $capture->{stop_writer}, "K\n" ) ) {
+            $capture->{stop_requested} = 1;
+            return;
+        }
+        push @{ $capture->{cleanup_errors} }, "request capture tree stop: $!";
+    }
     my $target = _owned_group_target( @{$capture}{qw(pid owned reaped)} );
     return if !defined $target;
     local $! = 0;
     my $sent = $DELIVER->( 'KILL', $target );
     $capture->{stopped} = 1 if $sent || $! == Errno::ESRCH();
     push @{ $capture->{cleanup_errors} }, "stop capture group $target: $!" if !$sent && $! != Errno::ESRCH();
+    if ( $capture->{stopped} && defined $capture->{stop_writer} && defined fileno $capture->{stop_writer} ) {
+        close $capture->{stop_writer}
+          or push @{ $capture->{cleanup_errors} }, "close capture stop request: $!";
+    }
     return;
 }
 
@@ -557,7 +603,7 @@ sub _cleanup_active {
         eval { $stop->( $capture, $deadline ); 1 }
           or push @{ $capture->{cleanup_errors} }, "stop interrupted capture: $@";
         my @startup = $capture->{startup_handles} ? @{ $capture->{startup_handles} } : ();
-        _close_capture( $capture->{cleanup_errors}, @startup, @{$capture}{qw(output errors status_pipe)} );
+        _close_capture( $capture->{cleanup_errors}, @startup, @{$capture}{qw(output errors status_pipe stop_writer)} );
     }
 
     for my $active (@active) {

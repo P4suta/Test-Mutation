@@ -189,7 +189,7 @@ subtest 'tree containment asks the supervisor to stop descendants before releasi
     BoundedProcessCapture->can('_stop')->($capture);
     is \@signals, [ [ 'KILL', -42 ] ], 'the completed tree releases its reserved process group';
     close $request        or die "close cleanup request: $!\n";
-    close $request_writer or die "close cleanup request writer: $!\n";
+    close $request_writer or die "close cleanup request writer: $!\n" if defined fileno $request_writer;
 };
 
 subtest 'the deadline stops a quiet child' => sub {
