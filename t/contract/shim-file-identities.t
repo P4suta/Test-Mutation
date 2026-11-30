@@ -1,7 +1,7 @@
 use v5.36;
 use Test2::V0;
 use lib 't/shim/lib', 't/lib';
-use BoundedProcessCapture qw(capture_owned_process);
+use BoundedCommandCapture qw(capture_command);
 use ShimHarness           qw(all_records project write_file);
 use Test::Mutation::Runner;
 use Test::Mutation::Workspace;
@@ -53,10 +53,11 @@ for my $case (qw(alias replaced observed-alias observed-replaced)) {
     local $ENV{"TEST_MUTATION_RECORD_G$generation"} = "$dir/records";
     my @command =
       ( $target, "-I$run->{work}/shim", "-I$include", $child, $generation, $original, $alias ? q{} : $fresh );
-    my $result = capture_owned_process(
+    my $result = capture_command(
+        command      => \@command,
+        environment  => {%ENV},
         output_limit => 4 * 1024 * 1024,
         timeout      => 30,
-        code         => sub { exec { $command[0] } @command or die "run target Perl: $!" },
     );
     is [ $result->@{qw(exit signal overflowed timed_out cleanup_errors)} ], [ 0, 0, 0, 0, [] ],
       "the $case load completes inside its boundary";
