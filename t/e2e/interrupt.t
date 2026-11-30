@@ -5,7 +5,10 @@ use File::Temp  ();
 use Time::HiRes ();
 use lib 't/e2e/lib', 't/lib';
 use BoundedProcessCapture qw(capture_owned_process);
-use Fixture               qw(copy_of write_file);
+use Capability;
+use Fixture qw(copy_of write_file);
+
+Capability::need( 'posix-processes', $^O ne 'MSWin32', 'the cases send POSIX signals to an exact child' );
 
 my $library      = Cwd::abs_path('lib');
 my $command      = Cwd::abs_path('bin') . '/mutation';

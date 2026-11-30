@@ -4,10 +4,13 @@ use Cwd        ();
 use File::Temp ();
 use lib 't/e2e/lib', 't/lib';
 use BoundedProcessCapture qw(capture_owned_process);
-use Fixture               qw(copy_of leftovers ran run_fixture);
+use Capability;
+use Fixture qw(copy_of leftovers ran run_fixture);
 use Test::Mutation::Settings;
 use Test::Mutation::Runner;
 use Test::Mutation::Signals;
+
+Capability::need( 'posix-processes', $^O ne 'MSWin32', 'the cases deliver POSIX signals to a running tool' );
 
 # A signal ends the work of a run wherever it meets the run, and the run releases what it holds on the way.
 # The cases of interrupt.t send a signal while a test runs, and these cases meet the steps around the tests.
@@ -62,7 +65,7 @@ subtest 'a signal for the tool ends exec with its status when the command has en
         output_limit => $OUTPUT_LIMIT,
         timeout      => $TIMEOUT,
         signal_when  => sub {
-            return if !-e "$scratch/started";
+            return if $observed || !-e "$scratch/started";
             $observed = 1;
             return 'TERM';
         },
