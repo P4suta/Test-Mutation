@@ -299,7 +299,7 @@ subtest 'a failed group stop still has a finite cleanup deadline' => sub {
     {
         local $BoundedProcessCapture::CLEANUP_TIMEOUT = 0.05;
         local $BoundedProcessCapture::DELIVER         = sub {
-            local $! = Errno::EPERM();
+            $! = Errno::EPERM();    ## no critic (Variables::RequireLocalizedPunctuationVars)
             return 0;
         };
         local $SIG{ALRM} = sub { die "failed stop capture stalled\n" };
@@ -332,7 +332,7 @@ subtest 'an observer failure cannot bypass the cleanup deadline' => sub {
     {
         local $BoundedProcessCapture::CLEANUP_TIMEOUT = 0.05;
         local $BoundedProcessCapture::DELIVER         = sub {
-            local $! = Errno::EPERM();
+            $! = Errno::EPERM();    ## no critic (Variables::RequireLocalizedPunctuationVars)
             return 0;
         };
         local $SIG{ALRM} = sub { die "observer cleanup stalled\n" };
@@ -376,7 +376,7 @@ subtest 'END cleanup has one finite deadline for every active child' => sub {
     {
         local $BoundedProcessCapture::CLEANUP_TIMEOUT = 0.05;
         local $BoundedProcessCapture::DELIVER         = sub {
-            local $! = Errno::EPERM();
+            $! = Errno::EPERM();    ## no critic (Variables::RequireLocalizedPunctuationVars)
             return 0;
         };
         local $SIG{ALRM} = sub { die "END cleanup stalled\n" };

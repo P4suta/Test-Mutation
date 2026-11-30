@@ -56,9 +56,15 @@ sub _owned_group_target {
 }
 
 sub _confirm_owned {
-    my ( $ready, $capture ) = @_;
+    my ( $ready, $capture, $deadline ) = @_;
+    my $select = IO::Select->new($ready);
     my $record = q{};
     while (1) {
+        my $remaining = $deadline - _now();
+        die "capture ownership deadline expired\n" if $remaining <= 0;
+        my @readable = $select->can_read($remaining);
+        next                                       if !@readable && _now() < $deadline;
+        die "capture ownership deadline expired\n" if !@readable;
         my $read = sysread $ready, my $chunk, 32;
         next                               if !defined $read && $! == Errno::EINTR();
         die "read capture ownership: $!\n" if !defined $read;
@@ -269,6 +275,29 @@ sub _wait_child {
     return;
 }
 
+sub _wait_child_until {
+    my ( $pid, $deadline ) = @_;
+    while (1) {
+        my $waited = waitpid $pid, POSIX::WNOHANG();
+        return $?                          if $waited == $pid;
+        next                               if $waited < 0 && $! == Errno::EINTR();
+        die "wait for capture child: $!\n" if $waited < 0;
+        my $remaining = $deadline - _now();
+        die "capture cleanup deadline expired\n" if $remaining <= 0;
+        Time::HiRes::sleep( $remaining < 0.01 ? $remaining : 0.01 );
+    }
+    return;
+}
+
+sub _reap_until {
+    my ( $capture, $deadline ) = @_;
+    return $capture->{supervisor_status} if $capture->{reaped};
+    my $status = _wait_child_until( $capture->{pid}, $deadline );
+    $capture->{supervisor_status} = $status;
+    $capture->{reaped}            = 1;
+    return $status;
+}
+
 sub _close_capture {
     my ( $cleanup, @handles ) = @_;
     for my $handle (@handles) {
@@ -304,17 +333,14 @@ sub _stop_starting {
 
 sub _abort_start {
     my ( $capture, $primary, @handles ) = @_;
+    my $deadline = _now() + $CLEANUP_TIMEOUT;
     eval { _restore_start_signals($capture); 1 }
       or push @{ $capture->{cleanup_errors} }, "restore failed capture startup: $@";
     eval { _stop_starting($capture); 1 }
       or push @{ $capture->{cleanup_errors} }, "stop failed capture startup: $@";
     _close_capture( $capture->{cleanup_errors}, @handles );
     if ( !$capture->{reaped} ) {
-        my $waited = eval {
-            $capture->{supervisor_status} = _wait_child( $capture->{pid} );
-            $capture->{reaped}            = 1;
-            1;
-        };
+        my $waited = eval { _reap_until( $capture, $deadline ); 1 };
         push @{ $capture->{cleanup_errors} }, $@ if !$waited;
     }
     delete $ACTIVE{ $capture->{pid} } if $capture->{reaped};
@@ -368,11 +394,12 @@ sub _start {
     $ACTIVE{$pid} = { owner => $$, capture => $capture };
     my $started = eval {
         _restore_start_signals($capture);
-        close $ready_writer                or die "close ownership writer: $!\n";
-        _confirm_owned( $ready, $capture ) or die "capture ownership was not confirmed\n";
-        close $output_writer               or die "close output writer: $!\n";
-        close $error_writer                or die "close error writer: $!\n";
-        close $status_writer               or die "close worker status writer: $!\n";
+        close $ready_writer or die "close ownership writer: $!\n";
+        _confirm_owned( $ready, $capture, _now() + $arg->{timeout} )
+          or die "capture ownership was not confirmed\n";
+        close $output_writer or die "close output writer: $!\n";
+        close $error_writer  or die "close error writer: $!\n";
+        close $status_writer or die "close worker status writer: $!\n";
         binmode $output;
         binmode $errors;
         binmode $status;
@@ -447,6 +474,7 @@ sub _finish {
         1;
     };
     $primary = $@ if !$drained;
+    my $cleanup_deadline = _now() + $CLEANUP_TIMEOUT;
     if ( !$drained ) {
         eval { _stop($capture); 1 } or push @{ $capture->{cleanup_errors} }, "stop failed capture: $@";
         _close_capture( $capture->{cleanup_errors}, @{$capture}{qw(output errors status_pipe)} );
@@ -455,12 +483,7 @@ sub _finish {
     push @{ $capture->{cleanup_errors} }, 'capture cleanup deadline expired' if $cleanup_expired;
     my $supervisor_status = $capture->{supervisor_status};
     if ( !$capture->{reaped} && !$cleanup_expired ) {
-        my $waited = eval {
-            $supervisor_status            = _wait_child( $capture->{pid} );
-            $capture->{supervisor_status} = $supervisor_status;
-            $capture->{reaped}            = 1;
-            1;
-        };
+        my $waited = eval { $supervisor_status = _reap_until( $capture, $cleanup_deadline ); 1 };
         push @{ $capture->{cleanup_errors} }, $@ if !$waited;
     }
     if ( !$drained ) {
@@ -499,28 +522,30 @@ sub capture_owned_process {
 }
 
 sub _cleanup_active {
+    my $deadline = _now() + $CLEANUP_TIMEOUT;
+    my @active;
     for my $pid ( sort { $a <=> $b } keys %ACTIVE ) {
         my $active = $ACTIVE{$pid};
         next if $active->{owner} != $$;
         my $capture = $active->{capture};
-        my $stop    = $capture->{starting} ? \&_stop_starting : \&_stop;
+        push @active, [ $pid, $capture ];
+        my $stop = $capture->{starting} ? \&_stop_starting : \&_stop;
         eval { _restore_start_signals($capture); 1 }
           or push @{ $capture->{cleanup_errors} }, "restore interrupted capture: $@";
         eval { $stop->($capture); 1 }
           or push @{ $capture->{cleanup_errors} }, "stop interrupted capture: $@";
         my @startup = $capture->{startup_handles} ? @{ $capture->{startup_handles} } : ();
         _close_capture( $capture->{cleanup_errors}, @startup, @{$capture}{qw(output errors status_pipe)} );
+    }
 
+    for my $active (@active) {
+        my ( $pid, $capture ) = @{$active};
         if ( !$capture->{reaped} ) {
-            my $waited = eval {
-                $capture->{supervisor_status} = _wait_child( $capture->{pid} );
-                $capture->{reaped}            = 1;
-                1;
-            };
+            my $waited = eval { _reap_until( $capture, $deadline ); 1 };
             push @{ $capture->{cleanup_errors} }, $@ if !$waited;
         }
         warn "capture cleanup: $_\n" for @{ $capture->{cleanup_errors} };
-        delete $ACTIVE{$pid};
+        delete $ACTIVE{$pid} if $capture->{reaped};
     }
     return;
 }
