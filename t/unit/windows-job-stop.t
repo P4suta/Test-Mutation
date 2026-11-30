@@ -76,6 +76,9 @@ fake_sleep(DWORD milliseconds)
 #define QueryInformationJobObject fake_query
 #define GetTickCount64 fake_ticks
 #define Sleep fake_sleep
+#ifndef PROC_THREAD_ATTRIBUTE_JOB_LIST
+#define PROC_THREAD_ATTRIBUTE_JOB_LIST ProcThreadAttributeValue(13, FALSE, TRUE, FALSE)
+#endif
 #include "native/job.h"
 
 static void
