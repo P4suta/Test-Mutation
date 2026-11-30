@@ -9,9 +9,8 @@ my $capture = BoundedWindowsProcessCapture->can('_capture');
 sub observe ( $job, %arg ) {
     no warnings qw(once redefine);
     my $clock = delete $arg{clock};
-    my $time  = \&Time::HiRes::time;
-    local *Test::Mutation::Pool::Windows::_wait = sub { return };    ## no critic (Variables::ProtectPrivateVars)
-    local *Time::HiRes::time = $clock || $time;
+    local *Test::Mutation::Pool::Windows::_wait = sub { return };                                 ## no critic (Variables::ProtectPrivateVars)
+    local $BoundedWindowsProcessCapture::NOW    = $clock || $BoundedWindowsProcessCapture::NOW;
     return $capture->( $job, bless( {}, 'BoundedWindowsCapturePort' ), { output_limit => 8, timeout => 2, %arg } );
 }
 
@@ -33,7 +32,7 @@ is $result,
   'both Windows streams spend one output budget before overflow';
 is $overflow->ended, 1, 'overflow ends the whole Windows job once';
 
-my @ticks = ( 0, 1, 1 );
+my @ticks   = ( 0, 1, 1 );
 my $timeout = BoundedWindowsCaptureProcess->new(
     streams => [ [ [undef] ], [ [undef] ] ],
     pending => [1],
