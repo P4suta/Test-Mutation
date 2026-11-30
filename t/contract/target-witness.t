@@ -304,7 +304,8 @@ subtest 'placing a replacement preserves the witness position around a changed s
                 is $bytes, $prefix . $suffix, 'a source-reading test receives the exact replacement';
             }
             else {
-                like $bytes, qr/\A\Q$prefix\EUNITCHECK\{.*\}\Q$suffix\E\z/s,
+                my $resolver = $^O eq 'MSWin32' ? qr/BEGIN\{.*\}/s : qr//;
+                like $bytes, qr/\A\Q$prefix\E${resolver}UNITCHECK\{.*\}\Q$suffix\E\z/s,
                   'the copied module retains the original statement boundary or the start of the covering replacement';
             }
             like Test::Mutation::Source::read_bytes($spec), qr/^placed\t1$/m,
