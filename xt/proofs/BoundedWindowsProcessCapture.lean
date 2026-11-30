@@ -66,6 +66,9 @@ theorem outputLimitRequestsJobEnd : endRequested .outputLimit = true := by
 theorem deadlineRequestsJobEnd : endRequested .deadline = true := by
   simp [endRequested, deadlineRequestsEnd]
 
+theorem deadlineUsesMonotonicTime : monotonicDeadline = true := by
+  simp [monotonicDeadline]
+
 theorem rootExitRequestsJobEnd : endRequested .rootExit = true := by
   simp [endRequested, rootExitRequestsEnd]
 

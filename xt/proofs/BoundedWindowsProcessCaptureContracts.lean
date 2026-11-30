@@ -16,6 +16,9 @@ example : endRequested .outputLimit = true :=
 example : endRequested .deadline = true :=
   deadlineRequestsJobEnd
 
+example : monotonicDeadline = true :=
+  deadlineUsesMonotonicTime
+
 example : endRequested .rootExit = true :=
   rootExitRequestsJobEnd
 
@@ -45,6 +48,7 @@ example :
 #print axioms BoundedWindowsProcessCapture.retainedBytesWithinSharedBudget
 #print axioms BoundedWindowsProcessCapture.outputLimitRequestsJobEnd
 #print axioms BoundedWindowsProcessCapture.deadlineRequestsJobEnd
+#print axioms BoundedWindowsProcessCapture.deadlineUsesMonotonicTime
 #print axioms BoundedWindowsProcessCapture.rootExitRequestsJobEnd
 #print axioms BoundedWindowsProcessCapture.creationContainsRoot
 #print axioms BoundedWindowsProcessCapture.activeDescendantsRetry
