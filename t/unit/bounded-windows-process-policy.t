@@ -43,4 +43,12 @@ my $timed = observe( $timeout, timeout => 0.5, clock => sub { return shift @tick
 is [ $timed->@{qw(timed_out overflowed)}, $timeout->ended ], [ 1, 0, 1 ],
   'the deadline ends the whole Windows job once';
 
+my $completed = BoundedWindowsCaptureProcess->new(
+    streams => [ [ ['out'], [undef] ], [ ['err'], [undef] ] ],
+    exit    => 7,
+);
+my $normal = observe($completed);
+is [ $normal->@{qw(exit stdout stderr timed_out overflowed)}, $completed->ended ],
+  [ 7, 'out', 'err', 0, 0, 1 ], 'root exit ends the whole Windows job once';
+
 done_testing;
