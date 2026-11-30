@@ -226,8 +226,12 @@ sub _finish {
         _close_capture( $capture->{cleanup_errors}, @{$capture}{qw(output errors)} );
     }
     my $status;
-    eval { $status = _wait_child( $capture->{pid} ); 1 } or push @{ $capture->{cleanup_errors} }, $@;
-    $capture->{reaped} = 1;
+    my $waited = eval {
+        $status = _wait_child( $capture->{pid} );
+        $capture->{reaped} = 1;
+        1;
+    };
+    push @{ $capture->{cleanup_errors} }, $@ if !$waited;
     if ( !$drained ) {
         warn "capture cleanup: $_\n" for @{ $capture->{cleanup_errors} };
         die $primary;
