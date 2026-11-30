@@ -69,13 +69,15 @@ PERL
 
 subtest 'the gate rejects capture in reachable support without scanning unrelated helpers' => sub {
     my $root = File::Temp::tempdir( CLEANUP => 1 );
-    write_source( $root, 't/a.t',             "use Used;\n" );
+    write_source( $root, 't/a.t',             "use Used; use External;\n" );
     write_source( $root, 't/fixtures/skip.t', "use Unused;\n" );
     write_source( $root, 't/lib/Used.pm',     "package Used; use Nested; open STDERR, '>', \\my \$errors; 1;\n" );
     write_source( $root, 't/lib/Nested.pm',   "package Nested; 1;\n" );
     write_source( $root, 't/lib/Unused.pm',   "package Unused; open STDOUT, '>', 'unused.out'; 1;\n" );
+    write_source( $root, 'xt/support/lib/External.pm', "package External; 1;\n" );
     my $files = SelfMutationCaptureGate::reachable_files( $root, ['t/**/*.t'], ['t/fixtures/**'] );
-    is $files, [ 't/a.t', 't/lib/Nested.pm', 't/lib/Used.pm' ], 'only selected tests and their support modules';
+    is $files, [ 't/a.t', 't/lib/Nested.pm', 't/lib/Used.pm', 'xt/support/lib/External.pm' ],
+      'only selected tests and their support modules';
     my @found;
 
     for my $file (@$files) {
