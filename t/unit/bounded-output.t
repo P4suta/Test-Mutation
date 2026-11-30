@@ -16,6 +16,12 @@ like dies { print {$stdout} q{!} }, qr/\Acaptured output exceeds 8-byte limit\n\
   'one byte beyond the shared limit is rejected';
 is [ $capture->stdout, $capture->stderr ], [ 'abcd', 'WXYZ' ], 'a rejected write retains no partial content';
 
+my $appended = BoundedOutput->new( limit => 4 );
+my ($append_handle) = $appended->handles;
+print {$append_handle} 'ab';
+print {$append_handle} 'cd';
+is $appended->stdout, 'abcd', 'successive writes append within one stream';
+
 my $formatted = BoundedOutput->new( limit => 7 );
 my ($format_handle) = $formatted->handles;
 ok printf( {$format_handle} '%s:%02d', 'item', 7 ), 'the output handle accepts formatted text';
