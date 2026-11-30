@@ -159,7 +159,7 @@ my $exceptions = {
       'the generated POSIX descriptor probe loads no project module and prints one bounded line',
 };
 Gate::findings( 'self-mutation capture', SelfMutationCaptureGate::apply_exceptions( \@found, $exceptions ) );
-Gate::checked( 'self-mutation files', scalar @$files, at_least => 80 );
+Gate::checked( 'self-mutation files', scalar @$files, at_least => 250 );
 Gate::checked( 'capture patterns',    25,             at_least => 25 );
 
 done_testing;
