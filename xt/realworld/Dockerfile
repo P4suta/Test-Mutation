@@ -37,6 +37,12 @@ ENTRYPOINT ["sh", "-ec", "\
     exit \"$status\"", "sh"]
 CMD ["measure"]
 
+FROM measure-self AS campaign
+USER 0:0
+RUN apt-get update && apt-get install --yes --no-install-recommends jq=1.7.1-6+deb13u4 time=1.9-0.2+b1 \
+    && rm -rf /var/lib/apt/lists/*
+USER 1000:1000
+
 FROM perl@sha256:cc3e7edf000b83217e8979124d9575409391bb07312b08c4ea237e2d3acb0046 AS perl5101
 FROM perl@sha256:21171e4d8839f510a179e3dab25b22d9b784dce99a176e5f2fde99ec3f6f55db AS perl5144
 FROM perl@sha256:708db9aa3c47f46ea896ddec1677cc3055c90ac6313e0798b81aaf446eab9796 AS perl5184

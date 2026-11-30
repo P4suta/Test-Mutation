@@ -23,7 +23,7 @@ case "${common}" in
 esac
 common=$(cd "${common}" && pwd -P)
 
-image=$(docker build --quiet --target measure-self --file xt/realworld/Dockerfile .)
+image=$(docker build --quiet --target campaign --file xt/realworld/Dockerfile .)
 case "${image}" in
 sha256:*) digest=${image#sha256:} ;;
 *) exit 1 ;;
