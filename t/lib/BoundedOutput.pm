@@ -1,6 +1,8 @@
 package BoundedOutput;
 use v5.36;
+use Encode ();
 use Symbol ();
+use utf8   ();
 
 sub new ( $class, %arg ) {
     return bless {
@@ -20,9 +22,14 @@ sub handles ($self) {
     return map { $self->_handle($_) } qw(stdout stderr);
 }
 
+sub _byte_length ($content) {
+    return length $content if !utf8::is_utf8($content);
+    return length Encode::encode_utf8($content);
+}
+
 sub _append ( $self, $stream, @values ) {
     my $content = join q{}, @values;
-    my $length  = length $content;
+    my $length  = _byte_length($content);
     die "captured output exceeds $self->{limit}-byte limit\n" if $self->{used} + $length > $self->{limit};
     $self->{content}{$stream} .= $content;
     $self->{used} += $length;
