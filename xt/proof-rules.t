@@ -398,8 +398,13 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
     like $windows_rules, qr/def rootExitRequestsEnd : Bool := true/, 'root exit requests end_job';
     like $windows_rules, qr/def jobAssignedAtCreation : Bool := true/,
       'the root joins the non-breakaway Job at creation';
+    like $windows_rules, qr/def extendedStartupInfoPresent : Bool := true/,
+      'CreateProcess activates the Job attribute list';
+    like $windows_rules, qr/def jobBreakawayDisabled : Bool := true/, 'the child cannot opt out of its Job';
     like $windows_rules, qr/def stopWaitsForNoActiveProcesses : Bool := true/,
       'native Job cleanup waits for every assigned process';
+    like $windows_rules, qr/def activeProcessesRetry : Bool := true/,
+      'positive active process counts retry the Job query';
 
     for my $case (
         [
@@ -422,6 +427,19 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
             'if (!accounting.ActiveProcesses)',
             'if (accounting.ActiveProcesses)',
             qr/stopWaitsForNoActiveProcesses : Bool := false/
+        ],
+        [
+            'native',
+            'EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT',
+            '0 | CREATE_UNICODE_ENVIRONMENT',
+            qr/extendedStartupInfoPresent : Bool := false/
+        ],
+        [ 'native', 'Sleep(1);', 'return ERROR_BUSY;', qr/activeProcessesRetry : Bool := false/ ],
+        [
+            'native',
+            'EXTENDED_STARTUPINFO_PRESENT |',
+            'EXTENDED_STARTUPINFO_PRESENT | CREATE_BREAKAWAY_FROM_JOB |',
+            qr/jobBreakawayDisabled : Bool := false/
         ],
       )
     {
