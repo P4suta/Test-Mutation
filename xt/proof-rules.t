@@ -387,7 +387,8 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
       'a wall-clock deadline reaches the formal rule';
 
     my $unbounded_cleanup = $capture;
-    $unbounded_cleanup =~ s/\$cleanup_deadline = _now\(\) \+ \$CLEANUP_TIMEOUT;/\$cleanup_deadline = undef;/
+    $unbounded_cleanup =~
+      s/\$state->\{cleanup_deadline\} = _now\(\) \+ \$CLEANUP_TIMEOUT if !defined \$state->\{cleanup_deadline\};/\$state->{cleanup_deadline} = undef if !defined \$state->{cleanup_deadline};/
       or die 'missing cleanup deadline';
     like ProofRules::capture_lean($unbounded_cleanup), qr/boundedCleanupDrain : Bool := false/,
       'removing one cleanup deadline reaches the formal rule';
@@ -400,7 +401,12 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
             'waitpid $capture->{pid}, 0',
             qr/nonblocking capture observation/
         ],
-        [ 'my $waited = eval {', '$capture->{reaped} = 1; my $waited = eval {', qr/confirmed capture reap/, '_finish' ],
+        [
+            'my $waited = eval {',
+            '$capture->{reaped} = 1; my $waited = eval {',
+            qr/confirmed supervisor reap/,
+            '_finish'
+        ],
       )
     {
         my ( $before, $after, $failure, $scope ) = @$case;
@@ -427,6 +433,7 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
       'each Windows stream spends one shared budget';
     like $windows_rules, qr/def overflowRequestsEnd : Bool := true/, 'overflow requests end_job';
     like $windows_rules, qr/def deadlineRequestsEnd : Bool := true/, 'the deadline requests end_job';
+    like $windows_rules, qr/def monotonicDeadline : Bool := true/,   'the Windows deadline uses a monotonic clock';
     like $windows_rules, qr/def rootExitRequestsEnd : Bool := true/, 'root exit requests end_job';
     like $windows_rules, qr/def jobAssignedAtCreation : Bool := true/,
       'the root joins the non-breakaway Job at creation';
@@ -446,8 +453,12 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
             qr/count > remaining/
         ],
         [ 'perl', '$state->{remaining} -= $kept', '$state->{remaining} += $kept', qr/remaining \+ kept/ ],
-        [ 'perl', '$state->{overflowed} ||',      '!$state->{overflowed} ||', qr/overflowRequestsEnd : Bool := false/ ],
-        [ 'perl', '$remaining <= 0',              '$remaining > 0',           qr/deadlineRequestsEnd : Bool := false/ ],
+        [
+            'perl',                'Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() )',
+            'Time::HiRes::time()', qr/monotonicDeadline : Bool := false/
+        ],
+        [ 'perl', '$state->{overflowed} ||', '!$state->{overflowed} ||', qr/overflowRequestsEnd : Bool := false/ ],
+        [ 'perl', '$remaining <= 0',         '$remaining > 0',           qr/deadlineRequestsEnd : Bool := false/ ],
         [
             'perl',
             'defined $exit && !$ended_job',
@@ -501,7 +512,7 @@ subtest 'bounded capture proofs have independent generated inputs' => sub {
     is system( $^X, 'xt/bin/measurement-proof-rules', $directory ), 0,
       'the proof input generator accepts the bounded capture source';
     for my $name (
-        qw(BoundedProcessCaptureRules OverRetainedCaptureRead GrowingCaptureBudget MissedCaptureOverflow PositiveCaptureGroup UnconfirmedCaptureGroup ReapedCaptureGroup NormalCompletionStop ReusedCaptureGroup BoundedWindowsProcessCaptureRules OverRetainedWindowsRead GrowingWindowsBudget MissedWindowsOverflowEnd MissedWindowsDeadlineEnd MissedWindowsRootExitEnd RootOnlyWindowsJobStop MissingExtendedStartupInfo RetrylessWindowsJobStop BreakawayWindowsJob)
+        qw(BoundedProcessCaptureRules OverRetainedCaptureRead GrowingCaptureBudget MissedCaptureOverflow PositiveCaptureGroup UnconfirmedCaptureGroup ReapedCaptureGroup LateCaptureRegistration StartupConfirmedChild StartupUnconfirmedGroup UnreapedStartupFailure PrematureSupervisorObservation MissingWorkerStatusStop MissingWorkerStatusChannel PrematureSupervisorReap UnwaitedWorkerStatus ReleasedSupervisorToken WallClockCaptureDeadline UnboundedCaptureCleanup BoundedWindowsProcessCaptureRules OverRetainedWindowsRead GrowingWindowsBudget WallClockWindowsDeadline MissedWindowsOverflowEnd MissedWindowsDeadlineEnd MissedWindowsRootExitEnd RootOnlyWindowsJobStop MissingExtendedStartupInfo RetrylessWindowsJobStop BreakawayWindowsJob)
       )
     {
         my $path = "$directory/$name.lean";
