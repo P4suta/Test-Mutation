@@ -236,6 +236,32 @@ sub apply_exceptions ( $findings, $exceptions ) {
     return \@blocking;
 }
 
+sub _opened_unbounded_handle ( $document, $current, $handle ) {
+    my ($current_token) = _significant_tokens($current);
+    my $current_scope = _lexical_scope($current);
+    for my $statement ( @{ $document->find('PPI::Statement') || [] } ) {
+        next if $statement == $current;
+        my @tokens = _significant_tokens($statement);
+        next if !@tokens || !_before( $tokens[0], $current_token );
+        next if !_visible_from( _lexical_scope($statement), $current_scope );
+        my ($open_index) = grep {
+                 $tokens[$_]->isa('PPI::Token::Word')
+              && $tokens[$_]->content eq 'open'
+              && _nearest_statement( $tokens[$_] ) == $statement
+        } 0 .. $#tokens;
+        next if !defined $open_index;
+        my ($mode_index) = grep { _value( $tokens[$_] ) =~ /\A>>?\z/ } $open_index + 1 .. $#tokens;
+        next if !defined $mode_index;
+        my ($opened) = reverse map { $_->content }
+          grep { $_->isa('PPI::Token::Symbol') } @tokens[ $open_index + 1 .. $mode_index - 1 ];
+        next if !defined $opened || $opened ne $handle;
+        next
+          if $statement->content =~ /(?:\bFile::Spec->devnull(?:[(][)])?|['"]\/dev\/null['"])\s*[)]?\s*(?:or\b|;|\z)/;
+        return 1;
+    }
+    return 0;
+}
+
 sub _open_violation ( $path, $document, $statement ) {
     my @tokens = _significant_tokens($statement);
     my ($open_index) = grep {
@@ -256,12 +282,18 @@ sub _open_violation ( $path, $document, $statement ) {
         return if !defined $handle || !_slurps( $document, $handle );
         return "$path:" . _line( $tokens[$open_index] ) . ' captures a child through an unbounded single pipe';
     }
-    return if $mode !~ /\A>/ || $mode =~ /\A>&/;
-
     my ($stream) = map { $tokens[$_]->content }
       grep { $tokens[$_]->isa('PPI::Token::Word') && $tokens[$_]->content =~ /\A(?:STDOUT|STDERR)\z/ }
       $open_index + 1 .. $mode_index - 1;
     return if !defined $stream;
+    if ( $mode =~ /\A>&/ ) {
+        my ($handle) = map { $_->content }
+          grep { $_->isa('PPI::Token::Symbol') } @tokens[ $mode_index + 1 .. $#tokens ];
+        return if !defined $handle || !_opened_unbounded_handle( $document, $statement, $handle );
+        return "$path:" . _line( $tokens[$open_index] ) . " binds $stream to an unbounded handle";
+    }
+    return if $mode !~ /\A>/;
+
     return
       if $statement->content =~ /(?:\bFile::Spec->devnull(?:[(][)])?|['"]\/dev\/null['"])\s*[)]?\s*(?:or\b|;|\z)/;
 
@@ -282,6 +314,10 @@ sub violations ( $path, $code ) {
         push @violations, "$path:" . _line($command) . ' captures a command through an unbounded command substitution';
     }
     for my $word ( @{ $document->find('PPI::Token::Word') || [] } ) {
+        if ( $word->content =~ /(?:\A|::)readpipe\z/ ) {
+            push @violations, "$path:" . _line($word) . ' captures a command through unbounded readpipe';
+            next;
+        }
         next if $word->content !~ /(?:\A|::)open3\z/;
         push @violations, "$path:" . _line($word) . ' captures a child through unbounded open3 pipes';
     }
