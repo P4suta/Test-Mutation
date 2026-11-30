@@ -6,6 +6,7 @@ use File::Find  ();
 use File::Path  ();
 use File::Temp  ();
 use Exporter 'import';
+use lib 't/lib';
 use Test2::API              qw(context);
 use Test::Mutation          ();
 use Test::Mutation::Signals ();
