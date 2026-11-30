@@ -41,7 +41,7 @@ sub _open_violation ( $path, $statement ) {
       grep { $tokens[$_]->isa('PPI::Token::Word') && $tokens[$_]->content =~ /\A(?:STDOUT|STDERR)\z/ }
       $open_index + 1 .. $mode_index - 1;
     return if !defined $stream;
-    return if $statement->content =~ /\bFile::Spec->devnull\b/;
+    return if $statement->content =~ /\bFile::Spec->devnull(?:[(][)])?\s*[)]?\s*(?:or\b|;|\z)/;
 
     my $target = join q{}, map { $_->content } @tokens[ $mode_index + 1 .. $#tokens ];
     my $kind   = $target =~ /\\(?:my)?\$/ ? 'scalar' : 'regular file';
