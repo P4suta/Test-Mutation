@@ -90,5 +90,21 @@ subtest 'native cwd bytes combine with a Unicode relative PATH entry' => sub {
     is [ $native->@{qw(exit overflowed timed_out)} ], [ 23, 0, 0 ], 'the relative command runs inside the native cwd';
 };
 
+subtest 'Windows quoting preserves every supported argument shape' => sub {
+    my @arguments = ( q{}, 'a b', "trail \\", 'a"b' );
+    my $quoted    = capture_windows_process(
+        command => [
+            $^X, '-e', 'binmode STDOUT; print join q{|}, map { length($_) . q{:} . unpack(q{H*}, $_) } @ARGV',
+            @arguments
+        ],
+        cwd          => Cwd::getcwd(),
+        input        => q{},
+        output_limit => 128,
+        timeout      => 5,
+    );
+    is $quoted->{stdout}, '0:|3:612062|7:747261696c205c|3:612262',
+      'empty, spaced, trailing-backslash, and embedded-quote arguments arrive unchanged';
+};
+
 Gate::checked( 'bounded Windows process capture cases', 4, at_least => 4 );
 done_testing;
