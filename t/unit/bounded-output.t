@@ -47,4 +47,12 @@ like dies { print {$closed_handle} 'lost' }, qr/\Acaptured stdout is closed\n\z/
 ok print( {$open_handle} 'kept' ), 'closing one stream leaves the other stream open';
 is [ $closing->stdout, $closing->stderr ], [ q{}, 'kept' ], 'only content from the open stream is retained';
 
+my $unicode = BoundedOutput->new( limit => 3 );
+my ( $unicode_output, $unicode_error ) = $unicode->handles;
+my $wide = chr 0x3042;
+ok print( {$unicode_output} $wide ), 'one three-byte UTF-8 character fits the limit';
+like dies { print {$unicode_error} q{!} }, qr/\Acaptured output exceeds 3-byte limit\n\z/,
+  'the next byte is rejected after one three-byte character';
+is [ $unicode->stdout, $unicode->stderr ], [ $wide, q{} ], 'the captured streams retain the character without overflow';
+
 done_testing;
