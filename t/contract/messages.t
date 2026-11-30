@@ -202,11 +202,17 @@ sub pooled (%task) {
 
 # A test that fails before it has its own streams writes to standard error of the driver, which is the one of this file.
 sub on_standard_error ($code) {
-    open my $saved, '>&', \*STDERR              or die "save: $!";
-    open STDERR,    '>',  "$scratch/driver.err" or die "redirect: $!";
-    $code->();
-    open STDERR, '>&', $saved or die "restore: $!";
-    return Sources::slurp("$scratch/driver.err");
+    my $result = capture_owned_process(
+        output_limit => 4 * 1024 * 1024,
+        timeout      => 30,
+        code         => sub {
+            $code->();
+            return 0;
+        },
+    );
+    die "driver capture failed\n"
+      if $result->{signal} || $result->{overflowed} || $result->{timed_out} || $result->{cleanup_errors}->@*;
+    return $result->{stderr};
 }
 
 # A process of its own that loads the shim with a specification, and what it writes.
