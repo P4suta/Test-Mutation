@@ -485,7 +485,8 @@ sub check_capture_signal_paths ($capture) {
 sub capture_normal_stop ($capture) {
     my $finish = body( $capture, '_finish' );
     die 'unknown confirmed capture reap'
-      unless $finish =~ /my\$waited=eval\{\$status=_wait_child\(\$capture->\{pid\}\);\$capture->\{reaped\}=1;1;\};/;
+      unless $finish =~ /my\$waited=eval\{\$status=_wait_child\(\$capture->\{pid\}\);\$capture->\{reaped\}=1;1;\};/
+      && count_fragment( $finish, '$capture->{reaped}=1;' ) == 1;
     my $normal = index( $finish, '_stop($capture);my$status;' ) >= 0 ? 1 : 0;
     die 'unknown capture stop path' unless count_fragment( $finish, '_stop($capture)' ) == 2 + $normal;
     return $normal;
