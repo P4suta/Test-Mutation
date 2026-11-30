@@ -603,6 +603,16 @@ sub capture_startup_lifecycle_rules ($capture) {
     );
 }
 
+sub capture_operations_known (@operations) {
+    my %count;
+    ++$count{$_} for @operations;
+    return 0 if grep { $_ ne 'CORE::kill' && $_ ne 'waitpid' } keys %count;
+    return
+         ( $count{'CORE::kill'} || 0 ) == 9
+      && ( $count{waitpid} || 0 ) >= 2
+      && ( $count{waitpid} || 0 ) <= 3;
+}
+
 sub check_capture_identity_operations ($capture) {
     my $child     = body( $capture, '_become_supervisor' );
     my $supervise = body( $capture, '_supervise_worker' );
@@ -655,11 +665,7 @@ sub check_capture_identity_operations ($capture) {
       );
 
     my @operations = sort map { $_->content } process_calls($capture);
-    die 'unverified capture process call: ' . join( q{ }, @operations )
-      unless grep( { $_ ne 'CORE::kill' && $_ ne 'waitpid' } @operations ) == 0
-      && grep( { $_ eq 'CORE::kill' } @operations ) == 9
-      && grep( { $_ eq 'waitpid' } @operations ) >= 2
-      && grep( { $_ eq 'waitpid' } @operations ) <= 3;
+    die 'unverified capture process call: ' . join( q{ }, @operations ) if !capture_operations_known(@operations);
     die 'unknown capture signal adapter'
       if index( compact($capture), 'our$DELIVER=sub{returnCORE::kill$_[0],$_[1]};' ) < 0;
     my $clock = body( $capture, '_now' );
