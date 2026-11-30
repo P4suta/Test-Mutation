@@ -1,31 +1,37 @@
 package Discovery::Project;
 use v5.36;
-use Cwd         ();
-use Digest::SHA ();
-use Fcntl       qw(LOCK_EX LOCK_NB LOCK_UN);
-use File::Copy  ();
-use File::Find  ();
-use File::Path  ();
-use File::Temp  ();
-use POSIX       ();
-use Time::HiRes ();
-use Discovery::Child;
+use Cwd                   ();
+use Digest::SHA           ();
+use Fcntl                 qw(LOCK_EX LOCK_NB LOCK_UN);
+use File::Copy            ();
+use File::Find            ();
+use File::Path            ();
+use File::Temp            ();
+use Time::HiRes           ();
+use BoundedProcessCapture qw(capture_owned_process);
 use Discovery::Registration;
 
 # A generated project stands in a scratch directory of its own, next to the registry of the processes its tests start.
 # The scratch directory holds every file of a case, so one removal ends the case.
 
-my $GRACE_SECONDS     = 1;
-my $PROVE_SECONDS     = 30;
-my $REGISTRATION_FILE = Cwd::abs_path( $INC{'Discovery/Registration.pm'} );
-my %OUTSIDE           = map { $_ => 1 } '.mutation', 'mutation-report', '.git';
+my $GRACE_SECONDS      = 1;
+my $PROVE_SECONDS      = 30;
+my $PROVE_OUTPUT_LIMIT = 1024 * 1024;
+my $REGISTRATION_FILE  = Cwd::abs_path( $INC{'Discovery/Registration.pm'} );
+my %OUTSIDE            = map { $_ => 1 } '.mutation', 'mutation-report', '.git';
 my %OWNER;
 my %PENDING;
 
 sub new ( $class, %arg ) {
     my $scratch = Cwd::abs_path( File::Temp::tempdir( 'discovery-XXXXXX', TMPDIR => 1 ) );
     my $name    = defined $arg{name} ? $arg{name} : 'project';
-    my $self    = bless { scratch => $scratch, root => "$scratch/$name", registry => "$scratch/registry", count => 0 },
+    my $self    = bless {
+        scratch            => $scratch,
+        root               => "$scratch/$name",
+        registry           => "$scratch/registry",
+        count              => 0,
+        prove_output_limit => $arg{prove_output_limit},
+      },
       $class;
     File::Path::make_path( $self->{root}, $self->{registry} );
     $OWNER{$scratch} = $$;
@@ -129,31 +135,6 @@ sub proves ( $self, @arguments ) {
     return $self->proves_with( '-l', @arguments );
 }
 
-sub _end_prove_group () {
-    my $pid = $$;
-    kill 'KILL', -$pid if $pid > 1 && getpgrp(0) == $pid;
-    return POSIX::_exit(126);
-}
-
-sub _run_prove ( $root, $script, @arguments ) {
-    setpgrp( 0, 0 ) or POSIX::_exit(126);
-    my $prove = fork;
-    POSIX::_exit(126) unless defined $prove;
-    if ( !$prove ) {
-        chdir $root or POSIX::_exit(126);
-
-        # A test that reads its standard input waits for a terminal, which the tool never gives it.
-        open STDIN, '<', '/dev/null' or POSIX::_exit(126);
-        exec {$^X} $^X, $script, @arguments or POSIX::_exit(127);
-    }
-
-    # The leader stays in its own group until prove exits or reaches its deadline.
-    local $SIG{ALRM} = sub { _end_prove_group() };
-    alarm $PROVE_SECONDS;
-    Discovery::Child::observe( $prove, 0 );
-    return _end_prove_group();
-}
-
 # The verdict of prove with the given arguments alone, for a launch without the library switch.
 sub proves_with ( $self, @arguments ) {
     my $script = "$self->{scratch}/prove.pl";
@@ -162,21 +143,17 @@ sub proves_with ( $self, @arguments ) {
         print {$handle} $PROVE or die "write $script: $!";
         close $handle          or die "close $script: $!";
     }
-    my $pid = open my $result, q{-|};
-    die "fork: $!"                                   if !defined $pid;
-    _run_prove( $self->{root}, $script, @arguments ) if !$pid;
-
-    # A test may loop under a mutant, and prove waits for it without a limit of its own.
-    my @lines = eval {
-        local $SIG{ALRM} = sub { die "the time of prove is over\n" };
-        alarm $PROVE_SECONDS;
-        my @read = readline $result;
-        alarm 0;
-        @read;
-    };
-    alarm 0;
-    close $result or 1;
-    return { map { /\A(.*)\t(pass|fail)\n\z/ ? ( $1 => $2 ) : () } @lines };
+    my $captured = capture_owned_process(
+        output_limit => defined $self->{prove_output_limit} ? $self->{prove_output_limit} : $PROVE_OUTPUT_LIMIT,
+        timeout      => $PROVE_SECONDS,
+        code         => sub {
+            chdir $self->{root} or die "chdir $self->{root}: $!\n";
+            exec {$^X} $^X, $script, @arguments or die "exec prove: $!\n";
+        },
+    );
+    die join( "\n", $captured->{cleanup_errors}->@* ) . "\n" if $captured->{cleanup_errors}->@*;
+    return {} if $captured->{overflowed} || $captured->{timed_out};
+    return { map { /\A(.*)\t(pass|fail)\z/ ? ( $1 => $2 ) : () } split /\n/, $captured->{stdout} };
 }
 
 sub text ( $self, $path ) {
