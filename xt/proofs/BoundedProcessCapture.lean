@@ -107,6 +107,57 @@ theorem deadlinesUseMonotonicTime : monotonicDeadline = true := by
 theorem cleanupDrainHasFiniteBound : boundedCleanupDrain = true := by
   simp [boundedCleanupDrain]
 
+theorem startupHandshakeHasFiniteWait : startupHandshakeFinite = true := by
+  simp [startupHandshakeFinite]
+
+theorem boundedReapUsesNonblockingPolling : reapUsesNonblockingWait = true := by
+  simp [reapUsesNonblockingWait]
+
+theorem boundedReapUsesMonotonicTime : reapUsesMonotonicDeadline = true := by
+  simp [reapUsesMonotonicDeadline]
+
+theorem interruptedReapStillChecksDeadline : reapChecksDeadlineAfterInterrupt = true := by
+  simp [reapChecksDeadlineAfterInterrupt]
+
+theorem startupObservationUsesSharedDeadline : startupObservationChecksDeadline = true := by
+  simp [startupObservationChecksDeadline]
+
+theorem startupSignalFailureRemainsRetryable : startupStopRetriesDeliveryFailure = true := by
+  simp [startupStopRetriesDeliveryFailure]
+
+inductive CleanupPath where
+  | startupFailure
+  | normalFinish
+  | exceptionalFinish
+  | activeExit
+
+def cleanupPathSharesDeadline : CleanupPath → Bool
+  | .startupFailure => startupFailureSharesDeadline
+  | .normalFinish => finishSharesDeadline
+  | .exceptionalFinish => finishSharesDeadline
+  | .activeExit => activeCleanupSharesDeadline
+
+theorem startupFailureUsesSharedDeadline : cleanupPathSharesDeadline .startupFailure = true := by
+  simp [cleanupPathSharesDeadline, startupFailureSharesDeadline]
+
+theorem finishUsesSharedDeadline :
+    cleanupPathSharesDeadline .normalFinish = true ∧
+      cleanupPathSharesDeadline .exceptionalFinish = true := by
+  simp [cleanupPathSharesDeadline, finishSharesDeadline]
+
+theorem activeExitUsesSharedDeadline : cleanupPathSharesDeadline .activeExit = true := by
+  simp [cleanupPathSharesDeadline, activeCleanupSharesDeadline]
+
+theorem everyCleanupPathUsesBoundedReap (path : CleanupPath) :
+    cleanupPathSharesDeadline path = true ∧
+      reapUsesNonblockingWait = true ∧
+      reapUsesMonotonicDeadline = true ∧
+      reapChecksDeadlineAfterInterrupt = true := by
+  cases path <;>
+    simp [cleanupPathSharesDeadline, startupFailureSharesDeadline, finishSharesDeadline,
+      activeCleanupSharesDeadline, reapUsesNonblockingWait, reapUsesMonotonicDeadline,
+      reapChecksDeadlineAfterInterrupt]
+
 inductive CapturePhase where
   | starting
   | supervising

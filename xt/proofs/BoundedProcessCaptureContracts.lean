@@ -55,6 +55,42 @@ example : monotonicDeadline = true :=
 example : boundedCleanupDrain = true :=
   cleanupDrainHasFiniteBound
 
+example : startupHandshakeFinite = true :=
+  startupHandshakeHasFiniteWait
+
+example : reapUsesNonblockingWait = true :=
+  boundedReapUsesNonblockingPolling
+
+example : reapUsesMonotonicDeadline = true :=
+  boundedReapUsesMonotonicTime
+
+example : reapChecksDeadlineAfterInterrupt = true :=
+  interruptedReapStillChecksDeadline
+
+example : startupObservationChecksDeadline = true :=
+  startupObservationUsesSharedDeadline
+
+example : startupStopRetriesDeliveryFailure = true :=
+  startupSignalFailureRemainsRetryable
+
+example : cleanupPathSharesDeadline .startupFailure = true :=
+  startupFailureUsesSharedDeadline
+
+example :
+    cleanupPathSharesDeadline .normalFinish = true ∧
+      cleanupPathSharesDeadline .exceptionalFinish = true :=
+  finishUsesSharedDeadline
+
+example : cleanupPathSharesDeadline .activeExit = true :=
+  activeExitUsesSharedDeadline
+
+example (path : CleanupPath) :
+    cleanupPathSharesDeadline path = true ∧
+      reapUsesNonblockingWait = true ∧
+      reapUsesMonotonicDeadline = true ∧
+      reapChecksDeadlineAfterInterrupt = true :=
+  everyCleanupPathUsesBoundedReap path
+
 example : captureStep .starting = .supervising :=
   registeredStartupBeginsSupervision
 
@@ -80,6 +116,16 @@ example : captureStep .stoppingGroup = .supervisorReaped :=
 #print axioms BoundedProcessCapture.failedStartupReapsSupervisor
 #print axioms BoundedProcessCapture.deadlinesUseMonotonicTime
 #print axioms BoundedProcessCapture.cleanupDrainHasFiniteBound
+#print axioms BoundedProcessCapture.startupHandshakeHasFiniteWait
+#print axioms BoundedProcessCapture.boundedReapUsesNonblockingPolling
+#print axioms BoundedProcessCapture.boundedReapUsesMonotonicTime
+#print axioms BoundedProcessCapture.interruptedReapStillChecksDeadline
+#print axioms BoundedProcessCapture.startupObservationUsesSharedDeadline
+#print axioms BoundedProcessCapture.startupSignalFailureRemainsRetryable
+#print axioms BoundedProcessCapture.startupFailureUsesSharedDeadline
+#print axioms BoundedProcessCapture.finishUsesSharedDeadline
+#print axioms BoundedProcessCapture.activeExitUsesSharedDeadline
+#print axioms BoundedProcessCapture.everyCleanupPathUsesBoundedReap
 #print axioms BoundedProcessCapture.registeredStartupBeginsSupervision
 #print axioms BoundedProcessCapture.workerStatusPreservesLifetimeToken
 #print axioms BoundedProcessCapture.workerStatusStartsGroupStop
