@@ -89,10 +89,12 @@ subtest 'the Windows adapter supplies the same contract' => sub {
 subtest 'the Windows adapter distinguishes launch failure from capture failure' => sub {
     require BoundedWindowsProcessCapture;
     no warnings 'redefine';
-    local $BoundedCommandCapture::WINDOWS                        = 1;      ## no critic (Variables::ProhibitPackageVars)
-    local *BoundedWindowsProcessCapture::capture_windows_process = sub {
-        die "start Windows capture: Windows error 2\n";
-    };
+    local $BoundedCommandCapture::WINDOWS = 1;           ## no critic (Variables::ProhibitPackageVars)
+    local *Test::Mutation::Pool::Windows::_new_port =    ## no critic (Variables::ProtectPrivateVars)
+      sub { return bless {}, 'TestLaunchPort' };
+    local *Test::Mutation::Pool::Windows::_launch =      ## no critic (Variables::ProtectPrivateVars)
+      sub { return ( undef, 2 ) };
+    local %ENV = ( PATH => q{} );                        ## no critic (Variables::RequireLocalizedPunctuationVars)
     my $missing = capture_command(
         command      => ['missing.exe'],
         cwd          => $root,
