@@ -1,0 +1,29 @@
+#!/bin/sh
+set -eu
+
+events=${1}
+shift
+
+memory_counts() {
+	awk '
+		$1 == "oom" { exhausted = $2 }
+		$1 == "oom_kill" { killed = $2 }
+		END {
+			if (killed !~ /^[0-9]+$/ || (exhausted != "" && exhausted !~ /^[0-9]+$/)) exit 1
+			print exhausted, killed
+		}
+	' "${events}" || {
+		printf '%s\n' 'Cannot read the container memory event counters.' >&2
+		return 1
+	}
+}
+
+before=$(memory_counts)
+status=0
+"$@" || status=$?
+after=$(memory_counts)
+if [ "${before}" != "${after}" ]; then
+	printf '%s\n' 'The container ran out of memory during measurement.' >&2
+	exit 1
+fi
+exit "${status}"
