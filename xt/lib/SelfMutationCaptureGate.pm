@@ -29,14 +29,31 @@ sub _fixed_output_probe ($command) {
     return 0;
 }
 
-my %FIXED_PIPE_PROBE = (
-    process_snapshot => qr{,\s*'ps',\s*'-axo',\s*'pid=,command='},
-    repository_files => qr{,\s*'git',\s*'ls-files',\s*'--cached',\s*'--others',\s*'--exclude-standard',\s*'-z'},
-    windows_times    => qr{,\s*'powershell[.]exe',\s*'-NoProfile',\s*'-ExecutionPolicy',\s*'Bypass',\s*'-File'},
+my %FIXED_PIPE_PROBE = map { join( "\0", $_->[1]->@* ) => $_->[0] } (
+    [ process_snapshot => [ 'ps',  '-axo',     'pid=,command=' ] ],
+    [ repository_files => [ 'git', 'ls-files', '--cached', '--others', '--exclude-standard', '-z' ] ],
+    [
+        windows_times => [
+            'powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', '$script',
+            '$mode',          '$path',      '$epoch',           '@times'
+        ]
+    ],
 );
 
-sub _fixed_pipe_probe ($statement) {
-    return scalar grep { $statement =~ $_ } values %FIXED_PIPE_PROBE;
+sub _fixed_pipe_probe (@tokens) {
+    my @arguments;
+    for my $token (@tokens) {
+        my $value = _value($token);
+        last if $value eq 'or' || $value eq q{;};
+        push @arguments, $value if $value ne q{,};
+    }
+    return exists $FIXED_PIPE_PROBE{ join "\0", @arguments };
+}
+
+sub _nearest_statement ($element) {
+    my $parent = $element->parent;
+    $parent = $parent->parent while $parent && !$parent->isa('PPI::Statement');
+    return $parent;
 }
 
 sub _slurps ( $code, $handle ) {
@@ -114,7 +131,11 @@ sub apply_exceptions ( $findings, $exceptions ) {
 
 sub _open_violation ( $path, $code, $statement ) {
     my @tokens = _significant_tokens($statement);
-    my ($open_index) = grep { $tokens[$_]->isa('PPI::Token::Word') && $tokens[$_]->content eq 'open' } 0 .. $#tokens;
+    my ($open_index) = grep {
+             $tokens[$_]->isa('PPI::Token::Word')
+          && $tokens[$_]->content eq 'open'
+          && _nearest_statement( $tokens[$_] ) == $statement
+    } 0 .. $#tokens;
     return if !defined $open_index;
 
     my ($mode_index) = grep { _value( $tokens[$_] ) =~ /\A(?:-|>)\|?[^>]*\z/ } $open_index + 1 .. $#tokens;
@@ -122,7 +143,7 @@ sub _open_violation ( $path, $code, $statement ) {
     my $mode = _value( $tokens[$mode_index] );
 
     if ( $mode eq '-|' ) {
-        return if _fixed_pipe_probe( $statement->content );
+        return if _fixed_pipe_probe( @tokens[ $mode_index + 1 .. $#tokens ] );
         my ($handle) = reverse map { $_->content }
           grep { $_->isa('PPI::Token::Symbol') } @tokens[ $open_index + 1 .. $mode_index - 1 ];
         return if !defined $handle || !_slurps( $code, $handle );
