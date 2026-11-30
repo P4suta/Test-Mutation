@@ -276,7 +276,8 @@ subtest 'a command cannot unwind into its supervisor cleanup' => sub {
 
 subtest 'bounded process capture supplies independent proof rules' => sub {
     my $capture       = Test::Mutation::Source::read_bytes('t/lib/BoundedProcessCapture.pm');
-    my $capture_rules = ProofRules::capture_lean($capture);
+    my $tree          = Test::Mutation::Source::read_bytes('t/lib/BoundedLinuxProcessTree.pm');
+    my $capture_rules = ProofRules::capture_lean( $capture, $tree );
 
     like $capture_rules, qr/namespace BoundedProcessCapture/, 'the test boundary has a separate namespace';
     like $capture_rules,
@@ -327,6 +328,22 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
       'END cleanup shares one deadline across every active capture';
     like $capture_rules, qr/def startupStopRetriesDeliveryFailure : Bool := true/,
       'failed startup signal delivery remains retryable';
+    like $capture_rules, qr/def workerStartsAfterOwnershipConfirmation : Bool := true/,
+      'captured code stays blocked until the parent confirms ownership';
+    like $capture_rules, qr/def subreaperRegisteredBeforeWorkerFork : Bool := true/,
+      'the supervisor registers descendant custody before the worker exists';
+    like $capture_rules, qr/def treeStopUsesSupervisorChannel : Bool := true/,
+      'tree cleanup asks the live supervisor to stop the worker';
+    like $capture_rules, qr/def treeCleanupCannotBeBypassed : Bool := true/,
+      'confirmed tree custody always drains descendants';
+    like $capture_rules, qr/def descendantSignalsUseDirectChildren : Bool := true/,
+      'descendant cleanup signals only enumerated direct children';
+    like $capture_rules, qr/def descendantDrainWaitsForNoChildren : Bool := true/,
+      'descendant cleanup completes only after ECHILD';
+    like $capture_rules, qr/def descendantDrainUsesMonotonicDeadline : Bool := true/,
+      'descendant cleanup uses one monotonic deadline';
+    like $capture_rules, qr/def statusPublishedAfterDescendantDrain : Bool := true/,
+      'the supervisor publishes status after draining adopted descendants';
 
     for my $case (
         [ 'length($chunk) < $state->{remaining}', 'length($chunk) > $state->{remaining}', qr/count > remaining/ ],
@@ -419,7 +436,7 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
         my $at      = index $changed, $before, $start;
         die "missing capture decision: $before" if $start < 0 || $at < 0;
         substr $changed, $at, length($before), $after;
-        like ProofRules::capture_lean($changed), $model, 'a changed capture decision reaches the formal rule';
+        like ProofRules::capture_lean( $changed, $tree ), $model, 'a changed capture decision reaches the formal rule';
     }
 
     my $late_registration = $capture;
@@ -430,22 +447,22 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
     die 'missing startup signal restoration' if $registration_start < 0 || $registration_at < 0;
     substr $late_registration, $registration_at, length('_restore_start_signals($capture);'),
       "_restore_start_signals(\$capture); $registration";
-    like ProofRules::capture_lean($late_registration), qr/startupRegisteredBeforeSignals : Bool := false/,
+    like ProofRules::capture_lean( $late_registration, $tree ), qr/startupRegisteredBeforeSignals : Bool := false/,
       'late startup registration reaches the formal rule';
 
     my $wall_clock = $capture;
     $wall_clock =~ s/Time::HiRes::clock_gettime\( Time::HiRes::CLOCK_MONOTONIC\(\) \)/Time::HiRes::time()/
       or die 'missing monotonic capture clock';
-    like ProofRules::capture_lean($wall_clock), qr/monotonicDeadline : Bool := false/,
+    like ProofRules::capture_lean( $wall_clock, $tree ), qr/monotonicDeadline : Bool := false/,
       'a wall-clock deadline reaches the formal rule';
-    like ProofRules::capture_lean($wall_clock), qr/reapUsesMonotonicDeadline : Bool := false/,
+    like ProofRules::capture_lean( $wall_clock, $tree ), qr/reapUsesMonotonicDeadline : Bool := false/,
       'a wall-clock reap deadline reaches the formal rule';
 
     my $unbounded_cleanup = $capture;
     $unbounded_cleanup =~
       s/\$control->\{cleanup_deadline\} = _now\(\) \+ \$CLEANUP_TIMEOUT if !defined \$control->\{cleanup_deadline\};/\$control->{cleanup_deadline} = undef if !defined \$control->{cleanup_deadline};/
       or die 'missing cleanup deadline';
-    like ProofRules::capture_lean($unbounded_cleanup), qr/boundedCleanupDrain : Bool := false/,
+    like ProofRules::capture_lean( $unbounded_cleanup, $tree ), qr/boundedCleanupDrain : Bool := false/,
       'removing one cleanup deadline reaches the formal rule';
 
     for my $case (
@@ -470,7 +487,7 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
         my $at      = index $changed, $before, $start;
         die "missing capture operation: $before" if $start < 0 || $at < 0;
         substr $changed, $at, length($before), $after;
-        like dies { ProofRules::capture_lean($changed) }, $failure, 'an unbound process operation is rejected';
+        like dies { ProofRules::capture_lean( $changed, $tree ) }, $failure, 'an unbound process operation is rejected';
     }
 };
 
