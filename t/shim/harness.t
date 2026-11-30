@@ -50,6 +50,32 @@ subtest 'the POSIX harness rejects containment failures' => sub {
     like $cleanup, qr/cleanup failed: close failed/, 'a cleanup error is a containment failure';
 };
 
+subtest 'the Windows harness uses its test-owned boundary' => sub {
+    require BoundedWindowsProcessCapture;
+    require Test::Mutation::Pool;
+    no warnings qw(once redefine);
+    local *Test::Mutation::Pool::capture                         = sub { die "mutable production capture used\n" };
+    local *BoundedWindowsProcessCapture::capture_windows_process = sub {
+        return {
+            exit       => 7,
+            stdout     => "captured output\r\n",
+            stderr     => "captured error\r\n",
+            overflowed => 0,
+            timed_out  => 0,
+        };
+    };
+    my $run = ShimHarness::_run_windows( $root, { ONLY => 'value' }, [ 'perl.exe', '-e', '1' ] );
+    is_deeply [ @{$run}{qw(status signal stdout stderr)} ],
+      [ 7, 0, "captured output\n", "captured error\n" ],
+      'the unchanged Windows helper supplies the normalized command result';
+
+    local *BoundedWindowsProcessCapture::capture_windows_process = sub {
+        return { exit => 9, stdout => q{}, stderr => q{}, overflowed => 1, timed_out => 0 };
+    };
+    like dies { ShimHarness::_run_windows( $root, {}, ['noisy.exe'] ) }, qr/output limit exceeded/,
+      'the Windows harness rejects output beyond its test-owned limit';
+};
+
 write_file( "$root/environment.pl", <<'PERL' );
 print join q{,}, map { defined $ENV{$_} ? $ENV{$_} : 'none' } qw(PERL5OPT PERL5LIB KEPT ADDED);
 print {*STDERR} "a diagnostic\n";
