@@ -1,0 +1,33 @@
+use v5.36;
+use Test2::V0;
+use lib 't/lib';
+use BoundedWindowsCaptureProcess;
+use BoundedWindowsProcessCapture ();
+
+my $capture = BoundedWindowsProcessCapture->can('_capture');
+
+sub observe ( $job, %arg ) {
+    no warnings qw(once redefine);
+    local *Test::Mutation::Pool::Windows::_wait = sub { return };    ## no critic (Variables::ProtectPrivateVars)
+    return $capture->( $job, bless( {}, 'BoundedWindowsCapturePort' ), { output_limit => 8, timeout => 2, %arg } );
+}
+
+my $overflow = BoundedWindowsCaptureProcess->new(
+    streams => [ [ ['abcde'], [undef] ], [ ['WXYZ'], [undef] ] ],
+    pending => [1],
+    exit    => 9,
+);
+my $result = observe($overflow);
+
+is $result,
+  {
+    exit       => 9,
+    stdout     => 'abcde',
+    stderr     => 'WXY',
+    overflowed => 1,
+    timed_out  => 0,
+  },
+  'both Windows streams spend one output budget before overflow';
+is $overflow->ended, 1, 'overflow ends the whole Windows job once';
+
+done_testing;
