@@ -321,6 +321,8 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
       'normal and exceptional finish cleanup share one deadline';
     like $capture_rules, qr/def activeCleanupSharesDeadline : Bool := true/,
       'END cleanup shares one deadline across every active capture';
+    like $capture_rules, qr/def startupStopRetriesDeliveryFailure : Bool := true/,
+      'failed startup signal delivery remains retryable';
 
     for my $case (
         [ 'length($chunk) < $state->{remaining}', 'length($chunk) > $state->{remaining}', qr/count > remaining/ ],
@@ -399,6 +401,12 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
             qr/activeCleanupSharesDeadline : Bool := false/,
             '_cleanup_active'
         ],
+        [
+            '$capture->{stopped} = 1 if $sent || $! == Errno::ESRCH();',
+            '$capture->{stopped} = 1;',
+            qr/startupStopRetriesDeliveryFailure : Bool := false/,
+            '_stop_starting'
+        ],
       )
     {
         my ( $before, $after, $model, $scope ) = @$case;
@@ -431,7 +439,7 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
 
     my $unbounded_cleanup = $capture;
     $unbounded_cleanup =~
-      s/\$state->\{cleanup_deadline\} = _now\(\) \+ \$CLEANUP_TIMEOUT if !defined \$state->\{cleanup_deadline\};/\$state->{cleanup_deadline} = undef if !defined \$state->{cleanup_deadline};/
+      s/\$control->\{cleanup_deadline\} = _now\(\) \+ \$CLEANUP_TIMEOUT if !defined \$control->\{cleanup_deadline\};/\$control->{cleanup_deadline} = undef if !defined \$control->{cleanup_deadline};/
       or die 'missing cleanup deadline';
     like ProofRules::capture_lean($unbounded_cleanup), qr/boundedCleanupDrain : Bool := false/,
       'removing one cleanup deadline reaches the formal rule';
@@ -489,6 +497,17 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
       'positive active process counts retry the Job query';
     like $windows_rules, qr/def boundedStreamCleanup : Bool := true/,
       'stream draining after Job termination has a finite deadline';
+    like $windows_rules, qr/def releaseUnregisterUsesCompletionEvent : Bool := true/,
+      'native release unregisters through a completion event';
+    like $windows_rules, qr/def releaseCallbackWaitIsBounded : Bool := true/,
+      'native release bounds callback completion waits';
+    like $windows_rules, qr/def releaseObservationIsNonblocking : Bool := true/,
+      'native release observes overlapped completion without blocking';
+    like $windows_rules, qr/def releaseStreamsWaitIsBounded : Bool := true/, 'native release bounds stream event waits';
+    like $windows_rules, qr/def releaseSharesDeadline : Bool := true/,
+      'native release shares one deadline across callback and streams';
+    like $windows_rules, qr/def quiesceFailureRetainsStorage : Bool := true/,
+      'failed quiescence closes the Job and retains callback storage';
 
     for my $case (
         [
@@ -503,12 +522,15 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
             'Time::HiRes::time()', qr/monotonicDeadline : Bool := false/
         ],
         [ 'perl', '$state->{overflowed} ||', '!$state->{overflowed} ||', qr/overflowRequestsEnd : Bool := false/ ],
-        [ 'perl', '$remaining <= 0',         '$remaining > 0',           qr/deadlineRequestsEnd : Bool := false/ ],
         [
             'perl',
-            'my $wait = _cleanup_wait( $remaining, $cleanup_deadline );',
-            'my $wait = $remaining;',
-            qr/boundedStreamCleanup : Bool := false/
+            '$state->{overflowed} || $remaining <= 0',
+            '$state->{overflowed} || $remaining > 0',
+            qr/deadlineRequestsEnd : Bool := false/
+        ],
+        [
+            'perl',       '_cleanup_wait( $remaining, $cleanup_deadline )',
+            '$remaining', qr/boundedStreamCleanup : Bool := false/
         ],
         [
             'perl',
@@ -529,6 +551,48 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
             qr/extendedStartupInfoPresent : Bool := false/
         ],
         [ 'native', 'Sleep(1);', 'return ERROR_BUSY;', qr/activeProcessesRetry : Bool := false/ ],
+        [
+            'native',
+            'UnregisterWaitEx(process->root_wait, completion)',
+            'UnregisterWaitEx(process->root_wait, INVALID_HANDLE_VALUE)',
+            qr/releaseUnregisterUsesCompletionEvent : Bool := false/
+        ],
+        [
+            'native',
+            'WaitForSingleObject(completion, tm_remaining(started))',
+            'WaitForSingleObject(completion, INFINITE)',
+            qr/releaseCallbackWaitIsBounded : Bool := false/
+        ],
+        [
+            'native',
+            'GetOverlappedResult(stream->pipe, &stream->read, &size, FALSE)',
+            'GetOverlappedResult(stream->pipe, &stream->read, &size, TRUE)',
+            qr/releaseObservationIsNonblocking : Bool := false/
+        ],
+        [
+            'native',
+            'WaitForSingleObject(stream->read.hEvent, tm_remaining(started))',
+            'WaitForSingleObject(stream->read.hEvent, INFINITE)',
+            qr/releaseStreamsWaitIsBounded : Bool := false/
+        ],
+        [
+            'native',
+            'tm_quiesce(&process->streams[i], started)',
+            'tm_quiesce(&process->streams[i], GetTickCount64())',
+            qr/releaseSharesDeadline : Bool := false/
+        ],
+        [
+            'native',
+            "if (!tm_unregister(process, started)) {\n        tm_close(process->job);\n        process->job = NULL;\n        return;\n    }",
+            "if (!tm_unregister(process, started)) {\n        tm_close(process->job);\n        process->job = NULL;\n        HeapFree(GetProcessHeap(), 0, process);\n        return;\n    }",
+            qr/quiesceFailureRetainsStorage : Bool := false/
+        ],
+        [
+            'native',
+            "if (!tm_quiesce(&process->streams[i], started)) {\n            tm_close(process->job);\n            process->job = NULL;\n            return;\n        }",
+            "if (!tm_quiesce(&process->streams[i], started)) {\n            tm_close(process->job);\n            process->job = NULL;\n            HeapFree(GetProcessHeap(), 0, process);\n            return;\n        }",
+            qr/quiesceFailureRetainsStorage : Bool := false/
+        ],
         [
             'native',
             'EXTENDED_STARTUPINFO_PRESENT |',
@@ -563,7 +627,7 @@ subtest 'bounded capture proofs have independent generated inputs' => sub {
     is system( $^X, 'xt/bin/measurement-proof-rules', $directory ), 0,
       'the proof input generator accepts the bounded capture source';
     for my $name (
-        qw(BoundedProcessCaptureRules OverRetainedCaptureRead GrowingCaptureBudget MissedCaptureOverflow PositiveCaptureGroup UnconfirmedCaptureGroup ReapedCaptureGroup LateCaptureRegistration StartupConfirmedChild StartupUnconfirmedGroup UnreapedStartupFailure PrematureSupervisorObservation MissingWorkerStatusStop MissingWorkerStatusChannel PrematureSupervisorReap UnwaitedWorkerStatus ReleasedSupervisorToken WallClockCaptureDeadline UnboundedCaptureCleanup UnboundedOwnershipHandshake BlockingCaptureReap IndependentStartupReapDeadline IndependentFinishReapDeadline IndependentActiveReapDeadline BoundedWindowsProcessCaptureRules OverRetainedWindowsRead GrowingWindowsBudget WallClockWindowsDeadline MissedWindowsOverflowEnd MissedWindowsDeadlineEnd MissedWindowsRootExitEnd UnboundedWindowsStreamCleanup RootOnlyWindowsJobStop MissingExtendedStartupInfo RetrylessWindowsJobStop BreakawayWindowsJob)
+        qw(BoundedProcessCaptureRules OverRetainedCaptureRead GrowingCaptureBudget MissedCaptureOverflow PositiveCaptureGroup UnconfirmedCaptureGroup ReapedCaptureGroup LateCaptureRegistration StartupConfirmedChild StartupUnconfirmedGroup UnreapedStartupFailure PrematureSupervisorObservation MissingWorkerStatusStop MissingWorkerStatusChannel PrematureSupervisorReap UnwaitedWorkerStatus ReleasedSupervisorToken WallClockCaptureDeadline UnboundedCaptureCleanup UnboundedOwnershipHandshake BlockingCaptureReap IndependentStartupReapDeadline IndependentFinishReapDeadline IndependentActiveReapDeadline LatchedFailedStartupStop BoundedWindowsProcessCaptureRules OverRetainedWindowsRead GrowingWindowsBudget WallClockWindowsDeadline MissedWindowsOverflowEnd MissedWindowsDeadlineEnd MissedWindowsRootExitEnd UnboundedWindowsStreamCleanup RootOnlyWindowsJobStop MissingExtendedStartupInfo RetrylessWindowsJobStop MissingWindowsCompletionEvent UnboundedWindowsCallbackWait BlockingWindowsOverlappedObservation UnboundedWindowsEventWait PerStreamWindowsReleaseDeadline FreedFailedWindowsUnregister FreedFailedWindowsStreamQuiesce BreakawayWindowsJob)
       )
     {
         my $path = "$directory/$name.lean";
