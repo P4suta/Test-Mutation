@@ -12,6 +12,7 @@ sub _capture_posix (%arg) {
     return BoundedProcessCapture::capture_owned_process(
         output_limit => $arg{output_limit},
         timeout      => $arg{timeout},
+        signal_when  => $arg{signal_when},
         code         => sub {
             chdir $arg{cwd} or die "chdir $arg{cwd}: $!\n";
             %ENV = $arg{environment}->%*;    ## no critic (Variables::RequireLocalizedPunctuationVars)
@@ -69,6 +70,9 @@ sub capture_command (%arg) {
     Carp::croak("a positive output limit is required\n") if !$arg{output_limit}          || $arg{output_limit} <= 0;
     Carp::croak("a positive timeout is required\n")      if !$arg{timeout}               || $arg{timeout} <= 0;
     Carp::croak("environment must be a hash\n") if defined $arg{environment} && ref $arg{environment} ne 'HASH';
+    Carp::croak("signal_when must be code\n")
+      if defined $arg{signal_when} && ref $arg{signal_when} ne 'CODE';
+    Carp::croak("signal observation requires POSIX\n") if $WINDOWS && defined $arg{signal_when};
     $arg{cwd}         = Cwd::getcwd() if !defined $arg{cwd};
     $arg{environment} = {%ENV}        if !defined $arg{environment};
     my $result = $WINDOWS ? _capture_windows(%arg) : _capture_posix(%arg);
