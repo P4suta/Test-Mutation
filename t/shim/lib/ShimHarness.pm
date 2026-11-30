@@ -166,11 +166,12 @@ sub _run_windows {
     $error = $@ if !$completed;
     if ( !$completed ) {
         die $error if !BoundedWindowsProcessCapture::is_launch_failure($error);
-        $error =~ s/\n\z//;
+        my $message = "$error";
+        $message =~ s/\n\z//;
         $result = {
             exit       => 127,
             stdout     => q{},
-            stderr     => "mutation: cannot start $command->[0]: $error\n",
+            stderr     => "mutation: cannot start $command->[0]: $message\n",
             overflowed => 0,
             timed_out  => 0,
         };

@@ -44,11 +44,12 @@ sub _capture_windows (%arg) {
     $error = $@    if !$completed;
     return $result if $completed;
     die $error     if !BoundedWindowsProcessCapture::is_launch_failure($error);
-    $error =~ s/\n\z//;
+    my $message = "$error";
+    $message =~ s/\n\z//;
     return {
         exit       => 127,
         stdout     => q{},
-        stderr     => "exec $arg{command}[0]: $error\n",
+        stderr     => "exec $arg{command}[0]: $message\n",
         overflowed => 0,
         timed_out  => 0,
     };

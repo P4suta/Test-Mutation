@@ -79,7 +79,7 @@ subtest 'the Windows harness uses its test-owned boundary' => sub {
     like $error, qr/output limit exceeded/, 'the Windows harness rejects output beyond its test-owned limit';
 
     local *BoundedWindowsProcessCapture::capture_windows_process = sub {
-        die "start Windows capture: Windows error 2\n";
+        die BoundedWindowsProcessCapture::LaunchFailure->new(2);
     };
     my $missing = ShimHarness::_run_windows( $root, {}, ['missing.exe'] );                           ## no critic (Subroutines::ProtectPrivateSubs)
     is $missing->{status}, 127, 'the Windows harness maps a launch failure to command-not-found';

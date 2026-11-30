@@ -1,8 +1,9 @@
 package BoundedWindowsProcessCapture;
 use v5.36;
-use Carp   ();
-use Cwd    ();
-use Encode ();
+use Carp                                        ();
+use BoundedWindowsProcessCapture::LaunchFailure ();
+use Cwd                                         ();
+use Encode                                      ();
 use Exporter 'import';
 use File::Spec::Win32 ();
 use Time::HiRes       ();
@@ -15,7 +16,7 @@ my $VERSION     = '0.001';
 my $INPUT_LIMIT = 1024 * 1024;
 
 sub is_launch_failure ($error) {
-    return "$error" =~ /\Astart Windows capture: Windows error \d+\n?\z/;
+    return ref($error) && eval { $error->isa('BoundedWindowsProcessCapture::LaunchFailure') } ? 1 : 0;
 }
 
 sub _characters ($value) {
@@ -99,7 +100,7 @@ sub _start ( $arg, $input ) {
       Test::Mutation::Pool::Windows::_launch( $port, $program, $path, $command, $environment, $directory, 0, 0,
         $input );
     ## use critic
-    Carp::croak("start Windows capture: Windows error $error\n") if !$process;
+    die BoundedWindowsProcessCapture::LaunchFailure->new($error) if !$process;
     return ( $process, $port );
 }
 
