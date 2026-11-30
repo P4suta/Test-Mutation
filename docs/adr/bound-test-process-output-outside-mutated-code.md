@@ -13,10 +13,10 @@ Self-mutation can corrupt production supervision and exhaust the workspace befor
 
 Keep capture policy under `t/lib`, outside mutable code.
 Share one byte budget and monotonic deadline.
-On POSIX, block signals across `fork` registration, register the child, restore signals, then require a private session handshake.
-Keep the confirmed leader unreaped as a lifetime token until streams close or containment stops its group.
-Its identifier cannot be reused before [wait](https://man7.org/linux/man-pages/man3/wait.3p.html), so the confirmed negative group target remains safe after leader exit.
-Retry interrupted waits and bound cleanup time.
+On POSIX, block signals across supervisor `fork` registration, then require a private session handshake.
+The confirmed session leader supervises a separate worker and remains the group lifetime token.
+Send worker status through a dedicated pipe, then stop the group after worker exit, overflow, or deadline.
+Retry interrupted [waits](https://man7.org/linux/man-pages/man3/wait.3p.html) and bound cleanup time.
 Assign the child atomically to a non-breakaway Job Object and capture both outputs concurrently.
 Provide bounded input through a delete-on-close file.
 End the job after overflow, deadline, or root exit.
@@ -26,7 +26,7 @@ Reject reachable bypasses statically.
 
 The production pool is mutable.
 A container quota loses the verdict.
-A dedicated supervisor adds a status protocol.
+An unreaped worker avoids a status protocol but cannot reveal silent descendants.
 
 ## Consequences
 
