@@ -11,6 +11,45 @@ use ShimHarness qw(project write_file run_bare run_command);
 my $root    = project();
 my $harness = Cwd::abs_path('t/shim/lib');
 
+sub capture_result {
+    my (%result) = @_;
+    no warnings qw(once redefine);
+    local *ShimHarness::capture_owned_process = sub {
+        return {
+            exit           => 0,
+            signal         => 0,
+            stdout         => 'captured output',
+            stderr         => 'captured error',
+            overflowed     => 0,
+            timed_out      => 0,
+            cleanup_errors => [],
+            %result,
+        };
+    };
+    my ( $run, $error );
+    eval {
+        $run = run_command( root => $root, command => [ $^X, '-e', 'print q{uncaptured}; exit 3' ] );
+        1;
+    } or $error = $@;
+    return ( $run, $error );
+}
+
+subtest 'the POSIX harness rejects containment failures' => sub {
+    plan skip_all => 'the native Windows launcher has its own process boundary' if $^O eq 'MSWin32';
+    my ($captured) = capture_result( exit => 7 );
+    is_deeply [ @{$captured}{qw(status signal stdout stderr)} ], [ 7, 0, 'captured output', 'captured error' ],
+      'a contained nonzero exit keeps the command result';
+
+    my ( undef, $signal ) = capture_result( signal => 9 );
+    like $signal, qr/terminated by signal 9/, 'a signal is a containment failure';
+    my ( undef, $overflow ) = capture_result( overflowed => 1 );
+    like $overflow, qr/output limit exceeded/, 'an output overflow is a containment failure';
+    my ( undef, $timeout ) = capture_result( timed_out => 1 );
+    like $timeout, qr/time limit exceeded/, 'a timeout is a containment failure';
+    my ( undef, $cleanup ) = capture_result( cleanup_errors => ['close failed'] );
+    like $cleanup, qr/cleanup failed: close failed/, 'a cleanup error is a containment failure';
+};
+
 write_file( "$root/environment.pl", <<'PERL' );
 print join q{,}, map { defined $ENV{$_} ? $ENV{$_} : 'none' } qw(PERL5OPT PERL5LIB KEPT ADDED);
 print {*STDERR} "a diagnostic\n";
@@ -77,7 +116,8 @@ if ( $^O eq 'MSWin32' ) {
 }
 else {
     write_file( "$root/signal.pl", "kill 'KILL', \$\$;\nsleep 5;\n" );
-    is run_bare( root => $root, args => ['signal.pl'] )->{signal}, 9, 'the signal that ended a probe is kept';
+    eval { run_bare( root => $root, args => ['signal.pl'] ); 1 };
+    like $@, qr/terminated by signal 9/, 'the signal that ended a probe is rejected';
 }
 
 mkdir "$root/elsewhere" or die "mkdir: $!";
