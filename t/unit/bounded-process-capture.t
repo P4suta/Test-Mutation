@@ -69,4 +69,33 @@ subtest 'the captured child owns its process group' => sub {
     is $owned->{stdout}, 'owned', 'the child group cannot include an unrelated process';
 };
 
+subtest 'both streams share one output limit' => sub {
+    my $at_limit = capture_owned_process(
+        output_limit => 8,
+        timeout      => 1,
+        code         => sub {
+            syswrite STDOUT, 'abcd';
+            syswrite STDERR, 'WXYZ';
+            return 0;
+        },
+    );
+    is [ $at_limit->@{qw(stdout stderr overflowed)} ],
+      [ 'abcd', 'WXYZ', 0 ],
+      'the exact limit remains complete';
+
+    my $over = capture_owned_process(
+        output_limit => 8,
+        timeout      => 1,
+        code         => sub {
+            syswrite STDOUT, 'abcde';
+            syswrite STDERR, 'WXYZ';
+            return 0;
+        },
+    );
+    is $over->{overflowed}, 1, 'one extra byte marks the capture as overflowed';
+    is length( $over->{stdout} ) + length( $over->{stderr} ), 8, 'both streams retain no more than one limit';
+    ok index( 'abcde', $over->{stdout} ) == 0 && index( 'WXYZ', $over->{stderr} ) == 0,
+      'each retained stream is its original prefix';
+};
+
 done_testing;
