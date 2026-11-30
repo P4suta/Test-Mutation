@@ -1,7 +1,8 @@
 use v5.36;
 use Test2::V0;
-use lib 't/shim/lib';
-use ShimHarness qw(all_records project write_file);
+use lib 't/shim/lib', 't/lib';
+use BoundedProcessCapture qw(capture_owned_process);
+use ShimHarness           qw(all_records project write_file);
 use Test::Mutation::Runner;
 use Test::Mutation::Workspace;
 
@@ -50,11 +51,16 @@ for my $case (qw(alias replaced observed-alias observed-replaced)) {
     delete @ENV{qw(PERL5OPT PERL5LIB PERLLIB)};
     local $ENV{"TEST_MUTATION_SPEC_G$generation"}   = $spec;
     local $ENV{"TEST_MUTATION_RECORD_G$generation"} = "$dir/records";
-    open my $output, '-|', $target, "-I$run->{work}/shim", "-I$include", $child, $generation, $original,
-      $alias ? q{} : $fresh
-      or die "run target Perl: $!";
-    my $printed = do { local $/ = undef; readline $output };
-    ok close($output), "the $case load completes";
+    my @command =
+      ( $target, "-I$run->{work}/shim", "-I$include", $child, $generation, $original, $alias ? q{} : $fresh );
+    my $result = capture_owned_process(
+        output_limit => 4 * 1024 * 1024,
+        timeout      => 30,
+        code         => sub { exec { $command[0] } @command or die "run target Perl: $!" },
+    );
+    is [ $result->@{qw(exit signal overflowed timed_out cleanup_errors)} ], [ 0, 0, 0, 0, [] ],
+      "the $case load completes inside its boundary";
+    my $printed = $result->{stdout};
     is $printed, $alias ? ( $observe ? '3' : '5' ) : '7', 'only the registered physical file supplies the replacement';
     my $observation = $observe ? 'blind' : 'seen';
     my @seen        = grep { $_->[0] eq $observation } all_records($dir)->@*;
