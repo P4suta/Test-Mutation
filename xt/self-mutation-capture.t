@@ -32,6 +32,8 @@ subtest 'the gate rejects unbounded capture around mutant-loaded subprocesses' =
       ['t/example.t:1 captures a child through an unbounded single pipe'], 'a list-context pipe slurp';
     is violations("open STDOUT, '>', File::Spec->devnull . '.log' or die \$!;\n"),
       ['t/example.t:1 redirects STDOUT to an unbounded regular file'], 'a devnull prefix is not an exemption';
+    is violations("open STDERR, '>', '/dev/null.log' or die \$!;\n"),
+      ['t/example.t:1 redirects STDERR to an unbounded regular file'], 'a literal null prefix is not an exemption';
     is violations("sub run { if (1) { open STDOUT, '>', 'stdout.txt' or die \$! } }\n"),
       ['t/example.t:1 redirects STDOUT to an unbounded regular file'], 'a nested capture site is reported once';
     is violations("my \$output = qx{perl child.pl 2>&1};\n"),
@@ -57,6 +59,7 @@ my $result = capture_owned_process(
 PERL
     is violations($bounded), [], 'the authoritative bounded capture boundary';
     is violations("open STDOUT, '>', File::Spec->devnull or die \$!;\n"), [], 'discarded output';
+    is violations("open STDERR, '>', '/dev/null' or die \$!;\n"),         [], 'a literal POSIX null sink';
     is violations("system \$^X, 'child.pl';\n"),                          [], 'output inherited from a bounded parent';
     is violations("my \$version = qx{git --version};\n"),                 [], 'a fixed-output external probe';
     is violations("# qx{perl child.pl}\nmy \$description = 'open3';\n"),  [], 'comments and strings';
@@ -123,6 +126,6 @@ my $exceptions = {
 };
 Gate::findings( 'self-mutation capture', SelfMutationCaptureGate::apply_exceptions( \@found, $exceptions ) );
 Gate::checked( 'self-mutation files', scalar @$files, at_least => 80 );
-Gate::checked( 'capture patterns',    17,             at_least => 17 );
+Gate::checked( 'capture patterns',    19,             at_least => 19 );
 
 done_testing;
