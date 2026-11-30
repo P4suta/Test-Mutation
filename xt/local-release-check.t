@@ -267,17 +267,19 @@ SH
 
 subtest 'the private campaign launcher denies host authority' => sub {
     my $launcher = Test::Mutation::Source::read_bytes('xt/bin/run-in-private-container');
-    unlike $launcher, qr/--pid(?:=|\s)/,                  'the container keeps the default private PID namespace';
-    like $launcher, qr/--network=none\b/,                'the container has no network';
-    like $launcher, qr/--read-only\b/,                   'the container root is read only';
-    like $launcher, qr/--cap-drop=ALL\b/,                'the container has no ambient capabilities';
-    like $launcher, qr/--security-opt=no-new-privileges/, 'the container cannot gain privileges';
-    like $launcher, qr/--user=1000:1000\b/,              'the container does not run as root';
-    like $launcher, qr/--cpus=3\b/,                       'the container has a CPU limit';
-    like $launcher, qr/--memory=4g\b/,                    'the container has a memory limit';
-    like $launcher, qr/--pids-limit=1024\b/,              'the container has a process limit';
-    like $launcher, qr/target=\/repo,readonly/,            'the source checkout is mounted read only';
-    unlike $launcher, qr/--privileged\b/,                 'privileged containers are forbidden';
-    unlike $launcher, qr{docker\.sock},                    'the Docker control socket is forbidden';
+    unlike $launcher, qr/Linux\)\s*exec/,                   'Linux campaigns cannot bypass the outer PID namespace';
+    like $launcher,   qr/Linux\s*\|\s*Darwin\)\s*;;/,       'Linux and macOS share the container boundary';
+    unlike $launcher, qr/--pid(?:=|\s)/,                    'the container keeps the default private PID namespace';
+    like $launcher,   qr/--network=none\b/,                 'the container has no network';
+    like $launcher,   qr/--read-only\b/,                    'the container root is read only';
+    like $launcher,   qr/--cap-drop=ALL\b/,                 'the container has no ambient capabilities';
+    like $launcher,   qr/--security-opt=no-new-privileges/, 'the container cannot gain privileges';
+    like $launcher,   qr/--user=1000:1000\b/,               'the container does not run as root';
+    like $launcher,   qr/--cpus=3\b/,                       'the container has a CPU limit';
+    like $launcher,   qr/--memory=4g\b/,                    'the container has a memory limit';
+    like $launcher,   qr/--pids-limit=1024\b/,              'the container has a process limit';
+    like $launcher,   qr/target=\/repo,readonly/,           'the source checkout is mounted read only';
+    unlike $launcher, qr/--privileged\b/,                   'privileged containers are forbidden';
+    unlike $launcher, qr{docker\.sock},                     'the Docker control socket is forbidden';
 };
 done_testing;
