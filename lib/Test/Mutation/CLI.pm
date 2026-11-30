@@ -65,21 +65,26 @@ signature_for main_with_detector_hints => (
     positional => [ HashRef [Str], Slurpy [ ArrayRef [Str] ] ],
     returns    => Int,
 );
+signature_for main_with_measurement_observer => (
+    positional => [ HashRef [Str], CodeRef, Slurpy [ ArrayRef [Str] ] ],
+    returns    => Int,
+);
 
 # A standard stream of the process may be closed, and the command still ends with a status.
 my $STREAM = FileHandle | GlobRef;
 
 # The facts that the command reads from its process, so that a caller may give other ones.
 my $WORLD = Dict [
-    cwd            => Maybe [Str],
-    env            => HashRef [ Maybe [Str] ],
-    out            => $STREAM,
-    err            => $STREAM,
-    out_tty        => Bool,
-    err_tty        => Bool,
-    clock          => CodeRef,
-    processors     => CodeRef,
-    detector_hints => Optional [ HashRef [Str] ],
+    cwd                  => Maybe [Str],
+    env                  => HashRef [ Maybe [Str] ],
+    out                  => $STREAM,
+    err                  => $STREAM,
+    out_tty              => Bool,
+    err_tty              => Bool,
+    clock                => CodeRef,
+    processors           => CodeRef,
+    detector_hints       => Optional [ HashRef [Str] ],
+    measurement_observer => Optional [CodeRef],
 ];
 my $REFUSED    = Dict [ refused => Dict [ status => Int, text => Str ] ];
 my $INVOCATION = $REFUSED | Dict [
@@ -124,6 +129,14 @@ sub main ($list) {
 }
 
 sub main_with_detector_hints ( $hints, $list ) {
+    return _main( $hints, undef, $list );
+}
+
+sub main_with_measurement_observer ( $hints, $observe, $list ) {
+    return _main( $hints, $observe, $list );
+}
+
+sub _main ( $hints, $observe, $list ) {
     for my $stream ( \*STDOUT, \*STDERR ) {
         next unless defined fileno $stream;
         binmode $stream, ':raw:encoding(UTF-8)'
@@ -140,7 +153,8 @@ sub main_with_detector_hints ( $hints, $list ) {
         clock      => sub { Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) },
         processors => \&Test::Mutation::Host::processors,
     };
-    $world->{detector_hints} = $hints if keys %$hints;
+    $world->{detector_hints}       = $hints   if keys %$hints;
+    $world->{measurement_observer} = $observe if defined $observe;
     return Test::Mutation::Signals::watch( sub { execute( plan( argv => $list, world => $world ), $world ) } );
 }
 
@@ -358,12 +372,17 @@ sub _progress ( $invocation, $world ) {
     my $file = fileno $world->{err};
     my $defer =
       !$invocation->{config}->in_place && !$world->{err_tty} && defined $file && $file >= 0 && -f $world->{err};
-    return Test::Mutation::Report::Live::listener(
+    my $progress = Test::Mutation::Report::Live::listener(
         $world->{err}, $world->{err_tty}, _color( $invocation->{config}, $world, $world->{err_tty} ),
         $world->{clock},
         Test::Mutation::Host::describe( $invocation->{processors} ),
         $defer ? 1 : 0
     );
+    return $progress unless my $observe = $world->{measurement_observer};
+    return sub ( $event, $data ) {
+        $observe->( $event, $data );
+        return $progress->( $event, $data );
+    };
 }
 
 my %FILE_REPORT = ( json => 'mutation.json', html => 'mutation.html' );
@@ -682,6 +701,11 @@ The call plans with the facts of the process and then carries the plan out.
 Runs a complete uncached measurement with suggested covering tests keyed by mutant ID.
 The remaining arguments use the same command syntax as C<main>.
 Only a fresh observation can detect a mutant.
+
+=head2 main_with_measurement_observer
+
+Runs a measurement with detector hints and calls the observer for each measurement event as it occurs.
+The remaining arguments use the same command syntax as C<main>.
 
 =head2 plan
 
