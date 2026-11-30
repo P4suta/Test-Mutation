@@ -1,8 +1,69 @@
 package SelfMutationCaptureGate;
 use v5.36;
+use PPI;
+
+sub _document ($code) {
+    return PPI::Document->new( \$code, feature_mods => { signatures => 1 } ) || die "the code does not parse\n";
+}
+
+sub _line ($token) {
+    return $token->location->[0];
+}
+
+sub _value ($token) {
+    return $token->string if $token->can('string');
+    return $token->content;
+}
+
+sub _significant_tokens ($statement) {
+    return grep { !$_->isa('PPI::Token::Whitespace') && !$_->isa('PPI::Token::Comment') } $statement->tokens;
+}
+
+sub _fixed_output_probe ($command) {
+    return $command =~ /\A(?:qx\{git\s+--version\}|`git\s+--version`)\z/ ? 1 : 0;
+}
+
+sub _open_violation ( $path, $statement ) {
+    my @tokens = _significant_tokens($statement);
+    my ($open_index) = grep { $tokens[$_]->isa('PPI::Token::Word') && $tokens[$_]->content eq 'open' } 0 .. $#tokens;
+    return if !defined $open_index;
+
+    my ($mode_index) = grep { _value( $tokens[$_] ) =~ /\A(?:-|>)\|?[^>]*\z/ } $open_index + 1 .. $#tokens;
+    return if !defined $mode_index;
+    my $mode = _value( $tokens[$mode_index] );
+
+    if ( $mode eq '-|' ) {
+        return "$path:" . _line( $tokens[$open_index] ) . ' captures a child through an unbounded single pipe';
+    }
+    return if $mode !~ /\A>/ || $mode =~ /\A>&/;
+
+    my ($stream) = map { $tokens[$_]->content }
+      grep { $tokens[$_]->isa('PPI::Token::Word') && $tokens[$_]->content =~ /\A(?:STDOUT|STDERR)\z/ }
+      $open_index + 1 .. $mode_index - 1;
+    return if !defined $stream;
+    return if $statement->content =~ /\bFile::Spec->devnull\b/;
+
+    my $target = join q{}, map { $_->content } @tokens[ $mode_index + 1 .. $#tokens ];
+    my $kind   = $target =~ /\\(?:my)?\$/ ? 'scalar' : 'regular file';
+    return "$path:" . _line( $tokens[$open_index] ) . " redirects $stream to an unbounded $kind";
+}
 
 sub violations ( $path, $code ) {
-    return [];
+    my $document = _document($code);
+    my @violations;
+    for my $statement ( @{ $document->find('PPI::Statement') || [] } ) {
+        my $open = _open_violation( $path, $statement );
+        push @violations, $open if defined $open;
+    }
+    for my $command ( @{ $document->find('PPI::Token::QuoteLike::Command') || [] } ) {
+        next if _fixed_output_probe( $command->content );
+        push @violations, "$path:" . _line($command) . ' captures a command through an unbounded command substitution';
+    }
+    for my $word ( @{ $document->find('PPI::Token::Word') || [] } ) {
+        next if $word->content !~ /(?:\A|::)open3\z/;
+        push @violations, "$path:" . _line($word) . ' captures a child through unbounded open3 pipes';
+    }
+    return \@violations;
 }
 
 1;
