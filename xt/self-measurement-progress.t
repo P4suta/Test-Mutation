@@ -2,8 +2,9 @@ use v5.36;
 use Test2::V0;
 use Cwd        ();
 use File::Temp ();
-use lib 't/e2e/lib', 't/shim/lib', 'xt/lib';
+use lib 't/e2e/lib', 't/lib', 't/shim/lib', 'xt/lib';
 use Fixture qw(write_file);
+use Gate;
 use SelfMeasurement;
 use ShimHarness qw(run_command);
 
@@ -23,9 +24,13 @@ PERL
 
 my $libraries = $ENV{PERL5LIB} || q{};
 my $run       = run_command( root => $project, command => [ $^X, $measure ], env => { PERL5LIB => $libraries } );
-is $run->{status}, 1, 'the release measurement rejects the test gaps' or diag $run->{stderr};
+subtest 'the release measurement rejects known test gaps' => sub {
+    is $run->{status}, 1, 'the fixture fails the release measurement' or diag $run->{stderr};
+    like $run->{stderr}, qr/score .* is below the gate of 100%/, 'the uncovered behavior triggers the score gate';
+};
 my $result = SelfMeasurement::read_report("$project/mutation-report/mutation.json");
 my @ids    = sort map { $_->{mutant}->id } $result->entries->@*;
+Gate::checked( 'fixture mutants', scalar @ids, at_least => 6 );
 is [ sort $run->{stderr} =~ /^Started ([a-f0-9]{12})$/mg ], \@ids, 'the log identifies each scheduled mutant';
 is [ sort $run->{stderr} =~ /^(?:Completed|Provisional \w+) ([a-f0-9]{12})$/mg ], \@ids,
   'the log identifies which mutants reached a verdict';
