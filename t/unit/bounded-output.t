@@ -19,4 +19,9 @@ my ($format_handle) = $formatted->handles;
 ok printf( {$format_handle} '%s:%02d', 'item', 7 ), 'the output handle accepts formatted text';
 is $formatted->stdout, 'item:07', 'formatted text is retained';
 
+my $sliced = BoundedOutput->new( limit => 5 );
+my ( undef, $write_handle ) = $sliced->handles;
+is syswrite( $write_handle, 'xxERRyy', 3, 2 ), 3,     'the error handle accepts a byte slice';
+is $sliced->stderr,                            'ERR', 'only the requested byte slice is retained';
+
 done_testing;
