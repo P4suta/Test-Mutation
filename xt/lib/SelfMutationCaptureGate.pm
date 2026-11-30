@@ -56,24 +56,25 @@ sub _source ( $root, $path ) {
 
 sub _support_modules ($root) {
     my %module;
-    my $tests = File::Spec->catdir( $root, 't' );
-    return \%module if !-d $tests;
-    File::Find::find(
-        {
-            no_chdir => 1,
-            wanted   => sub {
-                return if !-f || $File::Find::name !~ /[.]pm\z/;
-                my $path = File::Spec->abs2rel( $File::Find::name, $root );
-                $path =~ tr{\\}{/};
-                return if $path =~ m{\At/(?:fixtures|corpus)/};
-                my ($name) = $path =~ m{\At/(?:.*/)?lib/(.+)[.]pm\z};
-                return if !defined $name;
-                $name =~ s{/}{::}g;
-                push $module{$name}->@*, $path;
+    my @trees = grep { -d } map { File::Spec->catdir( $root, $_ ) } qw(t xt);
+    for my $tree (@trees) {
+        File::Find::find(
+            {
+                no_chdir => 1,
+                wanted   => sub {
+                    return if !-f || $File::Find::name !~ /[.]pm\z/;
+                    my $path = File::Spec->abs2rel( $File::Find::name, $root );
+                    $path =~ tr{\\}{/};
+                    return if $path =~ m{\At/(?:fixtures|corpus)/};
+                    my ($name) = $path =~ m{\A(?:t|xt)/(?:.*/)?lib/(.+)[.]pm\z};
+                    return if !defined $name;
+                    $name =~ s{/}{::}g;
+                    push $module{$name}->@*, $path;
+                },
             },
-        },
-        $tests,
-    );
+            $tree,
+        );
+    }
     return \%module;
 }
 
