@@ -338,12 +338,77 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
     }
 };
 
+subtest 'bounded Windows capture supplies Job source rules' => sub {
+    my $capture       = Test::Mutation::Source::read_bytes('t/lib/BoundedWindowsProcessCapture.pm');
+    my $native        = Test::Mutation::Source::read_bytes('native/job.h');
+    my $xs            = Test::Mutation::Source::read_bytes('native/Mutation.xs.MSWin32');
+    my $windows_rules = ProofRules::windows_capture_lean( $capture, $native, $xs );
+
+    like $windows_rules, qr/namespace BoundedWindowsProcessCapture/, 'the Windows boundary has a separate namespace';
+    like $windows_rules,
+      qr/def keepBytes \(count remaining : Nat\) : Nat := if count < remaining then count else remaining/,
+      'both Windows streams share the smaller retained prefix';
+    like $windows_rules, qr/def remainingBytes \(remaining kept : Nat\) : Nat := remaining - kept/,
+      'each Windows stream spends one shared budget';
+    like $windows_rules, qr/def overflowRequestsEnd : Bool := true/, 'overflow requests end_job';
+    like $windows_rules, qr/def deadlineRequestsEnd : Bool := true/, 'the deadline requests end_job';
+    like $windows_rules, qr/def rootExitRequestsEnd : Bool := true/, 'root exit requests end_job';
+    like $windows_rules, qr/def jobAssignedAtCreation : Bool := true/,
+      'the root joins the non-breakaway Job at creation';
+    like $windows_rules, qr/def stopWaitsForNoActiveProcesses : Bool := true/,
+      'native Job cleanup waits for every assigned process';
+
+    for my $case (
+        [
+            'perl',
+            'length($chunk) < $state->{remaining}',
+            'length($chunk) > $state->{remaining}',
+            qr/count > remaining/
+        ],
+        [ 'perl', '$state->{remaining} -= $kept', '$state->{remaining} += $kept', qr/remaining \+ kept/ ],
+        [ 'perl', '$state->{overflowed} ||',      '!$state->{overflowed} ||', qr/overflowRequestsEnd : Bool := false/ ],
+        [ 'perl', '$remaining <= 0',              '$remaining > 0',           qr/deadlineRequestsEnd : Bool := false/ ],
+        [
+            'perl',
+            'defined $exit && !$ended_job',
+            '!defined $exit && !$ended_job',
+            qr/rootExitRequestsEnd : Bool := false/
+        ],
+        [
+            'native',
+            'if (!accounting.ActiveProcesses)',
+            'if (accounting.ActiveProcesses)',
+            qr/stopWaitsForNoActiveProcesses : Bool := false/
+        ],
+      )
+    {
+        my ( $source, $before, $after, $model ) = @$case;
+        my ( $changed_capture, $changed_native ) = ( $capture, $native );
+        my $changed = $source eq 'perl' ? \$changed_capture : \$changed_native;
+        $$changed =~ s/\Q$before\E/$after/ or die "missing Windows capture decision: $before";
+        like ProofRules::windows_capture_lean( $changed_capture, $changed_native, $xs ), $model,
+          'a changed Windows decision reaches the formal rule';
+    }
+
+    my $unassigned = $native;
+    $unassigned =~ s/PROC_THREAD_ATTRIBUTE_JOB_LIST/PROC_THREAD_ATTRIBUTE_HANDLE_LIST/
+      or die 'missing Windows Job assignment';
+    like dies { ProofRules::windows_capture_lean( $capture, $unassigned, $xs ) }, qr/Job assignment at creation/,
+      'creation without the Job attribute is rejected';
+
+    my $unlinked = $xs;
+    $unlinked =~ s/error = tm_stop\(tm_pointer\(object, TM_PROCESS\)\);/error = ERROR_SUCCESS;/
+      or die 'missing end_job native boundary';
+    like dies { ProofRules::windows_capture_lean( $capture, $native, $unlinked ) }, qr/end_job native boundary/,
+      'the Perl end_job method remains linked to whole-Job cleanup';
+};
+
 subtest 'bounded capture proofs have independent generated inputs' => sub {
     my $directory = File::Temp::tempdir( CLEANUP => 1 );
     is system( $^X, 'xt/bin/measurement-proof-rules', $directory ), 0,
       'the proof input generator accepts the bounded capture source';
     for my $name (
-        qw(BoundedProcessCaptureRules OverRetainedCaptureRead GrowingCaptureBudget MissedCaptureOverflow PositiveCaptureGroup UnconfirmedCaptureGroup ReapedCaptureGroup NormalCompletionStop ReusedCaptureGroup)
+        qw(BoundedProcessCaptureRules OverRetainedCaptureRead GrowingCaptureBudget MissedCaptureOverflow PositiveCaptureGroup UnconfirmedCaptureGroup ReapedCaptureGroup NormalCompletionStop ReusedCaptureGroup BoundedWindowsProcessCaptureRules OverRetainedWindowsRead GrowingWindowsBudget MissedWindowsOverflowEnd MissedWindowsDeadlineEnd MissedWindowsRootExitEnd RootOnlyWindowsJobStop)
       )
     {
         my $path = "$directory/$name.lean";
@@ -356,10 +421,15 @@ subtest 'bounded capture proofs have independent generated inputs' => sub {
     my $runner = Test::Mutation::Source::read_bytes('xt/bin/check-measurement-proofs');
     like $runner, qr/BoundedProcessCapture\.lean/,          'the proof runner includes the bounded capture model';
     like $runner, qr/BoundedProcessCaptureContracts\.lean/, 'the proof runner includes its contract examples';
+    like $runner, qr/BoundedWindowsProcessCapture\.lean/,   'the proof runner includes the Windows capture model';
+    like $runner, qr/BoundedWindowsProcessCaptureContracts\.lean/,
+      'the proof runner includes the Windows capture contracts';
 
     my $checker = Test::Mutation::Source::read_bytes('xt/proofs/check.pl');
-    like $checker, qr/BoundedProcessCaptureRules/,     'the checker compiles the independent source rules';
-    like $checker, qr/BoundedProcessCaptureContracts/, 'the checker replays the independent contracts';
+    like $checker, qr/BoundedProcessCaptureRules/,            'the checker compiles the independent source rules';
+    like $checker, qr/BoundedProcessCaptureContracts/,        'the checker replays the independent contracts';
+    like $checker, qr/BoundedWindowsProcessCaptureRules/,     'the checker compiles the Windows source rules';
+    like $checker, qr/BoundedWindowsProcessCaptureContracts/, 'the checker replays the Windows contracts';
 };
 
 Gate::checked( 'production modules linked to the proof', scalar keys %source, at_least => 7 );
