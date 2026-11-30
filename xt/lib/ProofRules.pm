@@ -789,7 +789,7 @@ sub capture_supervisor_rules ($capture) {
         'my$waited=eval{$supervisor_status=_reap_until($capture,$cleanup_deadline);1};'
     );
     my $drain_at = index( $finish, '$bytes=_drain(' );
-    my $reap_at  = index( $finish, '_reap_until($capture,$cleanup_deadline)' );
+    my $reap_at  = index( $finish, '_reap_until($capture,' );
     my $reaps_after_stop =
          $worker_stops
       && $drain_at >= 0
