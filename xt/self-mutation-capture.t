@@ -83,6 +83,9 @@ PERL
     is violations("# qx{perl child.pl}\nmy \$description = 'open3';\n"),  [], 'comments and strings';
     is violations("open my \$probe, '-|', 'git', '--version' or die \$!; readline \$probe;\n"), [],
       'a single bounded read from an external probe';
+    is violations(
+        "open my \$child, '-|', \$^X, 'child.pl' or die \$!; my \$description = 'local \$/; readline \$child'; readline \$child;\n"
+    ), [], 'a string cannot turn one bounded read into a slurp';
     is violations("my \$version = qx{git --version 2>/dev/null};\n"), [], 'a silenced fixed-output probe';
     is violations("open my \$ps, q{-|}, 'ps', '-axo', 'pid=,command=' or die \$!; my \@rows = <\$ps>;\n"), [],
       'a bounded external process snapshot';
@@ -157,6 +160,6 @@ my $exceptions = {
 };
 Gate::findings( 'self-mutation capture', SelfMutationCaptureGate::apply_exceptions( \@found, $exceptions ) );
 Gate::checked( 'self-mutation files', scalar @$files, at_least => 80 );
-Gate::checked( 'capture patterns',    24,             at_least => 24 );
+Gate::checked( 'capture patterns',    25,             at_least => 25 );
 
 done_testing;
