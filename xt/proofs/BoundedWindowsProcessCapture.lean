@@ -69,15 +69,60 @@ theorem deadlineRequestsJobEnd : endRequested .deadline = true := by
 theorem rootExitRequestsJobEnd : endRequested .rootExit = true := by
   simp [endRequested, rootExitRequestsEnd]
 
+inductive JobCreationState where
+  | detached
+  | contained
+  deriving DecidableEq
+
+def creationState : JobCreationState :=
+  if jobAssignedAtCreation && extendedStartupInfoPresent && jobBreakawayDisabled then
+    .contained
+  else
+    .detached
+
+theorem creationContainsRoot : creationState = .contained := by
+  simp [creationState, jobAssignedAtCreation, extendedStartupInfoPresent, jobBreakawayDisabled]
+
+inductive JobDrainPhase where
+  | running
+  | terminationRequested
+  | rootWaited
+  | polling
+  | drained
+  | failed
+  deriving DecidableEq
+
+def jobDrainStep (phase : JobDrainPhase) (active : Nat) : JobDrainPhase :=
+  match phase with
+  | .running => if stopTerminatesJob then .terminationRequested else .failed
+  | .terminationRequested => if stopWaitsForRoot then .rootWaited else .failed
+  | .rootWaited => .polling
+  | .polling =>
+      if active = 0 then
+        if stopWaitsForNoActiveProcesses then .drained else .failed
+      else if activeProcessesRetry then .polling else .failed
+  | .drained => .drained
+  | .failed => .failed
+
+theorem activeDescendantsRetry (active : Nat) (positive : 0 < active) :
+    jobDrainStep .polling active = .polling := by
+  simp [jobDrainStep, Nat.ne_of_gt positive, activeProcessesRetry]
+
+theorem zeroActiveCompletesDrain : jobDrainStep .polling 0 = .drained := by
+  simp [jobDrainStep, stopWaitsForNoActiveProcesses]
+
 theorem rootExitUsesWholeJobDrain :
     rootExitRequestsEnd = true ∧
       jobAssignedAtCreation = true ∧
+      extendedStartupInfoPresent = true ∧
       jobBreakawayDisabled = true ∧
       endJobCallsNativeStop = true ∧
       stopTerminatesJob = true ∧
       stopWaitsForRoot = true ∧
-      stopWaitsForNoActiveProcesses = true := by
-  simp [rootExitRequestsEnd, jobAssignedAtCreation, jobBreakawayDisabled, endJobCallsNativeStop,
-    stopTerminatesJob, stopWaitsForRoot, stopWaitsForNoActiveProcesses]
+      stopWaitsForNoActiveProcesses = true ∧
+      activeProcessesRetry = true := by
+  simp [rootExitRequestsEnd, jobAssignedAtCreation, extendedStartupInfoPresent, jobBreakawayDisabled,
+    endJobCallsNativeStop, stopTerminatesJob, stopWaitsForRoot, stopWaitsForNoActiveProcesses,
+    activeProcessesRetry]
 
 end BoundedWindowsProcessCapture

@@ -19,14 +19,26 @@ example : endRequested .deadline = true :=
 example : endRequested .rootExit = true :=
   rootExitRequestsJobEnd
 
+example : creationState = .contained :=
+  creationContainsRoot
+
+example (active : Nat) (positive : 0 < active) :
+    jobDrainStep .polling active = .polling :=
+  activeDescendantsRetry active positive
+
+example : jobDrainStep .polling 0 = .drained :=
+  zeroActiveCompletesDrain
+
 example :
     rootExitRequestsEnd = true ∧
       jobAssignedAtCreation = true ∧
+      extendedStartupInfoPresent = true ∧
       jobBreakawayDisabled = true ∧
       endJobCallsNativeStop = true ∧
       stopTerminatesJob = true ∧
       stopWaitsForRoot = true ∧
-      stopWaitsForNoActiveProcesses = true :=
+      stopWaitsForNoActiveProcesses = true ∧
+      activeProcessesRetry = true :=
   rootExitUsesWholeJobDrain
 
 #print axioms BoundedWindowsProcessCapture.sharedStreamBudgetConserved
@@ -34,4 +46,7 @@ example :
 #print axioms BoundedWindowsProcessCapture.outputLimitRequestsJobEnd
 #print axioms BoundedWindowsProcessCapture.deadlineRequestsJobEnd
 #print axioms BoundedWindowsProcessCapture.rootExitRequestsJobEnd
+#print axioms BoundedWindowsProcessCapture.creationContainsRoot
+#print axioms BoundedWindowsProcessCapture.activeDescendantsRetry
+#print axioms BoundedWindowsProcessCapture.zeroActiveCompletesDrain
 #print axioms BoundedWindowsProcessCapture.rootExitUsesWholeJobDrain
