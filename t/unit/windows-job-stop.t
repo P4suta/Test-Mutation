@@ -28,6 +28,9 @@ static HANDLE unregister_completion;
 static BOOL overlapped_wait;
 static BOOL freed;
 static BOOL job_closed;
+static BOOL callback_event_closed;
+static DWORD callback_wait;
+static DWORD stream_wait;
 
 static BOOL WINAPI
 fake_terminate(HANDLE job, UINT code)
@@ -41,8 +44,14 @@ static DWORD WINAPI
 fake_wait(HANDLE process, DWORD milliseconds)
 {
     last_wait = milliseconds;
-    if (process == (HANDLE)3)
+    if (process == (HANDLE)6) {
+        callback_wait = milliseconds;
         return mode == 2 ? WAIT_TIMEOUT : WAIT_OBJECT_0;
+    }
+    if (process == (HANDLE)3) {
+        stream_wait = milliseconds;
+        return mode == 3 ? WAIT_TIMEOUT : WAIT_OBJECT_0;
+    }
     return mode ? WAIT_OBJECT_0 : WAIT_TIMEOUT;
 }
 
@@ -84,6 +93,16 @@ fake_unregister(HANDLE wait, HANDLE completion)
     return TRUE;
 }
 
+static HANDLE WINAPI
+fake_event(LPSECURITY_ATTRIBUTES attributes, BOOL manual, BOOL initial, LPCWSTR name)
+{
+    (void)attributes;
+    (void)manual;
+    (void)initial;
+    (void)name;
+    return (HANDLE)6;
+}
+
 static BOOL WINAPI
 fake_cancel(HANDLE pipe, LPOVERLAPPED read)
 {
@@ -107,6 +126,8 @@ fake_close(HANDLE handle)
 {
     if (handle == (HANDLE)1)
         job_closed = TRUE;
+    if (handle == (HANDLE)6)
+        callback_event_closed = TRUE;
     return TRUE;
 }
 
@@ -126,6 +147,7 @@ fake_free(HANDLE heap, DWORD flags, LPVOID memory)
 #define GetTickCount64 fake_ticks
 #define Sleep fake_sleep
 #define UnregisterWaitEx fake_unregister
+#define CreateEventW fake_event
 #define CancelIoEx fake_cancel
 #define GetOverlappedResult fake_overlapped
 #define CloseHandle fake_close
@@ -148,6 +170,9 @@ reset_process(tm_process *process)
     overlapped_wait = FALSE;
     freed = FALSE;
     job_closed = FALSE;
+    callback_event_closed = FALSE;
+    callback_wait = 0;
+    stream_wait = 0;
 }
 
 static void
@@ -183,18 +208,30 @@ main(void)
     tm_release(&process);
     if (freed)
         return 31;
-    if (unregister_completion != NULL)
+    if (unregister_completion != (HANDLE)6)
         return 32;
-    if (overlapped_wait)
+    if (!callback_wait || callback_wait == INFINITE || callback_wait > TM_STOP_TIMEOUT_MILLISECONDS)
         return 33;
-    if (!job_closed)
+    if (callback_event_closed || overlapped_wait || !job_closed)
         return 34;
 
     mode = 3;
     prepare_release(&process);
     tm_release(&process);
-    if (!freed || unregister_completion != NULL || overlapped_wait || last_wait > TM_STOP_TIMEOUT_MILLISECONDS)
+    if (freed || unregister_completion != (HANDLE)6 || !callback_event_closed)
         return 40;
+    if (!stream_wait || stream_wait == INFINITE || stream_wait > TM_STOP_TIMEOUT_MILLISECONDS)
+        return 41;
+    if (overlapped_wait || !job_closed)
+        return 42;
+
+    mode = 4;
+    prepare_release(&process);
+    tm_release(&process);
+    if (!freed || unregister_completion != (HANDLE)6 || !callback_event_closed)
+        return 50;
+    if (overlapped_wait || callback_wait > TM_STOP_TIMEOUT_MILLISECONDS || stream_wait > TM_STOP_TIMEOUT_MILLISECONDS)
+        return 51;
     return 0;
 }
 C
