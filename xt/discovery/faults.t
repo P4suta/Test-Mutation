@@ -15,8 +15,8 @@ Discovery::Tier::announce();
 my $engine = Discovery::Engine->new;
 my $bench  = Discovery::Faults::bench();
 my $small  = Discovery::Faults::bench(20);
-my $rights = Capability::has( 'unprivileged', $> != 0, 'a fault of rights needs a user without every right' );
-my $posix = Capability::has( 'posix-processes', $^O ne 'MSWin32', 'signal fault injection sends POSIX signals' );
+my $rights = Capability::has( 'unprivileged',    $> != 0, 'a fault of rights needs a user without every right' );
+my $posix  = Capability::has( 'posix-processes', $^O ne 'MSWin32', 'signal fault injection sends POSIX signals' );
 
 subtest 'the check of a fault rejects each way to end badly' => sub {
     my $found = sub ( $run, @fault ) {

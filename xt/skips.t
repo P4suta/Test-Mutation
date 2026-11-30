@@ -50,7 +50,7 @@ for my $file ( grep { !m{\At/(?:fixtures|corpus)/} } @files ) {
       && $code =~ /(?:\b(?:signal_when|during)\s*=>\s*sub\b|Discovery::Faults::signalled)/
       && $code !~ /Capability::(?:need|has)\s*\(\s*'posix-processes'/;
 }
-is \@found, [], 'no test skips without naming a capability';
+is \@found,                    [], 'no test skips without naming a capability';
 is \@ungated_signal_callbacks, [], 'every test with a signal callback names its POSIX capability';
 Gate::checked( 'test files', scalar @files, at_least => 80 );
 
