@@ -1,14 +1,30 @@
 use v5.36;
 use Test2::V0;
 use Cwd ();
-use lib 't/e2e/lib';
-use Fixture qw(copy_of run_fixture write_file);
+use lib 't/e2e/lib', 't/lib';
+use BoundedProcessCapture qw(capture_owned_process);
+use Fixture               qw(copy_of run_fixture write_file);
 
-my $library = Cwd::abs_path('lib');
+my $library      = Cwd::abs_path('lib');
+my $OUTPUT_LIMIT = 4 * 1024 * 1024;
+my $TIMEOUT      = 300;
 
 sub run_test ( $root, $file ) {
-    my $output = qx{cd '$root' && '$^X' '-I$library' '$file' 2>&1};
-    return ( $? >> 8, $output );
+    my $result = capture_owned_process(
+        output_limit => $OUTPUT_LIMIT,
+        timeout      => $TIMEOUT,
+        code         => sub {
+            chdir $root or die "chdir $root: $!";
+            exec {$^X} $^X, "-I$library", $file or die "exec $file: $!";
+        },
+    );
+    my @failures;
+    push @failures, "signal $result->{signal}" if $result->{signal};
+    push @failures, 'output limit'             if $result->{overflowed};
+    push @failures, 'time limit'               if $result->{timed_out};
+    push @failures, map { "cleanup: $_" } $result->{cleanup_errors}->@*;
+    die "$file escaped containment: " . join( ', ', @failures ) . "\n" if @failures;
+    return ( $result->{exit}, $result->{stdout} . $result->{stderr} );
 }
 
 my $root = copy_of('calc');
