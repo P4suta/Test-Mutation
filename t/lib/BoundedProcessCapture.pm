@@ -27,13 +27,15 @@ sub _owned_group_target {
 }
 
 sub _confirm_owned {
-    my ($ready) = @_;
+    my ( $ready, $capture ) = @_;
     while (1) {
         my $read = sysread $ready, my $byte, 1;
         next                               if !defined $read && $! == Errno::EINTR();
         die "read capture ownership: $!\n" if !defined $read;
+        my $owned = $read == 1 && $byte eq q{.} ? 1 : 0;
+        $capture->{owned} = 1 if $owned;
         close $ready or die "close capture ownership: $!\n";
-        return $read == 1 && $byte eq q{.} ? 1 : 0;
+        return $owned;
     }
     return;
 }
@@ -147,6 +149,47 @@ sub _close_capture {
     return;
 }
 
+sub _startup_target {
+    my ($capture) = @_;
+    return if !_observe_child($capture);
+    my $owned = $capture->{owned};
+    if ( !$owned ) {
+        my $group = eval { getpgrp $capture->{pid} };
+        $owned = 1 if defined $group && $group == $capture->{pid};
+    }
+    return $owned
+      ? _owned_group_target( $capture->{pid}, $owned, $capture->{reaped} )
+      : _owned_child_target( $capture->{pid}, 1, $capture->{reaped} );
+}
+
+sub _stop_starting {
+    my ($capture) = @_;
+    return if $capture->{stopped};
+    my $target = _startup_target($capture);
+    return if !defined $target;
+    my $sent = $DELIVER->( 'KILL', $target );
+    $capture->{stopped} = 1;
+    push @{ $capture->{cleanup_errors} }, "stop starting capture $target: $!" if !$sent && $! != Errno::ESRCH();
+    return;
+}
+
+sub _abort_start {
+    my ( $capture, $primary, @handles ) = @_;
+    eval { _stop_starting($capture); 1 }
+      or push @{ $capture->{cleanup_errors} }, "stop failed capture startup: $@";
+    _close_capture( $capture->{cleanup_errors}, @handles );
+    if ( !$capture->{reaped} ) {
+        my $waited = eval {
+            $capture->{status} = _wait_child( $capture->{pid} );
+            $capture->{reaped} = 1;
+            1;
+        };
+        push @{ $capture->{cleanup_errors} }, $@ if !$waited;
+    }
+    warn "capture cleanup: $_\n" for @{ $capture->{cleanup_errors} };
+    die $primary;    ## no critic (ErrorHandling::RequireCarping)
+}
+
 sub _start {
     my ($arg) = @_;
     pipe my $output, my $output_writer or die "create output pipe: $!\n";
@@ -168,21 +211,26 @@ sub _start {
         );
     }
 
-    close $ready_writer or die "close ownership writer: $!\n";
-    my $owned = _confirm_owned($ready);
-    close $output_writer or die "close output writer: $!\n";
-    close $error_writer  or die "close error writer: $!\n";
-    binmode $output;
-    binmode $errors;
-    return {
+    my $capture = {
         pid            => $pid,
-        owned          => $owned,
+        owned          => 0,
         output         => $output,
         errors         => $errors,
         reaped         => 0,
         stopped        => 0,
         cleanup_errors => [],
     };
+    my $started = eval {
+        close $ready_writer or die "close ownership writer: $!\n";
+        _confirm_owned( $ready, $capture );
+        close $output_writer or die "close output writer: $!\n";
+        close $error_writer  or die "close error writer: $!\n";
+        binmode $output;
+        binmode $errors;
+        1;
+    };
+    _abort_start( $capture, $@, $ready, $ready_writer, $output_writer, $error_writer, $output, $errors ) if !$started;
+    return $capture;
 }
 
 sub _observe_child {
@@ -255,7 +303,7 @@ sub _finish {
     }
     if ( !$drained ) {
         warn "capture cleanup: $_\n" for @{ $capture->{cleanup_errors} };
-        die $primary;
+        die $primary;    ## no critic (ErrorHandling::RequireCarping)
     }
     die join( "\n", @{ $capture->{cleanup_errors} } ) . "\n" if !defined $status;
     return {
@@ -284,7 +332,7 @@ sub capture_owned_process {
     };
     $error = $@ if !$finished;
     delete $ACTIVE{ $capture->{pid} };
-    die $error if !$finished;
+    die $error if !$finished;    ## no critic (ErrorHandling::RequireCarping)
     return $result;
 }
 
