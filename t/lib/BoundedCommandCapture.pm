@@ -15,9 +15,11 @@ sub _capture_posix (%arg) {
         signal_when  => $arg{signal_when},
         code         => sub {
             chdir $arg{cwd} or die "chdir $arg{cwd}: $!\n";
-            %ENV = $arg{environment}->%*;    ## no critic (Variables::RequireLocalizedPunctuationVars)
+            my %environment =
+              map { defined $arg{environment}{$_} ? ( $_ => $arg{environment}{$_} ) : () } keys $arg{environment}->%*;
+            %ENV = %environment;    ## no critic (Variables::RequireLocalizedPunctuationVars)
             {
-                no warnings 'exec';          ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+                no warnings 'exec';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
                 exec { $arg{command}[0] } $arg{command}->@*;
             }
             print {*STDERR} "exec $arg{command}[0]: $!\n" or 1;
