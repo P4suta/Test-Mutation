@@ -149,12 +149,33 @@ sub _run_posix {
 
 sub _run_windows {
     my ( $cwd, $environment, $command ) = @_;
-    require Test::Mutation::Pool;
-    local %ENV = %{$environment};
-    my $result = Test::Mutation::Pool::capture( $command, $cwd );
-    my ( $stdout, $stderr ) = @$result{qw(output errors)};
-    s/\r\n/\n/g for $stdout, $stderr;
-    return { status => $result->{exit}, signal => $result->{signal}, stdout => $stdout, stderr => $stderr };
+    require BoundedWindowsProcessCapture;
+    my %variables = map { $_ => undef } keys %ENV;
+    @variables{ keys %{$environment} } = values %{$environment};
+    my $result = eval {
+        BoundedWindowsProcessCapture::capture_windows_process(
+            command      => $command,
+            cwd          => $cwd,
+            env          => \%variables,
+            output_limit => $OUTPUT_LIMIT,
+            timeout      => $TIMEOUT,
+        );
+    };
+    if ( !$result ) {
+        my $error = $@ || 'unknown launch error';
+        $error =~ s/\n\z//;
+        $result = {
+            exit       => 127,
+            stdout     => q{},
+            stderr     => "mutation: cannot start $command->[0]: $error\n",
+            overflowed => 0,
+            timed_out  => 0,
+        };
+    }
+    $result->{signal}         = 0;
+    $result->{cleanup_errors} = [];
+    s/\r\n/\n/g for @{$result}{qw(stdout stderr)};
+    return _contained_result( $command, $result );
 }
 
 sub run_bare {

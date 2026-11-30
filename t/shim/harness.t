@@ -72,8 +72,9 @@ subtest 'the Windows harness uses its test-owned boundary' => sub {
     local *BoundedWindowsProcessCapture::capture_windows_process = sub {
         return { exit => 9, stdout => q{}, stderr => q{}, overflowed => 1, timed_out => 0 };
     };
-    like dies { ShimHarness::_run_windows( $root, {}, ['noisy.exe'] ) }, qr/output limit exceeded/,
-      'the Windows harness rejects output beyond its test-owned limit';
+    my $error;
+    eval { ShimHarness::_run_windows( $root, {}, ['noisy.exe'] ); 1 } or $error = $@;
+    like $error, qr/output limit exceeded/, 'the Windows harness rejects output beyond its test-owned limit';
 };
 
 write_file( "$root/environment.pl", <<'PERL' );
