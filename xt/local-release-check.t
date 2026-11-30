@@ -189,8 +189,8 @@ subtest 'the local release tasks run a cold measurement in a bounded container' 
     is [ sort( ( $tasks->{gate}{depends} || [] )->@* ) ], [qw(discover-fast test test-shim)],
       'the author tests wait for the campaigns that their distribution checks repeat or compete with';
     is $tasks->{'discover-fast'}{depends}, ['test'], 'fast discovery waits for its overlapping component tests';
-    is $tasks->{'discover-fast'}{run}, $inside . 'prove -l -j4 xt/discovery',
-      'fast discovery uses the private campaign launcher';
+    is $tasks->{'discover-fast'}{run}, $inside . 'prove -l xt/discovery',
+      'fast discovery owns the campaign resources until every file finishes';
     is $tasks->{discover}{run}, $inside . 'prove -l -j4 xt/discovery',
       'full discovery uses the private campaign launcher';
     is $tasks->{coverage}{run}, $inside . 'perl xt/bin/measure-coverage', 'coverage uses the private campaign launcher';
