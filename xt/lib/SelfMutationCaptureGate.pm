@@ -29,9 +29,21 @@ sub _fixed_output_probe ($command) {
     return 0;
 }
 
+my %FIXED_PIPE_PROBE = (
+    process_snapshot => qr{,\s*'ps',\s*'-axo',\s*'pid=,command='},
+    repository_files => qr{,\s*'git',\s*'ls-files',\s*'--cached',\s*'--others',\s*'--exclude-standard',\s*'-z'},
+    windows_times    => qr{,\s*'powershell[.]exe',\s*'-NoProfile',\s*'-ExecutionPolicy',\s*'Bypass',\s*'-File'},
+);
+
+sub _fixed_pipe_probe ($statement) {
+    return scalar grep { $statement =~ $_ } values %FIXED_PIPE_PROBE;
+}
+
 sub _slurps ( $code, $handle ) {
     my $read = qr{(?:readline\s*[(]?\s*\Q$handle\E\b|<\s*\Q$handle\E\s*>)};
-    return $code =~ /local\s+\$\/(?:\s*=\s*undef)?\s*;[^}]*$read/s ? 1 : 0;
+    return 1 if $code =~ /local\s+\$\/(?:\s*=\s*undef)?\s*;[^}]*$read/s;
+    return 1 if $code =~ /(?:my\s+)?\@\w+\s*=\s*$read/s;
+    return 0;
 }
 
 sub _source ( $root, $path ) {
@@ -95,6 +107,7 @@ sub _open_violation ( $path, $code, $statement ) {
     my $mode = _value( $tokens[$mode_index] );
 
     if ( $mode eq '-|' ) {
+        return if _fixed_pipe_probe( $statement->content );
         my ($handle) = reverse map { $_->content }
           grep { $_->isa('PPI::Token::Symbol') } @tokens[ $open_index + 1 .. $mode_index - 1 ];
         return if !defined $handle || !_slurps( $code, $handle );
