@@ -2,6 +2,7 @@ use v5.36;
 use Test2::V0;
 use POSIX ();
 use lib 't/lib', 'xt/discovery/lib';
+use BoundedProcessCapture qw(capture_owned_process);
 use Capability;
 
 my @signals;
@@ -84,9 +85,15 @@ subtest 'the independent check detects the saboteur and the actual detached zoo 
     my $built   = $zoo->build( $project, @members );
     my $root    = $project->root;
     for my $name (@members) {
-        open my $output, '-|', $^X, "-I$root/lib", "$root/$built->{$name}{test}" or die "start $name: $!";
-        my @tap = <$output>;
-        close $output or die "$name failed: $?";
+        my @command = ( $^X, "-I$root/lib", "$root/$built->{$name}{test}" );
+        my $result  = capture_owned_process(
+            output_limit => 1024 * 1024,
+            timeout      => 15,
+            code         => sub { exec { $command[0] } @command or die "start $name: $!" },
+        );
+        is [ $result->@{qw(exit signal overflowed timed_out cleanup_errors)} ], [ 0, 0, 0, 0, [] ],
+          "$name stays inside its process boundary";
+        my @tap = split /(?<=\n)/, $result->{stdout};
         ok scalar( grep { /\Aok / } @tap ), "$name executed its normal assertions";
     }
     my $saboteurs = Discovery::Saboteur::of('I2');
