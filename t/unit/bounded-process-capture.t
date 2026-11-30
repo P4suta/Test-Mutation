@@ -327,6 +327,34 @@ subtest 'a failed group stop still has a finite cleanup deadline' => sub {
     BoundedProcessCapture->can('_cleanup_active')->();
 };
 
+subtest 'startup cleanup retries a failed signal delivery' => sub {
+    my $calls   = 0;
+    my $capture = {
+        pid            => 42,
+        owned          => 1,
+        reaped         => 0,
+        stopped        => 0,
+        cleanup_errors => [],
+    };
+    {
+        no warnings 'redefine';
+        local *BoundedProcessCapture::_startup_target = sub { return -42 };    ## no critic (Variables::ProtectPrivateVars)
+        local $BoundedProcessCapture::DELIVER         = sub {
+            ++$calls;
+            if ( $calls == 1 ) {
+                $! = Errno::EPERM();                                           ## no critic (Variables::RequireLocalizedPunctuationVars)
+                return 0;
+            }
+            return 1;
+        };
+        BoundedProcessCapture->can('_stop_starting')->($capture);
+        ok !$capture->{stopped}, 'a failed startup signal remains eligible for cleanup';
+        BoundedProcessCapture->can('_stop_starting')->($capture);
+    }
+    is $calls, 2, 'a later cleanup retries the exact startup target';
+    ok $capture->{stopped}, 'a successful startup signal completes cleanup';
+};
+
 subtest 'an observer failure cannot bypass the cleanup deadline' => sub {
     my ( $lived, $error, $elapsed );
     {
