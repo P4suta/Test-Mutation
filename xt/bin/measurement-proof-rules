@@ -2,8 +2,10 @@
 use v5.36;
 use lib 'lib', 't/lib', 'xt/lib';
 use ProofRules;
+use Test::Mutation::Source ();
 
-my %source = ProofRules::sources()->%*;
+my %source         = ProofRules::sources()->%*;
+my $capture_source = Test::Mutation::Source::read_bytes('t/lib/BoundedProcessCapture.pm');
 die "usage: measurement-proof-rules DIRECTORY\n" unless @ARGV == 1 && -d $ARGV[0];
 
 sub write_rules ( $name, $source ) {
@@ -12,6 +14,23 @@ sub write_rules ( $name, $source ) {
     print {$output} $rules or die "write $name: $!";
     close $output          or die "close $name: $!";
     return;
+}
+
+sub write_capture_rules ( $name, $source ) {
+    my $rules = ProofRules::capture_lean($source);
+    open my $output, '>:encoding(UTF-8)', "$ARGV[0]/$name.lean" or die "create $name: $!";
+    print {$output} $rules or die "write $name: $!";
+    close $output          or die "close $name: $!";
+    return;
+}
+
+sub altered_capture ( $name, $before, $after, $scope = undef ) {
+    my $altered = $capture_source;
+    my $start   = defined $scope ? index( $altered, "sub $scope" ) : 0;
+    my $at      = index $altered, $before, $start;
+    die "expected capture source change for $name" if $start < 0 || $at < 0;
+    substr $altered, $at, length($before), $after;
+    return $altered;
 }
 
 write_rules( 'Rules', \%source );
@@ -36,4 +55,26 @@ for my $case (
     my $count   = $altered{$module} =~ s/\Q$before\E/$after/g;
     die "expected one source change for $name in $module" unless $count == 1;
     write_rules( $name, \%altered );
+}
+
+write_capture_rules( 'BoundedProcessCaptureRules', $capture_source );
+for my $case (
+    [
+        OverRetainedCaptureRead => 'length($chunk) < $state->{remaining}',
+        'length($chunk) > $state->{remaining}'
+    ],
+    [ GrowingCaptureBudget  => '$state->{remaining} -= $kept', '$state->{remaining} += $kept' ],
+    [ MissedCaptureOverflow => 'length($chunk) > $kept',       'length($chunk) < $kept' ],
+    [ PositiveCaptureGroup  => 'return -$pid;',                'return $pid;' ],
+    [
+        UnconfirmedCaptureGroup => '!$ready || $reaped',
+        '$ready || $reaped',
+        '_owned_group_target'
+    ],
+    [ ReapedCaptureGroup   => '!$ready || $reaped', '!$ready || !$reaped', '_owned_group_target' ],
+    [ NormalCompletionStop => 'my $status;', '_stop($capture); my $status;' ],
+  )
+{
+    my ( $name, $before, $after, $scope ) = @$case;
+    write_capture_rules( $name, altered_capture( $name, $before, $after, $scope ) );
 }
