@@ -37,7 +37,7 @@ my @descriptor_warnings;
     $autoflush_error = dies { STDOUT->autoflush(1) };
     $autoflush       = STDOUT->autoflush;
     $regular         = -f STDOUT ? 1 : 0;
-    $terminal        = -t STDOUT ? 1 : 0;
+    $terminal        = -t STDOUT ? 1 : 0;    ## no critic (InputOutput::ProhibitInteractiveTest)
     $binmode         = binmode STDOUT, ':encoding(UTF-8)';
     $printed         = print STDOUT 'ready';
 }
