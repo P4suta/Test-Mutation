@@ -1,0 +1,24 @@
+#!/bin/sh
+set -eu
+
+root=$(git rev-parse --show-toplevel)
+cd "${root}"
+
+image=$(docker build --quiet --target perl536 --file xt/realworld/Dockerfile .)
+case "${image}" in
+sha256:*) digest=${image#sha256:} ;;
+*) exit 1 ;;
+esac
+test "${#digest}" -eq 64
+case "${digest}" in
+*[!0123456789abcdef]*) exit 1 ;;
+*) ;;
+esac
+
+exec docker run --init --rm --pid= --network=none --read-only --cap-drop=ALL \
+	--security-opt=no-new-privileges --user=1000:1000 \
+	--cpus=1 --memory=128m --memory-swap=128m --pids-limit=64 \
+	--tmpfs /tmp:exec,size=16m,mode=1777 \
+	--mount "type=bind,source=${root},target=/repo,readonly" \
+	--workdir /repo --env TEST_MUTATION_CAPTURE_ISOLATED=1 \
+	"${image}" perl -I t/lib t/isolation/bounded-process-capture.t

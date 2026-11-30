@@ -112,6 +112,10 @@ run = [
 description = "Check the shard and scheduler proofs and their counterexamples with Lean"
 run = "sh xt/bin/check-measurement-proofs"
 
+[tasks.capture-isolation]
+description = "Verify owned process-group termination in a private PID namespace"
+run = "sh xt/bin/check-capture-isolation"
+
 [tasks.record-release-check]
 description = "Run the local release gate and record its result on the candidate commit"
 run = "sh xt/bin/record-release-check"
@@ -203,6 +207,7 @@ run = [
 [tasks.check-components]
 description = "Run component tests, discovery, structural checks, and audits"
 depends = [
+  "capture-isolation",
   "test",
   "test-shim",
   "gate",
