@@ -14,4 +14,9 @@ like dies { print {$stdout} q{!} }, qr/\Acaptured output exceeds 8-byte limit\n\
   'one byte beyond the shared limit is rejected';
 is [ $capture->stdout, $capture->stderr ], [ 'abcd', 'WXYZ' ], 'a rejected write retains no partial content';
 
+my $formatted = BoundedOutput->new( limit => 7 );
+my ($format_handle) = $formatted->handles;
+ok printf( {$format_handle} '%s:%02d', 'item', 7 ), 'the output handle accepts formatted text';
+is $formatted->stdout, 'item:07', 'formatted text is retained';
+
 done_testing;
