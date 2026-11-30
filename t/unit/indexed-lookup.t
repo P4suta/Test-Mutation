@@ -3,7 +3,7 @@ use Test2::V0;
 use File::Temp ();
 use JSON::PP   ();
 use lib 't/e2e/lib', 't/contract/lib', 't/lib';
-use BoundedProcessCapture qw(capture_owned_process);
+use BoundedCommandCapture qw(capture_command);
 use Fixture               qw(copy_of write_file);
 use World;
 use Test::Mutation::Mutant::Generator;
@@ -14,10 +14,11 @@ use Test::Mutation::Store::History;
 use Test::Mutation::Store::Key;
 
 sub lookup_output (@command) {
-    my $result = capture_owned_process(
+    my $result = capture_command(
+        command      => \@command,
+        environment  => {%ENV},
         output_limit => 4 * 1024 * 1024,
         timeout      => 30,
-        code         => sub { exec { $command[0] } @command or die "exec $command[0]: $!" },
     );
     my @failures;
     push @failures, "signal $result->{signal}" if $result->{signal};
