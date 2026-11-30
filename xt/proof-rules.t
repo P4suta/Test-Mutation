@@ -288,9 +288,8 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
       'discarding a byte reports overflow';
     like $capture_rules, qr/def captureChild \(pid limit : Int\) : Prop := 2 ≤ pid ∧ pid ≤ limit/,
       'the capture child has a specific positive identifier';
-    like $capture_rules, qr/ready = true ∧ reaped = false/,  'only a confirmed unreaped child owns a target';
-    like $capture_rules, qr/some \(-pid\)/,                  'the stop target is the owned process group';
-    like $capture_rules, qr/def normalStop : Bool := false/, 'normal completion requests no stop';
+    like $capture_rules, qr/ready = true ∧ reaped = false/, 'only a confirmed unreaped child owns a target';
+    like $capture_rules, qr/some \(-pid\)/,                 'the stop target is the owned process group';
     like $capture_rules,
       qr/def startupTarget \(pid limit : Int\) \(live confirmed reaped : Bool\) : Option Int := if live = true then if confirmed = true then ownedGroup pid limit true reaped else ownedRoot pid limit true reaped else none/,
       'startup cleanup uses a confirmed group or the exact child';
@@ -298,8 +297,17 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
       'the forked child is registered before signals are restored';
     like $capture_rules, qr/def startupFailureReaps : Bool := true/,
       'startup failure waits for the exact child before releasing registration';
-    like $capture_rules, qr/def groupStopKeepsLeaderToken : Bool := true/,
-      'group stop does not reap the leader before using its identifier';
+    like $capture_rules, qr/def groupStopKeepsSupervisorToken : Bool := true/,
+      'group stop does not reap the supervisor before using its identifier';
+    like $capture_rules, qr/def workerStatusStopsGroup : Bool := true/, 'worker completion starts whole-group cleanup';
+    like $capture_rules, qr/def workerStatusIndependentOfOutput : Bool := true/,
+      'worker status stays observable after output closes';
+    like $capture_rules, qr/def supervisorReapedAfterGroupStop : Bool := true/,
+      'the supervisor lifetime token is reaped only after group stop';
+    like $capture_rules, qr/def workerStatusAfterExactWait : Bool := true/,
+      'the supervisor publishes status after waiting for the worker';
+    like $capture_rules, qr/def supervisorHoldsLifetimeToken : Bool := true/,
+      'the supervisor remains alive after publishing worker status';
     like $capture_rules, qr/def monotonicDeadline : Bool := true/,   'capture deadlines use the monotonic clock';
     like $capture_rules, qr/def boundedCleanupDrain : Bool := true/, 'post-stop output draining has a finite deadline';
 
@@ -313,21 +321,48 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
         [ '? _owned_group_target', '? _owned_child_target', qr/confirmed = true then ownedRoot/, '_startup_target' ],
         [ ': _owned_child_target', ': _owned_group_target', qr/else ownedGroup/,                 '_startup_target' ],
         [
-            '$capture->{status} = _wait_child( $capture->{pid} );',
-            '$capture->{status} = 0;',
+            '$capture->{supervisor_status} = _wait_child( $capture->{pid} );',
+            '$capture->{supervisor_status} = 0;',
             qr/startupFailureReaps : Bool := false/,
             '_abort_start'
         ],
         [
             'return if $capture->{stopped};',
             'return if $capture->{stopped}; return if !_observe_child($capture);',
-            qr/groupStopKeepsLeaderToken : Bool := false/, '_stop'
+            qr/groupStopKeepsSupervisorToken : Bool := false/, '_stop'
+        ],
+        [
+            'IO::Select->new( $output, $errors, $status )',
+            'IO::Select->new( $output, $errors )',
+            qr/workerStatusIndependentOfOutput : Bool := false/,
+            '_drain'
+        ],
+        [
+            '$control->{complete}->( $state->{worker_status} );',
+            '$state->{worker_status} = undef;',
+            qr/workerStatusStopsGroup : Bool := false/,
+            '_drain_handle'
+        ],
+        [
+            'my $drained = eval {',
+            '$capture->{supervisor_status} = _wait_child( $capture->{pid} ); my $drained = eval {',
+            qr/supervisorReapedAfterGroupStop : Bool := false/, '_finish'
+        ],
+        [
+            'my $status = eval { _wait_child($worker) };',
+            'my $status = 0;',
+            qr/workerStatusAfterExactWait : Bool := false/,
+            '_become_supervisor'
+        ],
+        [
+            'POSIX::pause() while 1;',                        'POSIX::_exit(0);',
+            qr/supervisorHoldsLifetimeToken : Bool := false/, '_become_supervisor'
         ],
       )
     {
         my ( $before, $after, $model, $scope ) = @$case;
         my $changed = $capture;
-        my $start   = defined $scope ? index( $changed, "sub $scope" ) : 0;
+        my $start   = defined $scope ? index( $changed, "sub $scope {" ) : 0;
         my $at      = index $changed, $before, $start;
         die "missing capture decision: $before" if $start < 0 || $at < 0;
         substr $changed, $at, length($before), $after;
@@ -337,8 +372,11 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
     my $late_registration = $capture;
     my $registration      = '$ACTIVE{$pid} = { owner => $$, capture => $capture };';
     $late_registration =~ s/\Q$registration\E// or die 'missing startup registration';
-    $late_registration =~ s/\Q_restore_start_signals(\$capture);\E/_restore_start_signals(\$capture); $registration/
-      or die 'missing startup signal restoration';
+    my $registration_start = index( $late_registration, 'sub _start {' );
+    my $registration_at    = index $late_registration, '_restore_start_signals($capture);', $registration_start;
+    die 'missing startup signal restoration' if $registration_start < 0 || $registration_at < 0;
+    substr $late_registration, $registration_at, length('_restore_start_signals($capture);'),
+      "_restore_start_signals(\$capture); $registration";
     like ProofRules::capture_lean($late_registration), qr/startupRegisteredBeforeSignals : Bool := false/,
       'late startup registration reaches the formal rule';
 
@@ -354,12 +392,6 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
     like ProofRules::capture_lean($unbounded_cleanup), qr/boundedCleanupDrain : Bool := false/,
       'removing one cleanup deadline reaches the formal rule';
 
-    my $signals_normally = $capture;
-    $signals_normally =~ s/my \$status = \$capture->\{status\};/_stop(\$capture); my \$status = \$capture->{status};/
-      or die 'missing normal completion boundary';
-    like ProofRules::capture_lean($signals_normally), qr/def normalStop : Bool := true/,
-      'a stop on the successful path reaches the formal rule';
-
     for my $case (
         [ 'my $session = POSIX::setsid();', 'my $session = $$;', qr/dedicated capture session/ ],
         [ 'waitpid $pid, 0',                'waitpid -1, 0',     qr/exact capture child wait/ ],
@@ -373,7 +405,7 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
     {
         my ( $before, $after, $failure, $scope ) = @$case;
         my $changed = $capture;
-        my $start   = defined $scope ? index( $changed, "sub $scope" ) : 0;
+        my $start   = defined $scope ? index( $changed, "sub $scope {" ) : 0;
         my $at      = index $changed, $before, $start;
         die "missing capture operation: $before" if $start < 0 || $at < 0;
         substr $changed, $at, length($before), $after;
