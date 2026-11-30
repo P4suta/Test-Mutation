@@ -273,6 +273,55 @@ subtest 'a command cannot unwind into its supervisor cleanup' => sub {
     }
 };
 
+subtest 'bounded process capture supplies independent proof rules' => sub {
+    my $capture = Test::Mutation::Source::read_bytes('t/lib/BoundedProcessCapture.pm');
+    my $rules   = ProofRules::capture_lean($capture);
+
+    like $rules, qr/namespace BoundedProcessCapture/, 'the test boundary has a separate namespace';
+    like $rules, qr/def keepBytes \(count remaining : Nat\) : Nat := if count < remaining then count else remaining/,
+      'the smaller of one read and the shared remainder is retained';
+    like $rules, qr/def remainingBytes \(remaining kept : Nat\) : Nat := remaining - kept/,
+      'one read spends the shared remainder';
+    like $rules, qr/def readOverflow \(count kept : Nat\) : Bool := count > kept/,
+      'discarding a byte reports overflow';
+    like $rules, qr/def captureChild \(pid limit : Int\) : Prop := 2 ≤ pid ∧ pid ≤ limit/,
+      'the capture child has a specific positive identifier';
+    like $rules, qr/ready = true ∧ reaped = false/, 'only a confirmed unreaped child owns a target';
+    like $rules, qr/some \(-pid\)/,                  'the stop target is the owned process group';
+    like $rules, qr/def normalStop : Bool := false/, 'normal completion requests no stop';
+
+    for my $case (
+        [ 'length($chunk) < $state->{remaining}', 'length($chunk) > $state->{remaining}', qr/count > remaining/ ],
+        [ '$state->{remaining} -= $kept',          '$state->{remaining} += $kept',          qr/remaining \+ kept/ ],
+        [ 'length($chunk) > $kept',                'length($chunk) < $kept',                qr/count < kept/ ],
+        [ 'return -$pid;',                          'return $pid;',                           qr/some pid/ ],
+        [ '!$ready || $reaped',                     '$ready || $reaped',                     qr/ready = false/ ],
+        [ '!$ready || $reaped',                     '!$ready || !$reaped',                   qr/reaped = true/ ],
+      )
+    {
+        my ( $before, $after, $model ) = @$case;
+        my $changed = $capture;
+        $changed =~ s/\Q$before\E/$after/ or die "missing capture decision: $before";
+        like ProofRules::capture_lean($changed), $model, 'a changed capture decision reaches the formal rule';
+    }
+
+    my $signals_normally = $capture;
+    $signals_normally =~ s/my \$status;/_stop(\$capture); my \$status;/ or die 'missing normal completion boundary';
+    like ProofRules::capture_lean($signals_normally), qr/def normalStop : Bool := true/,
+      'a stop on the successful path reaches the formal rule';
+
+    for my $case (
+        [ 'my $session = POSIX::setsid();', 'my $session = $$;', qr/dedicated capture session/ ],
+        [ 'waitpid $pid, 0',                'waitpid -1, 0',     qr/exact capture child wait/ ],
+      )
+    {
+        my ( $before, $after, $failure ) = @$case;
+        my $changed = $capture;
+        $changed =~ s/\Q$before\E/$after/ or die "missing capture operation: $before";
+        like dies { ProofRules::capture_lean($changed) }, $failure, 'an unbound process operation is rejected';
+    }
+};
+
 Gate::checked( 'production modules linked to the proof', scalar keys %source, at_least => 7 );
 
 my $tasks = TOML::Tiny::from_toml( Test::Mutation::Source::read_bytes('mise.toml') )->{tasks};
