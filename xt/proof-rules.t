@@ -293,16 +293,19 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
 
     for my $case (
         [ 'length($chunk) < $state->{remaining}', 'length($chunk) > $state->{remaining}', qr/count > remaining/ ],
-        [ '$state->{remaining} -= $kept',          '$state->{remaining} += $kept',          qr/remaining \+ kept/ ],
-        [ 'length($chunk) > $kept',                'length($chunk) < $kept',                qr/count < kept/ ],
-        [ 'return -$pid;',                         'return $pid;',                           qr/some pid/ ],
-        [ '!$ready || $reaped',                    '$ready || $reaped',                     qr/ready = false/ ],
-        [ '!$ready || $reaped',                    '!$ready || !$reaped',                   qr/reaped = true/ ],
+        [ '$state->{remaining} -= $kept',         '$state->{remaining} += $kept',         qr/remaining \+ kept/ ],
+        [ 'length($chunk) > $kept',               'length($chunk) < $kept',               qr/count < kept/ ],
+        [ 'return -$pid;',                        'return $pid;',                         qr/some pid/ ],
+        [ '!$ready || $reaped',                   '$ready || $reaped',   qr/ready = false/, '_owned_group_target' ],
+        [ '!$ready || $reaped',                   '!$ready || !$reaped', qr/reaped = true/, '_owned_group_target' ],
       )
     {
-        my ( $before, $after, $model ) = @$case;
+        my ( $before, $after, $model, $scope ) = @$case;
         my $changed = $capture;
-        $changed =~ s/\Q$before\E/$after/ or die "missing capture decision: $before";
+        my $start   = defined $scope ? index( $changed, "sub $scope" ) : 0;
+        my $at      = index $changed, $before, $start;
+        die "missing capture decision: $before" if $start < 0 || $at < 0;
+        substr $changed, $at, length($before), $after;
         like ProofRules::capture_lean($changed), $model, 'a changed capture decision reaches the formal rule';
     }
 
