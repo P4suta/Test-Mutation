@@ -36,11 +36,8 @@ sub _exists ($pattern) {
     return scalar @found;
 }
 
-sub _holds ( $path, $pattern ) {
-    open my $handle, '<', $path or return 0;
-    my $text = do { local $/ = undef; readline $handle };
-    close $handle or return 0;
-    return defined $text && $text =~ $pattern ? 1 : 0;
+sub _holds ( $text, $pattern ) {
+    return $text =~ $pattern ? 1 : 0;
 }
 
 # The lines that the tool writes when it has analyzed the sources, passed the unmodified run, and finished a mutant.
@@ -90,8 +87,8 @@ sub signalled ( $engine, $bench, $signal, $moment, %settings ) {
         poll   => 0.001,
         during => sub ($at) {
             return if $sent || !$spec->{reached}->($at);
-            $sent = kill $signal, $at->{pid};
-            return;
+            $sent = 1;
+            return $signal;
         },
     );
     my $late = $spec->{before} && $run->{stderr} =~ $spec->{before};
@@ -123,10 +120,16 @@ sub signalled_twice ( $engine, $bench, $signal ) {
         poll   => 0.001,
         during => sub ($at) {
             if ( !$first ) {
-                $first = kill $signal, $at->{pid} if $MOMENT{'the mutants'}{reached}->($at);
+                if ( $MOMENT{'the mutants'}{reached}->($at) ) {
+                    $first = 1;
+                    return $signal;
+                }
             }
             elsif ( !$again ) {
-                $again = kill $signal, $at->{pid} if $MOMENT{'the removal of the copies'}{reached}->($at);
+                if ( $MOMENT{'the removal of the copies'}{reached}->($at) ) {
+                    $again = 1;
+                    return $signal;
+                }
             }
             return;
         },

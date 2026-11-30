@@ -9,7 +9,34 @@ use Gate;
 Capability::need( 'posix-processes', $^O ne 'MSWin32', 'owned process groups require POSIX' );
 
 my $project = Discovery::Project->new;
-my $script  = $project->write(
+my @signals;
+local $BoundedProcessCapture::DELIVER = sub {    ## no critic (Variables::ProhibitPackageVars)
+    my ( $signal, $target ) = @_;
+    push @signals, [ $signal, $target ];
+    return CORE::kill $signal, $target < 0 ? -$target : $target;
+};
+
+my $waiting = $project->write(
+    'waiting.pl',
+    <<'PERL'
+use v5.36;
+print STDERR "ready\n";
+sleep 1 while 1;
+PERL
+);
+my $signaled = Discovery::Engine->new( command => $waiting )->execute(
+    $project,
+    $project->directory('temporary'),
+    deadline => 1,
+    during   => sub ($at) { return $at->{stderr} eq "ready\n" ? 'TERM' : undef },
+);
+is [ $signaled->@{qw(stderr signal hung)} ], [ "ready\n", 15, 0 ],
+  'the discovery observer requests a signal from a bounded output snapshot';
+is $signals[0][0], 'TERM', 'the observer names the requested signal';
+cmp_ok $signals[0][1], '>', 1, 'the observer signal names the exact positive child';
+
+@signals = ();
+my $emitting = $project->write(
     'emit.pl',
     <<'PERL'
 use v5.36;
@@ -17,7 +44,7 @@ print STDOUT 'O' x 20;
 print STDERR 'E' x 20;
 PERL
 );
-my $run = Discovery::Engine->new( command => $script )->execute(
+my $run = Discovery::Engine->new( command => $emitting )->execute(
     $project,
     $project->directory('temporary'),
     deadline     => 1,
@@ -28,5 +55,5 @@ is $run->{overflowed}, 1, 'the discovery runner reports output beyond its captur
 is length( $run->{stdout} ) + length( $run->{stderr} ), 32,
   'the discovery runner retains no more than one shared limit';
 
-Gate::checked( 'discovery output capture cases', 2, at_least => 2 );
+Gate::checked( 'discovery output capture cases', 5, at_least => 5 );
 done_testing;

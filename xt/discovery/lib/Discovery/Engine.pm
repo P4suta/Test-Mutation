@@ -1,12 +1,11 @@
 package Discovery::Engine;
 use v5.36;
-use Cwd         ();
-use DBI         ();
-use File::Spec  ();
-use JSON::PP    ();
-use POSIX       ();
-use Time::HiRes ();
-use Discovery::Child;
+use Cwd                   ();
+use DBI                   ();
+use File::Spec            ();
+use JSON::PP              ();
+use Time::HiRes           ();
+use BoundedProcessCapture qw(capture_owned_process);
 use Discovery::Project;
 
 # The one place that starts the tool and reads what it reports.
@@ -17,10 +16,8 @@ my @STATUSES     = qw(Killed Survived NoCoverage Timeout CompileError NoVerdict 
 my @EXITS        = ( 0 .. 6, 125, 129, 130, 131, 141, 143 );
 my $JOBS         = 2;
 my $DEADLINE     = 120;
-my $POLL_SECONDS = 0.01;
-my $END_SECONDS  = 5;
+my $OUTPUT_LIMIT = 4 * 1024 * 1024;
 my $REPORT       = 'mutation-report';
-my %RUNNING;
 
 my %FLAG = (
     jobs           => sub ($value) { return ( '--jobs',           $value ) },
@@ -52,7 +49,7 @@ my %FLAG = (
 
 # The settings that the adapter keeps for itself.
 # `state` names an input outside the project that changed, which the memo has no other way to tell.
-my %OWN = map { $_ => 1 } qw(deadline environment during words state poll prepare);
+my %OWN = map { $_ => 1 } qw(deadline environment during words state poll prepare output_limit);
 
 sub new ( $class, %part ) {
     return
@@ -99,86 +96,42 @@ sub _slurp ($path) {
     return defined $text ? $text : q{};
 }
 
-# The child becomes the tool, so it changes its own environment and handles for good.
-sub _become ( $root, $environment, $files, $command ) {
-    my $ready = eval {
-        setpgrp 0, 0;
-        chdir $root or die "chdir $root: $!\n";
-        ## no critic (Variables::RequireLocalizedPunctuationVars)
-        for my $name ( keys $environment->%* ) {
-            if ( defined $environment->{$name} ) { $ENV{$name} = $environment->{$name} }
-            else                                 { delete $ENV{$name} }
-        }
-        ## use critic
-        open STDIN,  '<', '/dev/null'     or die "stdin: $!\n";
-        open STDOUT, '>', "$files/stdout" or die "stdout: $!\n";
-        open STDERR, '>', "$files/stderr" or die "stderr: $!\n";
-        1;
-    };
-    exec { $command->[0] } $command->@* if $ready;
-    POSIX::_exit(127);
+# The child becomes the tool, so it changes its own environment for good.
+sub _become ( $root, $environment, $command ) {
+    chdir $root or die "chdir $root: $!\n";
+    ## no critic (Variables::RequireLocalizedPunctuationVars)
+    for my $name ( keys $environment->%* ) {
+        if ( defined $environment->{$name} ) { $ENV{$name} = $environment->{$name} }
+        else                                 { delete $ENV{$name} }
+    }
+    ## use critic
+    exec { $command->[0] } $command->@* or die "exec $command->[0]: $!\n";
     return;
 }
 
-# The tool ends its tests when a signal asks it to end, so the request comes before the force.
-sub _end ($pid) {
-    my ( $waited, $status ) = Discovery::Child::signal_if_running( 'TERM', $pid );
-    die "cannot wait for the discovery child: $!\n" if $waited < 0;
-    return $status                                  if $waited;
-    my $deadline = Time::HiRes::time() + $END_SECONDS;
-    while ( Time::HiRes::time() < $deadline ) {
-        ( $waited, $status ) = Discovery::Child::observe( $pid, POSIX::WNOHANG() );
-        die "cannot wait for the discovery child: $!\n" if $waited < 0;
-        return $status                                  if $waited;
-        Time::HiRes::sleep($POLL_SECONDS);
-    }
-    ( $waited, $status ) = Discovery::Child::signal_if_running( 'KILL', $pid, 1 );
-    ( $waited, $status ) = Discovery::Child::observe( $pid, 0 ) unless $waited;
-    die "cannot wait for the discovery child: $!\n" if $waited < 0;
-    return $status;
-}
-
-sub _await ( $pid, $limit, $poll, $tick ) {
-    while (1) {
-        my ( $waited, $status ) = Discovery::Child::observe( $pid, POSIX::WNOHANG() );
-        die "cannot wait for the discovery child: $!\n" if $waited < 0;
-        return ( $status,    0 ) if $waited;
-        return ( _end($pid), 1 ) if Time::HiRes::time() > $limit;
-        $tick->();
-        Time::HiRes::sleep($poll);
-    }
-    return;
-}
-
-# `prepare` changes the temporary directory before the run, and `during` reads the files of the run while the tool works.
+# `prepare` changes the temporary directory before the run, and `during` reads bounded output snapshots while the tool works.
 sub execute ( $self, $project, $temporary, %settings ) {
-    my $files       = $project->directory('output');
     my $report      = File::Spec->rel2abs( defined $settings{report} ? $settings{report} : $REPORT, $project->root );
     my @words       = $settings{words} ? $settings{words}->@* : ();
     my @command     = ( $self->{perl}, "-I$self->{library}", $self->{command}, @words, $self->arguments(%settings) );
     my %environment = ( TMPDIR => $temporary, ( $settings{environment} || {} )->%* );
     $settings{prepare}->($temporary) if $settings{prepare};
-    my $started = Time::HiRes::time();
-    my $pid     = fork;
-    die "fork: $!"                                              if !defined $pid;
-    _become( $project->root, \%environment, $files, \@command ) if !$pid;
-    $RUNNING{$pid} = $$;
-
-    my %at   = ( pid => $pid, temporary => $temporary, root => $project->root, stderr => "$files/stderr" );
-    my $tick = sub {
-        $settings{during}->( \%at ) if $settings{during};
-        return;
-    };
-    my $limit = $started + ( defined $settings{deadline} ? $settings{deadline} : $DEADLINE );
-    my ( $status, $hung ) = _await( $pid, $limit, defined $settings{poll} ? $settings{poll} : $POLL_SECONDS, $tick );
-    delete $RUNNING{$pid};
+    my $started  = Time::HiRes::time();
+    my $captured = capture_owned_process(
+        output_limit => defined $settings{output_limit} ? $settings{output_limit} : $OUTPUT_LIMIT,
+        timeout      => defined $settings{deadline}     ? $settings{deadline} : $DEADLINE,
+        signal_when  => $settings{during}               ? sub ( $stdout, $stderr ) {
+            return $settings{during}
+              ->( { temporary => $temporary, root => $project->root, stdout => $stdout, stderr => $stderr } );
+        }
+        : undef,
+        code => sub { return _become( $project->root, \%environment, \@command ) },
+    );
+    die join( "\n", $captured->{cleanup_errors}->@* ) . "\n" if $captured->{cleanup_errors}->@*;
     return {
-        exit    => $status >> 8,
-        signal  => $status & 127,
-        hung    => $hung,
+        $captured->%{qw(exit signal stdout stderr overflowed)},
+        hung    => $captured->{timed_out},
         seconds => Time::HiRes::time() - $started,
-        stdout  => scalar _slurp("$files/stdout"),
-        stderr  => scalar _slurp("$files/stderr"),
         report  => scalar _slurp("$report/mutation.json"),
     };
 }
@@ -318,15 +271,5 @@ $SIG{HUP}  = sub { exit 129 };
 $SIG{INT}  = sub { exit 130 };
 $SIG{TERM} = sub { exit 143 };
 ## use critic
-
-END {
-    my $status = $?;
-    for my $pid ( keys %RUNNING ) {
-        next if $RUNNING{$pid} != $$;
-        my ($waited) = Discovery::Child::signal_if_running( 'KILL', $pid, 1 );
-        Discovery::Child::observe( $pid, 0 ) unless $waited;
-    }
-    $? = $status;    ## no critic (Variables::RequireLocalizedPunctuationVars)
-}
 
 1;
