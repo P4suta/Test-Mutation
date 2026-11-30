@@ -114,7 +114,7 @@ run = "sh xt/bin/check-measurement-proofs"
 
 [tasks.capture-isolation]
 description = "Verify owned process-group termination in a private PID namespace"
-run = "sh xt/bin/check-capture-isolation"
+run = "sh xt/bin/check-capture-isolation prove -l t/isolation"
 
 [tasks.record-release-check]
 description = "Run the local release gate and record its result on the candidate commit"
