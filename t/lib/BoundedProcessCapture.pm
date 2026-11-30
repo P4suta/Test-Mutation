@@ -9,10 +9,15 @@ use IO::Select  ();
 use POSIX       ();
 use Time::HiRes ();
 
-our @EXPORT_OK = qw(capture_owned_process);
-our $DELIVER   = sub { return CORE::kill $_[0], $_[1] };
+our @EXPORT_OK       = qw(capture_owned_process);
+our $DELIVER         = sub { return CORE::kill $_[0], $_[1] };
+our $CLEANUP_TIMEOUT = 1;
 my %SIGNAL = map { $_ => 1 } qw(HUP INT QUIT PIPE TERM);
 my %ACTIVE;
+
+sub _now {
+    return Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() );
+}
 
 sub _block_signals {
     my $blocked = POSIX::SigSet->new;
@@ -97,17 +102,29 @@ sub _drain {
         bytes     => { stdout          => q{},      stderr          => q{} },
         remaining => $control->{limit},
     };
-    my $overflowed  = 0;
-    my $timed_out   = 0;
-    my $deadline    = Time::HiRes::time() + $control->{timeout};
+    my $overflowed = 0;
+    my $timed_out  = 0;
+    my $deadline   = _now() + $control->{timeout};
+    my $cleanup_deadline;
     my $signal_when = $control->{signal_when};
 
     while ( $ready->count ) {
-        my $wait = defined $deadline ? $deadline - Time::HiRes::time() : undef;
+        my $now = _now();
+        if ( defined $cleanup_deadline && $cleanup_deadline <= $now ) {
+            for my $handle ( $ready->handles ) {
+                $ready->remove($handle);
+                push @{ $control->{cleanup_errors} }, "close expired capture output: $!" if !close $handle;
+            }
+            $state->{cleanup_expired} = 1;
+            last;
+        }
+        my $next = defined $cleanup_deadline ? $cleanup_deadline : $deadline;
+        my $wait = defined $next             ? $next - $now      : undef;
         if ( defined $wait && $wait <= 0 ) {
             $timed_out = 1;
             $deadline  = undef;
             $control->{stop}->();
+            $cleanup_deadline = _now() + $CLEANUP_TIMEOUT;
             next;
         }
         $wait = 0.02 if defined $signal_when && ( !defined $wait || $wait > 0.02 );
@@ -116,12 +133,14 @@ sub _drain {
             if ( _capture_read( $ready, $handle, $state ) && !$overflowed ) {
                 $overflowed = 1;
                 $control->{stop}->();
+                $cleanup_deadline = _now() + $CLEANUP_TIMEOUT;
             }
         }
         _signal_requested( $signal_when, $state->{bytes}, $control->{signal_root} ) if defined $signal_when;
     }
-    $state->{bytes}{overflowed} = $overflowed;
-    $state->{bytes}{timed_out}  = $timed_out;
+    $state->{bytes}{overflowed}      = $overflowed;
+    $state->{bytes}{timed_out}       = $timed_out;
+    $state->{bytes}{cleanup_expired} = $state->{cleanup_expired} ? 1 : 0;
     return $state->{bytes};
 }
 
@@ -318,11 +337,12 @@ sub _finish {
         $bytes = _drain(
             @{$capture}{qw(output errors)},
             {
-                limit       => $arg->{output_limit},
-                timeout     => $arg->{timeout},
-                stop        => sub { _stop($capture) },
-                signal_when => $arg->{signal_when},
-                signal_root => sub { _signal_root( $capture, @_ ) },
+                limit          => $arg->{output_limit},
+                timeout        => $arg->{timeout},
+                stop           => sub { _stop($capture) },
+                signal_when    => $arg->{signal_when},
+                signal_root    => sub { _signal_root( $capture, @_ ) },
+                cleanup_errors => $capture->{cleanup_errors},
             }
         );
         1;
@@ -332,8 +352,10 @@ sub _finish {
         eval { _stop($capture); 1 } or push @{ $capture->{cleanup_errors} }, "stop failed capture: $@";
         _close_capture( $capture->{cleanup_errors}, @{$capture}{qw(output errors)} );
     }
+    my $cleanup_expired = $drained && $bytes->{cleanup_expired};
+    push @{ $capture->{cleanup_errors} }, 'capture cleanup deadline expired' if $cleanup_expired;
     my $status = $capture->{status};
-    if ( !$capture->{reaped} ) {
+    if ( !$capture->{reaped} && !$cleanup_expired ) {
         my $waited = eval {
             $status = _wait_child( $capture->{pid} );
             $capture->{reaped} = 1;
