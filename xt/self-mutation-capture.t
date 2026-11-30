@@ -30,6 +30,8 @@ subtest 'the gate rejects unbounded capture around mutant-loaded subprocesses' =
       ['t/example.t:1 captures a child through an unbounded single pipe'], 'a quote-like single-pipe mode';
     is violations("open STDOUT, '>', File::Spec->devnull . '.log' or die \$!;\n"),
       ['t/example.t:1 redirects STDOUT to an unbounded regular file'], 'a devnull prefix is not an exemption';
+    is violations("sub run { if (1) { open STDOUT, '>', 'stdout.txt' or die \$! } }\n"),
+      ['t/example.t:1 redirects STDOUT to an unbounded regular file'], 'a nested capture site is reported once';
     is violations("my \$output = qx{perl child.pl 2>&1};\n"),
       ['t/example.t:1 captures a command through an unbounded command substitution'], 'command substitution';
     my $open3 = <<'PERL';
@@ -56,6 +58,9 @@ PERL
     is violations("system \$^X, 'child.pl';\n"),                          [], 'output inherited from a bounded parent';
     is violations("my \$version = qx{git --version};\n"),                 [], 'a fixed-output external probe';
     is violations("# qx{perl child.pl}\nmy \$description = 'open3';\n"),  [], 'comments and strings';
+    is violations("open my \$probe, '-|', 'git', '--version' or die \$!; readline \$probe;\n"), [],
+      'a single bounded read from an external probe';
+    is violations("my \$version = qx{git --version 2>/dev/null};\n"), [], 'a silenced fixed-output probe';
 };
 
 subtest 'the gate rejects capture in reachable support without scanning unrelated helpers' => sub {
@@ -93,6 +98,6 @@ for my $file (@$files) {
 }
 Gate::findings( 'self-mutation capture', \@found );
 Gate::checked( 'self-mutation files', scalar @$files, at_least => 80 );
-Gate::checked( 'capture patterns',    12,             at_least => 12 );
+Gate::checked( 'capture patterns',    15,             at_least => 15 );
 
 done_testing;
