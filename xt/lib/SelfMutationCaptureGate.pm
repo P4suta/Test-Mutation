@@ -97,6 +97,20 @@ sub reachable_files ( $root, $include, $exclude ) {
     return [ sort keys %seen ];
 }
 
+sub apply_exceptions ( $findings, $exceptions ) {
+    my %unused = %$exceptions;
+    my @blocking;
+    for my $finding (@$findings) {
+        if ( exists $unused{$finding} ) {
+            delete $unused{$finding};
+            next;
+        }
+        push @blocking, $finding;
+    }
+    push @blocking, map { "stale capture exception: $_ ($unused{$_})" } sort keys %unused;
+    return \@blocking;
+}
+
 sub _open_violation ( $path, $code, $statement ) {
     my @tokens = _significant_tokens($statement);
     my ($open_index) = grep { $tokens[$_]->isa('PPI::Token::Word') && $tokens[$_]->content eq 'open' } 0 .. $#tokens;

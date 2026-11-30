@@ -111,7 +111,15 @@ for my $file (@$files) {
     close $handle or die "close $file: $!";
     push @found, SelfMutationCaptureGate::violations( $file, $code )->@*;
 }
-Gate::findings( 'self-mutation capture', \@found );
+my $exceptions = {
+    't/unit/pool-edges.t:160 redirects STDOUT to an unbounded scalar' =>
+      'the pool owns task output, and the driver scalar remains undefined',
+    't/unit/pool-edges.t:161 redirects STDERR to an unbounded scalar' =>
+      'the pool owns task diagnostics, and the driver scalar remains undefined',
+    't/unit/pool-edges.t:88 captures a command through an unbounded command substitution' =>
+      'the generated POSIX descriptor probe loads no project module and prints one bounded line',
+};
+Gate::findings( 'self-mutation capture', SelfMutationCaptureGate::apply_exceptions( \@found, $exceptions ) );
 Gate::checked( 'self-mutation files', scalar @$files, at_least => 80 );
 Gate::checked( 'capture patterns',    17,             at_least => 17 );
 
