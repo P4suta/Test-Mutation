@@ -318,6 +318,7 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
     for my $case (
         [ 'my $session = POSIX::setsid();', 'my $session = $$;', qr/dedicated capture session/ ],
         [ 'waitpid $pid, 0',                'waitpid -1, 0',     qr/exact capture child wait/ ],
+        [ 'my $waited = eval {',            '$capture->{reaped} = 1; my $waited = eval {', qr/confirmed capture reap/ ],
       )
     {
         my ( $before, $after, $failure ) = @$case;
