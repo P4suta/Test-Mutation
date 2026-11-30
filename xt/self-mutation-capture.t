@@ -87,6 +87,17 @@ subtest 'the gate rejects capture in reachable support without scanning unrelate
     is \@found, ['t/lib/Used.pm:1 redirects STDERR to an unbounded scalar'], 'reachable capture is rejected';
 };
 
+subtest 'the gate rejects stale and nonexact capture exceptions' => sub {
+    my $exceptions = { 't/safe.t:4 fixed probe' => 'the external command returns one fixed line' };
+    is SelfMutationCaptureGate::apply_exceptions(
+        [ 't/safe.t:4 fixed probe', 't/risky.t:9 unbounded capture' ], $exceptions
+      ),
+      ['t/risky.t:9 unbounded capture'], 'only the exact finding is excepted';
+    is SelfMutationCaptureGate::apply_exceptions( [], $exceptions ),
+      ['stale capture exception: t/safe.t:4 fixed probe (the external command returns one fixed line)'],
+      'an exception that no finding needs is rejected';
+};
+
 my $config = Test::Mutation::Settings::configure(
     root  => q{.},
     given => { origin     => 'call', name => undef, entries => {} },
