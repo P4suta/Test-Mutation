@@ -2,6 +2,7 @@ use v5.36;
 use Test2::V0;
 use Errno       ();
 use File::Temp  ();
+use IO::Select  ();
 use POSIX       ();
 use Time::HiRes ();
 use lib 't/lib';
@@ -158,6 +159,37 @@ subtest 'a completed leader remains the group lifetime token' => sub {
     is $capture->{reaped}, 0,                     'group cleanup cannot consume the lifetime token';
     is waitpid( $pid, 0 ), $pid,                  'the caller can consume the leader status after group cleanup';
     is $?,                 7 << 8,                'the completed leader status remains available';
+};
+
+subtest 'tree containment asks the supervisor to stop descendants before releasing its group' => sub {
+    pipe my $request, my $request_writer or die "create cleanup request pipe: $!\n";
+    my @signals;
+    local $BoundedProcessCapture::DELIVER = sub {
+        push @signals, [@_];
+        return 1;
+    };
+    my $capture = {
+        pid            => 42,
+        owned          => 1,
+        tree_owned     => 1,
+        reaped         => 0,
+        stopped        => 0,
+        worker_done    => 0,
+        stop_writer    => $request_writer,
+        cleanup_errors => [],
+    };
+    BoundedProcessCapture->can('_stop')->($capture);
+    my @readable = IO::Select->new($request)->can_read(0.01);
+    my $record   = q{};
+    sysread $request, $record, 2 if @readable;
+    is $record,   "K\n", 'the first stop request goes through the confirmed supervisor';
+    is \@signals, [],    'the parent does not kill the supervisor before it adopts escaped descendants';
+
+    $capture->{worker_done} = 1;
+    BoundedProcessCapture->can('_stop')->($capture);
+    is \@signals, [ [ 'KILL', -42 ] ], 'the completed tree releases its reserved process group';
+    close $request        or die "close cleanup request: $!\n";
+    close $request_writer or die "close cleanup request writer: $!\n";
 };
 
 subtest 'the deadline stops a quiet child' => sub {
@@ -487,6 +519,31 @@ subtest 'the ownership handshake shares the capture deadline' => sub {
     ok !$lived, 'an unconfirmed supervisor leaves the capture';
     like $error, qr/capture ownership deadline expired/, 'the startup failure names its deadline';
     cmp_ok $elapsed, '<', 1, 'startup returns before the unconfirmed supervisor exits';
+};
+
+subtest 'captured code cannot run before ownership confirmation returns' => sub {
+    my $marker = File::Temp->new;
+    my $lived  = eval {
+        no warnings 'redefine';
+        local *BoundedProcessCapture::_confirm_owned = sub {    ## no critic (Variables::ProtectPrivateVars)
+            Time::HiRes::sleep(0.2);
+            die "confirmation failed\n";
+        };
+        capture_owned_process(
+            output_limit => 64,
+            timeout      => 1,
+            code         => sub {
+                open my $record, '>', $marker->filename or die "write premature marker: $!\n";
+                print {$record} $$ or die "record premature child: $!\n";
+                close $record      or die "close premature marker: $!\n";
+                return 0;
+            },
+        );
+        1;
+    };
+    ok !$lived, 'the failed confirmation leaves the capture';
+    like $@, qr/confirmation failed/, 'the confirmation error remains visible';
+    ok !-s $marker->filename, 'captured code stayed behind the ownership barrier';
 };
 
 subtest 'a startup error stops and reaps the forked child' => sub {
