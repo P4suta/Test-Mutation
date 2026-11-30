@@ -57,4 +57,16 @@ subtest 'both streams drain while the child is running' => sub {
     is $concurrent->{stderr}, 'E' x ( $chunk * $count ), 'every error chunk is retained in order';
 };
 
+subtest 'the captured child owns its process group' => sub {
+    my $owned = capture_owned_process(
+        output_limit => 32,
+        timeout      => 1,
+        code         => sub {
+            print STDOUT getpgrp(0) == $$ ? 'owned' : 'shared';
+            return 0;
+        },
+    );
+    is $owned->{stdout}, 'owned', 'the child group cannot include an unrelated process';
+};
+
 done_testing;
