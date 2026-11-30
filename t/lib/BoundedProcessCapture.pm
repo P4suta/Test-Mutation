@@ -1,18 +1,34 @@
 package BoundedProcessCapture;
 use strict;
 use warnings;
+use Errno ();
 use Exporter 'import';
 use File::Spec ();
 use IO::Handle ();
+use IO::Select ();
 use POSIX      ();
 
 our @EXPORT_OK = qw(capture_owned_process);
 
-sub _read_all {
-    my ($handle) = @_;
-    local $/ = undef;
-    my $bytes = readline $handle;
-    return defined $bytes ? $bytes : q{};
+sub _drain {
+    my ( $output, $errors ) = @_;
+    my $ready  = IO::Select->new( $output, $errors );
+    my %stream = ( fileno($output) => 'stdout', fileno($errors) => 'stderr' );
+    my %bytes  = ( stdout          => q{},      stderr          => q{} );
+    while ( $ready->count ) {
+        for my $handle ( $ready->can_read ) {
+            my $read = sysread $handle, my $chunk, 65_536;
+            next                                     if !defined $read && $! == Errno::EINTR();
+            die "read captured process output: $!\n" if !defined $read;
+            if ( !$read ) {
+                $ready->remove($handle);
+                close $handle or die "close captured process output: $!\n";
+                next;
+            }
+            $bytes{ $stream{ fileno($handle) } } .= $chunk;
+        }
+    }
+    return \%bytes;
 }
 
 sub capture_owned_process {
@@ -50,17 +66,14 @@ sub capture_owned_process {
     close $error_writer  or die "close error writer: $!\n";
     binmode $output;
     binmode $errors;
-    my $stdout = _read_all($output);
-    my $stderr = _read_all($errors);
-    close $output              or die "close output pipe: $!\n";
-    close $errors              or die "close error pipe: $!\n";
+    my $bytes = _drain( $output, $errors );
     waitpid( $pid, 0 ) == $pid or die "wait for capture child: $!\n";
     my $status = $?;
     return {
         exit           => $status >> 8,
         signal         => $status & 127,
-        stdout         => $stdout,
-        stderr         => $stderr,
+        stdout         => $bytes->{stdout},
+        stderr         => $bytes->{stderr},
         overflowed     => 0,
         timed_out      => 0,
         cleanup_errors => [],
