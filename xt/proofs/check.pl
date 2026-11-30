@@ -9,7 +9,8 @@ chdir $work or die "enter $work: $!";
 local $ENV{LEAN_PATH} = $work;
 File::Copy::copy( "$inputs/$_", $_ )
   or die "copy $_: $!"
-  for qw(Measurement.lean Contracts.lean BoundedProcessCapture.lean BoundedProcessCaptureContracts.lean);
+  for
+  qw(Measurement.lean Contracts.lean BoundedProcessCapture.lean BoundedProcessCaptureContracts.lean BoundedWindowsProcessCapture.lean BoundedWindowsProcessCaptureContracts.lean);
 
 sub run_lean ($module) {
     open my $process, q{-|}, 'lean', '-DwarningAsError=true', '-o', "$module.olean", "$module.lean"
@@ -39,6 +40,13 @@ sub capture_rules ($variant) {
     return;
 }
 
+sub windows_capture_rules ($variant) {
+    File::Copy::copy( "$inputs/$variant.lean", 'BoundedWindowsProcessCaptureRules.lean' )
+      or die "copy $variant: $!";
+    checked('BoundedWindowsProcessCaptureRules');
+    return;
+}
+
 my %allowed_axiom = map { $_ => 1 } qw(propext Classical.choice Quot.sound);
 
 sub verify_axioms ( $module, $namespace, @obligations ) {
@@ -65,10 +73,18 @@ checked('BoundedProcessCapture');
 verify_axioms( 'BoundedProcessCaptureContracts', 'BoundedProcessCapture',
     qw(sharedBudgetConserved retainedBytesWithinBudget discardedReadReportsOverflow overflowStopsRetention unconfirmedCaptureHasNoSignalTarget reapedCaptureHasNoSignalTarget stopTargetsOwnedGroup normalCompletionSendsNoSignal activeCleanupRequiresLiveObservation activeCleanupTargetsOwnedUnreapedGroup observedExitHasNoCleanupTarget)
 );
+windows_capture_rules('BoundedWindowsProcessCaptureRules');
+checked('BoundedWindowsProcessCapture');
+verify_axioms( 'BoundedWindowsProcessCaptureContracts', 'BoundedWindowsProcessCapture',
+    qw(sharedStreamBudgetConserved retainedBytesWithinSharedBudget outputLimitRequestsJobEnd deadlineRequestsJobEnd rootExitRequestsJobEnd rootExitUsesWholeJobDrain)
+);
 system( 'leanchecker',
     qw(Rules Measurement Contracts BoundedProcessCaptureRules BoundedProcessCapture BoundedProcessCaptureContracts) )
   == 0
-  or die "kernel replay failed: $?";
+  or die "production kernel replay failed: $?";
+system( 'leanchecker',
+    qw(BoundedWindowsProcessCaptureRules BoundedWindowsProcessCapture BoundedWindowsProcessCaptureContracts) ) == 0
+  or die "Windows capture kernel replay failed: $?";
 
 sub declarations ($path) {
     open my $model, '<', $path or die "read $path: $!";
@@ -130,5 +146,20 @@ for my $case (
 {
     my ( $variant, @obligations ) = @$case;
     rejects_at( $variant, 'BoundedProcessCapture', \&capture_rules, $capture_declaration, \@obligations );
+}
+
+my $windows_capture_declaration = declarations('BoundedWindowsProcessCapture.lean');
+for my $case (
+    [ OverRetainedWindowsRead  => 'readConservesSharedBudget' ],
+    [ GrowingWindowsBudget     => 'readConservesSharedBudget' ],
+    [ MissedWindowsOverflowEnd => 'outputLimitRequestsJobEnd' ],
+    [ MissedWindowsDeadlineEnd => 'deadlineRequestsJobEnd' ],
+    [ MissedWindowsRootExitEnd => 'rootExitRequestsJobEnd', 'rootExitUsesWholeJobDrain' ],
+    [ RootOnlyWindowsJobStop   => 'rootExitUsesWholeJobDrain' ],
+  )
+{
+    my ( $variant, @obligations ) = @$case;
+    rejects_at( $variant, 'BoundedWindowsProcessCapture',
+        \&windows_capture_rules, $windows_capture_declaration, \@obligations );
 }
 chdir $inputs or die "leave $work: $!";
