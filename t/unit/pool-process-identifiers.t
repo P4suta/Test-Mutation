@@ -62,6 +62,20 @@ sub already_reaped ( $pid, $flags ) {
     return -1;
 }
 
+subtest 'the simulated kernel rejects repeated waits and bounds its recorded operations' => sub {
+    @requests = ();
+    local $kernel{wait} = \&already_reaped;
+    is CORE::GLOBAL::waitpid( 42, 0 ), -1, 'the supervisor was already reaped';
+    is 0 + $OS_ERROR, Errno::ECHILD(), 'the failed wait reports ECHILD';
+    like dies { CORE::GLOBAL::waitpid( 42, 0 ) }, qr/unexpected supervisor wait for PID 42/,
+      'a second wait for the same supervisor fails immediately';
+
+    @requests = ();
+    like dies { CORE::GLOBAL::kill( 0, 42 ) for 1 .. 100 }, qr/too many simulated process operations/,
+      'a looping caller cannot accumulate an unlimited signal trace';
+    cmp_ok scalar @requests, '<', 100, 'recording stops before retaining every operation';
+};
+
 subtest 'the supervisor signals its own group and its unreaped command' => sub {
     posix_channels() or return;
     my $mask                = POSIX->can('sigprocmask');
