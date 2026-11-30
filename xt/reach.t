@@ -77,6 +77,9 @@ subtest 'the gate rejects a test file that no command reaches' => sub {
     is proves('sh xt/bin/check-capture-isolation prove -l t/isolation'),
       [ { paths => ['t/isolation'], recursive => 0 } ],
       'the private PID namespace wrapper exposes the tests that it runs';
+    is proves('sh xt/bin/run-in-private-container prove -l t/e2e'),
+      [ { paths => ['t/e2e'], recursive => 0 } ],
+      'the macOS containment wrapper exposes the tests that it runs';
     is proves('perl -S cpm install prove'), [], 'another program cannot claim test coverage';
 
     my %tasks = (
