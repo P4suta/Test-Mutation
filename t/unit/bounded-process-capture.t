@@ -221,7 +221,7 @@ subtest 'bounded snapshots can request later signals for the exact child' => sub
             return;
         },
         code => sub {
-            $SIG{HUP} = sub { print STDOUT "continued\n" };
+            local $SIG{HUP} = sub { print STDOUT "continued\n" };
             print STDOUT "ready\n";
             Time::HiRes::sleep(3) while 1;
             return 0;
