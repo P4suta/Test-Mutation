@@ -11,7 +11,10 @@ require BoundedWindowsProcessCapture;
 BoundedWindowsProcessCapture->import('capture_windows_process');
 
 my $basic = capture_windows_process(
-    command      => [ $^X, '-e', 'my $input = <STDIN>; print uc $input; print STDERR "diagnostic"; exit 7' ],
+    command => [
+        $^X, '-e',
+        'binmode STDIN; binmode STDOUT; my $input = <STDIN>; print uc $input; print STDERR "diagnostic"; exit 7'
+    ],
     cwd          => Cwd::getcwd(),
     input        => "payload\n",
     output_limit => 64,
