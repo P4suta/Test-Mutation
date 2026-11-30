@@ -43,6 +43,8 @@ subtest 'the gate rejects unbounded capture around mutant-loaded subprocesses' =
       ['t/example.t:1 redirects STDOUT to an unbounded regular file'], 'a nested capture site is reported once';
     is violations("open my \$memory, '>', \\my \$bytes or die \$!; local *STDOUT = \$memory;\n"),
       ['t/example.t:1 binds STDOUT to an unbounded handle'], 'a lexical scalar handle';
+    is violations("open my \$file, '>', 'capture.log' or die \$!;\nopen STDOUT, '>&', \$file or die \$!;\n"),
+      ['t/example.t:2 binds STDOUT to an unbounded handle'], 'a duplicated regular-file handle';
     my $split_limits = <<'PERL';
 my $one = BoundedOutput->new(limit => 1024);
 my ($stdout, $unused_error) = $one->handles;
@@ -56,6 +58,10 @@ PERL
       'separate per-stream limits are not a shared limit';
     is violations("my \$output = qx{perl child.pl 2>&1};\n"),
       ['t/example.t:1 captures a command through an unbounded command substitution'], 'command substitution';
+    is violations("my \$output = readpipe \$command;\n"),
+      ['t/example.t:1 captures a command through unbounded readpipe'], 'builtin readpipe';
+    is violations("my \$output = CORE::readpipe(\$command);\n"),
+      ['t/example.t:1 captures a command through unbounded readpipe'], 'qualified readpipe';
     my $open3 = <<'PERL';
 use IPC::Open3 ();
 my $errors = Symbol::gensym();
@@ -160,6 +166,6 @@ my $exceptions = {
 };
 Gate::findings( 'self-mutation capture', SelfMutationCaptureGate::apply_exceptions( \@found, $exceptions ) );
 Gate::checked( 'self-mutation files', scalar @$files, at_least => 250 );
-Gate::checked( 'capture patterns',    25,             at_least => 25 );
+Gate::checked( 'capture patterns',    28,             at_least => 28 );
 
 done_testing;
