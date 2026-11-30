@@ -71,8 +71,15 @@ for my $case (
         '$ready || $reaped',
         '_owned_group_target'
     ],
-    [ ReapedCaptureGroup   => '!$ready || $reaped', '!$ready || !$reaped', '_owned_group_target' ],
-    [ NormalCompletionStop => 'my $status;', '_stop($capture); my $status;' ],
+    [ ReapedCaptureGroup => '!$ready || $reaped', '!$ready || !$reaped', '_owned_group_target' ],
+    [
+        NormalCompletionStop => 'my $status = $capture->{status};',
+        '_stop($capture); my $status = $capture->{status};'
+    ],
+    [
+        ReusedCaptureGroup => 'return 1 if !$waited;',
+        'return 1 if $waited == $capture->{pid};', '_observe_child'
+    ],
   )
 {
     my ( $name, $before, $after, $scope ) = @$case;
