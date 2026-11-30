@@ -45,6 +45,8 @@ for my $kind (qw(driver shim)) {
             '--mount',
             "type=bind,source=$bundle,target=/candidate.bundle,readonly",
             '--env',
+            'TEST_MUTATION_CAPTURE_ISOLATED=1',
+            '--env',
             "TEST_MUTATION_REQUIRE=$case->{require}",
             $image,
             @command
