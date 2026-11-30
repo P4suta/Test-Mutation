@@ -143,6 +143,37 @@ for ( 1 .. 100 ) {
 ok !grep( { kill 0, $_ } @detached_processes ), 'the lifetime token retains authority over root descendants';
 kill 'KILL', -$detached_processes[0] if @detached_processes && grep { kill 0, $_ } @detached_processes;
 
+my $silent    = File::Temp->new;
+my $completed = capture_owned_process(
+    output_limit => 4096,
+    timeout      => 2,
+    code         => sub {
+        my $descendant = fork;
+        die "fork silent descendant: $!\n" if !defined $descendant;
+        if ( !$descendant ) {
+            close STDOUT;
+            close STDERR;
+            Time::HiRes::sleep(30);
+            exit 0;
+        }
+        open my $record, '>', $silent->filename or die "write silent marker: $!\n";
+        print {$record} $descendant or die "record silent descendant: $!\n";
+        close $record               or die "close silent marker: $!\n";
+        return 24;
+    },
+);
+is_deeply [ $completed->@{qw(exit signal timed_out)} ], [ 24, 0, 0 ],
+  'normal root completion preserves its status while cleaning descendants';
+open my $silent_record, '<', $silent->filename or die "read silent marker: $!\n";
+my $silent_descendant = readline $silent_record;
+close $silent_record or die "close silent record: $!\n";
+for ( 1 .. 100 ) {
+    last if !kill 0, $silent_descendant;
+    Time::HiRes::sleep(0.01);
+}
+ok !kill( 0, $silent_descendant ), 'root completion stops descendants that closed captured streams';
+kill 'KILL', $silent_descendant if kill 0, $silent_descendant;
+
 for my $after_handshake ( 0, 1 ) {
     my $starting   = File::Temp->new;
     my $supervisor = fork;

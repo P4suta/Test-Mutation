@@ -187,6 +187,34 @@ subtest 'the deadline stops a quiet child' => sub {
     is [ $timed->@{qw(timed_out overflowed signal)} ], [ 1, 0, 9 ], 'timeout stops the child without overflow';
 };
 
+subtest 'closing captured streams cannot bypass the deadline' => sub {
+    my ( $timed, $error, $elapsed );
+    {
+        local $SIG{ALRM} = sub { die "closed-stream capture stalled\n" };
+        my $started = Time::HiRes::time();
+        alarm 2;
+        $timed = eval {
+            capture_owned_process(
+                output_limit => 32,
+                timeout      => 0.05,
+                code         => sub {
+                    close STDOUT or die "close child output: $!\n";
+                    close STDERR or die "close child error: $!\n";
+                    Time::HiRes::sleep(3);
+                    return 0;
+                },
+            );
+        };
+        $error   = $@;
+        $elapsed = Time::HiRes::time() - $started;
+        alarm 0;
+    }
+    is $error, q{}, 'a child cannot outlive its deadline after closing output';
+    return if !$timed;
+    is [ $timed->@{qw(timed_out signal)} ], [ 1, 9 ], 'the deadline still stops the closed-stream child';
+    cmp_ok $elapsed, '<', 1, 'the capture returns before the child sleep ends';
+};
+
 subtest 'a bounded snapshot can request a signal for the exact child' => sub {
     my $signaled = capture_owned_process(
         output_limit => 64,
