@@ -12,6 +12,7 @@ use Time::HiRes ();
 our @EXPORT_OK = qw(capture_owned_process);
 our $DELIVER   = sub { return CORE::kill $_[0], $_[1] };
 my %SIGNAL = map { $_ => 1 } qw(HUP INT QUIT PIPE TERM);
+my %ACTIVE;
 
 sub _owned_child_target {
     my ( $pid, $ready, $reaped ) = @_;
@@ -184,13 +185,32 @@ sub _start {
     };
 }
 
+sub _observe_child {
+    my ($capture) = @_;
+    return 0 if $capture->{reaped};
+    while (1) {
+        my $waited = waitpid $capture->{pid}, POSIX::WNOHANG();
+        return 1 if !$waited;
+        if ( $waited == $capture->{pid} ) {
+            $capture->{status} = $?;
+            $capture->{reaped} = 1;
+            return 0;
+        }
+        next if $waited < 0 && $! == Errno::EINTR();
+        push @{ $capture->{cleanup_errors} }, "observe capture child: $!";
+        return 0;
+    }
+    return;
+}
+
 sub _stop {
     my ($capture) = @_;
     return if $capture->{stopped};
-    $capture->{stopped} = 1;
+    return if !_observe_child($capture);
     my $target = _owned_group_target( @{$capture}{qw(pid owned reaped)} );
     return if !defined $target;
     my $sent = $DELIVER->( 'KILL', $target );
+    $capture->{stopped} = 1;
     push @{ $capture->{cleanup_errors} }, "stop capture group $target: $!" if !$sent && $! != Errno::ESRCH();
     return;
 }
@@ -224,13 +244,15 @@ sub _finish {
         eval { _stop($capture); 1 } or push @{ $capture->{cleanup_errors} }, "stop failed capture: $@";
         _close_capture( $capture->{cleanup_errors}, @{$capture}{qw(output errors)} );
     }
-    my $status;
-    my $waited = eval {
-        $status = _wait_child( $capture->{pid} );
-        $capture->{reaped} = 1;
-        1;
-    };
-    push @{ $capture->{cleanup_errors} }, $@ if !$waited;
+    my $status = $capture->{status};
+    if ( !$capture->{reaped} ) {
+        my $waited = eval {
+            $status = _wait_child( $capture->{pid} );
+            $capture->{reaped} = 1;
+            1;
+        };
+        push @{ $capture->{cleanup_errors} }, $@ if !$waited;
+    }
     if ( !$drained ) {
         warn "capture cleanup: $_\n" for @{ $capture->{cleanup_errors} };
         die $primary;
@@ -253,7 +275,44 @@ sub capture_owned_process {
     die "a positive output limit is required\n" if !$arg{output_limit} || $arg{output_limit} <= 0;
     die "a positive timeout is required\n"      if !$arg{timeout}      || $arg{timeout} <= 0;
     die "signal_when must be code\n"            if defined $arg{signal_when} && ref $arg{signal_when} ne 'CODE';
-    return _finish( _start( \%arg ), \%arg );
+    my $capture = _start( \%arg );
+    $ACTIVE{ $capture->{pid} } = { owner => $$, capture => $capture };
+    my ( $result, $error );
+    my $finished = eval {
+        $result = _finish( $capture, \%arg );
+        1;
+    };
+    $error = $@ if !$finished;
+    delete $ACTIVE{ $capture->{pid} };
+    die $error if !$finished;
+    return $result;
+}
+
+sub _cleanup_active {
+    for my $pid ( sort { $a <=> $b } keys %ACTIVE ) {
+        my $active = $ACTIVE{$pid};
+        next if $active->{owner} != $$;
+        my $capture = $active->{capture};
+        eval { _stop($capture); 1 } or push @{ $capture->{cleanup_errors} }, "stop interrupted capture: $@";
+        _close_capture( $capture->{cleanup_errors}, @{$capture}{qw(output errors)} );
+        if ( !$capture->{reaped} ) {
+            my $waited = eval {
+                $capture->{status} = _wait_child( $capture->{pid} );
+                $capture->{reaped} = 1;
+                1;
+            };
+            push @{ $capture->{cleanup_errors} }, $@ if !$waited;
+        }
+        warn "capture cleanup: $_\n" for @{ $capture->{cleanup_errors} };
+        delete $ACTIVE{$pid};
+    }
+    return;
+}
+
+END {
+    my $status = $?;
+    _cleanup_active();
+    $? = $status;    ## no critic (Variables::RequireLocalizedPunctuationVars)
 }
 
 1;
