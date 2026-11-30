@@ -71,12 +71,12 @@ verify_axioms( 'Contracts', 'Measurement',
 capture_rules('BoundedProcessCaptureRules');
 checked('BoundedProcessCapture');
 verify_axioms( 'BoundedProcessCaptureContracts', 'BoundedProcessCapture',
-    qw(sharedBudgetConserved retainedBytesWithinBudget discardedReadReportsOverflow overflowStopsRetention unconfirmedCaptureHasNoSignalTarget reapedCaptureHasNoSignalTarget stopTargetsOwnedGroup normalCompletionSendsNoSignal activeCleanupRequiresLiveObservation activeCleanupTargetsOwnedUnreapedGroup observedExitHasNoCleanupTarget)
+    qw(sharedBudgetConserved retainedBytesWithinBudget discardedReadReportsOverflow overflowStopsRetention unconfirmedCaptureHasNoSignalTarget reapedCaptureHasNoSignalTarget stopTargetsOwnedGroup confirmedStartupTargetsOwnedGroup unconfirmedStartupTargetsExactSupervisor startupRegistersBeforeSignals failedStartupReapsSupervisor deadlinesUseMonotonicTime cleanupDrainHasFiniteBound registeredStartupBeginsSupervision workerStatusPreservesLifetimeToken workerStatusStartsGroupStop groupStopPrecedesSupervisorReap)
 );
 windows_capture_rules('BoundedWindowsProcessCaptureRules');
 checked('BoundedWindowsProcessCapture');
 verify_axioms( 'BoundedWindowsProcessCaptureContracts', 'BoundedWindowsProcessCapture',
-    qw(sharedStreamBudgetConserved retainedBytesWithinSharedBudget outputLimitRequestsJobEnd deadlineRequestsJobEnd rootExitRequestsJobEnd creationContainsRoot activeDescendantsRetry zeroActiveCompletesDrain rootExitUsesWholeJobDrain)
+    qw(sharedStreamBudgetConserved retainedBytesWithinSharedBudget outputLimitRequestsJobEnd deadlineRequestsJobEnd deadlineUsesMonotonicTime rootExitRequestsJobEnd creationContainsRoot activeDescendantsRetry zeroActiveCompletesDrain rootExitUsesWholeJobDrain)
 );
 system( 'leanchecker',
     qw(Rules Measurement Contracts BoundedProcessCaptureRules BoundedProcessCapture BoundedProcessCaptureContracts) )
@@ -130,18 +130,24 @@ for my $case (
 
 my $capture_declaration = declarations('BoundedProcessCapture.lean');
 for my $case (
-    [ OverRetainedCaptureRead => 'readConservesSharedBudget',           'overflowStopsRetention' ],
-    [ GrowingCaptureBudget    => 'readConservesSharedBudget',           'overflowStopsRetention' ],
-    [ MissedCaptureOverflow   => 'discardedReadReportsOverflow',        'overflowStopsRetention' ],
-    [ PositiveCaptureGroup    => 'stopTargetsOwnedGroup',               'activeCleanupTargetsOwnedUnreapedGroup' ],
-    [ UnconfirmedCaptureGroup => 'unconfirmedCaptureHasNoSignalTarget', 'activeCleanupTargetsOwnedUnreapedGroup' ],
-    [ ReapedCaptureGroup      => 'reapedCaptureHasNoSignalTarget',      'activeCleanupTargetsOwnedUnreapedGroup' ],
-    [ NormalCompletionStop    => 'normalCompletionSendsNoSignal' ],
-    [
-        ReusedCaptureGroup => 'observedExitHasNoCleanupTarget',
-        'activeCleanupRequiresLiveObservation',
-        'activeCleanupTargetsOwnedUnreapedGroup'
-    ],
+    [ OverRetainedCaptureRead        => 'readConservesSharedBudget',    'overflowStopsRetention' ],
+    [ GrowingCaptureBudget           => 'readConservesSharedBudget',    'overflowStopsRetention' ],
+    [ MissedCaptureOverflow          => 'discardedReadReportsOverflow', 'overflowStopsRetention' ],
+    [ PositiveCaptureGroup           => 'stopTargetsOwnedGroup',        'confirmedStartupTargetsOwnedGroup' ],
+    [ UnconfirmedCaptureGroup        => 'unconfirmedCaptureHasNoSignalTarget' ],
+    [ ReapedCaptureGroup             => 'reapedCaptureHasNoSignalTarget' ],
+    [ LateCaptureRegistration        => 'startupRegistersBeforeSignals', 'registeredStartupBeginsSupervision' ],
+    [ StartupConfirmedChild          => 'confirmedStartupTargetsOwnedGroup' ],
+    [ StartupUnconfirmedGroup        => 'unconfirmedStartupTargetsExactSupervisor' ],
+    [ UnreapedStartupFailure         => 'failedStartupReapsSupervisor' ],
+    [ PrematureSupervisorObservation => 'workerStatusStartsGroupStop' ],
+    [ MissingWorkerStatusStop        => 'workerStatusStartsGroupStop', 'groupStopPrecedesSupervisorReap' ],
+    [ MissingWorkerStatusChannel     => 'workerStatusPreservesLifetimeToken' ],
+    [ PrematureSupervisorReap        => 'groupStopPrecedesSupervisorReap' ],
+    [ UnwaitedWorkerStatus           => 'workerStatusPreservesLifetimeToken' ],
+    [ ReleasedSupervisorToken        => 'workerStatusPreservesLifetimeToken' ],
+    [ WallClockCaptureDeadline       => 'deadlinesUseMonotonicTime' ],
+    [ UnboundedCaptureCleanup        => 'cleanupDrainHasFiniteBound' ],
   )
 {
     my ( $variant, @obligations ) = @$case;
@@ -152,6 +158,7 @@ my $windows_capture_declaration = declarations('BoundedWindowsProcessCapture.lea
 for my $case (
     [ OverRetainedWindowsRead    => 'readConservesSharedBudget' ],
     [ GrowingWindowsBudget       => 'readConservesSharedBudget' ],
+    [ WallClockWindowsDeadline   => 'deadlineUsesMonotonicTime' ],
     [ MissedWindowsOverflowEnd   => 'outputLimitRequestsJobEnd' ],
     [ MissedWindowsDeadlineEnd   => 'deadlineRequestsJobEnd' ],
     [ MissedWindowsRootExitEnd   => 'rootExitRequestsJobEnd',   'rootExitUsesWholeJobDrain' ],
