@@ -6,6 +6,7 @@ use Discovery::Check;
 use Discovery::Engine;
 use Discovery::Project;
 use Gate;
+use BoundedProcessCapture ();
 
 Capability::need( 'posix-processes', $^O ne 'MSWin32', 'owned process groups require POSIX' );
 

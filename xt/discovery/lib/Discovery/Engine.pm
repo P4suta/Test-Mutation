@@ -5,7 +5,7 @@ use DBI                   ();
 use File::Spec            ();
 use JSON::PP              ();
 use Time::HiRes           ();
-use BoundedProcessCapture qw(capture_owned_process);
+use BoundedCommandCapture qw(capture_command);
 use Discovery::Project;
 
 # The one place that starts the tool and reads what it reports.
@@ -96,36 +96,30 @@ sub _slurp ($path) {
     return defined $text ? $text : q{};
 }
 
-# The child becomes the tool, so it changes its own environment for good.
-sub _become ( $root, $environment, $command ) {
-    chdir $root or die "chdir $root: $!\n";
-    ## no critic (Variables::RequireLocalizedPunctuationVars)
-    for my $name ( keys $environment->%* ) {
-        if ( defined $environment->{$name} ) { $ENV{$name} = $environment->{$name} }
-        else                                 { delete $ENV{$name} }
-    }
-    ## use critic
-    exec { $command->[0] } $command->@* or die "exec $command->[0]: $!\n";
-    return;
-}
-
 # `prepare` changes the temporary directory before the run, and `during` reads bounded output snapshots while the tool works.
 sub execute ( $self, $project, $temporary, %settings ) {
     my $report      = File::Spec->rel2abs( defined $settings{report} ? $settings{report} : $REPORT, $project->root );
     my @words       = $settings{words} ? $settings{words}->@* : ();
     my @command     = ( $self->{perl}, "-I$self->{library}", $self->{command}, @words, $self->arguments(%settings) );
-    my %environment = ( TMPDIR => $temporary, ( $settings{environment} || {} )->%* );
+    my %environment = ( %ENV, TMPDIR => $temporary );
+    my $changes     = $settings{environment} || {};
+    for my $name ( keys $changes->%* ) {
+        if ( defined $changes->{$name} ) { $environment{$name} = $changes->{$name} }
+        else                             { delete $environment{$name} }
+    }
     $settings{prepare}->($temporary) if $settings{prepare};
     my $started  = Time::HiRes::time();
-    my $captured = capture_owned_process(
+    my $captured = capture_command(
+        command      => \@command,
+        cwd          => $project->root,
+        environment  => \%environment,
         output_limit => defined $settings{output_limit} ? $settings{output_limit} : $OUTPUT_LIMIT,
-        timeout      => defined $settings{deadline}     ? $settings{deadline} : $DEADLINE,
+        timeout      => defined $settings{deadline}     ? $settings{deadline}     : $DEADLINE,
         signal_when  => $settings{during}               ? sub ( $stdout, $stderr ) {
             return $settings{during}
               ->( { temporary => $temporary, root => $project->root, stdout => $stdout, stderr => $stderr } );
         }
         : undef,
-        code => sub { return _become( $project->root, \%environment, \@command ) },
     );
     die join( "\n", $captured->{cleanup_errors}->@* ) . "\n" if $captured->{cleanup_errors}->@*;
     return {
