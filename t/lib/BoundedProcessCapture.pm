@@ -9,9 +9,28 @@ use IO::Select ();
 use POSIX      ();
 
 our @EXPORT_OK = qw(capture_owned_process);
+our $DELIVER   = sub { return CORE::kill $_[0], $_[1] };
+
+sub _owned_group_target {
+    my ( $pid, $ready, $reaped ) = @_;
+    return if !$ready || $reaped || $pid < 2 || $pid > POSIX::INT_MAX();
+    return -$pid;
+}
+
+sub _confirm_owned {
+    my ($ready) = @_;
+    while (1) {
+        my $read = sysread $ready, my $byte, 1;
+        next                               if !defined $read && $! == Errno::EINTR();
+        die "read capture ownership: $!\n" if !defined $read;
+        close $ready or die "close capture ownership: $!\n";
+        return $read == 1 && $byte eq q{.} ? 1 : 0;
+    }
+    return;
+}
 
 sub _drain {
-    my ( $output, $errors, $limit ) = @_;
+    my ( $output, $errors, $limit, $stop ) = @_;
     my $ready      = IO::Select->new( $output, $errors );
     my %stream     = ( fileno($output) => 'stdout', fileno($errors) => 'stderr' );
     my %bytes      = ( stdout          => q{},      stderr          => q{} );
@@ -30,7 +49,10 @@ sub _drain {
             my $kept = length($chunk) < $remaining ? length($chunk) : $remaining;
             $bytes{ $stream{ fileno($handle) } } .= substr $chunk, 0, $kept if $kept;
             $remaining -= $kept;
-            $overflowed = 1 if length($chunk) > $kept;
+            if ( length($chunk) > $kept && !$overflowed ) {
+                $overflowed = 1;
+                $stop->();
+            }
         }
     }
     $bytes{overflowed} = $overflowed;
@@ -38,27 +60,41 @@ sub _drain {
 }
 
 sub _become_child {
-    my ( $arg, $output, $output_writer, $errors, $error_writer ) = @_;
+    my ($child) = @_;
     my $session = POSIX::setsid();
     POSIX::_exit(125) if !defined $session || $session != $$ || getpgrp(0) != $$;
-    close $output;
-    close $errors;
-    open STDIN,  '<',  File::Spec->devnull or POSIX::_exit(125);
-    open STDOUT, '>&', $output_writer      or POSIX::_exit(125);
-    open STDERR, '>&', $error_writer       or POSIX::_exit(125);
-    close $output_writer;
-    close $error_writer;
+    close $child->{ready};
+    syswrite( $child->{ready_writer}, q{.} ) == 1 or POSIX::_exit(125);
+    close $child->{ready_writer}                  or POSIX::_exit(125);
+    close $child->{output};
+    close $child->{errors};
+    open STDIN,  '<',  File::Spec->devnull     or POSIX::_exit(125);
+    open STDOUT, '>&', $child->{output_writer} or POSIX::_exit(125);
+    open STDERR, '>&', $child->{error_writer}  or POSIX::_exit(125);
+    close $child->{output_writer};
+    close $child->{error_writer};
     binmode STDOUT;
     binmode STDERR;
     STDOUT->autoflush(1);
     STDERR->autoflush(1);
-    my $status = eval { $arg->{code}->() };
+    my $status = eval { $child->{arg}{code}->() };
 
     if ($@) {
         print STDERR $@;
         POSIX::_exit(125);
     }
     POSIX::_exit( defined $status ? $status : 125 );
+    return;
+}
+
+sub _wait_child {
+    my ($pid) = @_;
+    while (1) {
+        my $waited = waitpid $pid, 0;
+        return $? if $waited == $pid;
+        next      if $waited < 0 && $! == Errno::EINTR();
+        die "wait for capture child: $!\n";
+    }
     return;
 }
 
@@ -70,19 +106,39 @@ sub capture_owned_process {
 
     pipe my $output, my $output_writer or die "create output pipe: $!\n";
     pipe my $errors, my $error_writer  or die "create error pipe: $!\n";
+    pipe my $ready,  my $ready_writer  or die "create ownership pipe: $!\n";
     my $pid = fork;
     die "fork capture child: $!\n" if !defined $pid;
     if ( !$pid ) {
-        _become_child( \%arg, $output, $output_writer, $errors, $error_writer );
+        _become_child(
+            {
+                arg           => \%arg,
+                output        => $output,
+                output_writer => $output_writer,
+                errors        => $errors,
+                error_writer  => $error_writer,
+                ready         => $ready,
+                ready_writer  => $ready_writer,
+            }
+        );
     }
 
+    close $ready_writer or die "close ownership writer: $!\n";
+    my $owned = _confirm_owned($ready);
     close $output_writer or die "close output writer: $!\n";
     close $error_writer  or die "close error writer: $!\n";
     binmode $output;
     binmode $errors;
-    my $bytes = _drain( $output, $errors, $arg{output_limit} );
-    waitpid( $pid, 0 ) == $pid or die "wait for capture child: $!\n";
-    my $status = $?;
+    my $reaped = 0;
+    my $stop   = sub {
+        my $target = _owned_group_target( $pid, $owned, $reaped );
+        return if !defined $target;
+        $DELIVER->( 'KILL', $target );
+        return;
+    };
+    my $bytes  = _drain( $output, $errors, $arg{output_limit}, $stop );
+    my $status = _wait_child($pid);
+    $reaped = 1;
     return {
         exit           => $status >> 8,
         signal         => $status & 127,

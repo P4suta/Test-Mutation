@@ -6,6 +6,11 @@ use Capability;
 
 Capability::need( 'posix-processes', $^O ne 'MSWin32', 'owned process groups require POSIX' );
 
+local $BoundedProcessCapture::DELIVER = sub {
+    my ( $signal, $target ) = @_;
+    return CORE::kill $signal, $target < 0 ? -$target : $target;
+};
+
 my $result = capture_owned_process(
     output_limit => 64,
     timeout      => 2,
