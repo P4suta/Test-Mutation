@@ -138,6 +138,29 @@ subtest 'overflow requests one stop for the owned group' => sub {
     cmp_ok $signals[0][1], '<=', -2, 'the stop target is an owned process group';
 };
 
+subtest 'a completed child is reaped before any group signal' => sub {
+    my $pid = fork;
+    die "fork completed child: $!\n" if !defined $pid;
+    POSIX::_exit(7)                  if !$pid;
+    Time::HiRes::sleep(0.05);
+
+    my @signals;
+    local $BoundedProcessCapture::DELIVER = sub {
+        push @signals, [@_];
+        return 1;
+    };
+    my $capture = {
+        pid            => $pid,
+        owned          => 1,
+        reaped         => 0,
+        stopped        => 0,
+        cleanup_errors => [],
+    };
+    BoundedProcessCapture->can('_stop')->($capture);
+    is \@signals,                          [],            'no signal targets a completed child or its former group';
+    is [ $capture->@{qw(reaped status)} ], [ 1, 7 << 8 ], 'the completed child status remains available';
+};
+
 subtest 'the deadline stops a quiet child' => sub {
     my ( $timed, $error );
     {
