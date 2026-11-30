@@ -434,6 +434,27 @@ sub capture_group_decision ($capture) {
     return ( $ready, $reaped, $target );
 }
 
+sub capture_observation_rule ($capture) {
+    my $observe = body( $capture, '_observe_child' );
+    my ($live) = $observe =~
+      /my\$waited=waitpid\$capture->\{pid\},POSIX::WNOHANG\(\);return1if(!\$waited|\$waited==\$capture->\{pid\});/;
+    die 'unknown nonblocking capture observation' unless defined $live;
+    die 'unknown observed capture exit'
+      unless in_order(
+        $observe,
+        '{my($capture)=@_;return0if$capture->{reaped};while(1){',
+        'my$waited=waitpid$capture->{pid},POSIX::WNOHANG();',
+        "return1if$live;",
+        'if($waited==$capture->{pid}){$capture->{status}=$?;$capture->{reaped}=1;return0;}',
+        'nextif$waited<0&&$!==Errno::EINTR();',
+        'push@{$capture->{cleanup_errors}},"observe capture child: $!";',
+        'return0;}return;}'
+      );
+    my $condition = $live eq '!$waited' ? 'observed = 0' : 'observed = pid';
+    return 'def activeCleanupGroup (pid limit observed : Int) (ready reaped : Bool) : Option Int := '
+      . "if $condition then ownedGroup pid limit ready reaped else none";
+}
+
 sub check_capture_identity_operations ($capture) {
     my $child = body( $capture, '_become_child' );
     die 'unknown dedicated capture session'
@@ -450,7 +471,7 @@ sub check_capture_identity_operations ($capture) {
 
     my @operations = sort map { $_->content } process_calls($capture);
     die 'unverified capture process call: ' . join( q{ }, @operations )
-      unless join( q{ }, @operations ) eq 'CORE::kill waitpid';
+      unless join( q{ }, @operations ) eq 'CORE::kill waitpid waitpid';
     die 'unknown capture signal adapter'
       if index( compact($capture), 'our$DELIVER=sub{returnCORE::kill$_[0],$_[1]};' ) < 0;
     return;
@@ -461,11 +482,13 @@ sub check_capture_signal_paths ($capture) {
     die 'unknown capture group stop'
       unless in_order(
         $stop,
-        '{my($capture)=@_;returnif$capture->{stopped};$capture->{stopped}=1;',
+        '{my($capture)=@_;returnif$capture->{stopped};',
+        'returnif!_observe_child($capture);',
         'my$target=_owned_group_target(',
         'returnif!defined$target;', q{my$sent=$DELIVER->('KILL',$target);}, 'return;}'
       )
       && $stop =~ /_owned_group_target\(\@\{\$capture\}\{qw\(pid\s+owned\s+reaped\)\}\)/
+      && count_fragment( $stop, '_observe_child($capture)' ) == 1
       && count_fragment( $stop, '$DELIVER->' ) == 1;
 
     my $signal_root = body( $capture, '_signal_root' );
@@ -482,20 +505,49 @@ sub check_capture_signal_paths ($capture) {
     return;
 }
 
+sub check_active_capture_cleanup ($capture) {
+    my $entry = body( $capture, 'capture_owned_process' );
+    die 'unknown active capture registration'
+      unless in_order(
+        $entry, 'my$capture=_start(\%arg);',
+        '$ACTIVE{$capture->{pid}}={owner=>$$,capture=>$capture};',
+        '$result=_finish($capture,\%arg);',
+        'delete$ACTIVE{$capture->{pid}};',
+        'die$errorif!$finished;', 'return$result;}'
+      );
+
+    my $cleanup = body( $capture, '_cleanup_active' );
+    die 'unknown interrupted capture cleanup'
+      unless in_order(
+        $cleanup,                         'formy$pid(sort{$a<=>$b}keys%ACTIVE){',
+        'my$active=$ACTIVE{$pid};',       'nextif$active->{owner}!=$$;',
+        'my$capture=$active->{capture};', 'eval{_stop($capture);1}',
+        'if(!$capture->{reaped}){',       '$capture->{status}=_wait_child($capture->{pid});',
+        '$capture->{reaped}=1;',          'delete$ACTIVE{$pid};',
+        'return;}'
+      ) && count_fragment( $cleanup, '_stop($capture)' ) == 1;
+    die 'unknown active capture exit hook'
+      if index( compact($capture), 'END{my$status=$?;_cleanup_active();$?=$status;}' ) < 0;
+    return;
+}
+
 sub capture_normal_stop ($capture) {
     my $finish = body( $capture, '_finish' );
     die 'unknown confirmed capture reap'
-      unless $finish =~ /my\$waited=eval\{\$status=_wait_child\(\$capture->\{pid\}\);\$capture->\{reaped\}=1;1;\};/
+      unless $finish =~
+      /my\$status=\$capture->\{status\};if\(!\$capture->\{reaped\}\)\{my\$waited=eval\{\$status=_wait_child\(\$capture->\{pid\}\);\$capture->\{reaped\}=1;1;\};/
       && count_fragment( $finish, '$capture->{reaped}=1;' ) == 1;
-    my $normal = index( $finish, '_stop($capture);my$status;' ) >= 0 ? 1 : 0;
+    my $normal = index( $finish, '_stop($capture);my$status=$capture->{status};' ) >= 0 ? 1 : 0;
     die 'unknown capture stop path' unless count_fragment( $finish, '_stop($capture)' ) == 2 + $normal;
     return $normal;
 }
 
 sub capture_process_rules ($capture) {
     my ( $ready, $reaped, $target ) = capture_group_decision($capture);
+    my $observation = capture_observation_rule($capture);
     check_capture_identity_operations($capture);
     check_capture_signal_paths($capture);
+    check_active_capture_cleanup($capture);
     my $normal = capture_normal_stop($capture);
     return (
         'def captureChild (pid limit : Int) : Prop := 2 ≤ pid ∧ pid ≤ limit',
@@ -504,6 +556,7 @@ sub capture_process_rules ($capture) {
         "def ownedGroup (pid limit : Int) (ready reaped : Bool) : Option Int := if captureChild pid limit ∧ ready = $ready ∧ reaped = $reaped then some $target else none",
         'def ownedRoot (pid limit : Int) (ready reaped : Bool) : Option Int := '
           . 'if captureChild pid limit ∧ ready = true ∧ reaped = false then some pid else none',
+        $observation,
         'def normalStop : Bool := ' . ( $normal ? 'true' : 'false' ),
     );
 }
