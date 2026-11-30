@@ -2,7 +2,8 @@ use strict;
 use warnings;
 use Test::More;
 use Cwd ();
-use lib 't/shim/lib';
+use lib 't/shim/lib', 't/lib';
+use Capability;
 use ShimHarness qw(project write_file run_bare run_command run_perl);
 
 # The experiments observe the interpreter itself, so their helper keeps the modules of the environment out of a probe.
@@ -35,7 +36,7 @@ sub capture_result {
 }
 
 subtest 'the POSIX harness rejects containment failures' => sub {
-    plan skip_all => 'the native Windows launcher has its own process boundary' if $^O eq 'MSWin32';
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'the POSIX harness owns a process group' ) or return;
     my ($captured) = capture_result( exit => 7 );
     is_deeply [ @{$captured}{qw(status signal stdout stderr)} ], [ 7, 0, 'captured output', 'captured error' ],
       'a contained nonzero exit keeps the command result';
@@ -64,7 +65,7 @@ subtest 'the Windows harness uses its test-owned boundary' => sub {
             timed_out  => 0,
         };
     };
-    my $run = ShimHarness::_run_windows( $root, { ONLY => 'value' }, [ 'perl.exe', '-e', '1' ] );
+    my $run = ShimHarness::_run_windows( $root, { ONLY => 'value' }, [ 'perl.exe', '-e', '1' ] );    ## no critic (Subroutines::ProtectPrivateSubs)
     is_deeply [ @{$run}{qw(status signal stdout stderr)} ],
       [ 7, 0, "captured output\n", "captured error\n" ],
       'the unchanged Windows helper supplies the normalized command result';
@@ -73,7 +74,8 @@ subtest 'the Windows harness uses its test-owned boundary' => sub {
         return { exit => 9, stdout => q{}, stderr => q{}, overflowed => 1, timed_out => 0 };
     };
     my $error;
-    eval { ShimHarness::_run_windows( $root, {}, ['noisy.exe'] ); 1 } or $error = $@;
+    eval { ShimHarness::_run_windows( $root, {}, ['noisy.exe'] ); 1 }                                ## no critic (Subroutines::ProtectPrivateSubs)
+      or $error = $@;
     like $error, qr/output limit exceeded/, 'the Windows harness rejects output beyond its test-owned limit';
 };
 
