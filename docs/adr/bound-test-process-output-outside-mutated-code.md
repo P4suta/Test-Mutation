@@ -7,31 +7,34 @@ date: 2026-11-30
 
 ## Context
 
-Self-mutation can corrupt production supervision under `lib`.
-Nested files or scalars bypass its limit, so workspace exhaustion loses the verdict.
+Self-mutation can corrupt production supervision and exhaust the workspace before recording a verdict.
 
 ## Decision
 
-Keep capture policy under `t/lib`, outside mutated production code.
-Share one byte budget and deadline across both streams, and retain nothing after overflow.
-On POSIX, require a private session handshake, target only its confirmed group, and retry the exact [wait](https://man7.org/linux/man-pages/man3/wait.3p.html) after interruption.
-On Windows, load the native adapter directly.
-Assign the child at creation to a non-breakaway Job Object, capture both outputs concurrently, and provide bounded input through an inherited delete-on-close temporary file.
+Keep capture policy under `t/lib`, outside mutable code.
+Share one byte budget and monotonic deadline.
+On POSIX, block signals across `fork` registration, register the child, restore signals, then require a private session handshake.
+Keep the confirmed leader unreaped as a lifetime token until streams close or containment stops its group.
+Its identifier cannot be reused before [wait](https://man7.org/linux/man-pages/man3/wait.3p.html), so the confirmed negative group target remains safe after leader exit.
+Retry interrupted waits and bound cleanup time.
+Assign the child atomically to a non-breakaway Job Object and capture both outputs concurrently.
+Provide bounded input through a delete-on-close file.
 End the job after overflow, deadline, or root exit.
 Reject reachable bypasses statically.
 
 ## Alternatives
 
 The production pool is mutable.
-A container quota loses the verdict, and separate stream budgets double the allowance.
+A container quota loses the verdict.
+A dedicated supervisor adds a status protocol.
 
 ## Consequences
 
-Nested commands receive one finite allowance.
-Windows input cannot block process creation.
+Capture has one finite allowance.
+Root exit and interrupted startup preserve authority.
+Reconsider if a target lacks reliable process groups or Job Objects.
 
 ## Confirmation
 
-Test overflow, concurrent reads, timeout, exact reap, descendants, and unrelated processes.
-Test Windows input, root status, and Job Object cleanup natively.
-Bind budget and ownership to source in Lean, then replay the closed-peer mutant privately.
+Test overflow, timeout, lifecycle interruption, descendant isolation, and native Windows cleanup.
+Bind budget and ownership to source in Lean.
