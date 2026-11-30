@@ -23,7 +23,15 @@ sub _significant_tokens ($statement) {
 }
 
 sub _fixed_output_probe ($command) {
-    return $command =~ /\A(?:qx\{git\s+--version\}|`git\s+--version`)\z/ ? 1 : 0;
+    return 1 if $command =~ /\A(?:qx\{git --version(?: 2>(?:\/dev\/null|"\$null"))?\}|`git --version`)\z/;
+    return 1 if $command eq 'qx{getconf _NPROCESSORS_ONLN 2>/dev/null}';
+    return 1 if $command eq 'qx{ps -o stat= -p $pid 2>/dev/null}';
+    return 0;
+}
+
+sub _slurps ( $code, $handle ) {
+    my $read = qr{(?:readline\s*[(]?\s*\Q$handle\E\b|<\s*\Q$handle\E\s*>)};
+    return $code =~ /local\s+\$\/(?:\s*=\s*undef)?\s*;[^}]*$read/s ? 1 : 0;
 }
 
 sub _source ( $root, $path ) {
@@ -77,7 +85,7 @@ sub reachable_files ( $root, $include, $exclude ) {
     return [ sort keys %seen ];
 }
 
-sub _open_violation ( $path, $statement ) {
+sub _open_violation ( $path, $code, $statement ) {
     my @tokens = _significant_tokens($statement);
     my ($open_index) = grep { $tokens[$_]->isa('PPI::Token::Word') && $tokens[$_]->content eq 'open' } 0 .. $#tokens;
     return if !defined $open_index;
@@ -87,6 +95,9 @@ sub _open_violation ( $path, $statement ) {
     my $mode = _value( $tokens[$mode_index] );
 
     if ( $mode eq '-|' ) {
+        my ($handle) = reverse map { $_->content }
+          grep { $_->isa('PPI::Token::Symbol') } @tokens[ $open_index + 1 .. $mode_index - 1 ];
+        return if !defined $handle || !_slurps( $code, $handle );
         return "$path:" . _line( $tokens[$open_index] ) . ' captures a child through an unbounded single pipe';
     }
     return if $mode !~ /\A>/ || $mode =~ /\A>&/;
@@ -106,7 +117,7 @@ sub violations ( $path, $code ) {
     my $document = _document($code);
     my @violations;
     for my $statement ( @{ $document->find('PPI::Statement') || [] } ) {
-        my $open = _open_violation( $path, $statement );
+        my $open = _open_violation( $path, $code, $statement );
         push @violations, $open if defined $open;
     }
     for my $command ( @{ $document->find('PPI::Token::QuoteLike::Command') || [] } ) {
@@ -117,7 +128,8 @@ sub violations ( $path, $code ) {
         next if $word->content !~ /(?:\A|::)open3\z/;
         push @violations, "$path:" . _line($word) . ' captures a child through unbounded open3 pipes';
     }
-    return \@violations;
+    my %seen;
+    return [ grep { !$seen{$_}++ } @violations ];
 }
 
 1;
