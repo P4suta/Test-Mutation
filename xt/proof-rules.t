@@ -2,6 +2,7 @@ use v5.36;
 use utf8;
 use Test2::V0;
 use CPAN::Meta::YAML ();
+use File::Temp       ();
 use JSON::PP         ();
 use TOML::Tiny       ();
 use lib 't/lib', 'xt/lib';
@@ -324,6 +325,30 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
         $changed =~ s/\Q$before\E/$after/ or die "missing capture operation: $before";
         like dies { ProofRules::capture_lean($changed) }, $failure, 'an unbound process operation is rejected';
     }
+};
+
+subtest 'bounded capture proofs have independent generated inputs' => sub {
+    my $directory = File::Temp::tempdir( CLEANUP => 1 );
+    is system( $^X, 'xt/bin/measurement-proof-rules', $directory ), 0,
+      'the proof input generator accepts the bounded capture source';
+    for my $name (
+        qw(BoundedProcessCaptureRules OverRetainedCaptureRead GrowingCaptureBudget MissedCaptureOverflow PositiveCaptureGroup UnconfirmedCaptureGroup ReapedCaptureGroup NormalCompletionStop)
+      )
+    {
+        my $path = "$directory/$name.lean";
+        ok -f $path, "$name is generated";
+        next if !-f $path;
+        like Test::Mutation::Source::read_bytes($path), qr/namespace BoundedProcessCapture/,
+          "$name remains separate from the production Pool model";
+    }
+
+    my $runner = Test::Mutation::Source::read_bytes('xt/bin/check-measurement-proofs');
+    like $runner, qr/BoundedProcessCapture\.lean/,          'the proof runner includes the bounded capture model';
+    like $runner, qr/BoundedProcessCaptureContracts\.lean/, 'the proof runner includes its contract examples';
+
+    my $checker = Test::Mutation::Source::read_bytes('xt/proofs/check.pl');
+    like $checker, qr/BoundedProcessCaptureRules/,     'the checker compiles the independent source rules';
+    like $checker, qr/BoundedProcessCaptureContracts/, 'the checker replays the independent contracts';
 };
 
 Gate::checked( 'production modules linked to the proof', scalar keys %source, at_least => 7 );
