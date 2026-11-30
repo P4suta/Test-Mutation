@@ -1,11 +1,14 @@
 use v5.36;
 use Test2::V0;
 use lib 't/lib';
+use Capability;
 use Gate;
 use Matrix;
 use Oracle;
 use Snippets;
 use Test::Mutation::Host;
+
+Capability::need( 'posix-processes', $^O ne 'MSWin32', 'the generated matrix runs in-process callbacks after fork' );
 
 # The whole product of the generator: every operator between every pair of operand shapes in every context.
 # The fast gate reads the tuples that cover every pair of values, and this run reads every tuple.

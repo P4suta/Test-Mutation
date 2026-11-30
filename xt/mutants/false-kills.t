@@ -2,6 +2,7 @@ use v5.36;
 use Test2::V0;
 use File::Temp ();
 use lib 't/lib', 't/e2e/lib';
+use Capability;
 use Fixture qw(copy_of run_fixture);
 use Gate;
 use Kills;
@@ -9,6 +10,8 @@ use Oracle;
 use Test::Mutation::Settings;
 use Test::Mutation::Host;
 use Test::Mutation::Runner;
+
+Capability::need( 'posix-processes', $^O ne 'MSWin32', 'the false-kill oracle runs in-process callbacks after fork' );
 
 # A test that fails with a mutant in place counts as a kill, whatever made it fail.
 # A kill through a new call, a file without a true value, or code that perl refuses measures no behavior of the code.
