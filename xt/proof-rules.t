@@ -274,29 +274,30 @@ subtest 'a command cannot unwind into its supervisor cleanup' => sub {
 };
 
 subtest 'bounded process capture supplies independent proof rules' => sub {
-    my $capture = Test::Mutation::Source::read_bytes('t/lib/BoundedProcessCapture.pm');
-    my $rules   = ProofRules::capture_lean($capture);
+    my $capture       = Test::Mutation::Source::read_bytes('t/lib/BoundedProcessCapture.pm');
+    my $capture_rules = ProofRules::capture_lean($capture);
 
-    like $rules, qr/namespace BoundedProcessCapture/, 'the test boundary has a separate namespace';
-    like $rules, qr/def keepBytes \(count remaining : Nat\) : Nat := if count < remaining then count else remaining/,
+    like $capture_rules, qr/namespace BoundedProcessCapture/, 'the test boundary has a separate namespace';
+    like $capture_rules,
+      qr/def keepBytes \(count remaining : Nat\) : Nat := if count < remaining then count else remaining/,
       'the smaller of one read and the shared remainder is retained';
-    like $rules, qr/def remainingBytes \(remaining kept : Nat\) : Nat := remaining - kept/,
+    like $capture_rules, qr/def remainingBytes \(remaining kept : Nat\) : Nat := remaining - kept/,
       'one read spends the shared remainder';
-    like $rules, qr/def readOverflow \(count kept : Nat\) : Bool := count > kept/,
+    like $capture_rules, qr/def readOverflow \(count kept : Nat\) : Bool := count > kept/,
       'discarding a byte reports overflow';
-    like $rules, qr/def captureChild \(pid limit : Int\) : Prop := 2 ≤ pid ∧ pid ≤ limit/,
+    like $capture_rules, qr/def captureChild \(pid limit : Int\) : Prop := 2 ≤ pid ∧ pid ≤ limit/,
       'the capture child has a specific positive identifier';
-    like $rules, qr/ready = true ∧ reaped = false/, 'only a confirmed unreaped child owns a target';
-    like $rules, qr/some \(-pid\)/,                  'the stop target is the owned process group';
-    like $rules, qr/def normalStop : Bool := false/, 'normal completion requests no stop';
+    like $capture_rules, qr/ready = true ∧ reaped = false/,  'only a confirmed unreaped child owns a target';
+    like $capture_rules, qr/some \(-pid\)/,                  'the stop target is the owned process group';
+    like $capture_rules, qr/def normalStop : Bool := false/, 'normal completion requests no stop';
 
     for my $case (
         [ 'length($chunk) < $state->{remaining}', 'length($chunk) > $state->{remaining}', qr/count > remaining/ ],
         [ '$state->{remaining} -= $kept',          '$state->{remaining} += $kept',          qr/remaining \+ kept/ ],
         [ 'length($chunk) > $kept',                'length($chunk) < $kept',                qr/count < kept/ ],
-        [ 'return -$pid;',                          'return $pid;',                           qr/some pid/ ],
-        [ '!$ready || $reaped',                     '$ready || $reaped',                     qr/ready = false/ ],
-        [ '!$ready || $reaped',                     '!$ready || !$reaped',                   qr/reaped = true/ ],
+        [ 'return -$pid;',                         'return $pid;',                           qr/some pid/ ],
+        [ '!$ready || $reaped',                    '$ready || $reaped',                     qr/ready = false/ ],
+        [ '!$ready || $reaped',                    '!$ready || !$reaped',                   qr/reaped = true/ ],
       )
     {
         my ( $before, $after, $model ) = @$case;
