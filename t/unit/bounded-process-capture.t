@@ -186,8 +186,11 @@ subtest 'a capture error still reaps the owned child' => sub {
         capture_owned_process(
             output_limit => 64,
             timeout      => 2,
-            signal_when  => sub { die "observer failed\n" },
-            code         => sub {
+            signal_when  => sub {
+                return if !-s $marker->filename;
+                die "observer failed\n";
+            },
+            code => sub {
                 open my $record, '>', $marker->filename or die "write child marker: $!\n";
                 print {$record} $$ or die "record child: $!\n";
                 close $record      or die "close child marker: $!\n";
@@ -205,6 +208,7 @@ subtest 'a capture error still reaps the owned child' => sub {
     close $record or die "close child marker: $!\n";
     my $waited = waitpid $pid, POSIX::WNOHANG();
     is $waited, -1, 'the capture already reaped the exact child';
+
     if ( !$waited ) {
         CORE::kill 'KILL', $pid;
         waitpid $pid, 0;

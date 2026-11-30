@@ -138,13 +138,17 @@ sub _wait_child {
     return;
 }
 
-sub capture_owned_process {
-    my (%arg) = @_;
-    die "capture code is required\n"            if ref $arg{code} ne 'CODE';
-    die "a positive output limit is required\n" if !$arg{output_limit} || $arg{output_limit} <= 0;
-    die "a positive timeout is required\n"      if !$arg{timeout}      || $arg{timeout} <= 0;
-    die "signal_when must be code\n"            if defined $arg{signal_when} && ref $arg{signal_when} ne 'CODE';
+sub _close_capture {
+    my ( $cleanup, @handles ) = @_;
+    for my $handle (@handles) {
+        next if !defined fileno $handle;
+        push @{$cleanup}, "close captured process output: $!" if !close $handle;
+    }
+    return;
+}
 
+sub _start {
+    my ($arg) = @_;
     pipe my $output, my $output_writer or die "create output pipe: $!\n";
     pipe my $errors, my $error_writer  or die "create error pipe: $!\n";
     pipe my $ready,  my $ready_writer  or die "create ownership pipe: $!\n";
@@ -153,7 +157,7 @@ sub capture_owned_process {
     if ( !$pid ) {
         _become_child(
             {
-                arg           => \%arg,
+                arg           => $arg,
                 output        => $output,
                 output_writer => $output_writer,
                 errors        => $errors,
@@ -170,35 +174,65 @@ sub capture_owned_process {
     close $error_writer  or die "close error writer: $!\n";
     binmode $output;
     binmode $errors;
-    my $reaped  = 0;
-    my $stopped = 0;
-    my $stop    = sub {
-        return if $stopped;
-        $stopped = 1;
-        my $target = _owned_group_target( $pid, $owned, $reaped );
-        return if !defined $target;
-        $DELIVER->( 'KILL', $target );
-        return;
+    return {
+        pid            => $pid,
+        owned          => $owned,
+        output         => $output,
+        errors         => $errors,
+        reaped         => 0,
+        stopped        => 0,
+        cleanup_errors => [],
     };
-    my $signal_root = sub {
-        my ($signal) = @_;
-        my $target = _owned_child_target( $pid, $owned, $reaped );
-        return if !defined $target;
-        $DELIVER->( $signal, $target );
-        return;
+}
+
+sub _stop {
+    my ($capture) = @_;
+    return if $capture->{stopped};
+    $capture->{stopped} = 1;
+    my $target = _owned_group_target( @{$capture}{qw(pid owned reaped)} );
+    return if !defined $target;
+    my $sent = $DELIVER->( 'KILL', $target );
+    push @{ $capture->{cleanup_errors} }, "stop capture group $target: $!" if !$sent && $! != Errno::ESRCH();
+    return;
+}
+
+sub _signal_root {
+    my ( $capture, $signal ) = @_;
+    my $target = _owned_child_target( @{$capture}{qw(pid owned reaped)} );
+    return if !defined $target;
+    $DELIVER->( $signal, $target );
+    return;
+}
+
+sub _finish {
+    my ( $capture, $arg ) = @_;
+    my ( $bytes, $primary );
+    my $drained = eval {
+        $bytes = _drain(
+            @{$capture}{qw(output errors)},
+            {
+                limit       => $arg->{output_limit},
+                timeout     => $arg->{timeout},
+                stop        => sub { _stop($capture) },
+                signal_when => $arg->{signal_when},
+                signal_root => sub { _signal_root( $capture, @_ ) },
+            }
+        );
+        1;
     };
-    my $bytes = _drain(
-        $output, $errors,
-        {
-            limit       => $arg{output_limit},
-            timeout     => $arg{timeout},
-            stop        => $stop,
-            signal_when => $arg{signal_when},
-            signal_root => $signal_root,
-        }
-    );
-    my $status = _wait_child($pid);
-    $reaped = 1;
+    $primary = $@ if !$drained;
+    if ( !$drained ) {
+        eval { _stop($capture); 1 } or push @{ $capture->{cleanup_errors} }, "stop failed capture: $@";
+        _close_capture( $capture->{cleanup_errors}, @{$capture}{qw(output errors)} );
+    }
+    my $status;
+    eval { $status = _wait_child( $capture->{pid} ); 1 } or push @{ $capture->{cleanup_errors} }, $@;
+    $capture->{reaped} = 1;
+    if ( !$drained ) {
+        warn "capture cleanup: $_\n" for @{ $capture->{cleanup_errors} };
+        die $primary;
+    }
+    die join( "\n", @{ $capture->{cleanup_errors} } ) . "\n" if !defined $status;
     return {
         exit           => $status >> 8,
         signal         => $status & 127,
@@ -206,8 +240,17 @@ sub capture_owned_process {
         stderr         => $bytes->{stderr},
         overflowed     => $bytes->{overflowed},
         timed_out      => $bytes->{timed_out},
-        cleanup_errors => [],
+        cleanup_errors => $capture->{cleanup_errors},
     };
+}
+
+sub capture_owned_process {
+    my (%arg) = @_;
+    die "capture code is required\n"            if ref $arg{code} ne 'CODE';
+    die "a positive output limit is required\n" if !$arg{output_limit} || $arg{output_limit} <= 0;
+    die "a positive timeout is required\n"      if !$arg{timeout}      || $arg{timeout} <= 0;
+    die "signal_when must be code\n"            if defined $arg{signal_when} && ref $arg{signal_when} ne 'CODE';
+    return _finish( _start( \%arg ), \%arg );
 }
 
 1;
