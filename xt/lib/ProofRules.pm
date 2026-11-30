@@ -648,7 +648,10 @@ sub windows_native_rules ( $job_source, $xs_source ) {
         'UpdateProcThreadAttribute(startup.lpAttributeList,0,PROC_THREAD_ATTRIBUTE_JOB_LIST,&process->job,sizeof(HANDLE),NULL,NULL)',
         'CreateProcessW('
       );
-    die 'unknown Windows Job breakaway policy' if index( $job, 'CREATE_BREAKAWAY_FROM_JOB' ) >= 0;
+    my ($create_flags) = $job =~ /CreateProcessW\(application,command,NULL,NULL,TRUE,(.*?),environment,cwd,/;
+    die 'unknown Windows process creation flags' unless defined $create_flags;
+    my $extended           = index( $create_flags, 'EXTENDED_STARTUPINFO_PRESENT' ) >= 0;
+    my $breakaway_disabled = index( $create_flags, 'CREATE_BREAKAWAY_FROM_JOB' ) < 0;
 
     my ($stop) = $job =~ /staticDWORDtm_stop\(tm_process\*process\)\{(.*)\}staticvoidtm_release/s;
     die 'missing Windows whole-Job stop' unless defined $stop;
@@ -662,6 +665,12 @@ sub windows_native_rules ( $job_source, $xs_source ) {
         'QueryInformationJobObject(process->job,JobObjectBasicAccountingInformation,&accounting,sizeof(accounting),NULL)',
         "if($active){process->stopped=TRUE;returnERROR_SUCCESS;}"
       );
+    my $active_retry = in_order(
+        $stop,
+        'QueryInformationJobObject(process->job,JobObjectBasicAccountingInformation,&accounting,sizeof(accounting),NULL)',
+        "if($active){process->stopped=TRUE;returnERROR_SUCCESS;}",
+        'Sleep(1);'
+    );
     my ($release) = $job =~ /staticvoidtm_release\(tm_process\*process\)\{(.*)\}staticDWORDtm_standard/s;
     die 'unknown Windows Job release'
       unless defined $release && in_order( $release, 'tm_stop(process);', 'tm_close(process->job);' );
@@ -676,12 +685,14 @@ sub windows_native_rules ( $job_source, $xs_source ) {
 
     return (
         'def jobAssignedAtCreation : Bool := true',
-        'def jobBreakawayDisabled : Bool := true',
+        'def extendedStartupInfoPresent : Bool := ' . ( $extended           ? 'true' : 'false' ),
+        'def jobBreakawayDisabled : Bool := ' .       ( $breakaway_disabled ? 'true' : 'false' ),
         'def endJobCallsNativeStop : Bool := true',
         'def stopTerminatesJob : Bool := true',
         'def stopWaitsForRoot : Bool := true',
         'def stopWaitsForNoActiveProcesses : Bool := '
           . ( $active eq '!accounting.ActiveProcesses' ? 'true' : 'false' ),
+        'def activeProcessesRetry : Bool := ' . ( $active_retry ? 'true' : 'false' ),
     );
 }
 
