@@ -124,3 +124,20 @@ my $root_only_job = altered_windows_source(
     'if (accounting.ActiveProcesses)'
 );
 write_windows_capture_rules( 'RootOnlyWindowsJobStop', $windows_capture_source, $root_only_job );
+
+for my $case (
+    [
+        MissingExtendedStartupInfo => 'EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT',
+        '0 | CREATE_UNICODE_ENVIRONMENT'
+    ],
+    [ RetrylessWindowsJobStop => 'Sleep(1);', 'return ERROR_BUSY;' ],
+    [
+        BreakawayWindowsJob => 'EXTENDED_STARTUPINFO_PRESENT |',
+        'EXTENDED_STARTUPINFO_PRESENT | CREATE_BREAKAWAY_FROM_JOB |'
+    ],
+  )
+{
+    my ( $name, $before, $after ) = @$case;
+    my $altered = altered_windows_source( $name, $windows_job_source, $before, $after );
+    write_windows_capture_rules( $name, $windows_capture_source, $altered );
+}
