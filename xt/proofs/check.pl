@@ -63,7 +63,7 @@ verify_axioms( 'Contracts', 'Measurement',
 capture_rules('BoundedProcessCaptureRules');
 checked('BoundedProcessCapture');
 verify_axioms( 'BoundedProcessCaptureContracts', 'BoundedProcessCapture',
-    qw(sharedBudgetConserved retainedBytesWithinBudget discardedReadReportsOverflow overflowStopsRetention unconfirmedCaptureHasNoSignalTarget reapedCaptureHasNoSignalTarget stopTargetsOwnedGroup normalCompletionSendsNoSignal)
+    qw(sharedBudgetConserved retainedBytesWithinBudget discardedReadReportsOverflow overflowStopsRetention unconfirmedCaptureHasNoSignalTarget reapedCaptureHasNoSignalTarget stopTargetsOwnedGroup normalCompletionSendsNoSignal activeCleanupRequiresLiveObservation observedExitHasNoCleanupTarget)
 );
 system( 'leanchecker',
     qw(Rules Measurement Contracts BoundedProcessCaptureRules BoundedProcessCapture BoundedProcessCaptureContracts) )
@@ -121,6 +121,7 @@ for my $case (
     [ UnconfirmedCaptureGroup => 'unconfirmedCaptureHasNoSignalTarget' ],
     [ ReapedCaptureGroup      => 'reapedCaptureHasNoSignalTarget' ],
     [ NormalCompletionStop    => 'normalCompletionSendsNoSignal' ],
+    [ ReusedCaptureGroup      => 'observedExitHasNoCleanupTarget', 'activeCleanupRequiresLiveObservation' ],
   )
 {
     my ( $variant, @obligations ) = @$case;
