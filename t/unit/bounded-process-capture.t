@@ -28,4 +28,33 @@ is $result,
   },
   'capture preserves bounded binary streams and the child exit status';
 
+subtest 'both streams drain while the child is running' => sub {
+    my $chunk = 4096;
+    my $count = 64;
+    my ( $concurrent, $error );
+    {
+        local $SIG{ALRM} = sub { die "capture stalled\n" };
+        alarm 2;
+        $concurrent = eval {
+            capture_owned_process(
+                output_limit => 2 * $chunk * $count + 1,
+                timeout      => 1,
+                code         => sub {
+                    for ( 1 .. $count ) {
+                        syswrite( STDOUT, 'O' x $chunk ) == $chunk or die "write output: $!\n";
+                        syswrite( STDERR, 'E' x $chunk ) == $chunk or die "write error: $!\n";
+                    }
+                    return 0;
+                },
+            );
+        };
+        $error = $@;
+        alarm 0;
+    }
+    is $error, q{}, 'the capture does not wait on one full pipe';
+    return if !$concurrent;
+    is $concurrent->{stdout}, 'O' x ( $chunk * $count ), 'every output chunk is retained in order';
+    is $concurrent->{stderr}, 'E' x ( $chunk * $count ), 'every error chunk is retained in order';
+};
+
 done_testing;
