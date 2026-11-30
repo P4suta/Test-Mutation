@@ -37,7 +37,7 @@ sub write_windows_capture_rules ( $name, $capture, $job = $windows_job_source ) 
 
 sub altered_capture ( $name, $before, $after, $scope = undef ) {
     my $altered = $capture_source;
-    my $start   = defined $scope ? index( $altered, "sub $scope" ) : 0;
+    my $start   = defined $scope ? index( $altered, "sub $scope {" ) : 0;
     my $at      = index $altered, $before, $start;
     die "expected capture source change for $name" if $start < 0 || $at < 0;
     substr $altered, $at, length($before), $after;
@@ -89,14 +89,42 @@ for my $case (
         '$ready || $reaped',
         '_owned_group_target'
     ],
-    [ ReapedCaptureGroup => '!$ready || $reaped', '!$ready || !$reaped', '_owned_group_target' ],
+    [ ReapedCaptureGroup      => '!$ready || $reaped',    '!$ready || !$reaped',   '_owned_group_target' ],
+    [ StartupConfirmedChild   => '? _owned_group_target', '? _owned_child_target', '_startup_target' ],
+    [ StartupUnconfirmedGroup => ': _owned_child_target', ': _owned_group_target', '_startup_target' ],
     [
-        NormalCompletionStop => 'my $status = $capture->{status};',
-        '_stop($capture); my $status = $capture->{status};'
+        UnreapedStartupFailure => '$capture->{supervisor_status} = _wait_child( $capture->{pid} );',
+        '$capture->{supervisor_status} = 0;', '_abort_start'
     ],
     [
-        ReusedCaptureGroup => 'return 1 if !$waited;',
-        'return 1 if $waited == $capture->{pid};', '_observe_child'
+        PrematureSupervisorObservation => 'return if $capture->{stopped};',
+        'return if $capture->{stopped}; return if !_observe_child($capture);', '_stop'
+    ],
+    [
+        MissingWorkerStatusStop => '$control->{complete}->( $state->{worker_status} );',
+        '$state->{worker_status} = undef;', '_drain_handle'
+    ],
+    [
+        MissingWorkerStatusChannel => 'IO::Select->new( $output, $errors, $status )',
+        'IO::Select->new( $output, $errors )', '_drain'
+    ],
+    [
+        PrematureSupervisorReap => 'my $drained = eval {',
+        '$capture->{supervisor_status} = _wait_child( $capture->{pid} ); my $drained = eval {', '_finish'
+    ],
+    [
+        UnwaitedWorkerStatus => 'my $status = eval { _wait_child($worker) };',
+        'my $status = 0;', '_become_supervisor'
+    ],
+    [ ReleasedSupervisorToken => 'POSIX::pause() while 1;', 'POSIX::_exit(0);', '_become_supervisor' ],
+    [
+        WallClockCaptureDeadline => 'Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() )',
+        'Time::HiRes::time()', '_now'
+    ],
+    [
+        UnboundedCaptureCleanup =>
+          '$state->{cleanup_deadline} = _now() + $CLEANUP_TIMEOUT if !defined $state->{cleanup_deadline};',
+        '$state->{cleanup_deadline} = undef if !defined $state->{cleanup_deadline};', '_begin_cleanup'
     ],
   )
 {
@@ -104,13 +132,27 @@ for my $case (
     write_capture_rules( $name, altered_capture( $name, $before, $after, $scope ) );
 }
 
+my $late_registration = $capture_source;
+my $registration      = '$ACTIVE{$pid} = { owner => $$, capture => $capture };';
+$late_registration =~ s/\Q$registration\E// or die 'expected startup registration';
+my $registration_start = index( $late_registration, 'sub _start {' );
+my $registration_at    = index $late_registration, '_restore_start_signals($capture);', $registration_start;
+die 'expected startup signal restoration' if $registration_start < 0 || $registration_at < 0;
+substr $late_registration, $registration_at, length('_restore_start_signals($capture);'),
+  "_restore_start_signals(\$capture); $registration";
+write_capture_rules( 'LateCaptureRegistration', $late_registration );
+
 write_windows_capture_rules( 'BoundedWindowsProcessCaptureRules', $windows_capture_source );
 for my $case (
-    [ OverRetainedWindowsRead  => 'length($chunk) < $state->{remaining}', 'length($chunk) > $state->{remaining}' ],
-    [ GrowingWindowsBudget     => '$state->{remaining} -= $kept',         '$state->{remaining} += $kept' ],
-    [ MissedWindowsOverflowEnd => '$state->{overflowed} ||',              '!$state->{overflowed} ||' ],
-    [ MissedWindowsDeadlineEnd => '$remaining <= 0',                      '$remaining > 0' ],
-    [ MissedWindowsRootExitEnd => 'defined $exit && !$ended_job',         '!defined $exit && !$ended_job' ],
+    [ OverRetainedWindowsRead => 'length($chunk) < $state->{remaining}', 'length($chunk) > $state->{remaining}' ],
+    [ GrowingWindowsBudget    => '$state->{remaining} -= $kept',         '$state->{remaining} += $kept' ],
+    [
+        WallClockWindowsDeadline => 'Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() )',
+        'Time::HiRes::time()'
+    ],
+    [ MissedWindowsOverflowEnd => '$state->{overflowed} ||',      '!$state->{overflowed} ||' ],
+    [ MissedWindowsDeadlineEnd => '$remaining <= 0',              '$remaining > 0' ],
+    [ MissedWindowsRootExitEnd => 'defined $exit && !$ended_job', '!defined $exit && !$ended_job' ],
   )
 {
     my ( $name, $before, $after ) = @$case;
