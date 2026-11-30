@@ -84,6 +84,38 @@ subtest 'progress and the score select color for their own streams' => sub {
     }
 };
 
+subtest 'the measurement observer requests per-mutant progress and receives each observation' => sub {
+    my $sample  = Samples::result( statuses => ['Killed'] );
+    my ($entry) = $sample->entries->@*;
+    my $id      = $entry->{mutant}->id;
+    my ( @requests, @events, @exits );
+    no warnings 'redefine';
+    local *Test::Mutation::Runner::run = sub ( $config, $listener, $options ) {
+        push @requests, $options->{report_mutant_starts} ? 1 : 0;
+        $listener->( 'mutant_started', { mutant => $entry->{mutant} } ) if $options->{report_mutant_starts};
+        $listener->( 'mutant',         $entry );
+        return $sample;
+    };
+    my $observe = sub ( $event, $data ) {
+        push @events, [ $event, $data->{mutant}->id ] if $event eq 'mutant_started' || $event eq 'mutant';
+        return;
+    };
+    for my $command ( sub { Test::Mutation::CLI::main_with_measurement_observer( {}, $observe, @_ ) },
+        \&Test::Mutation::CLI::main )
+    {
+        local *STDOUT;    ## no critic (Variables::RequireInitializationForLocalVars)
+        local *STDERR;    ## no critic (Variables::RequireInitializationForLocalVars)
+        open STDOUT, '>:raw', "$dir/observer-report"     or die "open report: $!";
+        open STDERR, '>:raw', "$dir/observer-diagnostic" or die "open diagnostic: $!";
+        push @exits, $command->( 'run', '--root', $dir, '--format', 'terminal' );
+        close STDERR or die "close diagnostic: $!";
+        close STDOUT or die "close report: $!";
+    }
+    is \@exits,    [ 0, 0 ], 'the observer preserves the command exit status';
+    is \@requests, [ 1, 0 ], 'only the observer requests start events';
+    is \@events,   [ [ 'mutant_started', $id ], [ 'mutant', $id ] ], 'the observer sees start and verdict in order';
+};
+
 subtest 'baseline accepts progress color and reports each unmodified failure' => sub {
     my @requests;
     my $failure = { test => 't/sample.t', output => "not ok 1\n", errors => q{} };
