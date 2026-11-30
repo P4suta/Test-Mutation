@@ -138,6 +138,44 @@ tm_standard(size_t index, HANDLE *copy, SECURITY_ATTRIBUTES *inherit)
 }
 
 static DWORD
+tm_input(HANDLE *handle, SECURITY_ATTRIBUTES *inherit, const char *bytes, size_t length)
+{
+    WCHAR directory[MAX_PATH + 1];
+    WCHAR path[MAX_PATH + 1];
+    LARGE_INTEGER start = {0};
+    DWORD size, error;
+
+    size = GetTempPathW(sizeof(directory) / sizeof(*directory), directory);
+    if (!size)
+        return GetLastError();
+    if (size >= sizeof(directory) / sizeof(*directory))
+        return ERROR_INSUFFICIENT_BUFFER;
+    if (!GetTempFileNameW(directory, L"TMC", 0, path))
+        return GetLastError();
+    *handle = CreateFileW(path, GENERIC_READ | GENERIC_WRITE,
+                          FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, inherit, OPEN_EXISTING,
+                          FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, NULL);
+    if (*handle == INVALID_HANDLE_VALUE) {
+        error = GetLastError();
+        DeleteFileW(path);
+        return error;
+    }
+    while (length) {
+        DWORD written;
+        DWORD chunk = length > MAXDWORD ? MAXDWORD : (DWORD)length;
+        if (!WriteFile(*handle, bytes, chunk, &written, NULL))
+            return GetLastError();
+        if (!written)
+            return ERROR_WRITE_FAULT;
+        bytes += written;
+        length -= written;
+    }
+    if (!SetFilePointerEx(*handle, start, NULL, FILE_BEGIN))
+        return GetLastError();
+    return ERROR_SUCCESS;
+}
+
+static DWORD
 tm_application(WCHAR *program, WCHAR *search, WCHAR **application)
 {
     DWORD needed = SearchPathW(search, program, L".exe", 0, NULL, NULL);
@@ -160,7 +198,7 @@ tm_application(WCHAR *program, WCHAR *search, WCHAR **application)
 
 static DWORD
 tm_spawn(tm_process *process, HANDLE port, WCHAR *program, WCHAR *search, WCHAR *command, WCHAR *environment, WCHAR *cwd,
-         HANDLE witness, BOOL relay, BOOL *command_failed)
+         HANDLE witness, BOOL relay, const char *input, size_t input_length, BOOL *command_failed)
 {
     STARTUPINFOEXW startup = {0};
     PROCESS_INFORMATION child = {0};
@@ -189,10 +227,9 @@ tm_spawn(tm_process *process, HANDLE port, WCHAR *program, WCHAR *search, WCHAR 
                 goto done;
         }
     } else {
-        handles[0] = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
-                                 OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-        if (handles[0] == INVALID_HANDLE_VALUE)
-            return GetLastError();
+        error = tm_input(&handles[0], &inherit, input, input_length);
+        if (error)
+            goto done;
         for (i = 0; i < 2; ++i) {
             error = tm_pipe(process, &process->streams[i], &handles[i + 1], &inherit);
             if (error)

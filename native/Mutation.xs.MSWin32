@@ -187,7 +187,7 @@ _wait(port, milliseconds)
         }
 
 void
-_launch(port, program, search, command, environment, cwd, witness, relay = 0)
+_launch(port, program, search, command, environment, cwd, witness, relay, input)
         SV *port
         SV *program
         SV *search
@@ -196,20 +196,25 @@ _launch(port, program, search, command, environment, cwd, witness, relay = 0)
         SV *cwd
         UV witness
         int relay
+        SV *input
     PREINIT:
         tm_process *process;
         HANDLE handle;
         DWORD error;
+        STRLEN input_length = 0;
+        char *input_bytes = NULL;
         BOOL command_failed = FALSE;
     PPCODE:
         handle = tm_pointer(port, TM_PORT);
+        if (SvOK(input))
+            input_bytes = SvPVbyte(input, input_length);
         process = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*process));
         if (!process)
             tm_error("HeapAlloc", ERROR_NOT_ENOUGH_MEMORY);
         error = tm_spawn(process, handle, (WCHAR *)SvPVbyte_nolen(program), (WCHAR *)SvPVbyte_nolen(search),
                          (WCHAR *)SvPVbyte_nolen(command),
                          (WCHAR *)SvPVbyte_nolen(environment), (WCHAR *)SvPVbyte_nolen(cwd),
-                         INT2PTR(HANDLE, witness), relay, &command_failed);
+                         INT2PTR(HANDLE, witness), relay, input_bytes, input_length, &command_failed);
         if (error) {
             tm_release(process);
             if (!command_failed)

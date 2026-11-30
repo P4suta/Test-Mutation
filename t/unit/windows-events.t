@@ -35,13 +35,15 @@ sub exercise ( $execute, @results ) {
         push @wait, $ms;
         return;
     };
-    local *Test::Mutation::Pool::Windows::_launch = sub ( $got, $program, $path, $line, $env, $cwd, $witness, $relay ) {
-        die 'wrong launch port' if $got != $port;
+    local *Test::Mutation::Pool::Windows::_launch =
+      sub ( $got, $program, $path, $line, $env, $cwd, $witness, $relay, $input ) {
+        die 'wrong launch port'       if $got != $port;
+        die 'unexpected native input' if defined $input;
         push @launch, [ ( map { wide_text($_) } $program, $path, $line, $env, $cwd ), $witness, $relay ];
         die 'unexpected launch' unless @results;
         my $next = shift @results;
         return ref($next) eq 'CODE' ? $next->() : @$next;
-    };
+      };
     ## use critic
     local $^O  = 'MSWin32';
     local %ENV = ( PATH => 'tools;C:\other', TM_REMOVE => 'present' );

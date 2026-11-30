@@ -93,7 +93,7 @@ sub _launch_task ( $self, $task, $relay ) {
             $self->{port}, _wide($program), _wide($path),
             _wide( command_line( \@command ) ),
             _wide( $block . "\0" ),
-            _wide($cwd), $witness, $relay
+            _wide($cwd), $witness, $relay, undef
         )
     ];
 }
