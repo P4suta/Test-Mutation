@@ -27,17 +27,21 @@ is $sliced->stderr,                            'ERR', 'only the requested byte s
 
 my $controlled = BoundedOutput->new( limit => 5 );
 my ($control_handle) = $controlled->handles;
-my ( $autoflush_error, $binmode, $fileno, $fileno_error, $printed );
+my ( $autoflush, $autoflush_error, $binmode, $fileno, $fileno_error, $printed, $terminal );
 {
     local *STDOUT = $control_handle;
     $fileno_error    = dies { $fileno = fileno STDOUT };
     $autoflush_error = dies { STDOUT->autoflush(1) };
+    $autoflush       = STDOUT->autoflush;
+    $terminal        = -t STDOUT ? 1 : 0;
     $binmode         = binmode STDOUT, ':encoding(UTF-8)';
     $printed         = print STDOUT 'ready';
 }
-is $fileno_error,    undef, 'the CLI can inspect the tied descriptor';
-is $fileno,          undef, 'the captured stream is not a terminal descriptor';
+is $fileno_error, undef, 'the CLI can inspect the tied descriptor';
+ok defined $fileno, 'the captured stream exposes a descriptor';
+is $terminal,        0,     'the captured stream is not a terminal descriptor';
 is $autoflush_error, undef, 'the CLI can enable autoflush on the tied handle';
+is $autoflush,       1,     'the captured stream reports immediate flushing';
 ok $binmode, 'the CLI can select a stream layer on the tied handle';
 ok $printed, 'the controlled handle remains writable';
 is $controlled->stdout, 'ready', 'the controlled write is retained';
