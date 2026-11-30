@@ -372,6 +372,149 @@ sub process_rules ( $types, $posix, $signals, $linux ) {
     );
 }
 
+sub count_fragment ( $text, $fragment ) {
+    my $count = 0;
+    my $at    = 0;
+    while ( ( $at = index $text, $fragment, $at ) >= 0 ) {
+        ++$count;
+        $at += length $fragment;
+    }
+    return $count;
+}
+
+sub capture_budget_rules ($capture) {
+    my $read = body( $capture, '_capture_read' );
+    my ($keep) =
+      $read =~
+      /my\$kept=length\(\$chunk\)(<=|>=|==|!=|<|>)\$state->\{remaining\}\?length\(\$chunk\):\$state->\{remaining\};/;
+    my ($spend)    = $read =~ /\$state->\{remaining\}(-=|\+=)\$kept;/;
+    my ($overflow) = $read =~ /returnlength\(\$chunk\)(<=|>=|==|!=|<|>)\$kept\?1:0;/;
+    die 'unknown bounded capture accounting'
+      unless defined $keep
+      && defined $spend
+      && defined $overflow
+      && in_order( $read, 'my$kept=length($chunk)',
+        '$state->{bytes}{$state->{stream}{fileno($handle)}}.=substr$chunk,0,$keptif$kept;',
+        '$state->{remaining}', 'returnlength($chunk)' );
+
+    my $drain = body( $capture, '_drain' );
+    die 'unknown shared capture budget'
+      unless in_order(
+        $drain,
+        'remaining=>$control->{limit},',
+        'my$overflowed=0;',
+        'if(_capture_read($ready,$handle,$state)&&!$overflowed){$overflowed=1;$control->{stop}->();}',
+        '$state->{bytes}{overflowed}=$overflowed;',
+        'return$state->{bytes};'
+      ) && count_fragment( $drain, '$control->{stop}->();' ) == 2;
+
+    my %operator = ( '<'  => '<', '>'  => '>', '<=' => '≤', '>=' => '≥', '==' => '=', '!=' => '≠' );
+    my %update   = ( '-=' => '-', '+=' => '+' );
+    return (
+        "def keepBytes (count remaining : Nat) : Nat := if count $operator{$keep} remaining then count else remaining",
+        "def remainingBytes (remaining kept : Nat) : Nat := remaining $update{$spend} kept",
+        "def readOverflow (count kept : Nat) : Bool := count $operator{$overflow} kept",
+    );
+}
+
+sub capture_group_decision ($capture) {
+    my $group = body( $capture, '_owned_group_target' );
+    my ( $ready_guard, $reaped_guard, $negative ) = $group =~
+      /\A\{my\(\$pid,\$ready,\$reaped\)=\@_;returnif(!?\$ready)\|\|(!?\$reaped)\|\|\$pid<2\|\|\$pid>POSIX::INT_MAX\(\);return(-?)\$pid;\}\z/;
+    die 'unknown owned capture group target' unless defined $negative;
+
+    my $child_target = body( $capture, '_owned_child_target' );
+    die 'unknown owned capture child target'
+      unless $child_target eq
+      '{my($pid,$ready,$reaped)=@_;returnif!$ready||$reaped||$pid<2||$pid>POSIX::INT_MAX();return$pid;}';
+
+    my $ready  = $ready_guard eq '!$ready'  ? 'true'   : 'false';
+    my $reaped = $reaped_guard eq '$reaped' ? 'false'  : 'true';
+    my $target = $negative eq q{-}          ? '(-pid)' : 'pid';
+    return ( $ready, $reaped, $target );
+}
+
+sub check_capture_identity_operations ($capture) {
+    my $child = body( $capture, '_become_child' );
+    die 'unknown dedicated capture session'
+      unless in_order(
+        $child, '{my($child)=@_;', 'my$session=POSIX::setsid();',
+        'POSIX::_exit(125)if!defined$session||$session!=$$||getpgrp(0)!=$$;',
+        'syswrite($child->{ready_writer},q{.})==1orPOSIX::_exit(125);'
+      );
+
+    my $wait = body( $capture, '_wait_child' );
+    die 'unknown exact capture child wait'
+      unless in_order( $wait, '{my($pid)=@_;', 'my$waited=waitpid$pid,0;', 'return$?if$waited==$pid;',
+        'nextif$waited<0&&$!==Errno::EINTR();' );
+
+    my @operations = sort map { $_->content } process_calls($capture);
+    die 'unverified capture process call: ' . join( q{ }, @operations )
+      unless join( q{ }, @operations ) eq 'CORE::kill waitpid';
+    die 'unknown capture signal adapter'
+      if index( compact($capture), 'our$DELIVER=sub{returnCORE::kill$_[0],$_[1]};' ) < 0;
+    return;
+}
+
+sub check_capture_signal_paths ($capture) {
+    my $stop = body( $capture, '_stop' );
+    die 'unknown capture group stop'
+      unless in_order(
+        $stop,
+        '{my($capture)=@_;returnif$capture->{stopped};$capture->{stopped}=1;',
+        'my$target=_owned_group_target(',
+        'returnif!defined$target;', q{my$sent=$DELIVER->('KILL',$target);}, 'return;}'
+      )
+      && $stop =~ /_owned_group_target\(\@\{\$capture\}\{qw\(pid\s+owned\s+reaped\)\}\)/
+      && count_fragment( $stop, '$DELIVER->' ) == 1;
+
+    my $signal_root = body( $capture, '_signal_root' );
+    die 'unknown explicit capture root signal'
+      unless in_order( $signal_root, '{my($capture,$signal)=@_;', 'my$target=_owned_child_target(',
+        'returnif!defined$target;', '$DELIVER->($signal,$target);', 'return;}' )
+      && $signal_root =~ /_owned_child_target\(\@\{\$capture\}\{qw\(pid\s+owned\s+reaped\)\}\)/
+      && count_fragment( $signal_root, '$DELIVER->' ) == 1;
+
+    my $start = body( $capture, '_start' );
+    die 'unknown capture ownership confirmation'
+      unless in_order( $start, 'my$pid=fork;', 'my$owned=_confirm_owned($ready);',
+        'pid=>$pid,', 'owned=>$owned,', 'reaped=>0,' );
+    return;
+}
+
+sub capture_normal_stop ($capture) {
+    my $finish = body( $capture, '_finish' );
+    die 'unknown confirmed capture reap'
+      unless $finish =~ /my\$waited=eval\{\$status=_wait_child\(\$capture->\{pid\}\);\$capture->\{reaped\}=1;1;\};/;
+    my $normal = index( $finish, '_stop($capture);my$status;' ) >= 0 ? 1 : 0;
+    die 'unknown capture stop path' unless count_fragment( $finish, '_stop($capture)' ) == 2 + $normal;
+    return $normal;
+}
+
+sub capture_process_rules ($capture) {
+    my ( $ready, $reaped, $target ) = capture_group_decision($capture);
+    check_capture_identity_operations($capture);
+    check_capture_signal_paths($capture);
+    my $normal = capture_normal_stop($capture);
+    return (
+        'def captureChild (pid limit : Int) : Prop := 2 ≤ pid ∧ pid ≤ limit',
+        'instance (pid limit : Int) : Decidable (captureChild pid limit) := '
+          . 'inferInstanceAs (Decidable (2 ≤ pid ∧ pid ≤ limit))',
+        "def ownedGroup (pid limit : Int) (ready reaped : Bool) : Option Int := if captureChild pid limit ∧ ready = $ready ∧ reaped = $reaped then some $target else none",
+        'def ownedRoot (pid limit : Int) (ready reaped : Bool) : Option Int := '
+          . 'if captureChild pid limit ∧ ready = true ∧ reaped = false then some pid else none',
+        'def normalStop : Bool := ' . ( $normal ? 'true' : 'false' ),
+    );
+}
+
+sub capture_lean ($source) {
+    my $capture = PPI::Document->new( \$source ) || die 'cannot parse bounded process capture';
+    die 'unknown bounded process capture package'
+      unless index( compact($capture), 'packageBoundedProcessCapture;' ) == 0;
+    return join "\n", 'namespace BoundedProcessCapture', capture_budget_rules($capture),
+      capture_process_rules($capture), 'end BoundedProcessCapture', q{};
+}
+
 sub lean ($source) {
     my %doc = map { $_ => PPI::Document->new( \$source->{$_} ) || die "cannot parse $_" } keys %$source;
     check_cleanup_owner( $doc{Try} );
