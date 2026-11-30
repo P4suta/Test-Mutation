@@ -53,7 +53,7 @@ my $timeout = capture_windows_process(
 );
 is $timeout->{timed_out}, 1, 'the deadline ends a quiet Windows job';
 
-subtest 'native cwd bytes combine with a Unicode relative PATH entry' => sub {
+subtest 'native cwd bytes combine with Unicode relative search paths' => sub {
     require Win32;
     my $page = 'cp' . Win32::GetACP();
     my ( $character, $bytes );
@@ -73,8 +73,8 @@ subtest 'native cwd bytes combine with a Unicode relative PATH entry' => sub {
     mkdir $tools                                                    or die "create native tool directory: $!";
     File::Copy::copy( $ENV{COMSPEC}, "$tools/capture-command.exe" ) or die "copy native command: $!";
 
-    my ( $native, $error );
-    $native = eval {
+    my ( $searched, $search_error );
+    $searched = eval {
         capture_windows_process(
             command      => [ 'capture-command', '/d', '/c', 'exit', '23' ],
             cwd          => $cwd,
@@ -84,10 +84,25 @@ subtest 'native cwd bytes combine with a Unicode relative PATH entry' => sub {
             timeout      => 5,
         );
     };
-    $error = $@;
-    is $error, q{}, 'the character path resolves against the decoded native cwd';
-    return if !$native;
-    is [ $native->@{qw(exit overflowed timed_out)} ], [ 23, 0, 0 ], 'the relative command runs inside the native cwd';
+    $search_error = $@;
+    is $search_error, q{}, 'the character PATH entry resolves against the decoded native cwd';
+    is [ $searched->@{qw(exit overflowed timed_out)} ], [ 23, 0, 0 ], 'the PATH command runs inside the native cwd'
+      if $searched;
+
+    my ( $relative, $relative_error );
+    $relative = eval {
+        capture_windows_process(
+            command      => [ "$character-tools/capture-command.exe", '/d', '/c', 'exit', '29' ],
+            cwd          => $cwd,
+            input        => q{},
+            output_limit => 64,
+            timeout      => 5,
+        );
+    };
+    $relative_error = $@;
+    is $relative_error, q{}, 'the character executable resolves against the decoded native cwd';
+    is [ $relative->@{qw(exit overflowed timed_out)} ], [ 29, 0, 0 ], 'the relative command runs inside the native cwd'
+      if $relative;
 };
 
 subtest 'Windows quoting preserves every supported argument shape' => sub {
