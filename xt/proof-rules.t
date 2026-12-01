@@ -321,6 +321,8 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
       'the supervisor remains alive after publishing worker status';
     like $capture_rules, qr/def monotonicDeadline : Bool := true/,   'capture deadlines use the monotonic clock';
     like $capture_rules, qr/def boundedCleanupDrain : Bool := true/, 'post-stop output draining has a finite deadline';
+    like $capture_rules, qr/def signalRequestEdgeTriggered : Bool := true/,
+      'one stable observation requests one signal and clearing it rearms the request';
     like $capture_rules, qr/def startupHandshakeFinite : Bool := true/, 'the ownership handshake has a finite deadline';
     like $capture_rules, qr/def reapUsesNonblockingWait : Bool := true/,
       'capture cleanup polls the exact supervisor without blocking';
@@ -359,9 +361,21 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
         [ 'length($chunk) < $state->{remaining}', 'length($chunk) > $state->{remaining}', qr/count > remaining/ ],
         [ '$state->{remaining} -= $kept',         '$state->{remaining} += $kept',         qr/remaining \+ kept/ ],
         [ 'length($chunk) > $kept',               'length($chunk) < $kept',               qr/count < kept/ ],
-        [ 'return -$pid;',                        'return $pid;',                         qr/some pid/ ],
-        [ '!$ready || $reaped',                   '$ready || $reaped',   qr/ready = false/, '_owned_group_target' ],
-        [ '!$ready || $reaped',                   '!$ready || !$reaped', qr/reaped = true/, '_owned_group_target' ],
+        [
+            'return 0 if defined $state->{requested_signal} && $state->{requested_signal} eq $signal;',
+            'return 0 if 0;',
+            qr/signalRequestEdgeTriggered : Bool := false/,
+            '_signal_requested'
+        ],
+        [
+            'delete $state->{requested_signal};',
+            '$state->{requested_signal} = $signal;',
+            qr/signalRequestEdgeTriggered : Bool := false/,
+            '_signal_requested'
+        ],
+        [ 'return -$pid;',         'return $pid;',          qr/some pid/ ],
+        [ '!$ready || $reaped',    '$ready || $reaped',     qr/ready = false/, '_owned_group_target' ],
+        [ '!$ready || $reaped',    '!$ready || !$reaped',   qr/reaped = true/, '_owned_group_target' ],
         [ '? _owned_group_target', '? _owned_child_target', qr/confirmed = true then ownedRoot/, '_startup_target' ],
         [ ': _owned_child_target', ': _owned_group_target', qr/else ownedGroup/,                 '_startup_target' ],
         [
@@ -699,7 +713,7 @@ subtest 'proofs have independent generated inputs' => sub {
     like Test::Mutation::Source::read_bytes($blocking), qr/namespace Measurement/,
       'the blocking readiness counterexample stays in the production Pool model';
     for my $name (
-        qw(BoundedProcessCaptureRules OverRetainedCaptureRead GrowingCaptureBudget MissedCaptureOverflow PositiveCaptureGroup UnconfirmedCaptureGroup ReapedCaptureGroup LateCaptureRegistration StartupConfirmedChild StartupUnconfirmedGroup UnreapedStartupFailure PrematureSupervisorObservation MissingWorkerStatusStop MissingWorkerStatusChannel PrematureSupervisorReap UnwaitedWorkerStatus ReleasedSupervisorToken WallClockCaptureDeadline UnboundedCaptureCleanup UnboundedOwnershipHandshake BlockingCaptureReap IndependentStartupReapDeadline IndependentFinishReapDeadline IndependentActiveReapDeadline LatchedFailedStartupStop EarlyEintrReapRetry UnboundedStartupObservation ReleasedWorkerBeforeOwnership MissingCaptureSubreaper BypassedDescendantCleanup StatusBeforeDescendantDrain GroupTargetedDescendantCleanup IncompleteDescendantDrain BlockingDescendantDrain WallClockDescendantDrain UnconfirmedCaptureSubreaper BoundedWindowsProcessCaptureRules OverRetainedWindowsRead GrowingWindowsBudget WallClockWindowsDeadline MissedWindowsOverflowEnd MissedWindowsDeadlineEnd MissedWindowsRootExitEnd UnboundedWindowsStreamCleanup RootOnlyWindowsJobStop MissingExtendedStartupInfo RetrylessWindowsJobStop MissingWindowsCompletionEvent UnboundedWindowsCallbackWait BlockingWindowsOverlappedObservation UnboundedWindowsEventWait PerStreamWindowsReleaseDeadline FreedFailedWindowsUnregister FreedFailedWindowsStreamQuiesce BreakawayWindowsJob)
+        qw(BoundedProcessCaptureRules OverRetainedCaptureRead GrowingCaptureBudget MissedCaptureOverflow RepeatedCaptureSignal UnrearmedCaptureSignal PositiveCaptureGroup UnconfirmedCaptureGroup ReapedCaptureGroup LateCaptureRegistration StartupConfirmedChild StartupUnconfirmedGroup UnreapedStartupFailure PrematureSupervisorObservation MissingWorkerStatusStop MissingWorkerStatusChannel PrematureSupervisorReap UnwaitedWorkerStatus ReleasedSupervisorToken WallClockCaptureDeadline UnboundedCaptureCleanup UnboundedOwnershipHandshake BlockingCaptureReap IndependentStartupReapDeadline IndependentFinishReapDeadline IndependentActiveReapDeadline LatchedFailedStartupStop EarlyEintrReapRetry UnboundedStartupObservation ReleasedWorkerBeforeOwnership MissingCaptureSubreaper BypassedDescendantCleanup StatusBeforeDescendantDrain GroupTargetedDescendantCleanup IncompleteDescendantDrain BlockingDescendantDrain WallClockDescendantDrain UnconfirmedCaptureSubreaper BoundedWindowsProcessCaptureRules OverRetainedWindowsRead GrowingWindowsBudget WallClockWindowsDeadline MissedWindowsOverflowEnd MissedWindowsDeadlineEnd MissedWindowsRootExitEnd UnboundedWindowsStreamCleanup RootOnlyWindowsJobStop MissingExtendedStartupInfo RetrylessWindowsJobStop MissingWindowsCompletionEvent UnboundedWindowsCallbackWait BlockingWindowsOverlappedObservation UnboundedWindowsEventWait PerStreamWindowsReleaseDeadline FreedFailedWindowsUnregister FreedFailedWindowsStreamQuiesce BreakawayWindowsJob)
       )
     {
         my $path = "$directory/$name.lean";
@@ -723,6 +737,8 @@ subtest 'proofs have independent generated inputs' => sub {
     like $checker, qr/BoundedWindowsProcessCaptureContracts/, 'the checker replays the Windows contracts';
     like $checker, qr/MissingExtendedStartupInfo/,            'the checker rejects an inactive creation attribute list';
     like $checker, qr/BlockingReadinessRead/,                 'the checker rejects a blocking readiness read';
+    like $checker, qr/RepeatedCaptureSignal/,                 'the checker rejects repeated stable signal requests';
+    like $checker, qr/UnrearmedCaptureSignal/,                'the checker rejects a signal request that cannot rearm';
     like $checker, qr/RetrylessWindowsJobStop/,               'the checker rejects an active-process polling exit';
     like $checker, qr/BreakawayWindowsJob/,                   'the checker rejects a Job breakaway flag';
     like $checker, qr/ReleasedWorkerBeforeOwnership/,         'the checker rejects releasing code before ownership';
@@ -736,6 +752,10 @@ subtest 'proofs have independent generated inputs' => sub {
     like $capture_model, qr/theorem adoptedDescendantIsDirectChild/, 'subreaper adoption establishes direct custody';
     like $capture_model, qr/theorem drainedCustodyHasNoDirectChild/,
       'draining enumerated children exhausts supervisor custody';
+    like $capture_model, qr/theorem stableSignalObservationDeliversOnce/,
+      'a stable capture observation has one formal signal delivery';
+    like $capture_model, qr/theorem clearedSignalObservationRearms/,
+      'a cleared capture observation formally rearms one later delivery';
     like $capture_model, qr/theorem ownershipConfirmationStartsWorker/,
       'the startup model releases code only after ownership confirmation';
     like $capture_model, qr/theorem treeStopDrainsDescendants/,
