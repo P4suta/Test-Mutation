@@ -8,15 +8,15 @@ date: 2026-12-01
 ## Context
 
 Cached runs verify a rotating sample before publishing reused verdicts.
-Process-clock sampling lost interruption state, split invalidation retained known-bad verdicts, and late outcomes could delete replacement content.
+Process-clock sampling lost interruptions, split invalidation retained bad verdicts, and late outcomes could delete replacements.
 
 ## Decision
 
-Persist a sequence and pending sample in SQLite.
-Bind each sample to a digest of verdict, baseline, and build bytes read under the writer transaction.
-For stable inventory and content, consecutive sorted-ring windows cover all identifiers within one rotation.
+Persist each sequence and pending sample in SQLite.
+Bind each sample to a digest of verdict, baseline, and build bytes read under an immediate transaction.
+For stable content, sorted-ring windows cover every identifier within one rotation.
 Replay interruption state.
-Accept agreement only for a complete identifier set and matching pending sequence and generation.
+Accept agreement only for complete identifiers and a matching sequence and generation.
 Atomically invalidate a mismatching generation, even after agreement.
 Retry stale generations without cache.
 Events publish a token and identifiers.
@@ -38,6 +38,6 @@ Schema-one cache content remains readable, but decoding discards old pending sta
 
 ## Confirmation
 
-Tests cover rotation, interruption, completeness, rollback, concurrency, diagnostics, and resumption.
-The proof gate checks transitions.
+Tests cover rotation, interruption, completeness, rollback, two-process concurrency, diagnostics, and resumption.
+The proof gate checks the cache transitions and their source bindings.
 Revisit if hashing affects warm-run latency.

@@ -24,6 +24,27 @@ For any sequence of admissions, retries, confirmations, publications, and interr
 Two simultaneous confirmations reach the bound for two jobs.
 Native tests measure process lifetime, the behavior of the filesystem, and recovery after interruption.
 
+## Cache verification
+
+Cached runs select consecutive windows from a sorted identifier ring.
+For a stable inventory and generation, the windows cover every identifier within one rotation.
+An interrupted verification reuses its pending sequence, token, generation, and identifiers.
+Agreement requires one observation for every selected identifier and a matching pending token and generation.
+A duplicate, unknown, missing, or mismatching observation prevents cached verdict publication.
+A mismatch invalidates the verdicts, baseline, build command, and pending sample in one immediate transaction.
+A late mismatch for the same generation dominates an earlier agreement.
+A stale result leaves replacement content unchanged.
+Rollback restores the prior logical state.
+An interrupted transaction publishes no partial state.
+
+The source rules bind the generation to canonical verdict, baseline, and build bytes.
+They also bind token identity, pending-state checks, immediate transactions, atomic invalidation, rollback, observation validation, and cache-free retry to the Lean transition model.
+The checker rejects counterexamples for incomplete agreement, delayed mismatch, stale completion, split invalidation, and failed rollback.
+
+The model treats generation digests and verification tokens as opaque identities.
+Digest equality assumes collision resistance.
+SQLite transaction isolation, rollback, and durability remain implementation properties checked by integration tests rather than proved by Lean.
+
 ## Bounded capture signals
 
 The capture helper treats a reported signal as an edge-triggered request.
@@ -54,7 +75,7 @@ The controller reads the command result from the socket.
 Descriptor readiness is advisory, so the supervisor reads its event descriptors without blocking.
 An interrupted or stale readiness result with no data returns to exact child observation.
 The source rule requires nonblocking descriptor flags and retries interrupted flag operations.
-It distinguishes `EAGAIN` from EOF.
+`EAGAIN` represents unavailable data, while a zero-byte read marks a closed descriptor.
 The Lean state model proves that false readiness returns to observation rather than a blocked state.
 Its counterexample removes the nonblocking boundary and must fail that theorem.
 When another thread reaps children of the controller, the wait proof establishes the numeric bounds of the PID.
@@ -74,7 +95,7 @@ Procfs may omit a child during concurrent exits.
 Successful cleanup requires `waitid(P_ALL)` to report `ECHILD` regardless of the candidate list.
 A wait error or cleanup deadline can prevent a successful result.
 Linux tests observe a private socket held by a child in a separate process group or by a double-forked daemon.
-They require EOF when the pool reports task completion and when an interruption returns control to its caller.
+They require the socket to close after task completion and after an interruption returns control.
 [Linux procfs child listing](https://man7.org/linux/man-pages/man5/proc_tid_children.5.html)
 
 The checker tests a reversed shard predicate, an extra admission at capacity, and a lower bound that admits process 1.
