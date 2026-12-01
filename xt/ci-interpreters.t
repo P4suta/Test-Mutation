@@ -42,8 +42,8 @@ is $tasks->{'check-ci-interpreters'}{run}, 'perl xt/bin/check-ci-interpreters',
 ok scalar( grep { $_ eq 'mise run check-ci-interpreters' } $tasks->{'release-compatibility'}{run}->@* ),
   'recording a release includes the interpreter matrix';
 
-my $driver      = $workflow->{jobs}{driver} || {};
-my $driver_step = $driver->{steps}[-1] || {};
+my $driver            = $workflow->{jobs}{driver} || {};
+my $driver_step       = $driver->{steps}[-1]      || {};
 my ($driver_checkout) = grep { ( $_->{uses} || q{} ) =~ m{\Aactions/checkout@} } $driver->{steps}->@*;
 is $driver_checkout->{with}{'fetch-depth'}, 0, 'the hosted driver bundle includes every commit object';
 is $driver_step->{run}, 'perl xt/bin/check-ci-interpreters driver "$CHECK_PERL"',

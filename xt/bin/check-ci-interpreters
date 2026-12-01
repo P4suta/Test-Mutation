@@ -8,7 +8,7 @@ die "usage: $0 [driver|shim PERL_SERIES]\n" unless @ARGV == 0 || @ARGV == 2;
 my ( $selected_kind, $selected_version ) = @ARGV;
 if ( defined $selected_kind ) {
     die "invalid interpreter kind: $selected_kind\n" unless $selected_kind eq 'driver' || $selected_kind eq 'shim';
-    die "invalid Perl series: $selected_version\n" unless $selected_version =~ /\A5[.]\d+\z/;
+    die "invalid Perl series: $selected_version\n"   unless $selected_version =~ /\A5[.]\d+\z/;
 }
 
 my $jobs    = CPAN::Meta::YAML->read('.github/workflows/check.yml')->[0]{jobs};
@@ -29,6 +29,7 @@ for my $kind (qw(driver shim)) {
     die "no $kind interpreters in check.yml\n" unless @cases;
     my @command = split q{ }, $step->{env}{CHECK_COMMAND} || $step->{run};
     die "expected a prove invocation for $kind\n" unless grep { $_ eq 'prove' } @command;
+
     for my $case (@cases) {
         my $version = $case->{perl};
         die "invalid Perl series: $version\n" unless $version =~ /\A5[.]\d+\z/;
