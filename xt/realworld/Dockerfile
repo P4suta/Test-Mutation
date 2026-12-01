@@ -2,7 +2,16 @@
 # Build it from the root of the repository: docker build --file xt/realworld/Dockerfile .
 
 ARG CHECK_PERL=perl536
-FROM perl@sha256:91d3170a54b905f4237759ad0b8f9636a2aead9ff67200d864c2ca89eb76a96d AS tool
+FROM perl@sha256:91d3170a54b905f4237759ad0b8f9636a2aead9ff67200d864c2ca89eb76a96d AS hosted-gate-tools
+COPY xt/bin/base-apt-snapshot /usr/local/bin/base-apt-snapshot
+# The base digest selects an immutable APT snapshot whose binary revisions can differ by architecture.
+# hadolint ignore=DL3008
+RUN base-apt-snapshot /etc/apt/sources.list.d/debian.sources \
+    && apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/debian.sources -o Dir::Etc::sourceparts=- update \
+    && apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/debian.sources -o Dir::Etc::sourceparts=- install --yes --no-install-recommends jq time \
+    && rm -rf /var/lib/apt/lists/*
+
+FROM hosted-gate-tools AS tool
 
 # cpm reads cpanfile.snapshot through Carton::Snapshot.
 # Both directories stay outside the module search path, so no test of a distribution loads a module of the tool.
@@ -38,15 +47,6 @@ ENTRYPOINT ["sh", "-ec", "\
 CMD ["measure"]
 
 FROM measure-self AS campaign
-USER 0:0
-COPY xt/bin/base-apt-snapshot /usr/local/bin/base-apt-snapshot
-# The base digest selects an immutable APT snapshot whose binary revisions can differ by architecture.
-# hadolint ignore=DL3008
-RUN base-apt-snapshot /etc/apt/sources.list.d/debian.sources \
-    && apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/debian.sources -o Dir::Etc::sourceparts=- update \
-    && apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/debian.sources -o Dir::Etc::sourceparts=- install --yes --no-install-recommends jq time \
-    && rm -rf /var/lib/apt/lists/*
-USER 1000:1000
 
 FROM perl@sha256:cc3e7edf000b83217e8979124d9575409391bb07312b08c4ea237e2d3acb0046 AS perl5101
 FROM perl@sha256:21171e4d8839f510a179e3dab25b22d9b784dce99a176e5f2fde99ec3f6f55db AS perl5144
