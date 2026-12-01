@@ -592,7 +592,7 @@ The seed changes the selection between runs.
 Returns the token, cache content generation, and mutant identifiers of the pending cache verification sample.
 The first call for an inventory records a new sample in the SQLite store.
 A later call returns the same sample until L</finish_verification> completes it.
-Consecutive completed samples cover a stable inventory within the number of samples needed to observe every identifier.
+Consecutive completed samples cover a stable inventory within one rotation while its cache content is unchanged.
 
 =head2 finish_verification
 

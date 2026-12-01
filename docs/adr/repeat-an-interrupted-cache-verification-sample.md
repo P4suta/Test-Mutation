@@ -7,34 +7,37 @@ date: 2026-12-01
 
 ## Context
 
-A cached run verifies a rotating sample before trusting reused verdicts.
-The previous process and clock seed made an interrupted sample irreproducible.
+Cached runs verify a rotating sample before publishing reused verdicts.
+Process-clock sampling lost interruption state, split invalidation retained known-bad verdicts, and late outcomes could delete replacement content.
 
 ## Decision
 
-Store a pending sample and increasing sequence in SQLite.
-Derive its seed from the sequence and reusable inventory.
-Reuse the pending identifiers while that inventory is unchanged.
-Clear them only after every fresh comparison finishes.
-Publish the seed and identifiers before measurement starts.
+Persist a sequence and pending sample in SQLite.
+Bind each sample to a digest of verdict, baseline, and build bytes read under the writer transaction.
+For stable inventory and content, consecutive sorted-ring windows cover all identifiers within one rotation.
+Replay interruption state.
+Accept agreement only for a complete identifier set and matching pending sequence and generation.
+Atomically invalidate a mismatching generation, even after agreement.
+Retry stale generations without cache.
+Events publish a token and identifiers.
+Live diagnostics show at most eight.
 
 ## Alternatives
 
-A fixed seed weakens rotation.
-A longer deadline or retry hides the interruption.
-A seed alone loses the exact sample after a concurrent inventory change.
+Hash-ranking lacks bounded coverage.
+Persisted generation counters must cover every checkpoint writer.
+Content hashing covers all writers with a linear read.
 
 ## Consequences
 
-Successful verification advances the sequence.
-Interruption preserves the sample for the next run.
-Concurrent readers of one pending state verify one sample.
+Mismatch dominates agreement for one generation.
+Digest equality assumes collision resistance.
+Sequence comparison avoids that assumption.
+The unreleased API replaces seed fields without adapters.
+Schema-one cache content remains readable, but decoding discards old pending state.
 
 ## Confirmation
 
-Tests cover interruption, completion, inventory replacement, stale completion, and resumption.
-Revisit the protocol if cache verification moves outside the SQLite store.
-
-## Related decisions
-
-[Reuse verdicts by the inputs that produced them](reuse-verdicts-by-the-inputs-that-produced-them.md)
+Tests cover rotation, interruption, completeness, rollback, concurrency, diagnostics, and resumption.
+The proof gate checks transitions.
+Revisit if hashing affects warm-run latency.
