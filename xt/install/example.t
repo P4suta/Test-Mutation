@@ -25,6 +25,7 @@ sub first_installer ( $windows, @candidates ) {
 }
 
 my $archive = $ENV{TEST_MUTATION_DISTRIBUTION};
+my $mirror  = $ENV{TEST_MUTATION_CPAN_MIRROR} // 'https://cpan.metacpan.org';
 unless ( defined $archive ) {
     my $meta = JSON::PP->new->decode( read_text('MYMETA.json') );
     $archive = "$meta->{name}-$meta->{version}.tar.gz";
@@ -88,9 +89,8 @@ my $home_status    = run_in_project( $^X, '-e', $effective_home );
 is [ $home_status, read_text("$scratch/command.log") ], [ 0, "$scratch/home" ],
   'the installer receives null input and a private home directory'
   or bail_out('the installer input or home directory is not isolated');
-my @extract = $windows ? ('-x') : ();
-my $installed =
-  run_in_project( $^X, @extract, $installer, '--from', 'https://cpan.metacpan.org', '-L', $prefix, $archive );
+my @extract   = $windows ? ('-x') : ();
+my $installed = run_in_project( $^X, @extract, $installer, '--from', $mirror, '-L', $prefix, $archive );
 if ($installed) {
     diag read_text("$scratch/command.log");
     if ( -f "$scratch/cpanm/build.log" ) {

@@ -22,6 +22,15 @@ COPY cpanfile cpanfile.snapshot ./
 RUN PERL5LIB=/opt/carton/lib/perl5 cpm install --local-lib-contained /opt/mutation --top-level-phase runtime \
     && rm -rf /root/.perl-cpm /root/.cpanm
 
+# Resolve the locked install and test dependencies while the image build has network access.
+# Carton's bundle is a cpanm-compatible mirror that remains read-only during the release check.
+WORKDIR /opt/release
+COPY cpanfile cpanfile.snapshot ./
+RUN PERL5LIB=/opt/carton/lib/perl5 /opt/carton/bin/carton install --deployment --path local --without develop \
+    && PERL5LIB=/opt/carton/lib/perl5 /opt/carton/bin/carton bundle \
+    && rm -rf local
+ENV TEST_MUTATION_CPAN_MIRROR=file:///opt/release/vendor/cache
+
 FROM tool AS measure-self
 RUN --mount=type=cache,target=/root/.perl-cpm \
     PERL5LIB=/opt/carton/lib/perl5 cpm install --workers 2 --local-lib-contained /opt/mutation \
