@@ -721,7 +721,7 @@ subtest 'cache verification supplies source-bound proof rules' => sub {
     my $cache_rules = ProofRules::cache_verification_lean( $store, $source{Runner} );
     like $cache_rules, qr/namespace CacheVerificationRules/, 'cache verification has a separate rule namespace';
     for my $rule (
-        qw(boundedRotation generationCoversReusableContent verificationUsesSerializedTransaction pendingReplayRequiresGeneration tokenBindsInventoryGenerationSequence agreementRequiresCurrentPending mismatchRequiresCurrentGeneration rejectionIsAtomic rollbackRestoresState interruptionPrecedesCompletion observationSetValidated completeSampleRequired mismatchDominatesMalformed publicationRequiresAcceptedAgreement staleCompletionRetriesWithoutCache)
+        qw(boundedRotation generationCoversReusableContent recordsAndGenerationShareSnapshot beginRequiresSnapshotGeneration verificationUsesSerializedTransaction pendingReplayRequiresGeneration tokenBindsInventoryGenerationSequence agreementRequiresCurrentPending mismatchRequiresCurrentGeneration rejectionIsAtomic rollbackRestoresState interruptionPrecedesCompletion observationSetValidated completeSampleRequired mismatchDominatesMalformed publicationRequiresAcceptedAgreement staleSnapshotRetriesWithoutCache staleCompletionRetriesWithoutCache)
       )
     {
         like $cache_rules, qr/def \Q$rule\E : Bool := true/, "$rule is bound to the production source";
@@ -734,6 +734,14 @@ subtest 'cache verification supplies source-bound proof rules' => sub {
             'my $offset = ( ( $sequence - 1 ) * $take ) % $count;'
         ],
         [ generationCoversReusableContent => 'Store', 'qw(verdict original)', 'qw(verdict)' ],
+        [
+            recordsAndGenerationShareSnapshot => 'Store',
+            "records => _stored( \$db, 'verdict', \$ids )", 'records => load( $path, $ids )'
+        ],
+        [
+            beginRequiresSnapshotGeneration => 'Store',
+            '$generation ne $expected_generation', '$generation eq $expected_generation'
+        ],
         [
             verificationUsesSerializedTransaction => 'Store',
             'sqlite_use_immediate_transaction => 1,', 'sqlite_use_immediate_transaction => 0,'
@@ -773,6 +781,7 @@ subtest 'cache verification supplies source-bound proof rules' => sub {
             'if ( defined $changed_id ) {', 'if ( defined $changed_id && $outcome->{complete} ) {'
         ],
         [ publicationRequiresAcceptedAgreement => 'Runner', 'if ( !$completed ) {', 'if ($completed) {' ],
+        [ staleSnapshotRetriesWithoutCache => 'Runner', 'if ( !$verification ) {', 'if ($verification) {' ],
         [
             staleCompletionRetriesWithoutCache => 'Runner',
             '$run->{cache_mismatch} || $run->{cache_retry} || $interrupted',
@@ -804,7 +813,7 @@ subtest 'proofs have independent generated inputs' => sub {
           'the lost-wake counterexample stays in the production Pool model';
     }
     for my $name (
-        qw(CacheVerificationRules UnboundedRotationSequence GenerationWithoutOriginals DeferredVerificationTransaction ReplayAcrossGeneration TokenWithoutGeneration AgreementWithoutToken MismatchAcrossGeneration SplitMismatchInvalidation FailedRollbackRetainsWrites InterruptedCompletion DuplicateObservationAccepted PartialAgreement DelayedPartialMismatch IgnoredAgreementCompletion StaleCompletionKeepsCache)
+        qw(CacheVerificationRules UnboundedRotationSequence GenerationWithoutOriginals SplitVerificationSnapshot CrossGenerationVerificationBegin DeferredVerificationTransaction ReplayAcrossGeneration TokenWithoutGeneration AgreementWithoutToken MismatchAcrossGeneration SplitMismatchInvalidation FailedRollbackRetainsWrites InterruptedCompletion DuplicateObservationAccepted PartialAgreement DelayedPartialMismatch IgnoredStaleSnapshotStart IgnoredAgreementCompletion StaleCompletionKeepsCache)
       )
     {
         my $path = "$directory/$name.lean";
@@ -851,6 +860,10 @@ subtest 'proofs have independent generated inputs' => sub {
     like $checker, qr/CacheVerificationRules/,         'the checker compiles the cache source rules';
     like $checker, qr/CacheVerificationContracts/,     'the checker replays the cache contracts';
     like $checker, qr/UnboundedRotationSequence/,      'the checker rejects an unbounded rotation offset';
+    like $checker, qr/SplitVerificationSnapshot/, 'the checker rejects records read outside their generation snapshot';
+    like $checker, qr/CrossGenerationVerificationBegin/,
+      'the checker rejects verification started for changed content';
+    like $checker, qr/IgnoredStaleSnapshotStart/, 'the checker rejects sampling after a stale snapshot';
     like $checker, qr/DelayedPartialMismatch/,         'the checker rejects a delayed partial mismatch';
     like $checker, qr/IgnoredAgreementCompletion/,     'the checker rejects publication after a stale agreement';
     like $checker, qr/TokenWithoutGeneration/,         'the checker rejects a token without cache identity';
@@ -890,6 +903,12 @@ subtest 'proofs have independent generated inputs' => sub {
       'the cache proof invalidates an observed mismatch even beside malformed observations';
     like $cache_model, qr/theorem staleGenerationCompletionIsNoOp/,
       'the cache proof leaves replacement content unchanged';
+    like $cache_model, qr/theorem acceptedSnapshotUsesSameGeneration/,
+      'the cache proof binds accepted starts to the loaded generation';
+    like $cache_model, qr/theorem staleSnapshotCannotBegin/,
+      'the cache proof rejects a snapshot after its generation changes';
+    like $cache_model, qr/theorem staleSnapshotCannotPublish/,
+      'the cache proof prevents stale loaded verdicts from reaching publication';
     like $cache_model, qr/theorem rollbackIdentity/, 'the cache proof restores pre-transaction state after rollback';
     like $cache_model, qr/theorem publicationRequiresAcceptedAgreement/,
       'the cache proof permits publication only after accepted agreement';
