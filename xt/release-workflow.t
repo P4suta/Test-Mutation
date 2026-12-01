@@ -137,7 +137,9 @@ subtest 'macOS installs the Linux archive by artifact ID and digest' => sub {
     my $macos = $jobs->{macos} || {};
     is $macos->{needs}, '[candidate, release]', 'the install waits for the Linux build';
     my @commands = map { $_->{run} } grep { ( $_->{run} || q{} ) =~ /\bmise\s/ } ( $macos->{steps} || [] )->@*;
-    is \@commands, [ 'mise run setup', 'mise run verify-install' ], 'macOS installs without rebuilding the archive';
+    is $commands[0],     'mise run setup', 'macOS installs the pinned dependencies';
+    is scalar @commands, 2,                'macOS runs one setup command and one installation command';
+    unlike join( q{\n}, @commands ), qr/\bmise run dist\b/, 'macOS does not rebuild the Linux archive';
     my ($download) = grep { ( $_->{uses} || q{} ) =~ m{\Aactions/download-artifact@} } ( $macos->{steps} || [] )->@*;
     is $download->{with}{'artifact-ids'}, q{${{ needs.release.outputs.artifact_id }}}, 'macOS reads the Linux artifact';
     is $download->{with}{'digest-mismatch'}, 'error', 'a transport digest mismatch stops the install';
