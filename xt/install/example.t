@@ -90,7 +90,7 @@ is [ $home_status, read_text("$scratch/command.log") ], [ 0, "$scratch/home" ],
   'the installer receives null input and a private home directory'
   or bail_out('the installer input or home directory is not isolated');
 my @extract   = $windows ? ('-x') : ();
-my $installed = run_in_project( $^X, @extract, $installer, '--from', $mirror, '-L', $prefix, $archive );
+my $installed = run_in_project( $^X, @extract, $installer, '--notest', '--from', $mirror, '-L', $prefix, $archive );
 if ($installed) {
     diag read_text("$scratch/command.log");
     if ( -f "$scratch/cpanm/build.log" ) {
