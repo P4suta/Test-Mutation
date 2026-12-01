@@ -288,7 +288,7 @@ subtest 'the private campaign launcher denies host authority' => sub {
     like $architecture_check, qr/for platform in linux\/amd64 linux\/arm64/,
       'the package check names both supported container architectures';
     like $architecture_check,
-      qr/docker build --quiet --platform "\$\{platform\}" --target hosted-gate-tools --file xt\/realworld\/Dockerfile [.]$/,
+      qr/docker build --quiet --platform "\$\{platform\}" --target hosted-gate-tools --file xt\/realworld\/Dockerfile [.]$/m,
       'each architecture builds through package installation';
     like $image,      qr/^COPY xt\/bin\/base-apt-snapshot \/usr\/local\/bin\/base-apt-snapshot$/m,
       'the campaign includes the checked snapshot selector';
