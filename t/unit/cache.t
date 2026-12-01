@@ -426,7 +426,17 @@ PERL
         my $saved = { 'aaaaaaaaaaaa' => record() };
         Test::Mutation::Store::save( $cache_path, $saved );
         my @fresh = ( $cached{$detected_id}, { $cached{$other_id}->%*, %$changes } );
+        my @completed;
         no warnings 'redefine';
+        local *Test::Mutation::Store::begin_verification = sub ( $path, $ids ) {
+            is $path,          $cache_path,                      "$label records the sample beside the cached verdicts";
+            is [ sort @$ids ], [ sort $detected_id, $other_id ], "$label begins with every reusable verdict";
+            return { seed => 'replay-seed', ids => [ $other_id, $detected_id ] };
+        };
+        local *Test::Mutation::Store::finish_verification = sub ( $path, $seed ) {
+            push @completed, [ $path, $seed ];
+            return 1;
+        };
         local *Test::Mutation::Runner::_mutants = sub ( $context, $sample, $baseline, $sample_only ) {    ## no critic (Variables::ProtectPrivateVars)
             is [ sort map { $_->id } @$sample ], [ sort $detected_id, $other_id ],
               "$label samples only available verdicts";
@@ -447,7 +457,12 @@ PERL
         is $run->{code_of_mutant}, $mismatch ? {} : { $other_id => 'code' },
           "$label retains only verified deparsed code";
         is Test::Mutation::Store::load($cache_path), $mismatch ? {} : $saved, "$label determines what is left on disk";
-        my @expected = $interrupted || $mismatch ? () : map { [ 'mutant', $cached{$_} ] } sort $detected_id, $other_id;
+        is \@completed, $interrupted ? [] : [ [ $cache_path, 'replay-seed' ] ],
+          "$label completes only a fully compared sample";
+        my @expected = (
+            [ 'cache_verification_started', { seed => 'replay-seed', mutants => [ $other_id, $detected_id ] } ],
+            $interrupted || $mismatch ? () : map { [ 'mutant', $cached{$_} ] } sort $detected_id, $other_id
+        );
         is \@events, \@expected, 'only the accepted cached results reach the listener';
     }
 };
