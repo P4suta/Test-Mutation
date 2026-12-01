@@ -6,6 +6,8 @@ use lib 't/lib';
 use Gate;
 use Library;
 
+sub driver_commands;
+
 # A test file that no task runs checks nothing.
 # The gate reads the tasks and the workflow, and it names every test file that none of their prove commands reaches.
 
@@ -83,6 +85,24 @@ subtest 'the gate rejects a test file that no command reaches' => sub {
       [ { paths => ['t/e2e'], recursive => 0 } ],
       'the macOS containment wrapper exposes the tests that it runs';
     is proves('perl -S cpm install prove'), [], 'another program cannot claim test coverage';
+
+    is [
+        driver_commands(
+            { run => 'prove -l t/direct' },
+            {
+                run => 'perl xt/bin/check-ci-interpreters driver "$CHECK_PERL"',
+                env => { CHECK_COMMAND => 'perl -S prove -lr -j2 t/unit' }
+            },
+            { run => 'echo ignored', env => { CHECK_COMMAND => 'prove -l t/false' } },
+        )
+      ],
+      [
+        'prove -l t/direct',
+        'perl xt/bin/check-ci-interpreters driver "$CHECK_PERL"',
+        'perl -S prove -lr -j2 t/unit',
+        'echo ignored',
+      ],
+      'only the isolated driver runner exposes its inner test command';
 
     my %tasks = (
         check => { depends => [ 'test', 'gate' ] },
