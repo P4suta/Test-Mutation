@@ -120,10 +120,15 @@ sub _capture_status {
 }
 
 sub _signal_requested {
-    my ( $observe, $bytes, $deliver ) = @_;
+    my ( $observe, $bytes, $deliver, $state ) = @_;
     my $signal = $observe->( @{$bytes}{qw(stdout stderr)} );
-    return 0                               if !defined $signal;
+    if ( !defined $signal ) {
+        delete $state->{requested_signal};
+        return 0;
+    }
     die "invalid capture signal $signal\n" if !$SIGNAL{$signal};
+    return 0 if defined $state->{requested_signal} && $state->{requested_signal} eq $signal;
+    $state->{requested_signal} = $signal;
     $deliver->($signal);
     return 1;
 }
@@ -196,7 +201,7 @@ sub _drain {
         }
         my @readable = defined $wait ? $ready->can_read($wait) : $ready->can_read;
         _drain_handle( $ready, $_, $state, $control ) for @readable;
-        _signal_requested( $signal_when, $state->{bytes}, $control->{signal_root} ) if defined $signal_when;
+        _signal_requested( $signal_when, $state->{bytes}, $control->{signal_root}, $state ) if defined $signal_when;
     }
     $state->{bytes}{overflowed}      = $state->{overflowed};
     $state->{bytes}{timed_out}       = $state->{timed_out};
