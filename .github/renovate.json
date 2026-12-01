@@ -24,17 +24,6 @@
         "https://deb.debian.org/debian?suite=bookworm-updates&components=main&binaryArch=amd64",
         "https://deb.debian.org/debian-security?suite=bookworm-security&components=main&binaryArch=amd64"
       ]
-    },
-    {
-      "description": "Use the Debian repositories of the campaign image.",
-      "matchManagers": ["dockerfile"],
-      "matchFileNames": ["xt/realworld/Dockerfile"],
-      "matchDatasources": ["deb"],
-      "registryUrls": [
-        "https://deb.debian.org/debian?suite=trixie&components=main&binaryArch=amd64",
-        "https://deb.debian.org/debian?suite=trixie-updates&components=main&binaryArch=amd64",
-        "https://deb.debian.org/debian-security?suite=trixie-security&components=main&binaryArch=amd64"
-      ]
     }
   ]
 }
