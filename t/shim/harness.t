@@ -3,8 +3,7 @@ use warnings;
 use Test::More;
 use Cwd ();
 use lib 't/shim/lib', 't/lib';
-use Capability  ();
-use ShimHarness qw(project write_file run_bare run_command run_perl);
+use ShimHarness qw(project write_file run_bare run_command run_perl has);
 
 # The experiments observe the interpreter itself, so their helper keeps the modules of the environment out of a probe.
 # A test that needs a tool of the platform goes through the helper too, which fails where a job requires the tool.
@@ -36,7 +35,7 @@ sub capture_result {
 }
 
 subtest 'the POSIX harness rejects containment failures' => sub {
-    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'the POSIX harness owns a process group' ) or return;
+    has( 'posix-processes', $^O ne 'MSWin32', 'the POSIX harness owns a process group', 1 ) or return;
     my ($captured) = capture_result( exit => 7 );
     is_deeply [ @{$captured}{qw(status signal stdout stderr)} ], [ 7, 0, 'captured output', 'captured error' ],
       'a contained nonzero exit keeps the command result';
@@ -52,7 +51,7 @@ subtest 'the POSIX harness rejects containment failures' => sub {
 };
 
 subtest 'the Windows harness uses its test-owned boundary' => sub {
-    Capability::has( 'windows-native', $^O eq 'MSWin32', 'the Windows harness requires native Windows' ) or return;
+    has( 'windows-native', $^O eq 'MSWin32', 'the Windows harness requires native Windows', 1 ) or return;
     require BoundedWindowsProcessCapture;
     require Test::Mutation::Pool;
     no warnings qw(once redefine);
