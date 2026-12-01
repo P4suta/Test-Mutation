@@ -184,15 +184,15 @@ subtest 'verification samples vary by seed and include one verdict per fifty' =>
 };
 
 subtest 'an interrupted verification repeats its exact pending sample' => sub {
-    my $path = "$dir/verification/measurement.sqlite";
-    my @ids  = map { sprintf '%012x', $_ } 1 .. 151;
+    my $path  = "$dir/verification/measurement.sqlite";
+    my @ids   = map { sprintf '%012x', $_ } 1 .. 151;
     my $first = Test::Mutation::Store::begin_verification( $path, \@ids );
     is scalar $first->{ids}->@*, 4, 'the pending sample keeps the verification size';
     is Test::Mutation::Store::begin_verification( $path, [ reverse @ids ] ), $first,
       'the same inventory repeats the pending seed and identifiers';
 
     my @changed = ( @ids[ 1 .. $#ids ], 'ffffffffffff' );
-    my $next = Test::Mutation::Store::begin_verification( $path, \@changed );
+    my $next    = Test::Mutation::Store::begin_verification( $path, \@changed );
     isnt $next->{seed}, $first->{seed}, 'a changed inventory replaces the pending sample';
     my %available = map { $_ => 1 } @changed;
     ok !grep( { !$available{$_} } $next->{ids}->@* ), 'the replacement contains only current identifiers';
@@ -201,7 +201,7 @@ subtest 'an interrupted verification repeats its exact pending sample' => sub {
     is Test::Mutation::Store::begin_verification( $path, \@changed ), $next,
       'the replacement remains pending after stale completion';
 
-    ok Test::Mutation::Store::finish_verification( $path, $next->{seed} ), 'the current sample completes once';
+    ok Test::Mutation::Store::finish_verification( $path,  $next->{seed} ), 'the current sample completes once';
     ok !Test::Mutation::Store::finish_verification( $path, $next->{seed} ), 'completion is idempotent';
     my $later = Test::Mutation::Store::begin_verification( $path, \@changed );
     isnt $later->{seed}, $next->{seed}, 'the next completed cycle advances to another seed';

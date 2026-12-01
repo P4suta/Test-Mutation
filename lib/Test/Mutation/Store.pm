@@ -35,9 +35,13 @@ my $ORIGINAL = Dict [
     files     => HashRef [ Dict [ traced => Bool, hits => $LINES ] ],
     breakable => HashRef [$LINES]
 ];
-my $ORIGINALS = Dict [ build => $BUILD, tests => HashRef [$ORIGINAL] ];
-my $CHANGES   = Dict [ build => $BUILD, tests => HashRef [ Maybe [$ORIGINAL] ], reset => Optional [Bool] ];
-my $RECORD    = (
+my $ORIGINALS    = Dict [ build => $BUILD, tests => HashRef [$ORIGINAL] ];
+my $CHANGES      = Dict [ build => $BUILD, tests => HashRef [ Maybe [$ORIGINAL] ], reset => Optional [Bool] ];
+my $VERIFICATION = Dict [ seed  => Str, ids => ArrayRef [Str] ];
+my $PENDING      = Dict [ seed  => Str, ids => ArrayRef [Str], inventory => Str ];
+my $VERIFICATION_STATE =
+  ( Dict [ sequence => Int, pending => Optional [$PENDING] ] )->where( sub { $_->{sequence} >= 0 } );
+my $RECORD = (
     Dict [
         inputs          => Str,
         path            => Optional [Str],
@@ -72,6 +76,48 @@ sub sample ( $ids, $seed ) {
     my %rank    = map  { $_ => Test::Mutation::Store::Key::digest( $seed, $_ ) } @$ids;
     my @ordered = sort { $rank{$a} cmp $rank{$b} || $a cmp $b } @$ids;
     return [ @ordered[ 0 .. $take - 1 ] ];
+}
+
+signature_for begin_verification => ( positional => [ Str, ArrayRef [Str] ], returns => $VERIFICATION );
+
+sub begin_verification ( $path, $ids ) {
+    my $inventory = Test::Mutation::Store::Key::digest( 'cache verification inventory', sort @$ids );
+    my $db        = database($path);
+    return transaction(
+        $db,
+        sub {
+            my ($text)  = $db->selectrow_array("SELECT data FROM setting WHERE id = 'cache-verification'");
+            my $state   = _decoded( $text, $VERIFICATION_STATE ) || { sequence => 0 };
+            my $pending = $state->{pending};
+            return { seed => $pending->{seed}, ids => $pending->{ids} }
+              if $pending && $pending->{inventory} eq $inventory;
+
+            my $sequence = $state->{sequence} + 1;
+            my $seed     = Test::Mutation::Store::Key::digest( 'cache verification sample', $inventory, $sequence );
+            $pending = { inventory => $inventory, seed => $seed, ids => sample( $ids, $seed ) };
+            $db->do( 'INSERT OR REPLACE INTO setting VALUES (?,?)',
+                undef, 'cache-verification', $JSON->encode( { sequence => $sequence, pending => $pending } ) );
+            return { seed => $seed, ids => $pending->{ids} };
+        }
+    );
+}
+
+signature_for finish_verification => ( positional => [ Str, Str ], returns => Bool );
+
+sub finish_verification ( $path, $seed ) {
+    my $db = database($path);
+    return transaction(
+        $db,
+        sub {
+            my ($text) = $db->selectrow_array("SELECT data FROM setting WHERE id = 'cache-verification'");
+            my $state = _decoded( $text, $VERIFICATION_STATE ) or return 0;
+            return 0 if !$state->{pending} || $state->{pending}{seed} ne $seed;
+            delete $state->{pending};
+            $db->do( 'INSERT OR REPLACE INTO setting VALUES (?,?)', undef, 'cache-verification',
+                $JSON->encode($state) );
+            return 1;
+        }
+    );
 }
 
 signature_for load =>
@@ -497,6 +543,17 @@ Returns the schema version included in the measurement fingerprint.
 
 Selects one reusable verdict for every fifty, rounded up, with at least three when available.
 The seed changes the selection between runs.
+
+=head2 begin_verification
+
+Returns the seed and mutant identifiers of the pending cache verification sample.
+The first call for an inventory records a new sample in the SQLite store.
+A later call returns the same sample until L</finish_verification> completes it.
+
+=head2 finish_verification
+
+Completes the pending sample with the supplied seed and returns whether it matched.
+A stale completion leaves a newer pending sample unchanged.
 
 =head2 load
 
