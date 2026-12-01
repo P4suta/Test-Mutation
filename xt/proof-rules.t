@@ -801,4 +801,20 @@ subtest 'Renovate reads the Debian repositories of the proof image' => sub {
       'only the proof image uses these Debian repositories';
 };
 
+subtest 'Renovate reads the Debian repositories of the campaign image' => sub {
+    my $updates = JSON::PP::decode_json( Test::Mutation::Source::read_bytes('.github/renovate.json') );
+    my ($packages) = grep {
+             join( q{,}, @{ $_->{matchFileNames} || [] } ) eq 'xt/realworld/Dockerfile'
+          && join( q{,}, @{ $_->{matchManagers}    || [] } ) eq 'dockerfile'
+          && join( q{,}, @{ $_->{matchDatasources} || [] } ) eq 'deb'
+    } $updates->{packageRules}->@*;
+    is $packages && $packages->{registryUrls},
+      [
+        'https://deb.debian.org/debian?suite=trixie&components=main&binaryArch=amd64',
+        'https://deb.debian.org/debian?suite=trixie-updates&components=main&binaryArch=amd64',
+        'https://deb.debian.org/debian-security?suite=trixie-security&components=main&binaryArch=amd64',
+      ],
+      'only the campaign image uses these Debian repositories';
+};
+
 done_testing;
