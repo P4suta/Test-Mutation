@@ -126,8 +126,8 @@ subtest 'the hosted gate builds and installs the selected distribution' => sub {
       'the archive is built, installed on three platforms and verified';
     for my $job (qw(release macos)) {
         is $jobs->{$job}{needs}, 'candidate', "$job waits for the local checks";
-        my @commands    = map { $_->{run} } grep { ( $_->{run} || q{} ) =~ /\bmise\s/ } $jobs->{$job}{steps}->@*;
-        my @proofs      = $job eq 'release' ? ('mise run proofs') : ();
+        my @commands     = map { $_->{run} } grep { ( $_->{run} || q{} ) =~ /\bmise\s/ } $jobs->{$job}{steps}->@*;
+        my @proofs       = $job eq 'release' ? ('mise run proofs')             : ();
         my $install_task = $job eq 'release' ? 'mise run verify-install-linux' : 'mise run verify-install';
         is \@commands, [ 'mise run setup', @proofs, 'mise run dist', $install_task ],
           "$job builds and installs the archive";

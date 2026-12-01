@@ -780,8 +780,8 @@ subtest 'cache verification supplies source-bound proof rules' => sub {
             mismatchDominatesMalformed => 'Runner',
             'if ( defined $changed_id ) {', 'if ( defined $changed_id && $outcome->{complete} ) {'
         ],
-        [ publicationRequiresAcceptedAgreement => 'Runner', 'if ( !$completed ) {', 'if ($completed) {' ],
-        [ staleSnapshotRetriesWithoutCache => 'Runner', 'if ( !$verification ) {', 'if ($verification) {' ],
+        [ publicationRequiresAcceptedAgreement => 'Runner', 'if ( !$completed ) {',    'if ($completed) {' ],
+        [ staleSnapshotRetriesWithoutCache     => 'Runner', 'if ( !$verification ) {', 'if ($verification) {' ],
         [
             staleCompletionRetriesWithoutCache => 'Runner',
             '$run->{cache_mismatch} || $run->{cache_retry} || $interrupted',
@@ -861,15 +861,14 @@ subtest 'proofs have independent generated inputs' => sub {
     like $checker, qr/CacheVerificationContracts/,     'the checker replays the cache contracts';
     like $checker, qr/UnboundedRotationSequence/,      'the checker rejects an unbounded rotation offset';
     like $checker, qr/SplitVerificationSnapshot/, 'the checker rejects records read outside their generation snapshot';
-    like $checker, qr/CrossGenerationVerificationBegin/,
-      'the checker rejects verification started for changed content';
-    like $checker, qr/IgnoredStaleSnapshotStart/, 'the checker rejects sampling after a stale snapshot';
-    like $checker, qr/DelayedPartialMismatch/,         'the checker rejects a delayed partial mismatch';
-    like $checker, qr/IgnoredAgreementCompletion/,     'the checker rejects publication after a stale agreement';
-    like $checker, qr/TokenWithoutGeneration/,         'the checker rejects a token without cache identity';
-    like $checker, qr/FailedRollbackRetainsWrites/,    'the checker rejects a rollback that keeps partial writes';
-    like $checker, qr/InterruptedCompletion/,          'the checker rejects completion after interruption';
-    like $checker, qr/DuplicateObservationAccepted/,   'the checker rejects duplicate sample observations';
+    like $checker, qr/CrossGenerationVerificationBegin/, 'the checker rejects verification started for changed content';
+    like $checker, qr/IgnoredStaleSnapshotStart/,        'the checker rejects sampling after a stale snapshot';
+    like $checker, qr/DelayedPartialMismatch/,           'the checker rejects a delayed partial mismatch';
+    like $checker, qr/IgnoredAgreementCompletion/,       'the checker rejects publication after a stale agreement';
+    like $checker, qr/TokenWithoutGeneration/,           'the checker rejects a token without cache identity';
+    like $checker, qr/FailedRollbackRetainsWrites/,      'the checker rejects a rollback that keeps partial writes';
+    like $checker, qr/InterruptedCompletion/,            'the checker rejects completion after interruption';
+    like $checker, qr/DuplicateObservationAccepted/,     'the checker rejects duplicate sample observations';
 
     my $capture_model = Test::Mutation::Source::read_bytes('xt/proofs/BoundedProcessCapture.lean');
     like $capture_model, qr/structure ProcessNode/, 'the POSIX proof models process ancestry and groups';

@@ -150,8 +150,8 @@ for my $case (
         DelayedPartialMismatch => 'Runner',
         'if ( defined $changed_id ) {', 'if ( defined $changed_id && $outcome->{complete} ) {'
     ],
-    [ IgnoredStaleSnapshotStart => 'Runner', 'if ( !$verification ) {', 'if ($verification) {' ],
-    [ IgnoredAgreementCompletion => 'Runner', 'if ( !$completed ) {', 'if ($completed) {' ],
+    [ IgnoredStaleSnapshotStart  => 'Runner', 'if ( !$verification ) {', 'if ($verification) {' ],
+    [ IgnoredAgreementCompletion => 'Runner', 'if ( !$completed ) {',    'if ($completed) {' ],
     [
         StaleCompletionKeepsCache => 'Runner',
         '$run->{cache_mismatch} || $run->{cache_retry} || $interrupted',

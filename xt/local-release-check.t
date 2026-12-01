@@ -327,17 +327,17 @@ subtest 'the private campaign launcher forwards declared control environment' =>
         TEST_MUTATION_DISTRIBUTION => 'candidate archive.tar.gz',
     );
     local @ENV{ keys %forward } = values %forward;
-    my ( $status, $arguments ) = run_in_project( 'sh', $launcher, qw(prove -l xt/discovery) )->@*;
-    is $status, 0, 'the launcher accepts declared control environment';
+    my ( $launch_status, $arguments ) = run_in_project( 'sh', $launcher, qw(prove -l xt/discovery) )->@*;
+    is $launch_status, 0, 'the launcher accepts declared control environment';
     for my $name ( sort keys %forward ) {
-        like $arguments, qr/^--env\n\Q$name\E$/m, "$name is copied by name";
+        like $arguments,   qr/^--env\n\Q$name\E$/m, "$name is copied by name";
         unlike $arguments, qr/\Q$forward{$name}\E/, "$name is not expanded into an argument";
     }
     ok !-e $injected, 'an environment value cannot add a host command';
 
     delete local @ENV{ keys %forward };
-    ( $status, $arguments ) = run_in_project( 'sh', $launcher, qw(prove -l xt/discovery) )->@*;
-    is $status, 0, 'the launcher also accepts absent optional controls';
+    ( $launch_status, $arguments ) = run_in_project( 'sh', $launcher, qw(prove -l xt/discovery) )->@*;
+    is $launch_status, 0, 'the launcher also accepts absent optional controls';
     unlike $arguments, qr/^--env\n(?:DISCOVERY_|TEST_MUTATION_(?:DISTRIBUTION|REQUIRE))/m,
       'absent controls add no Docker environment option';
 };

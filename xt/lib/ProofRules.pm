@@ -1267,28 +1267,21 @@ sub cache_verification_lean ( $store_source, $runner_source ) {
         ),
         generationCoversReusableContent =>
           in_order( $generation, 'qw(verdict original)', 'ORDER BY id', "WHERE id = 'build'", 'Key::digest(@parts)' ),
-        recordsAndGenerationShareSnapshot => in_order(
-            $snapshot,
-            'returntransaction($db,sub{',
-            "return{records=>_stored(\$db,'verdict',\$ids),generation=>_cache_generation(\$db)};"
-          )
+        recordsAndGenerationShareSnapshot => in_order( $snapshot, 'returntransaction($db,sub{',
+            "return{records=>_stored(\$db,'verdict',\$ids),generation=>_cache_generation(\$db)};" )
           && in_order(
-            $open_cache,
-            'Test::Mutation::Store::verification_snapshot($path,$ids);',
-            'records=>$snapshot->{records},',
-            'generation=>$snapshot->{generation}'
+            $open_cache,                      'Test::Mutation::Store::verification_snapshot($path,$ids);',
+            'records=>$snapshot->{records},', 'generation=>$snapshot->{generation}'
           ),
         beginRequiresSnapshotGeneration => in_order(
-            $begin,
-            'my$generation=_cache_generation($db);',
-            'return[]if$generationne$expected_generation;',
-            'my$sequence=$state->{sequence}+1;',
+            $begin,                                         'my$generation=_cache_generation($db);',
+            'return[]if$generationne$expected_generation;', 'my$sequence=$state->{sequence}+1;',
             "'cache-verification'"
         ),
         verificationUsesSerializedTransaction => index( $connect, 'sqlite_use_immediate_transaction=>1' ) >= 0
           && index( $snapshot, 'returntransaction($db,sub{' ) >= 0
-          && index( $begin,  'my$result=transaction($db,sub{' ) >= 0
-          && index( $finish, 'returntransaction($db,sub{' ) >= 0,
+          && index( $begin,    'my$result=transaction($db,sub{' ) >= 0
+          && index( $finish,   'returntransaction($db,sub{' ) >= 0,
         pendingReplayRequiresGeneration =>
           index( $begin, 'if$pending&&$pending->{inventory}eq$inventory&&$pending->{generation}eq$generation;' ) >= 0,
         tokenBindsInventoryGenerationSequence =>

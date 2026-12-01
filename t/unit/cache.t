@@ -203,8 +203,7 @@ subtest 'an interrupted verification repeats its exact pending sample' => sub {
     my %available = map { $_ => 1 } @changed;
     ok !grep( { !$available{$_} } $next->{ids}->@* ), 'the replacement contains only current identifiers';
     ok !Test::Mutation::Store::finish_verification( $path, $first ), 'a stale completion cannot clear the replacement';
-    is begin_verification( $path, \@changed ), $next,
-      'the replacement remains pending after stale completion';
+    is begin_verification( $path, \@changed ), $next, 'the replacement remains pending after stale completion';
 
     ok Test::Mutation::Store::finish_verification( $path,  $next ), 'the current sample completes once';
     ok !Test::Mutation::Store::finish_verification( $path, $next ), 'completion is idempotent';
@@ -279,10 +278,9 @@ subtest 'rejecting a sample invalidates verdicts and pending state atomically' =
     );
     like dies { Test::Mutation::Store::finish_verification( $path, $pending, 0 ) }, qr/rejected finish/,
       'a failed invalidation reports its database error';
-    is Test::Mutation::Store::load($path),      $records,   'rollback keeps every verdict';
-    is Test::Mutation::Store::originals($path), $originals, 'rollback keeps the baseline observations and build';
-    is begin_verification( $path, [ keys %$records ] ), $pending,
-      'rollback keeps the exact pending sample';
+    is Test::Mutation::Store::load($path),      $records,         'rollback keeps every verdict';
+    is Test::Mutation::Store::originals($path), $originals,       'rollback keeps the baseline observations and build';
+    is begin_verification( $path, [ keys %$records ] ), $pending, 'rollback keeps the exact pending sample';
     $db->do('DROP TRIGGER reject_verification_finish');
     ok Test::Mutation::Store::finish_verification( $path, $pending, 0 ),
       'a completed rejection commits one invalidation';
@@ -513,13 +511,13 @@ PERL
     {
         my %cached = (
             $detected_id => { mutant => $detected, status => 'Killed', reason => undef, by => 't/detect.t' },
-            $other_id    => { mutant => $other, status => 'Ignored', reason => 'same-code-as-original', by => undef },
+            $other_id    => { mutant => $other, status => 'Ignored',   reason => 'same-code-as-original', by => undef },
         );
         my @events;
         my @begun;
         my $run = {
             reused         => 2,
-            code_of_mutant => { $other_id => 'code' },
+            code_of_mutant => { $other_id     => 'code' },
             stats          => { verifications => 0 },
             listener       => sub ( $event, $data ) { push @events, [ $event, $data ]; return }
         };
@@ -530,7 +528,7 @@ PERL
         };
         local *Test::Mutation::Runner::_mutants = sub { die "a stale snapshot cannot start sample measurement\n" };    ## no critic (Variables::ProtectPrivateVars)
         local *Test::Mutation::Store::finish_verification = sub { die "a stale snapshot has no evidence to finish\n" };
-        my $result = Test::Mutation::Runner::_check_reused(    ## no critic (Subroutines::ProtectPrivateSubs)
+        my $result = Test::Mutation::Runner::_check_reused(                                                            ## no critic (Subroutines::ProtectPrivateSubs)
             $run,
             { path => $cache_path, generation => 'snapshot-generation' },
             {},
@@ -539,10 +537,10 @@ PERL
         is $result, undef, 'a stale snapshot returns no sample observations';
         is \@begun, [ [ $cache_path, [ sort $detected_id, $other_id ], 'snapshot-generation' ] ],
           'verification start receives the generation of the loaded records';
-        is $run->{stats}{verifications}, 0, 'a rejected start measures no sample verdict';
-        is \@events, [], 'a rejected start publishes no verification event or cached verdict';
+        is $run->{stats}{verifications}, 0,  'a rejected start measures no sample verdict';
+        is \@events,                     [], 'a rejected start publishes no verification event or cached verdict';
         ok $run->{cache_retry}, 'a rejected start requests a cache-free retry';
-        is $run->{reused},         0,  'a rejected start accounts for no cached verdict';
+        is $run->{reused}, 0, 'a rejected start accounts for no cached verdict';
         is $run->{code_of_mutant}, {}, 'a rejected start retains no cached deparsed code';
     }
 
@@ -592,7 +590,7 @@ PERL
         local *Test::Mutation::Store::begin_verification = sub ( $path, $ids, $generation ) {
             is $path,          $cache_path,                      "$label records the sample beside the cached verdicts";
             is [ sort @$ids ], [ sort $detected_id, $other_id ], "$label begins with every reusable verdict";
-            is $generation, 'cache-generation', "$label binds the sample to its loaded cache generation";
+            is $generation,    'cache-generation', "$label binds the sample to its loaded cache generation";
             return $verification;
         };
         local *Test::Mutation::Store::finish_verification = sub ( $path, $evidence, $consistent = 1 ) {
@@ -612,7 +610,7 @@ PERL
             $context->{interrupted} = $interrupted;
             return \@fresh;
         };
-        my $result = Test::Mutation::Runner::_check_reused(    ## no critic (Subroutines::ProtectPrivateSubs)
+        my $result = Test::Mutation::Runner::_check_reused(                                               ## no critic (Subroutines::ProtectPrivateSubs)
             $run,
             { path => $cache_path, generation => 'cache-generation' },
             {},

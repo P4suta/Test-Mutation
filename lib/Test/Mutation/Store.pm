@@ -111,13 +111,12 @@ sub verification_snapshot ( $path, $ids ) {
     );
 }
 
-signature_for begin_verification =>
-  ( positional => [ Str, ArrayRef [Str], Str ], returns => Maybe [$VERIFICATION] );
+signature_for begin_verification => ( positional => [ Str, ArrayRef [Str], Str ], returns => Maybe [$VERIFICATION] );
 
 sub begin_verification ( $path, $ids, $expected_generation ) {
     my $inventory = Test::Mutation::Store::Key::digest( 'cache verification inventory', sort @$ids );
     my $db        = database($path);
-    my $result = transaction(
+    my $result    = transaction(
         $db,
         sub {
             my ($text)     = $db->selectrow_array("SELECT data FROM setting WHERE id = 'cache-verification'");
@@ -125,12 +124,14 @@ sub begin_verification ( $path, $ids, $expected_generation ) {
             my $pending    = $state->{pending};
             my $generation = _cache_generation($db);
             return [] if $generation ne $expected_generation;
-            return [{
-                sequence   => $pending->{sequence},
-                token      => $pending->{token},
-                generation => $generation,
-                ids        => $pending->{ids}
-              }]
+            return [
+                {
+                    sequence   => $pending->{sequence},
+                    token      => $pending->{token},
+                    generation => $generation,
+                    ids        => $pending->{ids}
+                }
+              ]
               if $pending && $pending->{inventory} eq $inventory && $pending->{generation} eq $generation;
 
             my $sequence = $state->{sequence} + 1;
@@ -145,7 +146,7 @@ sub begin_verification ( $path, $ids, $expected_generation ) {
             };
             $db->do( 'INSERT OR REPLACE INTO setting VALUES (?,?)',
                 undef, 'cache-verification', $JSON->encode( { sequence => $sequence, pending => $pending } ) );
-            return [{ sequence => $sequence, token => $token, generation => $generation, ids => $pending->{ids} }];
+            return [ { sequence => $sequence, token => $token, generation => $generation, ids => $pending->{ids} } ];
         }
     );
     return $result->[0];
