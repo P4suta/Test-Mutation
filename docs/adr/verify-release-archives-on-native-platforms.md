@@ -9,14 +9,12 @@ date: 2026-12-02
 
 Release archives must install on Linux, macOS, and Windows.
 GitHub documents that the arm64 `macos-15` runner lacks [nested virtualization](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#limitations-for-arm64-macos-runners).
-The shared task entered a Linux container, so the macOS job couldn't run or test macOS.
+The shared Linux-container task can't validate macOS.
 
 ## Decision
 
-Run `verify-install` on the current host.
-Run `verify-install-linux` in the private Linux container.
-Map macOS to the native task and Linux to the isolated task.
-Keep Windows native and install the same candidate archive everywhere.
+Run `verify-install-linux` in the private Linux container, then upload its archive as an immutable Actions artifact.
+On macOS and Windows, download the artifact by ID, verify its Linux-recorded SHA-256, and run native `verify-install` with the same bytes.
 
 ## Alternatives
 
@@ -25,11 +23,10 @@ Duplicated workflow commands can drift from the shared archive contract.
 
 ## Consequences
 
-The native task executes the candidate build in a temporary prefix.
-Linux isolation remains, and macOS gains native coverage.
+Linux remains isolated while macOS and Windows gain native coverage without local rebuilds.
 
 ## Confirmation
 
-Reject a release workflow with reversed task mappings.
-Run the native installation check on macOS and Windows and the isolated installation check on Linux.
+Reject a release workflow unless both native jobs depend on the Linux artifact ID and SHA-256.
+Require each native installation check to consume the exact uploaded archive.
 Revisit when every hosted runner can isolate its native operating system.
