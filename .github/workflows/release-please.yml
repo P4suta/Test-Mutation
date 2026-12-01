@@ -16,6 +16,7 @@ jobs:
     name: Prepare the distribution release
     if: >-
       github.ref == 'refs/heads/main' &&
+      github.ref_protected == true &&
       (github.event_name != 'pull_request' ||
       (github.event.pull_request.merged &&
       github.event.pull_request.head.repo.full_name == github.repository &&
