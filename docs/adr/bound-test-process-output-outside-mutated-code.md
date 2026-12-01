@@ -20,8 +20,9 @@ On Linux, make the supervisor a subreaper before workers start.
 Reap the worker and adopted children through `ECHILD` before publishing status.
 Run macOS campaigns in a private Linux PID namespace.
 Mount source read-only and deny network, privileges, host PIDs, and Docker control.
+Forward only named campaign controls through Docker's environment copying.
 On Windows, use a non-breakaway Job Object and wait for drainage.
-Retain native storage until bounded quiescence.
+Keep native storage until bounded quiescence.
 
 ## Alternatives
 
@@ -31,10 +32,11 @@ Linux containers add custody and CI cost.
 ## Consequences
 
 macOS campaigns require Docker Desktop.
-Reconsider Linux isolation if supported architectures cannot verify subreaping.
+Reconsider Linux isolation if supported architectures can't verify subreaping.
 
 ## Confirmation
 
 Test overflow, timeout, interruption, detached sessions, isolation, and native cleanup.
+Reject omitted campaign controls and shell-expanded environment values.
 Bind latching, rearming, custody, drainage, and release safety to source in Lean.
 Reject detached-session and stable-request counterexamples.
