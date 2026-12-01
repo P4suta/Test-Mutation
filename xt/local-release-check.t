@@ -280,8 +280,8 @@ subtest 'the private campaign launcher denies host authority' => sub {
       -f 'xt/bin/check-campaign-architectures'
       ? Test::Mutation::Source::read_bytes('xt/bin/check-campaign-architectures')
       : q{};
-    like $launcher,   qr/docker build --quiet --target campaign\b/, 'the launcher selects the campaign image';
-    like $image,      qr/^FROM measure-self AS campaign$/m,         'the campaign extends the measured environment';
+    like $launcher, qr/docker build --quiet --target campaign\b/, 'the launcher selects the campaign image';
+    like $image,    qr/^FROM measure-self AS campaign$/m,         'the campaign extends the measured environment';
     like $image, qr/^FROM perl\@sha256:[0-9a-f]{64} AS hosted-gate-tools$/m,
       'the package check is independent of the Perl dependency build';
     like $image, qr/^FROM hosted-gate-tools AS tool$/m, 'every hosted test image inherits the checked packages';
@@ -290,16 +290,14 @@ subtest 'the private campaign launcher denies host authority' => sub {
     like $architecture_check,
       qr/docker build --quiet --platform "\$\{platform\}" --target hosted-gate-tools --file xt\/realworld\/Dockerfile [.]$/m,
       'each architecture builds through package installation';
-    like $image,      qr/^COPY xt\/bin\/base-apt-snapshot \/usr\/local\/bin\/base-apt-snapshot$/m,
+    like $image, qr/^COPY xt\/bin\/base-apt-snapshot \/usr\/local\/bin\/base-apt-snapshot$/m,
       'the campaign includes the checked snapshot selector';
     like $image, qr/\bbase-apt-snapshot \/etc\/apt\/sources[.]list[.]d\/debian[.]sources\b/,
       'the campaign restores the repositories recorded by its base image';
-    my $apt_sources =
-      '-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/debian.sources -o Dir::Etc::sourceparts=-';
+    my $apt_sources = '-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/debian.sources -o Dir::Etc::sourceparts=-';
     is scalar( () = $image =~ /\bapt-get \Q$apt_sources\E (?:update|install)\b/g ), 2,
       'APT reads only the checked snapshot file for both operations';
-    like $image, qr/apt-get \Q$apt_sources\E install .*\bjq\b.*\btime\b/,
-      'the campaign supplies the hosted gate tools';
+    like $image, qr/apt-get \Q$apt_sources\E install .*\bjq\b.*\btime\b/, 'the campaign supplies the hosted gate tools';
     unlike $image, qr/apt-get install [^\n]*\b(?:jq|time)=/,
       'the immutable snapshot selects the binary build for each architecture';
     unlike $launcher, qr/Linux\)\s*exec/,                   'Linux campaigns cannot bypass the outer PID namespace';

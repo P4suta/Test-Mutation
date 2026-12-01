@@ -802,7 +802,7 @@ subtest 'Renovate reads the Debian repositories of the proof image' => sub {
 };
 
 subtest 'the campaign follows the package snapshot of its base image' => sub {
-    my $updates = JSON::PP::decode_json( Test::Mutation::Source::read_bytes('.github/renovate.json') );
+    my $updates  = JSON::PP::decode_json( Test::Mutation::Source::read_bytes('.github/renovate.json') );
     my @packages = grep {
              join( q{,}, @{ $_->{matchFileNames} || [] } ) eq 'xt/realworld/Dockerfile'
           && join( q{,}, @{ $_->{matchManagers}    || [] } ) eq 'dockerfile'

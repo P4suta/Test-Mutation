@@ -6,7 +6,7 @@ use File::Temp     ();
 @ARGV == 1 or die "usage: base-apt-snapshot SOURCES\n";
 my ($path) = @ARGV;
 open my $input, '<:raw', $path or die "open $path: $!\n";
-local $/;
+local $/ = undef;
 my $sources = <$input>;
 close $input or die "close $path: $!\n";
 
@@ -32,5 +32,5 @@ my ( $output, $temporary ) = File::Temp::tempfile(
 );
 binmode $output, ':raw' or die "binmode $temporary: $!\n";
 print {$output} $sources or die "write $temporary: $!\n";
-close $output or die "close $temporary: $!\n";
+close $output            or die "close $temporary: $!\n";
 rename $temporary, $path or die "replace $path: $!\n";
