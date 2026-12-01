@@ -189,29 +189,49 @@ subtest 'an interrupted verification repeats its exact pending sample' => sub {
     my $first = Test::Mutation::Store::begin_verification( $path, \@ids );
     is scalar $first->{ids}->@*, 4, 'the pending sample keeps the verification size';
     is Test::Mutation::Store::begin_verification( $path, [ reverse @ids ] ), $first,
-      'the same inventory repeats the pending seed and identifiers';
+      'the same inventory repeats the pending token, generation, and identifiers';
 
     my @changed = ( @ids[ 1 .. $#ids ], 'ffffffffffff' );
     my $next    = Test::Mutation::Store::begin_verification( $path, \@changed );
-    isnt $next->{seed}, $first->{seed}, 'a changed inventory replaces the pending sample';
+    isnt $next->{token},    $first->{token},      'a changed inventory replaces the pending sample';
+    is $next->{generation}, $first->{generation}, 'inventory selection does not change cache content identity';
     my %available = map { $_ => 1 } @changed;
     ok !grep( { !$available{$_} } $next->{ids}->@* ), 'the replacement contains only current identifiers';
-    my $saved = { aaaaaaaaaaaa => record( path => 'lib/Changed.pm', source => 'current' ) };
-    Test::Mutation::Store::save( $path, $saved );
-    ok !Test::Mutation::Store::finish_verification( $path, $first->{seed}, 0 ),
-      'a stale rejection cannot invalidate a replacement sample';
-    is Test::Mutation::Store::load($path), $saved, 'a stale rejection cannot invalidate replacement verdicts';
-    is Test::Mutation::Store::begin_verification( $path, \@changed ), $next,
-      'the replacement remains pending after stale rejection';
-    ok !Test::Mutation::Store::finish_verification( $path, $first->{seed} ),
-      'a stale completion cannot clear the replacement';
+    ok !Test::Mutation::Store::finish_verification( $path, $first ), 'a stale completion cannot clear the replacement';
     is Test::Mutation::Store::begin_verification( $path, \@changed ), $next,
       'the replacement remains pending after stale completion';
 
-    ok Test::Mutation::Store::finish_verification( $path,  $next->{seed} ), 'the current sample completes once';
-    ok !Test::Mutation::Store::finish_verification( $path, $next->{seed} ), 'completion is idempotent';
+    ok Test::Mutation::Store::finish_verification( $path,  $next ), 'the current sample completes once';
+    ok !Test::Mutation::Store::finish_verification( $path, $next ), 'completion is idempotent';
     my $later = Test::Mutation::Store::begin_verification( $path, \@changed );
-    isnt $later->{seed}, $next->{seed}, 'the next completed cycle advances to another seed';
+    isnt $later->{token}, $next->{token}, 'the next completed cycle advances to another token';
+};
+
+subtest 'verification outcomes apply only to their observed cache generation' => sub {
+    my $late_path = "$dir/late-rejection/measurement.sqlite";
+    my $record    = record( path => 'lib/Changed.pm', source => 'observed' );
+    Test::Mutation::Store::save( $late_path, { aaaaaaaaaaaa => $record } );
+    my $accepted = Test::Mutation::Store::begin_verification( $late_path, ['aaaaaaaaaaaa'] );
+    ok Test::Mutation::Store::finish_verification( $late_path, $accepted ), 'an agreement completes its sample';
+    my $pending = Test::Mutation::Store::begin_verification( $late_path, ['aaaaaaaaaaaa'] );
+    ok Test::Mutation::Store::finish_verification( $late_path, $accepted, 0 ),
+      'a late rejection invalidates the cache generation that it observed';
+    is Test::Mutation::Store::load($late_path), {}, 'a late rejection removes a known-bad cached verdict';
+    isnt Test::Mutation::Store::begin_verification( $late_path, ['aaaaaaaaaaaa'] ), $pending,
+      'a late rejection clears a pending sample of the invalidated generation';
+
+    my $changed_path = "$dir/changed-generation/measurement.sqlite";
+    Test::Mutation::Store::save( $changed_path, { aaaaaaaaaaaa => $record } );
+    my $stale   = Test::Mutation::Store::begin_verification( $changed_path, ['aaaaaaaaaaaa'] );
+    my $updated = { aaaaaaaaaaaa => { %$record, inputs => 'updated' } };
+    Test::Mutation::Store::save( $changed_path, $updated );
+    my $current = Test::Mutation::Store::begin_verification( $changed_path, ['aaaaaaaaaaaa'] );
+    isnt $current->{generation}, $stale->{generation}, 'a cache update changes its content generation';
+    ok !Test::Mutation::Store::finish_verification( $changed_path, $stale, 0 ),
+      'a rejection cannot invalidate another cache generation';
+    is Test::Mutation::Store::load($changed_path), $updated, 'a stale rejection preserves replacement verdicts';
+    is Test::Mutation::Store::begin_verification( $changed_path, ['aaaaaaaaaaaa'] ), $current,
+      'a stale rejection preserves the replacement pending sample';
 };
 
 subtest 'rejecting a sample invalidates verdicts and pending state atomically' => sub {
@@ -232,14 +252,14 @@ subtest 'rejecting a sample invalidates verdicts and pending state atomically' =
     $db->do(
         q{CREATE TRIGGER reject_verification_finish BEFORE INSERT ON setting WHEN NEW.id = 'cache-verification' AND instr(NEW.data, 'pending') = 0 BEGIN SELECT RAISE(ABORT,'rejected finish'); END}
     );
-    like dies { Test::Mutation::Store::finish_verification( $path, $pending->{seed}, 0 ) }, qr/rejected finish/,
+    like dies { Test::Mutation::Store::finish_verification( $path, $pending, 0 ) }, qr/rejected finish/,
       'a failed invalidation reports its database error';
     is Test::Mutation::Store::load($path),      $records,   'rollback keeps every verdict';
     is Test::Mutation::Store::originals($path), $originals, 'rollback keeps the baseline observations and build';
     is Test::Mutation::Store::begin_verification( $path, [ keys %$records ] ), $pending,
       'rollback keeps the exact pending sample';
     $db->do('DROP TRIGGER reject_verification_finish');
-    ok Test::Mutation::Store::finish_verification( $path, $pending->{seed}, 0 ),
+    ok Test::Mutation::Store::finish_verification( $path, $pending, 0 ),
       'a completed rejection commits one invalidation';
     is Test::Mutation::Store::load($path), {}, 'the completed rejection removes every verdict';
     is Test::Mutation::Store::originals($path), { build => [], tests => {} },
@@ -252,14 +272,14 @@ subtest 'completed samples cover a stable inventory within one rotation' => sub 
     my $cycles = 38;
     for ( 1 .. 7 ) {
         my $sample = Test::Mutation::Store::begin_verification( $path, \@ids );
-        Test::Mutation::Store::finish_verification( $path, $sample->{seed} );
+        Test::Mutation::Store::finish_verification( $path, $sample );
     }
     for my $round ( 1, 2 ) {
         my %seen;
         for ( 1 .. $cycles ) {
             my $sample = Test::Mutation::Store::begin_verification( $path, \@ids );
             $seen{$_} = 1 for $sample->{ids}->@*;
-            Test::Mutation::Store::finish_verification( $path, $sample->{seed} );
+            Test::Mutation::Store::finish_verification( $path, $sample );
         }
         is [ sort keys %seen ], \@ids, "bounded rotation $round verifies every reusable verdict";
     }
@@ -492,14 +512,20 @@ PERL
         Test::Mutation::Store::save( $cache_path, $saved );
         my @fresh = ( $cached{$detected_id}, { $cached{$other_id}->%*, %$changes } );
         my @completed;
+        my $verification = {
+            token      => 'replay-token',
+            generation => 'cache-generation',
+            ids        => [ $other_id, $detected_id ]
+        };
         no warnings 'redefine';
         local *Test::Mutation::Store::begin_verification = sub ( $path, $ids ) {
             is $path,          $cache_path,                      "$label records the sample beside the cached verdicts";
             is [ sort @$ids ], [ sort $detected_id, $other_id ], "$label begins with every reusable verdict";
-            return { seed => 'replay-seed', ids => [ $other_id, $detected_id ] };
+            return $verification;
         };
-        local *Test::Mutation::Store::finish_verification = sub ( $path, $seed, $consistent = 1 ) {
-            push @completed, [ $path, $seed, $consistent ];
+        local *Test::Mutation::Store::finish_verification = sub ( $path, $evidence, $consistent = 1 ) {
+            my ( $token, $generation ) = ref $evidence ? $evidence->@{qw(token generation)} : ( $evidence, undef );
+            push @completed, [ $path, $token, $generation, $consistent ];
             Test::Mutation::Store::save( $path, {}, [], {}, { build => [], tests => {}, reset => 1 } )
               unless $consistent;
             return $completion;
@@ -525,10 +551,11 @@ PERL
         is $run->{code_of_mutant}, $mismatch || $retry ? {} : { $other_id => 'code' },
           "$label retains only verified deparsed code";
         is Test::Mutation::Store::load($cache_path), $mismatch ? {} : $saved, "$label determines what is left on disk";
-        is \@completed, $interrupted ? [] : [ [ $cache_path, 'replay-seed', !$mismatch ] ],
+        is \@completed,
+          $interrupted ? [] : [ [ $cache_path, 'replay-token', 'cache-generation', !$mismatch ] ],
           "$label completes only a fully compared sample";
         my @expected = (
-            [ 'cache_verification_started', { seed => 'replay-seed', mutants => [ $other_id, $detected_id ] } ],
+            [ 'cache_verification_started', { token => 'replay-token', mutants => [ $other_id, $detected_id ] } ],
             $interrupted || $mismatch || $retry
             ? ()
             : map { [ 'mutant', $cached{$_} ] } sort $detected_id, $other_id
