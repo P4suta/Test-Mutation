@@ -76,5 +76,26 @@ subtest 'a deadline finding retains the pending cache sample' => sub {
       'the timeout names the exact reproducible verification context';
 };
 
-Gate::checked( 'discovery output capture cases', 7, at_least => 7 );
+subtest 'a deadline finding retains only bounded latest progress' => sub {
+    my $progress = '[ 2/20] ' . ( '1 killed, ' x 30 ) . '| 50s elapsed';
+    my $run      = {
+        exit              => 0,
+        signal            => 0,
+        hung              => 1,
+        stderr            => "untrusted diagnostic payload\nCache verification sample old: 1 verdict (a)\n$progress\n",
+        overflowed        => 0,
+        baseline_failures => [],
+        reported          => 0,
+    };
+    my ($finding) = Discovery::Check::findings( ['completes'], run => $run );
+
+    like $finding, qr/\Athe run exceeds its deadline after \[ 2\/20\]/,
+      'the timeout names the most recent recognized progress line';
+    unlike $finding, qr/untrusted diagnostic payload/, 'the timeout excludes arbitrary standard error';
+    cmp_ok length($finding), '<=', length('the run exceeds its deadline after ') + 200,
+      'the retained progress context has a fixed byte bound';
+    like $finding, qr/[.][.][.]\z/, 'truncated progress is explicit';
+};
+
+Gate::checked( 'discovery output capture cases', 11, at_least => 11 );
 done_testing;
