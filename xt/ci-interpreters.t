@@ -7,6 +7,7 @@ use TOML::Tiny       ();
 use lib 't/lib', 't/e2e/lib';
 use Fixture qw(write_file);
 use Gate;
+use Library;
 use Test::Mutation::Source ();
 
 my $workflow   = CPAN::Meta::YAML->read('.github/workflows/check.yml')->[0];
@@ -30,9 +31,11 @@ like $smoke, qr/\bgmake install\b/,                      'the Windows smoke inst
 like $smoke, qr{\bperl xt/bin/check-installed-driver\b}, 'the installed command and API run the consumer example';
 like $smoke, qr/\bgmake test TEST_FILES=/,               'the Windows smoke runs focused source tests';
 
-for my $test (
-    qw(t/unit/windows-job-stop.t t/unit/bounded-windows-process-capture.t t/unit/bounded-windows-process-policy.t t/unit/bounded-command-capture.t t/shim/harness.t t/e2e/windows-exec.t)
-  )
+my @native = grep {
+    Test::Mutation::Source::read_bytes($_) =~ /Capability::(?:need|has)\(\s*(?:'windows-native'|"windows-native")/
+} Library::tests('t')->@*;
+Gate::checked( 'native Windows tests', scalar @native, at_least => 1 );
+for my $test ( @native, qw(t/unit/bounded-windows-process-policy.t t/unit/bounded-command-capture.t t/shim/harness.t) )
 {
     like $smoke, qr/\Q$test\E/, "the Windows smoke includes $test";
 }
