@@ -286,7 +286,7 @@ subtest 'completed samples cover a stable inventory within one rotation' => sub 
     my $sequence = 4_611_686_018_427_387_904;
     my $offset   = ( ( ( $sequence - 1 ) % @ids ) * 4 ) % @ids;
     my @expected = map { $ids[ ( $offset + $_ ) % @ids ] } 0 .. 3;
-    is Test::Mutation::Store::_rotating_sample( \@ids, $sequence ), \@expected,
+    is Test::Mutation::Store::_rotating_sample( \@ids, $sequence ), \@expected,    ## no critic (Subroutines::ProtectPrivateSubs)
       'a persisted sequence cannot overflow the rotation offset';
 };
 
