@@ -317,6 +317,19 @@ subtest 'the private campaign launcher denies host authority' => sub {
     unlike $launcher, qr/--privileged\b/,                   'privileged containers are forbidden';
     unlike $launcher, qr{docker\.sock},                     'the Docker control socket is forbidden';
 };
+subtest 'the isolated Linux install uses bundled dependencies' => sub {
+    my $image     = Test::Mutation::Source::read_bytes('xt/realworld/Dockerfile');
+    my $installer = Test::Mutation::Source::read_bytes('xt/install/example.t');
+    like $image, qr/carton install --deployment .*--without develop/,
+      'the image installs the locked non-development dependencies while it has network access';
+    like $image, qr/carton bundle/, 'the image creates a cpanm-compatible dependency bundle';
+    like $image, qr/^ENV TEST_MUTATION_CPAN_MIRROR=file:\/\/\/opt\/release\/vendor\/cache$/m,
+      'the offline runtime names its read-only dependency bundle';
+    like $installer, qr/\$ENV\{TEST_MUTATION_CPAN_MIRROR\}.*https:\/\/cpan[.]metacpan[.]org/,
+      'native installs retain CPAN as the default source';
+    like $installer, qr/\$installer, '--from', \$mirror, '-L', \$prefix, \$archive/,
+      'the clean installation reads dependencies from the selected source';
+};
 subtest 'the private campaign launcher forwards declared control environment' => sub {
     my $launcher = Cwd::abs_path('xt/bin') . '/run-in-private-container';
     my $injected = "$scratch/injected";
