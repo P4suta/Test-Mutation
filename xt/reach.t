@@ -6,7 +6,18 @@ use lib 't/lib';
 use Gate;
 use Library;
 
-sub driver_commands;
+sub driver_commands (@steps) {
+    my @commands;
+    for my $step (@steps) {
+        my $run = $step->{run};
+        next if !defined $run;
+        push @commands, $run;
+        next if $run !~ m{\Aperl\s+xt/bin/check-ci-interpreters\s+driver(?:\s|\z)};
+        my $inner = ( $step->{env} || {} )->{CHECK_COMMAND};
+        push @commands, $inner if defined $inner;
+    }
+    return @commands;
+}
 
 # A test file that no task runs checks nothing.
 # The gate reads the tasks and the workflow, and it names every test file that none of their prove commands reaches.
@@ -177,7 +188,7 @@ my @install = grep {
 } @mac;
 ok scalar @install, 'a macOS job builds and installs the distribution';
 
-my @driver_commands = map { defined $_->{run} ? $_->{run} : () } $workflow->{jobs}{driver}{steps}->@*;
+my @driver_commands = driver_commands( $workflow->{jobs}{driver}{steps}->@* );
 my $driver          = proves(@driver_commands);
 my ($workers)       = map { /\bprove\b[^\n]*?\s(?:-j\s*|--jobs[=\s]+)(\d+)\b/ } @driver_commands;
 cmp_ok $workers || 1, '>=', 2, 'each driver runs independent test files in parallel';
