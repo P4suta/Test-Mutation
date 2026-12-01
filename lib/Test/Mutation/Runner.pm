@@ -1528,14 +1528,33 @@ sub _retry_cache ($run) {
     return;
 }
 
-sub _complete_verification ( $sample, $observations ) {
-    return 0 if @$sample != @$observations;
-    my %remaining = map { $_ => 1 } @$sample;
+sub _verification_outcome ( $sample, $observations, $entries ) {
+    my %expected  = map { $_ => 1 } @$sample;
+    my %remaining = %expected;
+    my %seen;
+    my $valid = keys(%expected) == @$sample;
+    my $changed_id;
     for my $observation (@$observations) {
-        my $mutant = $observation->{mutant} or return 0;
-        return 0 if !delete $remaining{ $mutant->id };
+        my $mutant = $observation->{mutant};
+        if ( !$mutant ) {
+            $valid = 0;
+            next;
+        }
+        my $id = $mutant->id;
+        if ( !$expected{$id} || !$entries->{$id} ) {
+            $valid = 0;
+            next;
+        }
+        $valid = 0 if $seen{$id}++;
+        delete $remaining{$id};
+        my $cached  = $entries->{$id};
+        my $changed = grep {
+            my ( $before, $after ) = ( $cached->{$_}, $observation->{$_} );
+            defined $before ? !defined $after || $before ne $after : defined $after;
+        } qw(status reason by);
+        $changed_id //= $id if $changed;
     }
-    return !keys %remaining;
+    return { changed_id => $changed_id, complete => $valid && !keys %remaining };
 }
 
 sub _check_reused ( $run, $cache, $baseline, $entries ) {
@@ -1552,28 +1571,21 @@ sub _check_reused ( $run, $cache, $baseline, $entries ) {
     }
     $run->{stats}{verifications} += scalar @$observations;
     return $observations if $run->{interrupted};
-    if ( !_complete_verification( $sample, $observations ) ) {
-        _retry_cache($run);
-        return;
-    }
-    my $changed_id;
-    for my $fresh (@$observations) {
-        my $id      = $fresh->{mutant}->id;
-        my $cached  = $entries->{$id};
-        my $changed = grep {
-            my ( $before, $after ) = ( $cached->{$_}, $fresh->{$_} );
-            defined $before ? !defined $after || $before ne $after : defined $after;
-        } qw(status reason by);
-        $changed_id //= $id if $changed;
-    }
-    my $completed = Test::Mutation::Store::finish_verification( $cache->{path}, $verification, !defined $changed_id );
+    my $outcome    = _verification_outcome( $sample, $observations, $entries );
+    my $changed_id = $outcome->{changed_id};
     if ( defined $changed_id ) {
+        Test::Mutation::Store::finish_verification( $cache->{path}, $verification, 0 );
         $run->{cache_mismatch} = 1;
         $run->{reused}         = 0;
         $run->{code_of_mutant} = {};
         _warn( $run, Test::Mutation::Message::warning( 'cache-verdict-changed', id => $changed_id ) );
         return;
     }
+    if ( !$outcome->{complete} ) {
+        _retry_cache($run);
+        return;
+    }
+    my $completed = Test::Mutation::Store::finish_verification( $cache->{path}, $verification );
     if ( !$completed ) {
         _retry_cache($run);
         return;
