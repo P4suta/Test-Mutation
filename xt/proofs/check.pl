@@ -10,7 +10,7 @@ local $ENV{LEAN_PATH} = $work;
 File::Copy::copy( "$inputs/$_", $_ )
   or die "copy $_: $!"
   for
-  qw(Measurement.lean Contracts.lean BoundedProcessCapture.lean BoundedProcessCaptureContracts.lean BoundedWindowsProcessCapture.lean BoundedWindowsProcessCaptureContracts.lean);
+  qw(Measurement.lean Contracts.lean CacheVerification.lean CacheVerificationContracts.lean BoundedProcessCapture.lean BoundedProcessCaptureContracts.lean BoundedWindowsProcessCapture.lean BoundedWindowsProcessCaptureContracts.lean);
 
 sub run_lean ($module) {
     open my $process, q{-|}, 'lean', '-DwarningAsError=true', '-o', "$module.olean", "$module.lean"
@@ -47,6 +47,13 @@ sub windows_capture_rules ($variant) {
     return;
 }
 
+sub cache_rules ($variant) {
+    File::Copy::copy( "$inputs/$variant.lean", 'CacheVerificationRules.lean' )
+      or die "copy $variant: $!";
+    checked('CacheVerificationRules');
+    return;
+}
+
 my %allowed_axiom = map { $_ => 1 } qw(propext Classical.choice Quot.sound);
 
 sub verify_axioms ( $module, $namespace, @obligations ) {
@@ -78,6 +85,11 @@ checked('BoundedWindowsProcessCapture');
 verify_axioms( 'BoundedWindowsProcessCaptureContracts', 'BoundedWindowsProcessCapture',
     qw(sharedStreamBudgetConserved retainedBytesWithinSharedBudget outputLimitRequestsJobEnd deadlineRequestsJobEnd deadlineUsesMonotonicTime rootExitRequestsJobEnd jobEndBoundsStreamDrain creationContainsRoot activeDescendantsRetry zeroActiveCompletesDrain rootExitUsesWholeJobDrain nativeReleaseWaitsAreBounded jobStopAdvancesNativeRelease callbackCompletionAdvancesRelease streamCompletionAdvancesRelease failedCallbackQuiescenceRetainsStorage failedStreamQuiescenceRetainsStorage)
 );
+cache_rules('CacheVerificationRules');
+checked('CacheVerification');
+verify_axioms( 'CacheVerificationContracts', 'CacheVerification',
+    qw(stableInventoryGenerationCoveredWithinRounds interruptionReplaysPending interruptedStateIsUnchanged completeAgreementClearsPending nextAcceptedSampleUsesSuccessorSequence partialAgreementRetries malformedAgreementRetries partialMismatchInvalidates malformedPartialMismatchInvalidates lateSameGenerationMismatchInvalidates staleGenerationCompletionIsNoOp rollbackIdentity publicationRequiresAcceptedAgreement staleCompletionRetriesWithoutCache generationCoverageIsSourceBound serializedTransactionIsSourceBound replayGenerationIsSourceBound agreementGuardIsSourceBound mismatchGuardIsSourceBound atomicRejectionIsSourceBound completeSampleIsSourceBound mismatchDominanceIsSourceBound publicationGateIsSourceBound staleRetryIsSourceBound)
+);
 system( 'leanchecker',
     qw(Rules Measurement Contracts BoundedProcessCaptureRules BoundedProcessCapture BoundedProcessCaptureContracts) )
   == 0
@@ -85,6 +97,8 @@ system( 'leanchecker',
 system( 'leanchecker',
     qw(BoundedWindowsProcessCaptureRules BoundedWindowsProcessCapture BoundedWindowsProcessCaptureContracts) ) == 0
   or die "Windows capture kernel replay failed: $?";
+system( 'leanchecker', qw(CacheVerificationRules CacheVerification CacheVerificationContracts) ) == 0
+  or die "cache verification kernel replay failed: $?";
 
 sub declarations ($path) {
     open my $model, '<', $path or die "read $path: $!";
@@ -219,5 +233,24 @@ for my $case (
     my ( $variant, @obligations ) = @$case;
     rejects_at( $variant, 'BoundedWindowsProcessCapture',
         \&windows_capture_rules, $windows_capture_declaration, \@obligations );
+}
+
+my $cache_declaration = declarations('CacheVerification.lean');
+for my $case (
+    [ UnboundedRotationSequence       => 'stableInventoryGenerationCoveredWithinRounds' ],
+    [ GenerationWithoutOriginals      => 'generationCoverageIsSourceBound' ],
+    [ DeferredVerificationTransaction => 'serializedTransactionIsSourceBound' ],
+    [ ReplayAcrossGeneration          => 'replayGenerationIsSourceBound' ],
+    [ AgreementWithoutToken           => 'agreementGuardIsSourceBound' ],
+    [ MismatchAcrossGeneration        => 'mismatchGuardIsSourceBound' ],
+    [ SplitMismatchInvalidation       => 'atomicRejectionIsSourceBound' ],
+    [ PartialAgreement                => 'completeSampleIsSourceBound' ],
+    [ DelayedPartialMismatch          => 'mismatchDominanceIsSourceBound' ],
+    [ IgnoredAgreementCompletion      => 'publicationGateIsSourceBound', 'staleRetryIsSourceBound' ],
+    [ StaleCompletionKeepsCache       => 'staleRetryIsSourceBound' ],
+  )
+{
+    my ( $variant, @obligations ) = @$case;
+    rejects_at( $variant, 'CacheVerification', \&cache_rules, $cache_declaration, \@obligations );
 }
 chdir $inputs or die "leave $work: $!";
