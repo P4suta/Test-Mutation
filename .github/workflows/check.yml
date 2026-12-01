@@ -66,25 +66,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # t/e2e/second-perl.t runs the tests of a fixture on this interpreter under the driver of the matrix.
-      - uses: shogo82148/actions-setup-perl@eebc5c886de14ebbfcd2493d49a12007d2c30477 # v1.44.5
-        with:
-          perl-version: "5.10"
-          # The target runs the fixture without the native modules of the driver.
-          working-directory: t/shim
-          enable-modules-cache: false
-      - run: echo "TEST_MUTATION_SECOND_PERL=$(command -v perl)" >> "$GITHUB_ENV"
-      - uses: shogo82148/actions-setup-perl@eebc5c886de14ebbfcd2493d49a12007d2c30477 # v1.44.5
-        with:
-          perl-version: ${{ matrix.perl }}
-          # cpm reads cpanfile.snapshot through this module.
-          install-modules: Carton::Snapshot
-          # Build native modules for this interpreter in a fresh local directory.
-          enable-modules-cache: false
-      - run: perl -S cpm install --top-level-phase configure,build,test,runtime
-      - run: perl -S prove -lr -j2 t/unit t/shim t/assumptions t/contract t/discovery t/e2e
+      - run: perl xt/bin/check-ci-interpreters driver "$CHECK_PERL"
         env:
-          TEST_MUTATION_REQUIRE: ${{ matrix.require }}
+          CHECK_PERL: ${{ matrix.perl }}
+          CHECK_COMMAND: perl -S prove -lr -j2 t/unit t/shim t/assumptions t/contract t/discovery t/e2e
 
   shim:
     name: shim on Perl ${{ matrix.perl }}
