@@ -109,6 +109,11 @@ for my $case (
         '$pending->{generation} eq $generation', '$pending->{generation} ne $generation'
     ],
     [
+        TokenWithoutGeneration => 'Store',
+        "Key::digest( 'cache verification token', \$inventory, \$generation, \$sequence )",
+        "Key::digest( 'cache verification token', \$inventory, \$sequence )"
+    ],
+    [
         AgreementWithoutToken => 'Store',
         '$state->{pending}{token} ne $verification->{token}', '$state->{pending}{token} eq $verification->{token}'
     ],
@@ -122,7 +127,13 @@ for my $case (
         '_update( $db, {}, [], {}, { build => [], tests => {}, reset => 1 } );',
         '_update( $db, {}, undef, {}, undef );'
     ],
-    [ PartialAgreement => 'Runner', '$valid && !keys %remaining', '$valid || !keys %remaining' ],
+    [ FailedRollbackRetainsWrites => 'Store', '$db->rollback', '$db->ping' ],
+    [
+        InterruptedCompletion => 'Runner',
+        'return $observations if $run->{interrupted};', 'return $observations if 0;'
+    ],
+    [ DuplicateObservationAccepted => 'Runner', '$valid = 0 if $seen{$id}++;', '$seen{$id}++;' ],
+    [ PartialAgreement             => 'Runner', '$valid && !keys %remaining',  '$valid || !keys %remaining' ],
     [
         DelayedPartialMismatch => 'Runner',
         'if ( defined $changed_id ) {', 'if ( defined $changed_id && $outcome->{complete} ) {'

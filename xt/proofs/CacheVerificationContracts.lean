@@ -127,9 +127,13 @@ example (state : State) (evidence : Evidence)
 #print axioms CacheVerification.generationCoverageIsSourceBound
 #print axioms CacheVerification.serializedTransactionIsSourceBound
 #print axioms CacheVerification.replayGenerationIsSourceBound
+#print axioms CacheVerification.tokenIdentityIsSourceBound
 #print axioms CacheVerification.agreementGuardIsSourceBound
 #print axioms CacheVerification.mismatchGuardIsSourceBound
 #print axioms CacheVerification.atomicRejectionIsSourceBound
+#print axioms CacheVerification.rollbackIsSourceBound
+#print axioms CacheVerification.interruptionIsSourceBound
+#print axioms CacheVerification.observationSetIsSourceBound
 #print axioms CacheVerification.completeSampleIsSourceBound
 #print axioms CacheVerification.mismatchDominanceIsSourceBound
 #print axioms CacheVerification.publicationGateIsSourceBound

@@ -1234,17 +1234,18 @@ sub _boolean_rule ( $name, $holds ) {
 }
 
 sub cache_verification_lean ( $store_source, $runner_source ) {
-    my $store      = PPI::Document->new( \$store_source )  || die 'cannot parse cache store';
-    my $runner     = PPI::Document->new( \$runner_source ) || die 'cannot parse cache runner';
-    my $rotate     = body( $store,  '_rotating_sample' );
-    my $generation = body( $store,  '_cache_generation' );
-    my $begin      = body( $store,  'begin_verification' );
-    my $finish     = body( $store,  'finish_verification' );
-    my $connect    = body( $store,  '_connect' );
-    my $outcome    = body( $runner, '_verification_outcome' );
-    my $check      = body( $runner, '_check_reused' );
-    my $mutants    = body( $runner, '_mutants' );
-    my %rule       = (
+    my $store       = PPI::Document->new( \$store_source )  || die 'cannot parse cache store';
+    my $runner      = PPI::Document->new( \$runner_source ) || die 'cannot parse cache runner';
+    my $rotate      = body( $store,  '_rotating_sample' );
+    my $generation  = body( $store,  '_cache_generation' );
+    my $begin       = body( $store,  'begin_verification' );
+    my $finish      = body( $store,  'finish_verification' );
+    my $transaction = body( $store,  'transaction' );
+    my $connect     = body( $store,  '_connect' );
+    my $outcome     = body( $runner, '_verification_outcome' );
+    my $check       = body( $runner, '_check_reused' );
+    my $mutants     = body( $runner, '_mutants' );
+    my %rule        = (
         boundedRotation => in_order(
             $rotate,
             'my@ordered=sort@$ids;',
@@ -1253,9 +1254,13 @@ sub cache_verification_lean ( $store_source, $runner_source ) {
         ),
         generationCoversReusableContent =>
           in_order( $generation, 'qw(verdict original)', 'ORDER BY id', "WHERE id = 'build'", 'Key::digest(@parts)' ),
-        verificationUsesSerializedTransaction => index( $connect, 'sqlite_use_immediate_transaction=>1' ) >= 0,
-        pendingReplayRequiresGeneration       =>
+        verificationUsesSerializedTransaction => index( $connect, 'sqlite_use_immediate_transaction=>1' ) >= 0
+          && index( $begin,  'returntransaction($db,sub{' ) >= 0
+          && index( $finish, 'returntransaction($db,sub{' ) >= 0,
+        pendingReplayRequiresGeneration =>
           index( $begin, 'if$pending&&$pending->{inventory}eq$inventory&&$pending->{generation}eq$generation;' ) >= 0,
+        tokenBindsInventoryGenerationSequence =>
+          index( $begin, "Key::digest('cache verification token',\$inventory,\$generation,\$sequence)" ) >= 0,
         agreementRequiresCurrentPending => in_order(
             $finish,
             'if($consistent){',
@@ -1271,6 +1276,24 @@ sub cache_verification_lean ( $store_source, $runner_source ) {
             $finish,                                                 'returntransaction($db,sub{',
             '_update($db,{},[],{},{build=>[],tests=>{},reset=>1});', 'delete$state->{pending};',
             "'cache-verification'",                                  'return1;'
+        ),
+        rollbackRestoresState => in_order(
+            $transaction,                            'Test::Mutation::Try::attempt(',
+            "'interruption'",                        'return$committed->{value}ifexists$committed->{value};',
+            'if(!$db->{AutoCommit}){$db->rollback}', "\$db->do('ROLLBACK');",
+            'die$committed->{error};'
+        ),
+        interruptionPrecedesCompletion => in_order(
+            $check,
+            '$run->{stats}{verifications}+=scalar@$observations;',
+            'return$observationsif$run->{interrupted};',
+            'my$outcome=_verification_outcome($sample,$observations,$entries);'
+        ),
+        observationSetValidated => in_order(
+            $outcome,                              'my%expected=map{$_=>1}@$sample;',
+            'my$valid=keys(%expected)==@$sample;', 'if(!$expected{$id}||!$entries->{$id}){$valid=0;next;}',
+            '$valid=0if$seen{$id}++;',             'delete$remaining{$id};',
+            'complete=>$valid&&!keys%remaining'
         ),
         completeSampleRequired     => index( $outcome, 'complete=>$valid&&!keys%remaining' ) >= 0,
         mismatchDominatesMalformed => in_order(

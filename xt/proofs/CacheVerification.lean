@@ -328,6 +328,10 @@ theorem replayGenerationIsSourceBound :
     pendingReplayRequiresGeneration = true := by
   simp [pendingReplayRequiresGeneration]
 
+theorem tokenIdentityIsSourceBound :
+    tokenBindsInventoryGenerationSequence = true := by
+  simp [tokenBindsInventoryGenerationSequence]
+
 theorem agreementGuardIsSourceBound :
     agreementRequiresCurrentPending = true := by
   simp [agreementRequiresCurrentPending]
@@ -338,6 +342,15 @@ theorem mismatchGuardIsSourceBound :
 
 theorem atomicRejectionIsSourceBound : rejectionIsAtomic = true := by
   simp [rejectionIsAtomic]
+
+theorem rollbackIsSourceBound : rollbackRestoresState = true := by
+  simp [rollbackRestoresState]
+
+theorem interruptionIsSourceBound : interruptionPrecedesCompletion = true := by
+  simp [interruptionPrecedesCompletion]
+
+theorem observationSetIsSourceBound : observationSetValidated = true := by
+  simp [observationSetValidated]
 
 theorem completeSampleIsSourceBound : completeSampleRequired = true := by
   simp [completeSampleRequired]
