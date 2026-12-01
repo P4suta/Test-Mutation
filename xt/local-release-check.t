@@ -278,7 +278,12 @@ subtest 'the private campaign launcher denies host authority' => sub {
       'the campaign includes the checked snapshot selector';
     like $image, qr/\bbase-apt-snapshot \/etc\/apt\/sources[.]list[.]d\/debian[.]sources\b/,
       'the campaign restores the repositories recorded by its base image';
-    like $image,      qr/apt-get install .*\bjq\b.*\btime\b/,       'the campaign supplies the hosted gate tools';
+    my $apt_sources =
+      '-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/debian.sources -o Dir::Etc::sourceparts=-';
+    is scalar( () = $image =~ /\bapt-get \Q$apt_sources\E (?:update|install)\b/g ), 2,
+      'APT reads only the checked snapshot file for both operations';
+    like $image, qr/apt-get \Q$apt_sources\E install .*\bjq\b.*\btime\b/,
+      'the campaign supplies the hosted gate tools';
     unlike $image, qr/apt-get install [^\n]*\b(?:jq|time)=/,
       'the immutable snapshot selects the binary build for each architecture';
     unlike $launcher, qr/Linux\)\s*exec/,                   'Linux campaigns cannot bypass the outer PID namespace';
