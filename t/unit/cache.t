@@ -196,6 +196,13 @@ subtest 'an interrupted verification repeats its exact pending sample' => sub {
     isnt $next->{seed}, $first->{seed}, 'a changed inventory replaces the pending sample';
     my %available = map { $_ => 1 } @changed;
     ok !grep( { !$available{$_} } $next->{ids}->@* ), 'the replacement contains only current identifiers';
+    my $saved = { aaaaaaaaaaaa => record( path => 'lib/Changed.pm', source => 'current' ) };
+    Test::Mutation::Store::save( $path, $saved );
+    ok !Test::Mutation::Store::finish_verification( $path, $first->{seed}, 0 ),
+      'a stale rejection cannot invalidate a replacement sample';
+    is Test::Mutation::Store::load($path), $saved, 'a stale rejection cannot invalidate replacement verdicts';
+    is Test::Mutation::Store::begin_verification( $path, \@changed ), $next,
+      'the replacement remains pending after stale rejection';
     ok !Test::Mutation::Store::finish_verification( $path, $first->{seed} ),
       'a stale completion cannot clear the replacement';
     is Test::Mutation::Store::begin_verification( $path, \@changed ), $next,
@@ -256,6 +263,11 @@ subtest 'completed samples cover a stable inventory within one rotation' => sub 
         }
         is [ sort keys %seen ], \@ids, "bounded rotation $round verifies every reusable verdict";
     }
+    my $sequence = 4_611_686_018_427_387_904;
+    my $offset   = ( ( ( $sequence - 1 ) % @ids ) * 4 ) % @ids;
+    my @expected = map { $ids[ ( $offset + $_ ) % @ids ] } 0 .. 3;
+    is Test::Mutation::Store::_rotating_sample( \@ids, $sequence ), \@expected,
+      'a persisted sequence cannot overflow the rotation offset';
 };
 
 subtest 'writing an inventory checks each known source while holding the writer lock' => sub {
@@ -454,13 +466,15 @@ PERL
     }
 
     for my $case (
-        [ 'agreement',             {},                                        0, 0 ],
-        [ 'another reason',        { reason => 'same-code-as-mutant' },       0, 1 ],
-        [ 'a different verdict',   { status => 'Survived', reason => undef }, 0, 1 ],
-        [ 'an interrupted sample', { status => 'Survived', reason => undef }, 1, 0 ],
+        [ 'agreement',             {},                                        0, 0, 1 ],
+        [ 'a stale agreement',     {},                                        0, 0, 0 ],
+        [ 'another reason',        { reason => 'same-code-as-mutant' },       0, 1, 1 ],
+        [ 'a different verdict',   { status => 'Survived', reason => undef }, 0, 1, 1 ],
+        [ 'an interrupted sample', { status => 'Survived', reason => undef }, 1, 0, 1 ],
       )
     {
-        my ( $label, $changes, $interrupted, $mismatch ) = @$case;
+        my ( $label, $changes, $interrupted, $mismatch, $completion ) = @$case;
+        my $retry  = !$interrupted && !$mismatch && !$completion;
         my %cached = (
             $detected_id  => { mutant => $detected, status => 'Killed', reason => undef, by => 't/detect.t' },
             $other_id     => { mutant => $other, status => 'Ignored', reason => 'same-code-as-original', by => undef },
@@ -484,9 +498,11 @@ PERL
             is [ sort @$ids ], [ sort $detected_id, $other_id ], "$label begins with every reusable verdict";
             return { seed => 'replay-seed', ids => [ $other_id, $detected_id ] };
         };
-        local *Test::Mutation::Store::finish_verification = sub ( $path, $seed ) {
-            push @completed, [ $path, $seed ];
-            return 1;
+        local *Test::Mutation::Store::finish_verification = sub ( $path, $seed, $consistent = 1 ) {
+            push @completed, [ $path, $seed, $consistent ];
+            Test::Mutation::Store::save( $path, {}, [], {}, { build => [], tests => {}, reset => 1 } )
+              unless $consistent;
+            return $completion;
         };
         local *Test::Mutation::Runner::_mutants = sub ( $context, $sample, $baseline, $sample_only ) {    ## no critic (Variables::ProtectPrivateVars)
             is [ sort map { $_->id } @$sample ], [ sort $detected_id, $other_id ],
@@ -504,17 +520,70 @@ PERL
         is [ sort keys $run->{warnings}->%* ], $mismatch ? [ match qr/\Q$other_id\E/ ] : [],
           "$label reports the discrepant verdict";
         is !!$run->{cache_mismatch}, !!$mismatch, "$label determines whether the entire cache must be discarded";
-        is $run->{reused}, $mismatch ? 0 : 2, "$label accounts for the reused verdicts";
-        is $run->{code_of_mutant}, $mismatch ? {} : { $other_id => 'code' },
+        is !!$run->{cache_retry},    !!$retry,    "$label determines whether every verdict needs fresh measurement";
+        is $run->{reused},           $mismatch || $retry ? 0 : 2, "$label accounts for the reused verdicts";
+        is $run->{code_of_mutant}, $mismatch || $retry ? {} : { $other_id => 'code' },
           "$label retains only verified deparsed code";
         is Test::Mutation::Store::load($cache_path), $mismatch ? {} : $saved, "$label determines what is left on disk";
-        is \@completed, $interrupted ? [] : [ [ $cache_path, 'replay-seed' ] ],
+        is \@completed, $interrupted ? [] : [ [ $cache_path, 'replay-seed', !$mismatch ] ],
           "$label completes only a fully compared sample";
         my @expected = (
             [ 'cache_verification_started', { seed => 'replay-seed', mutants => [ $other_id, $detected_id ] } ],
-            $interrupted || $mismatch ? () : map { [ 'mutant', $cached{$_} ] } sort $detected_id, $other_id
+            $interrupted || $mismatch || $retry
+            ? ()
+            : map { [ 'mutant', $cached{$_} ] } sort $detected_id, $other_id
         );
         is \@events, \@expected, 'only the accepted cached results reach the listener';
+    }
+
+    {
+        my $config = Test::Mutation::Settings::of_call( { root => $project, cache => 1 } );
+        my $run    = {
+            config           => $config,
+            jobs             => 1,
+            stats            => {},
+            reused           => 1,
+            code_of_mutant   => { $detected_id => 'cached code' },
+            reused_originals => {},
+            listener         => sub { return },
+        };
+        my $fresh = {
+            mutant     => $detected,
+            status     => 'Killed',
+            reason     => undef,
+            by         => 't/detect.t',
+            covered_by => ['t/detect.t'],
+            tests_run  => 1,
+            duration   => 1,
+            detail     => 't/detect.t failed',
+        };
+        my @queue_sources;
+        no warnings 'redefine';
+        ## no critic (Variables::ProtectPrivateVars, Subroutines::ProtectPrivateSubs)
+        local *Test::Mutation::Runner::_open_cache = sub {
+            return { path => $cache_path, targets => {}, records => {} };
+        };
+        local *Test::Mutation::Runner::_measurement_jobs = sub ( $context, $mutants, $base, $cache, $entries ) {
+            push @queue_sources, defined $cache ? 'cache' : 'fresh';
+            $entries->{$detected_id} = { %$fresh, status => 'Survived', by => undef } if $cache;
+            return sub { return };
+        };
+        local *Test::Mutation::Runner::_check_reused = sub ( $context, $cache, $base, $entries ) {
+            $context->{cache_retry}    = 1;
+            $context->{reused}         = 0;
+            $context->{code_of_mutant} = {};
+            return;
+        };
+        local *Test::Mutation::Runner::_execute_jobs = sub ( $context, $base, $next, $entries, $cache ) {
+            is [ keys %$entries ], [], 'a stale completion removes every cached result before execution';
+            $entries->{$detected_id} = $fresh;
+            return;
+        };
+        local *Test::Mutation::Store::save = sub { return 1 };
+        my $result = Test::Mutation::Runner::_mutants( $run, [$detected], $baseline );
+        ## use critic
+        is \@queue_sources,      [ 'cache', 'fresh' ], 'a stale completion constructs a cache-free measurement queue';
+        is $result->[0]{status}, 'Killed',             'the fresh verdict replaces the stale cached verdict';
     }
 };
 
