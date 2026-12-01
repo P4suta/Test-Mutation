@@ -42,6 +42,14 @@ is $tasks->{'check-ci-interpreters'}{run}, 'perl xt/bin/check-ci-interpreters',
 ok scalar( grep { $_ eq 'mise run check-ci-interpreters' } $tasks->{'release-compatibility'}{run}->@* ),
   'recording a release includes the interpreter matrix';
 
+my $driver      = $workflow->{jobs}{driver} || {};
+my $driver_step = $driver->{steps}[-1] || {};
+is $driver_step->{run}, 'perl xt/bin/check-ci-interpreters driver "$CHECK_PERL"',
+  'the hosted driver uses the isolated interpreter runner';
+is $driver_step->{env}{CHECK_COMMAND},
+  'perl -S prove -lr -j2 t/unit t/shim t/assumptions t/contract t/discovery t/e2e',
+  'the hosted driver supplies the command that runs inside the private PID namespace';
+
 my $scratch = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
 my $docker  = write_file( "$scratch/docker", <<'SH' );
 #!/bin/sh
@@ -78,10 +86,19 @@ for my $case (@cases) {
     ok scalar( grep { $_ eq '--init' } @$run ), 'reap orphaned test processes as a hosted runner does';
     ok scalar( grep { $_ eq 'TEST_MUTATION_CAPTURE_ISOLATED=1' } @$run ), 'declare the private PID namespace';
     ok scalar( grep { $_ eq "TEST_MUTATION_REQUIRE=$require" } @$run ),   'require every hosted capability';
-    my $script    = $workflow->{jobs}{$kind}{steps}[-1]{run};
+    my $step      = $workflow->{jobs}{$kind}{steps}[-1];
+    my $script    = $step->{env}{CHECK_COMMAND} || $step->{run};
     my @arguments = split q{ }, $script;
     is [ @$run[ -@arguments .. -1 ] ], \@arguments, 'run the hosted test command';
 }
+write_file( $ENV{CHECK_LOG}, q{} );
+is system( $^X, 'xt/bin/check-ci-interpreters', 'driver', '5.42' ), 0,
+  'one hosted interpreter can use the same isolated runner';
+my @selected = map { [ split /\t/ ] } split /\n/, Test::Mutation::Source::read_bytes( $ENV{CHECK_LOG} );
+is scalar @selected, 2, 'the filtered runner builds and runs only the selected interpreter';
+ok scalar( grep { $_ eq 'CHECK_PERL=perl542' } $selected[0]->@* ), 'the filtered runner builds the selected Perl';
+ok scalar( grep { $_ eq 'TEST_MUTATION_CAPTURE_ISOLATED=1' } $selected[1]->@* ),
+  'the filtered runner declares the private PID namespace';
 subtest 'the matrix rejects a failing interpreter' => sub {
     local $ENV{CHECK_EXIT} = 9;
     write_file( $ENV{CHECK_LOG}, q{} );
