@@ -1559,7 +1559,12 @@ sub _verification_outcome ( $sample, $observations, $entries ) {
 
 sub _check_reused ( $run, $cache, $baseline, $entries ) {
     my @hits         = grep { defined $entries->{$_} && !$entries->{$_}{mutant}->suppressed } sort keys %$entries;
-    my $verification = Test::Mutation::Store::begin_verification( $cache->{path}, \@hits );
+    my $verification =
+      Test::Mutation::Store::begin_verification( $cache->{path}, \@hits, $cache->{generation} );
+    if ( !$verification ) {
+        _retry_cache($run);
+        return;
+    }
     my $sample       = $verification->{ids};
     $run->{listener}->( 'cache_verification_started', { token => $verification->{token}, mutants => [@$sample] } );
     my $observations;
@@ -2017,12 +2022,16 @@ sub _open_cache ( $run, $baseline, $mutants = undef ) {
         $facts{$test} = _original_key( $run, $shared, $test, $record );
     }
     my $ids = $run->{narrowed} && $mutants ? [ map { $_->id } @$mutants ] : undef;
+    my $snapshot = $run->{config}->mutant->@*
+      ? { records => {}, generation => undef }
+      : Test::Mutation::Store::verification_snapshot( $path, $ids );
     return {
-        path    => $path,
-        shared  => $shared,
-        targets => \%target,
-        facts   => \%facts,
-        records => $run->{config}->mutant->@* ? {} : Test::Mutation::Store::load( $path, $ids )
+        path       => $path,
+        shared     => $shared,
+        targets    => \%target,
+        facts      => \%facts,
+        records    => $snapshot->{records},
+        generation => $snapshot->{generation}
     };
 }
 

@@ -589,9 +589,10 @@ PERL
             ids        => [ $other_id, $detected_id ]
         };
         no warnings 'redefine';
-        local *Test::Mutation::Store::begin_verification = sub ( $path, $ids ) {
+        local *Test::Mutation::Store::begin_verification = sub ( $path, $ids, $generation ) {
             is $path,          $cache_path,                      "$label records the sample beside the cached verdicts";
             is [ sort @$ids ], [ sort $detected_id, $other_id ], "$label begins with every reusable verdict";
+            is $generation, 'cache-generation', "$label binds the sample to its loaded cache generation";
             return $verification;
         };
         local *Test::Mutation::Store::finish_verification = sub ( $path, $evidence, $consistent = 1 ) {
@@ -611,7 +612,12 @@ PERL
             $context->{interrupted} = $interrupted;
             return \@fresh;
         };
-        my $result = Test::Mutation::Runner::_check_reused( $run, { path => $cache_path }, {}, \%cached );    ## no critic (Subroutines::ProtectPrivateSubs)
+        my $result = Test::Mutation::Runner::_check_reused(    ## no critic (Subroutines::ProtectPrivateSubs)
+            $run,
+            { path => $cache_path, generation => 'cache-generation' },
+            {},
+            \%cached
+        );
         is $result, $interrupted ? \@fresh : undef,  "$label returns the observations available after interruption";
         is $run->{stats}{verifications}, 4 + @fresh, 'each fresh observation adds one verification';
         is [ sort keys $run->{warnings}->%* ], $mismatch ? [ match qr/\Q$other_id\E/ ] : [],
