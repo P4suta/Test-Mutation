@@ -10,11 +10,20 @@ local $/;
 my $sources = <$input>;
 close $input or die "close $path: $!\n";
 
-my $selected = $sources =~ s{
-    ^\#[ ](https?://snapshot[.]debian[.]org/archive/(debian(?:-security)?)/[0-9]{8}T[0-9]{6}Z)\n
-    ^URIs:[ ]https?://deb[.]debian[.]org/\2$
-}{URIs: $1\nCheck-Valid-Until: no}gmx;
-$selected == 2 or die "expected two matching Debian snapshot sources in $path\n";
+for my $archive (qw(debian debian-security)) {
+    my $selected = $sources =~ s{
+        ^\#[ ](https?://snapshot[.]debian[.]org/archive/\Q$archive\E/[0-9]{8}T[0-9]{6}Z)\n
+        ^URIs:[ ]https?://deb[.]debian[.]org/\Q$archive\E$
+    }{URIs: $1\nCheck-Valid-Until: no}gmx;
+    $selected == 1 or die "expected one $archive snapshot source in $path\n";
+}
+my @repositories = $sources =~ /^(URIs:[^\n]*)$/gm;
+@repositories == 2 or die "expected only the Debian snapshot sources in $path\n";
+for my $repository (@repositories) {
+    $repository =~ m{
+        \AURIs:[ ]https?://snapshot[.]debian[.]org/archive/(?:debian|debian-security)/[0-9]{8}T[0-9]{6}Z\z
+    }x or die "unexpected package source in $path\n";
+}
 
 my ( $output, $temporary ) = File::Temp::tempfile(
     'debian.sources.XXXXXXXX',
