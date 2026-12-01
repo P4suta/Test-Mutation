@@ -106,7 +106,7 @@ sub _cache_verification ( $view, $data, $now ) {
     my $more  = $count > $SAMPLE_IDENTIFIERS ? ', and ' . ( $count - $SAMPLE_IDENTIFIERS ) . ' more' : q{};
     return _message( $view,
             'Cache verification sample '
-          . $data->{seed} . ': '
+          . $data->{token} . ': '
           . _plural( $count, 'verdict' ) . ' ('
           . join( ', ', @shown )
           . "$more)" );
@@ -186,6 +186,6 @@ An optional flag delays the initial log lines until the input copy has been chec
 Returns a listener for the measurement events.
 The estimate uses the elapsed time per completed mutant in the current phase.
 The final position uses the counts from the finished measurement.
-A cache verification line records its reproducible seed and at most eight selected mutant identifiers.
+A cache verification line records its opaque sample token and at most eight selected mutant identifiers.
 
 =cut

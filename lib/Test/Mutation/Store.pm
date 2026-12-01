@@ -35,10 +35,10 @@ my $ORIGINAL = Dict [
     files     => HashRef [ Dict [ traced => Bool, hits => $LINES ] ],
     breakable => HashRef [$LINES]
 ];
-my $ORIGINALS    = Dict [ build => $BUILD, tests => HashRef [$ORIGINAL] ];
-my $CHANGES      = Dict [ build => $BUILD, tests => HashRef [ Maybe [$ORIGINAL] ], reset => Optional [Bool] ];
-my $VERIFICATION = Dict [ seed  => Str, ids => ArrayRef [Str] ];
-my $PENDING      = Dict [ seed  => Str, ids => ArrayRef [Str], inventory => Str ];
+my $ORIGINALS    = Dict [ build    => $BUILD, tests => HashRef [$ORIGINAL] ];
+my $CHANGES      = Dict [ build    => $BUILD, tests => HashRef [ Maybe [$ORIGINAL] ], reset => Optional [Bool] ];
+my $VERIFICATION = Dict [ sequence => Int, token => Str, generation => Str, ids => ArrayRef [Str] ];
+my $PENDING      = Dict [ sequence => Int, token => Str, generation => Str, ids => ArrayRef [Str], inventory => Str ];
 my $VERIFICATION_STATE =
   ( Dict [ sequence => Int, pending => Optional [$PENDING] ] )->where( sub { $_->{sequence} >= 0 } );
 my $RECORD = (
@@ -83,8 +83,19 @@ sub _rotating_sample ( $ids, $sequence ) {
     my $count   = scalar @ordered;
     return [] unless $count;
     my $take   = List::Util::min( $count, List::Util::max( 3, POSIX::ceil( $count / 50 ) ) );
-    my $offset = ( ( $sequence - 1 ) * $take ) % $count;
+    my $offset = ( ( ( $sequence - 1 ) % $count ) * $take ) % $count;
     return [ map { $ordered[ ( $offset + $_ ) % $count ] } 0 .. $take - 1 ];
+}
+
+sub _cache_generation ($db) {
+    my @parts = ('cache verification generation');
+    for my $table (qw(verdict original)) {
+        my $rows = $db->selectall_arrayref("SELECT id,data FROM $table ORDER BY id");
+        push @parts, $table, map { $_->@* } @$rows;
+    }
+    my ($build) = $db->selectrow_array("SELECT data FROM setting WHERE id = 'build'");
+    push @parts, 'build', $build // q{};
+    return Test::Mutation::Store::Key::digest(@parts);
 }
 
 signature_for begin_verification => ( positional => [ Str, ArrayRef [Str] ], returns => $VERIFICATION );
@@ -95,33 +106,51 @@ sub begin_verification ( $path, $ids ) {
     return transaction(
         $db,
         sub {
-            my ($text)  = $db->selectrow_array("SELECT data FROM setting WHERE id = 'cache-verification'");
-            my $state   = _decoded( $text, $VERIFICATION_STATE ) || { sequence => 0 };
-            my $pending = $state->{pending};
-            return { seed => $pending->{seed}, ids => $pending->{ids} }
-              if $pending && $pending->{inventory} eq $inventory;
+            my ($text)     = $db->selectrow_array("SELECT data FROM setting WHERE id = 'cache-verification'");
+            my $state      = _decoded( $text, $VERIFICATION_STATE ) || { sequence => 0 };
+            my $pending    = $state->{pending};
+            my $generation = _cache_generation($db);
+            return {
+                sequence   => $pending->{sequence},
+                token      => $pending->{token},
+                generation => $generation,
+                ids        => $pending->{ids}
+              }
+              if $pending && $pending->{inventory} eq $inventory && $pending->{generation} eq $generation;
 
             my $sequence = $state->{sequence} + 1;
-            my $seed     = Test::Mutation::Store::Key::digest( 'cache verification sample', $inventory, $sequence );
-            $pending = { inventory => $inventory, seed => $seed, ids => _rotating_sample( $ids, $sequence ) };
+            my $token =
+              Test::Mutation::Store::Key::digest( 'cache verification token', $inventory, $generation, $sequence );
+            $pending = {
+                inventory  => $inventory,
+                generation => $generation,
+                sequence   => $sequence,
+                token      => $token,
+                ids        => _rotating_sample( $ids, $sequence )
+            };
             $db->do( 'INSERT OR REPLACE INTO setting VALUES (?,?)',
                 undef, 'cache-verification', $JSON->encode( { sequence => $sequence, pending => $pending } ) );
-            return { seed => $seed, ids => $pending->{ids} };
+            return { sequence => $sequence, token => $token, generation => $generation, ids => $pending->{ids} };
         }
     );
 }
 
-signature_for finish_verification => ( positional => [ Str, Str, Bool, { default => 1 } ], returns => Bool );
+signature_for finish_verification => ( positional => [ Str, $VERIFICATION, Bool, { default => 1 } ], returns => Bool );
 
-sub finish_verification ( $path, $seed, $consistent ) {
+sub finish_verification ( $path, $verification, $consistent ) {
     my $db = database($path);
     return transaction(
         $db,
         sub {
             my ($text) = $db->selectrow_array("SELECT data FROM setting WHERE id = 'cache-verification'");
             my $state = _decoded( $text, $VERIFICATION_STATE ) || { sequence => 0 };
+            return 0 if _cache_generation($db) ne $verification->{generation};
             if ($consistent) {
-                return 0 if !$state->{pending} || $state->{pending}{seed} ne $seed;
+                return 0
+                  if !$state->{pending}
+                  || $state->{pending}{sequence} != $verification->{sequence}
+                  || $state->{pending}{token} ne $verification->{token}
+                  || $state->{pending}{generation} ne $verification->{generation};
             }
             else {
                 _update( $db, {}, [], {}, { build => [], tests => {}, reset => 1 } );
@@ -560,16 +589,19 @@ The seed changes the selection between runs.
 
 =head2 begin_verification
 
-Returns the seed and mutant identifiers of the pending cache verification sample.
+Returns the token, cache content generation, and mutant identifiers of the pending cache verification sample.
 The first call for an inventory records a new sample in the SQLite store.
 A later call returns the same sample until L</finish_verification> completes it.
 Consecutive completed samples cover a stable inventory within the number of samples needed to observe every identifier.
 
 =head2 finish_verification
 
-Completes the pending sample with the supplied seed and returns whether it matched.
-A stale completion leaves a newer pending sample unchanged.
+Completes the pending sample with the evidence returned by L</begin_verification> and reports whether it still applies.
+The sequence identifies the sample for state transitions, while the opaque token identifies it in bounded diagnostics.
+The generation identifies the exact reusable cache content that the sample observed.
+A stale agreement leaves a newer pending sample unchanged.
 Pass a false third argument to reject the sample and atomically invalidate reusable verdicts and baseline observations.
+A rejection still invalidates its generation after an agreement, but cannot invalidate replacement cache content.
 
 =head2 load
 

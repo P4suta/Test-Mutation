@@ -144,12 +144,12 @@ subtest 'cache verification names a bounded identified sample' => sub {
     my $output = q{};
     open my $stream, '>', \$output or die $!;
     my $view = Test::Mutation::Report::Live::listener( $stream, 0, 0, sub { 10 }, 'one processor' );
-    $view->( 'cache_verification_started', { token => 7, mutants => [ map { sprintf 'id%02d', $_ } 1 .. 3 ] } );
-    $view->( 'cache_verification_started', { token => 8, mutants => [ map { sprintf 'id%02d', $_ } 1 .. 12 ] } );
+    $view->( 'cache_verification_started', { token => 'abc123', mutants => [ map { sprintf 'id%02d', $_ } 1 .. 3 ] } );
+    $view->( 'cache_verification_started', { token => 'def456', mutants => [ map { sprintf 'id%02d', $_ } 1 .. 12 ] } );
     close $stream or die $!;
     is $output,
-      "Cache verification sample 7: 3 verdicts (id01, id02, id03)\n"
-      . "Cache verification sample 8: 12 verdicts (id01, id02, id03, id04, id05, id06, id07, id08, and 4 more)\n",
+      "Cache verification sample abc123: 3 verdicts (id01, id02, id03)\n"
+      . "Cache verification sample def456: 12 verdicts (id01, id02, id03, id04, id05, id06, id07, id08, and 4 more)\n",
       'the progress stream records the token and limits the listed identifiers';
 };
 

@@ -1521,11 +1521,28 @@ sub _measurement_jobs ( $run, $mutants, $baseline, $cache, $entries ) {
     };
 }
 
+sub _retry_cache ($run) {
+    $run->{cache_retry}    = 1;
+    $run->{reused}         = 0;
+    $run->{code_of_mutant} = {};
+    return;
+}
+
+sub _complete_verification ( $sample, $observations ) {
+    return 0 if @$sample != @$observations;
+    my %remaining = map { $_ => 1 } @$sample;
+    for my $observation (@$observations) {
+        my $mutant = $observation->{mutant} or return 0;
+        return 0 if !delete $remaining{ $mutant->id };
+    }
+    return !keys %remaining;
+}
+
 sub _check_reused ( $run, $cache, $baseline, $entries ) {
     my @hits         = grep { defined $entries->{$_} && !$entries->{$_}{mutant}->suppressed } sort keys %$entries;
     my $verification = Test::Mutation::Store::begin_verification( $cache->{path}, \@hits );
     my $sample       = $verification->{ids};
-    $run->{listener}->( 'cache_verification_started', { seed => $verification->{seed}, mutants => [@$sample] } );
+    $run->{listener}->( 'cache_verification_started', { token => $verification->{token}, mutants => [@$sample] } );
     my $observations;
     {
         local $run->{listener} = sub { return };
@@ -1535,6 +1552,10 @@ sub _check_reused ( $run, $cache, $baseline, $entries ) {
     }
     $run->{stats}{verifications} += scalar @$observations;
     return $observations if $run->{interrupted};
+    if ( !_complete_verification( $sample, $observations ) ) {
+        _retry_cache($run);
+        return;
+    }
     my $changed_id;
     for my $fresh (@$observations) {
         my $id      = $fresh->{mutant}->id;
@@ -1545,13 +1566,16 @@ sub _check_reused ( $run, $cache, $baseline, $entries ) {
         } qw(status reason by);
         $changed_id //= $id if $changed;
     }
-    Test::Mutation::Store::finish_verification( $cache->{path}, $verification->{seed} );
+    my $completed = Test::Mutation::Store::finish_verification( $cache->{path}, $verification, !defined $changed_id );
     if ( defined $changed_id ) {
-        Test::Mutation::Store::save( $cache->{path}, {}, [], {}, { build => [], tests => {}, reset => 1 } );
         $run->{cache_mismatch} = 1;
         $run->{reused}         = 0;
         $run->{code_of_mutant} = {};
         _warn( $run, Test::Mutation::Message::warning( 'cache-verdict-changed', id => $changed_id ) );
+        return;
+    }
+    if ( !$completed ) {
+        _retry_cache($run);
         return;
     }
     $run->{listener}->( 'mutant', $entries->{$_} ) for @hits;
@@ -1570,7 +1594,7 @@ sub _mutants ( $run, $mutants, $baseline, $sample_only = 0 ) {
             return [] if $baseline->{failures}->@*;
             $cache = _open_cache( $run, $baseline, $mutants );
         }
-        if ( $run->{cache_mismatch} || $interrupted ) {
+        if ( $run->{cache_mismatch} || $run->{cache_retry} || $interrupted ) {
             %entry_of = ();
             $next_job = _measurement_jobs( $run, $mutants, $baseline, undef, \%entry_of );
         }
@@ -2537,7 +2561,7 @@ An inconclusive trial starts the ordinary test order from a clean workspace with
 The listener receives C<phase> with its name and time, C<resolved>, C<copy_started>, C<copy_finished>, C<baseline_started>, C<baseline_test>, C<baseline_finished>, C<cache_verification_started>, C<mutants_started>, C<mutant_finished>, C<mutants_finished>, C<tick>, and C<finished>.
 The original C<analyzed>, C<baseline>, and C<mutant> notifications remain available.
 With C<report_mutant_starts>, the listener receives C<mutant_started> with the mutant when it enters the active schedule.
-The cache verification event gives its reproducible seed and ordered mutant identifiers before measurement starts.
+The cache verification event gives its sample token and ordered mutant identifiers before measurement starts.
 The final event contains the measurement tally.
 Each C<phase> event gives the stage name and its start time.
 

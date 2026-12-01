@@ -155,7 +155,7 @@ PERL
     is $resumed->reused, scalar @ids, 'the interrupt preserves the previously completed cache';
     is [ map { $_->{status} } $resumed->entries->@* ], [ ('Killed') x @ids ], 'a new run verifies the cached results';
     my $later = Test::Mutation::Store::begin_verification( $path, \@ids );
-    isnt $later->{seed}, $pending->{seed}, 'the resumed verification completes the pending sample';
+    isnt $later->{token}, $pending->{token}, 'the resumed verification completes the pending sample';
 };
 
 done_testing;
