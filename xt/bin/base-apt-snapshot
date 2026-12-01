@@ -12,16 +12,16 @@ close $input or die "close $path: $!\n";
 
 for my $archive (qw(debian debian-security)) {
     my $selected = $sources =~ s{
-        ^\#[ ](https?://snapshot[.]debian[.]org/archive/\Q$archive\E/[0-9]{8}T[0-9]{6}Z)\n
+        ^\#[ ]https?://snapshot[.]debian[.]org(/archive/\Q$archive\E/[0-9]{8}T[0-9]{6}Z)\n
         ^URIs:[ ]https?://deb[.]debian[.]org/\Q$archive\E$
-    }{URIs: $1\nCheck-Valid-Until: no}gmx;
+    }{URIs: https://snapshot.debian.org$1\nCheck-Valid-Until: no}gmx;
     $selected == 1 or die "expected one $archive snapshot source in $path\n";
 }
 my @repositories = $sources =~ /^(URIs:[^\n]*)$/gm;
 @repositories == 2 or die "expected only the Debian snapshot sources in $path\n";
 for my $repository (@repositories) {
     $repository =~ m{
-        \AURIs:[ ]https?://snapshot[.]debian[.]org/archive/(?:debian|debian-security)/[0-9]{8}T[0-9]{6}Z\z
+        \AURIs:[ ]https://snapshot[.]debian[.]org/archive/(?:debian|debian-security)/[0-9]{8}T[0-9]{6}Z\z
     }x or die "unexpected package source in $path\n";
 }
 
