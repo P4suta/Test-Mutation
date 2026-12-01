@@ -44,6 +44,8 @@ ok scalar( grep { $_ eq 'mise run check-ci-interpreters' } $tasks->{'release-com
 
 my $driver      = $workflow->{jobs}{driver} || {};
 my $driver_step = $driver->{steps}[-1] || {};
+my ($driver_checkout) = grep { ( $_->{uses} || q{} ) =~ m{\Aactions/checkout@} } $driver->{steps}->@*;
+is $driver_checkout->{with}{'fetch-depth'}, 0, 'the hosted driver bundle includes every commit object';
 is $driver_step->{run}, 'perl xt/bin/check-ci-interpreters driver "$CHECK_PERL"',
   'the hosted driver uses the isolated interpreter runner';
 is $driver_step->{env}{CHECK_COMMAND},
