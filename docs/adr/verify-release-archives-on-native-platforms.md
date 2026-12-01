@@ -15,6 +15,8 @@ The shared Linux-container task can't validate macOS.
 
 Run `verify-install-linux` in the private Linux container, then upload its archive as an immutable Actions artifact.
 On macOS and Windows, download the artifact by ID, verify its Linux-recorded SHA-256, and run native `verify-install` with the same bytes.
+Use cpanm `--notest` with the selected mirror.
+`make disttest` owns distribution tests, and the probe checks installed module origins, command, and API behavior.
 
 ## Alternatives
 
@@ -28,5 +30,5 @@ Linux remains isolated while macOS and Windows gain native coverage without loca
 ## Confirmation
 
 Reject a release workflow unless both native jobs depend on the Linux artifact ID and SHA-256.
-Require each native installation check to consume the exact uploaded archive.
+Require each native check to consume the uploaded archive, skip dependency tests, and exercise the installed driver.
 Revisit when every hosted runner can isolate its native operating system.
