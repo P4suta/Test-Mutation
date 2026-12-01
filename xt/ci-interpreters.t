@@ -15,6 +15,10 @@ my @gate_steps = @{ $gate->{steps} || [] };
 my ($qemu)     = grep { ( $_->{uses} || q{} ) =~ m{\Adocker/setup-qemu-action@[0-9a-f]{40}\z} } @gate_steps;
 ok defined $qemu, 'the hosted component gate pins QEMU emulation to an immutable action';
 is $qemu->{if}, q{matrix.task == 'check-components'}, 'only the component gate installs architecture emulation';
+is $qemu->{with}{image},
+  'docker.io/tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0',
+  'the privileged binfmt installer is immutable';
+is $qemu->{with}{platforms}, 'arm64', 'the hosted gate registers only the additional architecture it builds';
 
 my $windows = $workflow->{jobs}{windows} || {};
 is $windows->{'runs-on'}, 'windows-2025', 'the installed Windows driver runs on a native host';
