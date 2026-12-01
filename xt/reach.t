@@ -183,10 +183,10 @@ is [ sort keys $distribution->{on}->%* ], [qw(workflow_call workflow_dispatch)],
   'controllers and manual rehearsals run the release checks';
 my @mac     = grep { $_->{'runs-on'} =~ /\Amacos-/ } values $distribution->{jobs}->%*;
 my @install = grep {
-    my %steps = map { $_->{run} => 1 } grep { defined $_->{run} } $_->{steps}->@*;
-    $steps{'mise run dist'} && $steps{'mise run verify-install'}
+    my $commands = join "\n", map { $_->{run} } grep { defined $_->{run} } $_->{steps}->@*;
+    $commands =~ /TEST_MUTATION_DISTRIBUTION=.*\bmise run verify-install\b/s
 } @mac;
-ok scalar @install, 'a macOS job builds and installs the distribution';
+ok scalar @install, 'a macOS job installs the shared distribution';
 
 my @driver_commands = driver_commands( $workflow->{jobs}{driver}{steps}->@* );
 my $driver          = proves(@driver_commands);
