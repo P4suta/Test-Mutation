@@ -35,16 +35,21 @@ case "${digest}" in
 esac
 
 run_private() {
+	set -- --entrypoint sh "${image}" -ec 'mkdir -p /work/home /work/tmp; exec "$@"' sh "$@"
+	if [ "${TEST_MUTATION_REQUIRE+x}" = x ]; then
+		set -- --env TEST_MUTATION_REQUIRE "$@"
+	fi
+	if [ "${DISCOVERY_TIER+x}" = x ]; then
+		set -- --env DISCOVERY_TIER "$@"
+	fi
+	if [ "${DISCOVERY_SEED+x}" = x ]; then
+		set -- --env DISCOVERY_SEED "$@"
+	fi
+	if [ "${TEST_MUTATION_DISTRIBUTION+x}" = x ]; then
+		set -- --env TEST_MUTATION_DISTRIBUTION "$@"
+	fi
 	if [ "${common}" != "${root}" ] && [ "${common#"${root}"/}" = "${common}" ]; then
-		exec docker run --init --rm --network=none --read-only --cap-drop=ALL \
-			--security-opt=no-new-privileges --user=1000:1000 \
-			--cpus=3 --memory=4g --memory-swap=4g --pids-limit=1024 \
-			--tmpfs /work:exec,size=3g,uid=1000,gid=1000,mode=0755 \
-			--tmpfs /tmp:exec,size=512m,mode=1777 \
-			--mount "type=bind,source=${root},target=/repo,readonly" \
-			--mount "type=bind,source=${common},target=${common},readonly" \
-			--workdir /repo --env TEST_MUTATION_CAPTURE_ISOLATED=1 \
-			--entrypoint sh "${image}" -ec 'mkdir -p /work/home /work/tmp; exec "$@"' sh "$@"
+		set -- --mount "type=bind,source=${common},target=${common},readonly" "$@"
 	fi
 	exec docker run --init --rm --network=none --read-only --cap-drop=ALL \
 		--security-opt=no-new-privileges --user=1000:1000 \
@@ -53,7 +58,7 @@ run_private() {
 		--tmpfs /tmp:exec,size=512m,mode=1777 \
 		--mount "type=bind,source=${root},target=/repo,readonly" \
 		--workdir /repo --env TEST_MUTATION_CAPTURE_ISOLATED=1 \
-		--entrypoint sh "${image}" -ec 'mkdir -p /work/home /work/tmp; exec "$@"' sh "$@"
+		"$@"
 }
 
 run_private "$@"
