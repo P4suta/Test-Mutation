@@ -704,6 +704,70 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
       'the Perl end_job method remains linked to whole-Job cleanup';
 };
 
+subtest 'cache verification supplies source-bound proof rules' => sub {
+    ok exists $source{Store}, 'the reusable cache store is included';
+    my $store =
+      exists $source{Store} ? $source{Store} : Test::Mutation::Source::read_bytes('lib/Test/Mutation/Store.pm');
+    my $cache_rules = ProofRules::cache_verification_lean( $store, $source{Runner} );
+    like $cache_rules, qr/namespace CacheVerificationRules/, 'cache verification has a separate rule namespace';
+    for my $rule (
+        qw(boundedRotation generationCoversReusableContent verificationUsesSerializedTransaction pendingReplayRequiresGeneration agreementRequiresCurrentPending mismatchRequiresCurrentGeneration rejectionIsAtomic completeSampleRequired mismatchDominatesMalformed publicationRequiresAcceptedAgreement staleCompletionRetriesWithoutCache)
+      )
+    {
+        like $cache_rules, qr/def \Q$rule\E : Bool := true/, "$rule is bound to the production source";
+    }
+
+    for my $case (
+        [
+            boundedRotation => 'Store',
+            'my $offset = ( ( ( $sequence - 1 ) % $count ) * $take ) % $count;',
+            'my $offset = ( ( $sequence - 1 ) * $take ) % $count;'
+        ],
+        [ generationCoversReusableContent => 'Store', 'qw(verdict original)', 'qw(verdict)' ],
+        [
+            verificationUsesSerializedTransaction => 'Store',
+            'sqlite_use_immediate_transaction => 1,', 'sqlite_use_immediate_transaction => 0,'
+        ],
+        [
+            pendingReplayRequiresGeneration => 'Store',
+            '$pending->{generation} eq $generation', '$pending->{generation} ne $generation'
+        ],
+        [
+            agreementRequiresCurrentPending => 'Store',
+            '$state->{pending}{token} ne $verification->{token}', '$state->{pending}{token} eq $verification->{token}'
+        ],
+        [
+            mismatchRequiresCurrentGeneration => 'Store',
+            '_cache_generation($db) ne $verification->{generation}',
+            '_cache_generation($db) eq $verification->{generation}'
+        ],
+        [
+            rejectionIsAtomic => 'Store',
+            '_update( $db, {}, [], {}, { build => [], tests => {}, reset => 1 } );',
+            '_update( $db, {}, undef, {}, undef );'
+        ],
+        [ completeSampleRequired => 'Runner', '$valid && !keys %remaining', '$valid || !keys %remaining' ],
+        [
+            mismatchDominatesMalformed => 'Runner',
+            'if ( defined $changed_id ) {', 'if ( defined $changed_id && $outcome->{complete} ) {'
+        ],
+        [ publicationRequiresAcceptedAgreement => 'Runner', 'if ( !$completed ) {', 'if ($completed) {' ],
+        [
+            staleCompletionRetriesWithoutCache => 'Runner',
+            '$run->{cache_mismatch} || $run->{cache_retry} || $interrupted',
+            '$run->{cache_mismatch} || $interrupted'
+        ],
+      )
+    {
+        my ( $rule, $module, $before, $after ) = @$case;
+        my ( $altered_store, $altered_runner ) = ( $store, $source{Runner} );
+        my $altered = $module eq 'Store' ? \$altered_store : \$altered_runner;
+        $$altered =~ s/\Q$before\E/$after/ or die "$rule counterexample did not change its source decision";
+        like ProofRules::cache_verification_lean( $altered_store, $altered_runner ),
+          qr/def \Q$rule\E : Bool := false/, "$rule counterexample reaches Lean";
+    }
+};
+
 subtest 'proofs have independent generated inputs' => sub {
     my $directory = File::Temp::tempdir( CLEANUP => 1 );
     is system( $^X, 'xt/bin/measurement-proof-rules', $directory ), 0,
