@@ -297,6 +297,16 @@ class Pause(unittest.TestCase):
                     [("GET", PUBLISHED), ("GET", MODULE)],
                 )
 
+    def test_public_archive_without_an_index_never_repeats_the_post(self):
+        self.server.replies[PUBLISHED] = (200, CONTENT)
+        self.server.replies[MODULE] = (404, b"")
+        result = self.run_adapter("publish", self.archive, DIGEST, token=TOKEN)
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertEqual(
+            [(method, path) for method, path, _, _ in self.server.requests],
+            [("GET", PUBLISHED), ("GET", MODULE)],
+        )
+
     def test_missing_archive_is_distinct_from_a_conflicting_upload_or_provider_error(
         self,
     ):
