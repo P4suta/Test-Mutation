@@ -42,6 +42,12 @@ The numeric proof bounds positive targets and their negated process groups using
 The model assumes POSIX session creation and process group membership as reported by the kernel.
 The supervisor is the sole reaper of its command.
 The controller reads the command result from the socket.
+Descriptor readiness is advisory, so the supervisor reads its event descriptors without blocking.
+An interrupted or stale readiness result with no data returns to exact child observation.
+The source rule requires nonblocking descriptor flags and retries interrupted flag operations.
+It distinguishes `EAGAIN` from EOF.
+The Lean state model proves that false readiness returns to observation rather than a blocked state.
+Its counterexample removes the nonblocking boundary and must fail that theorem.
 When another thread reaps children of the controller, the wait proof establishes the numeric bounds of the PID.
 Tests exercise real sockets and workspace leases.
 Substitutes for process calls check external reaping and reject invalid targets without sending signals.
