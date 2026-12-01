@@ -206,9 +206,14 @@ run = [
   "prove -l xt/release-publish",
 ]
 
+[tasks.campaign-architectures]
+description = "Build hosted gate tools on every supported container architecture"
+run = "sh xt/bin/check-campaign-architectures"
+
 [tasks.check-components]
 description = "Run component tests, discovery, structural checks, and audits"
 depends = [
+  "campaign-architectures",
   "capture-isolation",
   "test",
   "test-shim",
