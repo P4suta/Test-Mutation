@@ -58,6 +58,11 @@ my $record = {
     duration  => 1,
     code      => undef
 };
+
+sub begin_verification ( $path, $ids ) {
+    my $snapshot = Test::Mutation::Store::verification_snapshot( $path, $ids );
+    return Test::Mutation::Store::begin_verification( $path, $ids, $snapshot->{generation} );
+}
 Test::Mutation::Store::save( "$directory/cache.json", { first  => $record } );
 Test::Mutation::Store::save( $database,               { second => $record } );
 is Test::Mutation::Store::load($database), { first => $record, second => $record },
@@ -339,7 +344,7 @@ subtest 'concurrent verification outcomes serialize by cache generation' => sub 
         }
     };
     Test::Mutation::Store::save( $path, { observed => $record }, undef, {}, $originals );
-    my $evidence = Test::Mutation::Store::begin_verification( $path, ['observed'] );
+    my $evidence = begin_verification( $path, ['observed'] );
     my @finishers;
     for my $consistent ( 1, 0 ) {
         my $pid = IPC::Open2::open2( my $ready, my $start, $^X, '-Ilib', '-Iblib/arch', __FILE__,
@@ -368,7 +373,7 @@ subtest 'concurrent verification outcomes serialize by cache generation' => sub 
     is Test::Mutation::Store::load($path), {}, 'the serialized outcomes leave no reusable verdict';
     is Test::Mutation::Store::originals($path), { build => [], tests => {} },
       'the serialized mismatch removes the reusable baseline';
-    isnt Test::Mutation::Store::begin_verification( $path, ['observed'] ), $evidence,
+    isnt begin_verification( $path, ['observed'] ), $evidence,
       'the invalidated generation has no pending sample to revive';
 };
 

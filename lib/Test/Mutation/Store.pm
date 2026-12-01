@@ -61,6 +61,7 @@ my $RECORD = (
         Test::Mutation::Status::fits( $_->{status}, $_->{reason} ) && defined( $_->{path} ) == defined( $_->{source} );
     }
 );
+my $SNAPSHOT = Dict [ records => HashRef [$RECORD], generation => Str ];
 
 signature_for format_version => ( positional => [], returns => Int );
 
@@ -98,24 +99,38 @@ sub _cache_generation ($db) {
     return Test::Mutation::Store::Key::digest(@parts);
 }
 
-signature_for begin_verification => ( positional => [ Str, ArrayRef [Str] ], returns => $VERIFICATION );
+signature_for verification_snapshot => ( positional => [ Str, Maybe [ ArrayRef [Str] ] ], returns => $SNAPSHOT );
 
-sub begin_verification ( $path, $ids ) {
+sub verification_snapshot ( $path, $ids ) {
+    my $db = database($path);
+    return transaction(
+        $db,
+        sub {
+            return { records => _stored( $db, 'verdict', $ids ), generation => _cache_generation($db) };
+        }
+    );
+}
+
+signature_for begin_verification =>
+  ( positional => [ Str, ArrayRef [Str], Str ], returns => Maybe [$VERIFICATION] );
+
+sub begin_verification ( $path, $ids, $expected_generation ) {
     my $inventory = Test::Mutation::Store::Key::digest( 'cache verification inventory', sort @$ids );
     my $db        = database($path);
-    return transaction(
+    my $result = transaction(
         $db,
         sub {
             my ($text)     = $db->selectrow_array("SELECT data FROM setting WHERE id = 'cache-verification'");
             my $state      = _decoded( $text, $VERIFICATION_STATE ) || { sequence => 0 };
             my $pending    = $state->{pending};
             my $generation = _cache_generation($db);
-            return {
+            return [] if $generation ne $expected_generation;
+            return [{
                 sequence   => $pending->{sequence},
                 token      => $pending->{token},
                 generation => $generation,
                 ids        => $pending->{ids}
-              }
+              }]
               if $pending && $pending->{inventory} eq $inventory && $pending->{generation} eq $generation;
 
             my $sequence = $state->{sequence} + 1;
@@ -130,9 +145,10 @@ sub begin_verification ( $path, $ids ) {
             };
             $db->do( 'INSERT OR REPLACE INTO setting VALUES (?,?)',
                 undef, 'cache-verification', $JSON->encode( { sequence => $sequence, pending => $pending } ) );
-            return { sequence => $sequence, token => $token, generation => $generation, ids => $pending->{ids} };
+            return [{ sequence => $sequence, token => $token, generation => $generation, ids => $pending->{ids} }];
         }
     );
+    return $result->[0];
 }
 
 signature_for finish_verification => ( positional => [ Str, $VERIFICATION, Bool, { default => 1 } ], returns => Bool );
@@ -588,9 +604,15 @@ Returns the schema version included in the measurement fingerprint.
 Selects one reusable verdict for every fifty, rounded up, with at least three when available.
 The seed changes the selection between runs.
 
+=head2 verification_snapshot
+
+Returns requested reusable verdicts and their cache content generation from one SQLite transaction snapshot.
+
 =head2 begin_verification
 
 Returns the token, cache content generation, and mutant identifiers of the pending cache verification sample.
+The required third argument is the generation returned by L</verification_snapshot>.
+Returns C<undef> without changing pending state when cache content changed after the snapshot.
 The first call for an inventory records a new sample in the SQLite store.
 A later call returns the same sample until L</finish_verification> completes it.
 Consecutive completed samples cover a stable inventory within one rotation while its cache content is unchanged.

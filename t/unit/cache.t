@@ -39,6 +39,11 @@ sub record (%fields) {
     };
 }
 
+sub begin_verification ( $path, $ids ) {
+    my $snapshot = Test::Mutation::Store::verification_snapshot( $path, $ids );
+    return Test::Mutation::Store::begin_verification( $path, $ids, $snapshot->{generation} );
+}
+
 {
     my $path            = "$dir/first/measurement.sqlite";
     my $completed       = record( path => 'lib/Calc.pm', source => 'measured' );
@@ -186,24 +191,24 @@ subtest 'verification samples vary by seed and include one verdict per fifty' =>
 subtest 'an interrupted verification repeats its exact pending sample' => sub {
     my $path  = "$dir/verification/measurement.sqlite";
     my @ids   = map { sprintf '%012x', $_ } 1 .. 151;
-    my $first = Test::Mutation::Store::begin_verification( $path, \@ids );
+    my $first = begin_verification( $path, \@ids );
     is scalar $first->{ids}->@*, 4, 'the pending sample keeps the verification size';
-    is Test::Mutation::Store::begin_verification( $path, [ reverse @ids ] ), $first,
+    is begin_verification( $path, [ reverse @ids ] ), $first,
       'the same inventory repeats the pending token, generation, and identifiers';
 
     my @changed = ( @ids[ 1 .. $#ids ], 'ffffffffffff' );
-    my $next    = Test::Mutation::Store::begin_verification( $path, \@changed );
+    my $next    = begin_verification( $path, \@changed );
     isnt $next->{token},    $first->{token},      'a changed inventory replaces the pending sample';
     is $next->{generation}, $first->{generation}, 'inventory selection does not change cache content identity';
     my %available = map { $_ => 1 } @changed;
     ok !grep( { !$available{$_} } $next->{ids}->@* ), 'the replacement contains only current identifiers';
     ok !Test::Mutation::Store::finish_verification( $path, $first ), 'a stale completion cannot clear the replacement';
-    is Test::Mutation::Store::begin_verification( $path, \@changed ), $next,
+    is begin_verification( $path, \@changed ), $next,
       'the replacement remains pending after stale completion';
 
     ok Test::Mutation::Store::finish_verification( $path,  $next ), 'the current sample completes once';
     ok !Test::Mutation::Store::finish_verification( $path, $next ), 'completion is idempotent';
-    my $later = Test::Mutation::Store::begin_verification( $path, \@changed );
+    my $later = begin_verification( $path, \@changed );
     isnt $later->{token}, $next->{token}, 'the next completed cycle advances to another token';
 };
 
@@ -211,26 +216,26 @@ subtest 'verification outcomes apply only to their observed cache generation' =>
     my $late_path = "$dir/late-rejection/measurement.sqlite";
     my $record    = record( path => 'lib/Changed.pm', source => 'observed' );
     Test::Mutation::Store::save( $late_path, { aaaaaaaaaaaa => $record } );
-    my $accepted = Test::Mutation::Store::begin_verification( $late_path, ['aaaaaaaaaaaa'] );
+    my $accepted = begin_verification( $late_path, ['aaaaaaaaaaaa'] );
     ok Test::Mutation::Store::finish_verification( $late_path, $accepted ), 'an agreement completes its sample';
-    my $pending = Test::Mutation::Store::begin_verification( $late_path, ['aaaaaaaaaaaa'] );
+    my $pending = begin_verification( $late_path, ['aaaaaaaaaaaa'] );
     ok Test::Mutation::Store::finish_verification( $late_path, $accepted, 0 ),
       'a late rejection invalidates the cache generation that it observed';
     is Test::Mutation::Store::load($late_path), {}, 'a late rejection removes a known-bad cached verdict';
-    isnt Test::Mutation::Store::begin_verification( $late_path, ['aaaaaaaaaaaa'] ), $pending,
+    isnt begin_verification( $late_path, ['aaaaaaaaaaaa'] ), $pending,
       'a late rejection clears a pending sample of the invalidated generation';
 
     my $changed_path = "$dir/changed-generation/measurement.sqlite";
     Test::Mutation::Store::save( $changed_path, { aaaaaaaaaaaa => $record } );
-    my $stale   = Test::Mutation::Store::begin_verification( $changed_path, ['aaaaaaaaaaaa'] );
+    my $stale   = begin_verification( $changed_path, ['aaaaaaaaaaaa'] );
     my $updated = { aaaaaaaaaaaa => { %$record, inputs => 'updated' } };
     Test::Mutation::Store::save( $changed_path, $updated );
-    my $current = Test::Mutation::Store::begin_verification( $changed_path, ['aaaaaaaaaaaa'] );
+    my $current = begin_verification( $changed_path, ['aaaaaaaaaaaa'] );
     isnt $current->{generation}, $stale->{generation}, 'a cache update changes its content generation';
     ok !Test::Mutation::Store::finish_verification( $changed_path, $stale, 0 ),
       'a rejection cannot invalidate another cache generation';
     is Test::Mutation::Store::load($changed_path), $updated, 'a stale rejection preserves replacement verdicts';
-    is Test::Mutation::Store::begin_verification( $changed_path, ['aaaaaaaaaaaa'] ), $current,
+    is begin_verification( $changed_path, ['aaaaaaaaaaaa'] ), $current,
       'a stale rejection preserves the replacement pending sample';
 };
 
@@ -267,7 +272,7 @@ subtest 'rejecting a sample invalidates verdicts and pending state atomically' =
     };
     my $originals = { build => [ 'perl', 'Makefile.PL' ], tests => { 't/a.t' => $original } };
     Test::Mutation::Store::save( $path, $records, undef, {}, $originals );
-    my $pending = Test::Mutation::Store::begin_verification( $path, [ keys %$records ] );
+    my $pending = begin_verification( $path, [ keys %$records ] );
     my $db      = Test::Mutation::Store::database($path);
     $db->do(
         q{CREATE TRIGGER reject_verification_finish BEFORE INSERT ON setting WHEN NEW.id = 'cache-verification' AND instr(NEW.data, 'pending') = 0 BEGIN SELECT RAISE(ABORT,'rejected finish'); END}
@@ -276,7 +281,7 @@ subtest 'rejecting a sample invalidates verdicts and pending state atomically' =
       'a failed invalidation reports its database error';
     is Test::Mutation::Store::load($path),      $records,   'rollback keeps every verdict';
     is Test::Mutation::Store::originals($path), $originals, 'rollback keeps the baseline observations and build';
-    is Test::Mutation::Store::begin_verification( $path, [ keys %$records ] ), $pending,
+    is begin_verification( $path, [ keys %$records ] ), $pending,
       'rollback keeps the exact pending sample';
     $db->do('DROP TRIGGER reject_verification_finish');
     ok Test::Mutation::Store::finish_verification( $path, $pending, 0 ),
@@ -291,13 +296,13 @@ subtest 'completed samples cover a stable inventory within one rotation' => sub 
     my @ids    = map { sprintf '%012x', $_ } 1 .. 151;
     my $cycles = 38;
     for ( 1 .. 7 ) {
-        my $sample = Test::Mutation::Store::begin_verification( $path, \@ids );
+        my $sample = begin_verification( $path, \@ids );
         Test::Mutation::Store::finish_verification( $path, $sample );
     }
     for my $round ( 1, 2 ) {
         my %seen;
         for ( 1 .. $cycles ) {
-            my $sample = Test::Mutation::Store::begin_verification( $path, \@ids );
+            my $sample = begin_verification( $path, \@ids );
             $seen{$_} = 1 for $sample->{ids}->@*;
             Test::Mutation::Store::finish_verification( $path, $sample );
         }
