@@ -198,6 +198,10 @@ subtest 'the local release tasks run a cold measurement in a bounded container' 
       'installed-driver verification uses the private campaign launcher';
     is $tasks->{'record-release-check'}{run}, 'sh xt/bin/record-release-check',
       'the recording task executes the checked release script';
+    is $tasks->{'campaign-architectures'}{run}, 'sh xt/bin/check-campaign-architectures',
+      'one maintained task builds every campaign package architecture';
+    ok scalar grep( { $_ eq 'campaign-architectures' } $tasks->{'check-components'}{depends}->@* ),
+      'the local pull-request gate checks both campaign architectures';
     is $tasks->{check}{run}, [ 'mise run check-components', 'mise run e2e' ],
       'one local machine runs the separately hosted CI jobs without resource contention';
     my @release = $tasks->{'release-gate'}{run}->@*;
@@ -272,8 +276,20 @@ SH
 subtest 'the private campaign launcher denies host authority' => sub {
     my $launcher = Test::Mutation::Source::read_bytes('xt/bin/run-in-private-container');
     my $image    = Test::Mutation::Source::read_bytes('xt/realworld/Dockerfile');
+    my $architecture_check =
+      -f 'xt/bin/check-campaign-architectures'
+      ? Test::Mutation::Source::read_bytes('xt/bin/check-campaign-architectures')
+      : q{};
     like $launcher,   qr/docker build --quiet --target campaign\b/, 'the launcher selects the campaign image';
     like $image,      qr/^FROM measure-self AS campaign$/m,         'the campaign extends the measured environment';
+    like $image, qr/^FROM perl\@sha256:[0-9a-f]{64} AS hosted-gate-tools$/m,
+      'the package check is independent of the Perl dependency build';
+    like $image, qr/^FROM hosted-gate-tools AS tool$/m, 'every hosted test image inherits the checked packages';
+    like $architecture_check, qr/for platform in linux\/amd64 linux\/arm64/,
+      'the package check names both supported container architectures';
+    like $architecture_check,
+      qr/docker build --quiet --platform "\$\{platform\}" --target hosted-gate-tools --file xt\/realworld\/Dockerfile [.]$/,
+      'each architecture builds through package installation';
     like $image,      qr/^COPY xt\/bin\/base-apt-snapshot \/usr\/local\/bin\/base-apt-snapshot$/m,
       'the campaign includes the checked snapshot selector';
     like $image, qr/\bbase-apt-snapshot \/etc\/apt\/sources[.]list[.]d\/debian[.]sources\b/,
