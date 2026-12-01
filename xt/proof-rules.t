@@ -14,6 +14,8 @@ my %source = ProofRules::sources()->%*;
 my $rules  = ProofRules::lean( \%source );
 like $rules, qr/position % width == part - 1/, 'the one-based shard filter determines the lane';
 like $rules, qr/¬ \(outstanding ≥ jobs\)/,     'the returned capacity guard prevents one more admission at the limit';
+like $rules, qr/def readinessRetrySafe : Bool := true/,
+  'the supervisor retries observation after a nonblocking readiness read';
 
 subtest 'the checked rules reject changes to the production decisions' => sub {
     my %changed = %source;
@@ -122,6 +124,14 @@ subtest 'the source check follows the supervisor and its direct child' => sub {
     $changed{Signals} =~ s/kill \$signal, \$pid/kill \$signal, \$\$/ or die 'missing signal recipient';
     like dies { ProofRules::lean( \%changed ) }, qr/inherited signal target/,
       'an inherited handler must signal the checked recipient';
+};
+
+subtest 'false readiness cannot enter a blocking read' => sub {
+    my %changed = %source;
+    $changed{'Pool/Posix'} =~ s/_nonblocking\(\$handle\)/defined fileno(\$handle)/
+      or die 'missing readiness boundary';
+    like ProofRules::lean( \%changed ), qr/def readinessRetrySafe : Bool := false/,
+      'a blocking readiness read reaches the formal counterexample';
 };
 
 subtest 'the POSIX handler reaches its checked recipient before relaying the signal' => sub {
@@ -685,7 +695,7 @@ subtest 'bounded capture proofs have independent generated inputs' => sub {
     is system( $^X, 'xt/bin/measurement-proof-rules', $directory ), 0,
       'the proof input generator accepts the bounded capture source';
     for my $name (
-        qw(BoundedProcessCaptureRules OverRetainedCaptureRead GrowingCaptureBudget MissedCaptureOverflow PositiveCaptureGroup UnconfirmedCaptureGroup ReapedCaptureGroup LateCaptureRegistration StartupConfirmedChild StartupUnconfirmedGroup UnreapedStartupFailure PrematureSupervisorObservation MissingWorkerStatusStop MissingWorkerStatusChannel PrematureSupervisorReap UnwaitedWorkerStatus ReleasedSupervisorToken WallClockCaptureDeadline UnboundedCaptureCleanup UnboundedOwnershipHandshake BlockingCaptureReap IndependentStartupReapDeadline IndependentFinishReapDeadline IndependentActiveReapDeadline LatchedFailedStartupStop EarlyEintrReapRetry UnboundedStartupObservation ReleasedWorkerBeforeOwnership MissingCaptureSubreaper BypassedDescendantCleanup StatusBeforeDescendantDrain GroupTargetedDescendantCleanup IncompleteDescendantDrain BlockingDescendantDrain WallClockDescendantDrain UnconfirmedCaptureSubreaper BoundedWindowsProcessCaptureRules OverRetainedWindowsRead GrowingWindowsBudget WallClockWindowsDeadline MissedWindowsOverflowEnd MissedWindowsDeadlineEnd MissedWindowsRootExitEnd UnboundedWindowsStreamCleanup RootOnlyWindowsJobStop MissingExtendedStartupInfo RetrylessWindowsJobStop MissingWindowsCompletionEvent UnboundedWindowsCallbackWait BlockingWindowsOverlappedObservation UnboundedWindowsEventWait PerStreamWindowsReleaseDeadline FreedFailedWindowsUnregister FreedFailedWindowsStreamQuiesce BreakawayWindowsJob)
+        qw(BlockingReadinessRead BoundedProcessCaptureRules OverRetainedCaptureRead GrowingCaptureBudget MissedCaptureOverflow PositiveCaptureGroup UnconfirmedCaptureGroup ReapedCaptureGroup LateCaptureRegistration StartupConfirmedChild StartupUnconfirmedGroup UnreapedStartupFailure PrematureSupervisorObservation MissingWorkerStatusStop MissingWorkerStatusChannel PrematureSupervisorReap UnwaitedWorkerStatus ReleasedSupervisorToken WallClockCaptureDeadline UnboundedCaptureCleanup UnboundedOwnershipHandshake BlockingCaptureReap IndependentStartupReapDeadline IndependentFinishReapDeadline IndependentActiveReapDeadline LatchedFailedStartupStop EarlyEintrReapRetry UnboundedStartupObservation ReleasedWorkerBeforeOwnership MissingCaptureSubreaper BypassedDescendantCleanup StatusBeforeDescendantDrain GroupTargetedDescendantCleanup IncompleteDescendantDrain BlockingDescendantDrain WallClockDescendantDrain UnconfirmedCaptureSubreaper BoundedWindowsProcessCaptureRules OverRetainedWindowsRead GrowingWindowsBudget WallClockWindowsDeadline MissedWindowsOverflowEnd MissedWindowsDeadlineEnd MissedWindowsRootExitEnd UnboundedWindowsStreamCleanup RootOnlyWindowsJobStop MissingExtendedStartupInfo RetrylessWindowsJobStop MissingWindowsCompletionEvent UnboundedWindowsCallbackWait BlockingWindowsOverlappedObservation UnboundedWindowsEventWait PerStreamWindowsReleaseDeadline FreedFailedWindowsUnregister FreedFailedWindowsStreamQuiesce BreakawayWindowsJob)
       )
     {
         my $path = "$directory/$name.lean";
@@ -708,6 +718,7 @@ subtest 'bounded capture proofs have independent generated inputs' => sub {
     like $checker, qr/BoundedWindowsProcessCaptureRules/,     'the checker compiles the Windows source rules';
     like $checker, qr/BoundedWindowsProcessCaptureContracts/, 'the checker replays the Windows contracts';
     like $checker, qr/MissingExtendedStartupInfo/,            'the checker rejects an inactive creation attribute list';
+    like $checker, qr/BlockingReadinessRead/,                 'the checker rejects a blocking readiness read';
     like $checker, qr/RetrylessWindowsJobStop/,               'the checker rejects an active-process polling exit';
     like $checker, qr/BreakawayWindowsJob/,                   'the checker rejects a Job breakaway flag';
     like $checker, qr/ReleasedWorkerBeforeOwnership/,         'the checker rejects releasing code before ownership';
