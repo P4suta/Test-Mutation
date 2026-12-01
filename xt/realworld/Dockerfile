@@ -39,7 +39,12 @@ CMD ["measure"]
 
 FROM measure-self AS campaign
 USER 0:0
-RUN apt-get update && apt-get install --yes --no-install-recommends jq=1.7.1-6+deb13u4 time=1.9-0.2+b1 \
+COPY xt/bin/base-apt-snapshot /usr/local/bin/base-apt-snapshot
+# The base digest selects an immutable APT snapshot whose binary revisions can differ by architecture.
+# hadolint ignore=DL3008
+RUN base-apt-snapshot /etc/apt/sources.list.d/debian.sources \
+    && apt-get update \
+    && apt-get install --yes --no-install-recommends jq time \
     && rm -rf /var/lib/apt/lists/*
 USER 1000:1000
 
