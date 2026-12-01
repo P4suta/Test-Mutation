@@ -1,0 +1,27 @@
+#!/usr/bin/env perl
+use v5.36;
+use File::Basename ();
+use File::Temp     ();
+
+@ARGV == 1 or die "usage: base-apt-snapshot SOURCES\n";
+my ($path) = @ARGV;
+open my $input, '<:raw', $path or die "open $path: $!\n";
+local $/;
+my $sources = <$input>;
+close $input or die "close $path: $!\n";
+
+my $selected = $sources =~ s{
+    ^\#[ ](https?://snapshot[.]debian[.]org/archive/(debian(?:-security)?)/[0-9]{8}T[0-9]{6}Z)\n
+    ^URIs:[ ]https?://deb[.]debian[.]org/\2$
+}{URIs: $1\nCheck-Valid-Until: no}gmx;
+$selected == 2 or die "expected two matching Debian snapshot sources in $path\n";
+
+my ( $output, $temporary ) = File::Temp::tempfile(
+    'debian.sources.XXXXXXXX',
+    DIR    => File::Basename::dirname($path),
+    UNLINK => 1,
+);
+binmode $output, ':raw' or die "binmode $temporary: $!\n";
+print {$output} $sources or die "write $temporary: $!\n";
+close $output or die "close $temporary: $!\n";
+rename $temporary, $path or die "replace $path: $!\n";
