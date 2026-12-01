@@ -1,5 +1,6 @@
 package Discovery::Check;
 use v5.36;
+use bytes ();
 use Discovery::Engine;
 use Discovery::Known;
 use Discovery::Reader;
@@ -46,7 +47,8 @@ my $TURN_SLACK    = 5;
 
 # The ways a test process ends after a stream, apart from status 0.
 # Each one fails the test under prove, unless the stream asks the parser to ignore the end of its process.
-my @FAILING_ENDS = ( [ 'exit=1', 1, 0 ], [ 'exit=255', 255, 0 ], [ 'exit=signal', 0, 15 ] );
+my @FAILING_ENDS   = ( [ 'exit=1', 1, 0 ], [ 'exit=255', 255, 0 ], [ 'exit=signal', 0, 15 ] );
+my $PROGRESS_LIMIT = 200;
 
 sub names () {
     my @names = sort keys %CHECK;
@@ -65,15 +67,31 @@ sub _unique (@texts) {
     return @unique;
 }
 
+sub _deadline_progress ($stderr) {
+    my @progress;
+    for my $line ( split /\n/, $stderr ) {
+        $line =~ s/\r\z//;
+        push @progress, $line
+          if $line =~ /\ACache verification sample [^:\s]+: [0-9]+ verdicts? \([^\r\n]*\)\z/
+          || $line =~
+          /\A(?:Resolve|Analyze|Plan|Acquire|Build|Baseline|Mutants|Conclude|Release|Copy)(?: \([0-9]+\/[0-9]+ tests\))? [|] [0-9]+s elapsed\z/
+          || $line =~ /\A\[\s*[0-9]+\/[0-9]+\](?: [^|\r\n]+)? [|] [0-9]+s elapsed(?:, [0-9]+s remaining)?\z/;
+    }
+    return if !@progress;
+    my $latest = $progress[-1];
+    return $latest if bytes::length($latest) <= $PROGRESS_LIMIT;
+    return bytes::substr( $latest, 0, $PROGRESS_LIMIT - 3 ) . '...';
+}
+
 # An observed load outside the copy makes a completed run inconclusive.
 sub _completes ($arg) {
     my $run  = $arg->{run};
     my $exit = defined $arg->{expected_exit} ? $arg->{expected_exit} : 0;
     return 'the run exceeds its output limit' if $run->{overflowed};
     if ( $run->{hung} ) {
-        my $stderr  = defined $run->{stderr} ? $run->{stderr} : q{};
-        my @samples = $stderr =~ /^Cache verification sample ([^\r\n]+)$/mg;
-        my $after   = @samples ? " after cache verification sample $samples[$#samples]" : q{};
+        my $stderr   = defined $run->{stderr} ? $run->{stderr} : q{};
+        my $progress = _deadline_progress($stderr);
+        my $after    = defined $progress ? ' after ' . lcfirst $progress : q{};
         return "the run exceeds its deadline$after";
     }
     return "the run ends by signal $run->{signal}"  if $run->{signal};
