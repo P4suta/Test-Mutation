@@ -234,6 +234,26 @@ subtest 'verification outcomes apply only to their observed cache generation' =>
       'a stale rejection preserves the replacement pending sample';
 };
 
+subtest 'verification begins only for the atomically loaded cache generation' => sub {
+    my $path    = "$dir/verification-snapshot/measurement.sqlite";
+    my $id      = 'aaaaaaaaaaaa';
+    my $earlier = record( path => 'lib/Changed.pm', source => 'earlier' );
+    my $current = { %$earlier, inputs => 'current', source => 'current' };
+    Test::Mutation::Store::save( $path, { $id => $earlier } );
+
+    my $stale = Test::Mutation::Store::verification_snapshot( $path, [$id] );
+    is $stale->{records}, { $id => $earlier }, 'the snapshot returns the records read for its generation';
+    Test::Mutation::Store::save( $path, { $id => $current } );
+    my $latest = Test::Mutation::Store::verification_snapshot( $path, [$id] );
+    isnt $latest->{generation}, $stale->{generation}, 'a later write changes the loaded generation';
+
+    my $pending = Test::Mutation::Store::begin_verification( $path, [$id], $latest->{generation} );
+    is Test::Mutation::Store::begin_verification( $path, [$id], $stale->{generation} ), undef,
+      'records from an older snapshot cannot start verification for current content';
+    is Test::Mutation::Store::begin_verification( $path, [$id], $latest->{generation} ), $pending,
+      'rejecting a stale snapshot leaves the current pending sample unchanged';
+};
+
 subtest 'rejecting a sample invalidates verdicts and pending state atomically' => sub {
     my $path     = "$dir/rejected-verification/measurement.sqlite";
     my $record   = record( path => 'lib/Changed.pm', source => 'current' );
