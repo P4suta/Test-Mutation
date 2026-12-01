@@ -486,15 +486,16 @@ PERL
     }
 
     for my $case (
-        [ 'agreement',             {},                                        0, 0, 1 ],
-        [ 'a stale agreement',     {},                                        0, 0, 0 ],
-        [ 'another reason',        { reason => 'same-code-as-mutant' },       0, 1, 1 ],
-        [ 'a different verdict',   { status => 'Survived', reason => undef }, 0, 1, 1 ],
-        [ 'an interrupted sample', { status => 'Survived', reason => undef }, 1, 0, 1 ],
+        [ 'agreement',             {},                                        0, 0, 1, 0 ],
+        [ 'a stale agreement',     {},                                        0, 0, 0, 0 ],
+        [ 'an incomplete sample',  {},                                        0, 0, 1, 1 ],
+        [ 'another reason',        { reason => 'same-code-as-mutant' },       0, 1, 1, 0 ],
+        [ 'a different verdict',   { status => 'Survived', reason => undef }, 0, 1, 1, 0 ],
+        [ 'an interrupted sample', { status => 'Survived', reason => undef }, 1, 0, 1, 0 ],
       )
     {
-        my ( $label, $changes, $interrupted, $mismatch, $completion ) = @$case;
-        my $retry  = !$interrupted && !$mismatch && !$completion;
+        my ( $label, $changes, $interrupted, $mismatch, $completion, $partial ) = @$case;
+        my $retry  = !$interrupted && ( $partial || !$mismatch && !$completion );
         my %cached = (
             $detected_id  => { mutant => $detected, status => 'Killed', reason => undef, by => 't/detect.t' },
             $other_id     => { mutant => $other, status => 'Ignored', reason => 'same-code-as-original', by => undef },
@@ -511,8 +512,10 @@ PERL
         my $saved = { 'aaaaaaaaaaaa' => record() };
         Test::Mutation::Store::save( $cache_path, $saved );
         my @fresh = ( $cached{$detected_id}, { $cached{$other_id}->%*, %$changes } );
+        pop @fresh if $partial;
         my @completed;
         my $verification = {
+            sequence   => 7,
             token      => 'replay-token',
             generation => 'cache-generation',
             ids        => [ $other_id, $detected_id ]
@@ -541,8 +544,8 @@ PERL
             return \@fresh;
         };
         my $result = Test::Mutation::Runner::_check_reused( $run, { path => $cache_path }, {}, \%cached );    ## no critic (Subroutines::ProtectPrivateSubs)
-        is $result, $interrupted ? \@fresh : undef, "$label returns the observations available after interruption";
-        is $run->{stats}{verifications}, 6,         'each fresh observation adds one verification';
+        is $result, $interrupted ? \@fresh : undef,  "$label returns the observations available after interruption";
+        is $run->{stats}{verifications}, 4 + @fresh, 'each fresh observation adds one verification';
         is [ sort keys $run->{warnings}->%* ], $mismatch ? [ match qr/\Q$other_id\E/ ] : [],
           "$label reports the discrepant verdict";
         is !!$run->{cache_mismatch}, !!$mismatch, "$label determines whether the entire cache must be discarded";
@@ -552,7 +555,7 @@ PERL
           "$label retains only verified deparsed code";
         is Test::Mutation::Store::load($cache_path), $mismatch ? {} : $saved, "$label determines what is left on disk";
         is \@completed,
-          $interrupted ? [] : [ [ $cache_path, 'replay-token', 'cache-generation', !$mismatch ] ],
+          $interrupted || $partial ? [] : [ [ $cache_path, 'replay-token', 'cache-generation', !$mismatch ] ],
           "$label completes only a fully compared sample";
         my @expected = (
             [ 'cache_verification_started', { token => 'replay-token', mutants => [ $other_id, $detected_id ] } ],
