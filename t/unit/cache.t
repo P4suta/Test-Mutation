@@ -510,6 +510,42 @@ PERL
         is [ map { $_->{reason} } @$fresh ], ['suppressed'], 'a suppressed change keeps its reason';
     }
 
+    {
+        my %cached = (
+            $detected_id => { mutant => $detected, status => 'Killed', reason => undef, by => 't/detect.t' },
+            $other_id    => { mutant => $other, status => 'Ignored', reason => 'same-code-as-original', by => undef },
+        );
+        my @events;
+        my @begun;
+        my $run = {
+            reused         => 2,
+            code_of_mutant => { $other_id => 'code' },
+            stats          => { verifications => 0 },
+            listener       => sub ( $event, $data ) { push @events, [ $event, $data ]; return }
+        };
+        no warnings 'redefine';
+        local *Test::Mutation::Store::begin_verification = sub ( $path, $ids, $generation ) {
+            push @begun, [ $path, [ sort @$ids ], $generation ];
+            return;
+        };
+        local *Test::Mutation::Runner::_mutants = sub { die "a stale snapshot cannot start sample measurement\n" };    ## no critic (Variables::ProtectPrivateVars)
+        local *Test::Mutation::Store::finish_verification = sub { die "a stale snapshot has no evidence to finish\n" };
+        my $result = Test::Mutation::Runner::_check_reused(    ## no critic (Subroutines::ProtectPrivateSubs)
+            $run,
+            { path => $cache_path, generation => 'snapshot-generation' },
+            {},
+            \%cached
+        );
+        is $result, undef, 'a stale snapshot returns no sample observations';
+        is \@begun, [ [ $cache_path, [ sort $detected_id, $other_id ], 'snapshot-generation' ] ],
+          'verification start receives the generation of the loaded records';
+        is $run->{stats}{verifications}, 0, 'a rejected start measures no sample verdict';
+        is \@events, [], 'a rejected start publishes no verification event or cached verdict';
+        ok $run->{cache_retry}, 'a rejected start requests a cache-free retry';
+        is $run->{reused},         0,  'a rejected start accounts for no cached verdict';
+        is $run->{code_of_mutant}, {}, 'a rejected start retains no cached deparsed code';
+    }
+
     for my $case (
         [ 'agreement',                           {}, 0, 0, 1, 0 ],
         [ 'a stale agreement',                   {}, 0, 0, 0, 0 ],
