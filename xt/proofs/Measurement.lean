@@ -78,6 +78,12 @@ def afterFalseReadiness : ReadinessPhase :=
 theorem falseReadinessRetriesObservation : afterFalseReadiness = .observing := by
   simp [afterFalseReadiness, readinessRetrySafe]
 
+def afterLostWake : ReadinessPhase :=
+  if lostWakeObservationBounded = true then .observing else .blocked
+
+theorem lostWakeRetriesObservationWithinBound : afterLostWake = .observing := by
+  simp [afterLostWake, lostWakeObservationBounded]
+
 inductive ProcessState where
   | controller (received : Int)
   | supervisor (pid session group : Int) (unreaped : Option Int)

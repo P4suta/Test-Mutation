@@ -235,7 +235,17 @@ sub check_command_custody ($posix) {
       '{my($count,$message);do{$count=sysread$channel,$message,$size}while!defined$count&&$!==Errno::EINTR();returnif!defined$count&&($!==Errno::EAGAIN()||$!==Errno::EWOULDBLOCK());return$count?$message:q{};}'
       && in_order( $drive, 'formy$handle($channel,$wake){',    '_nonblocking($handle)', 'my$events=IO::Select->new' )
       && in_order( $drive, 'my$request=_receive($channel,1);', 'nextunlessdefined$request;', q!if($requesteq'T'){! );
-    return $retry_safe;
+    my @observation_intervals = compact($posix) =~ /my\$CHILD_OBSERVATION_INTERVAL=([0-9]+);/g;
+    my $bounded_observation =
+         @observation_intervals == 1
+      && $observation_intervals[0] > 0
+      && count_fragment( $drive, '$events->can_read($CHILD_OBSERVATION_INTERVAL)' ) == 1
+      && in_order(
+        $drive,
+        $pending . 'return($waited,$status,$requested)if$waited;',
+        '$events->can_read($CHILD_OBSERVATION_INTERVAL)'
+      );
+    return ( $retry_safe, $bounded_observation );
 }
 
 sub controller_targets ($posix) {
@@ -370,9 +380,9 @@ sub process_rules ( $types, $posix, $signals, $linux ) {
           unless compact($source) =~ /useTest::Mutation::Typesqw\(PosixChildPid\);/;
     }
 
-    my ( $session_check, $group_check ) = supervisor_guards($posix);
-    my $readiness_retry = check_command_custody($posix);
-    my ( $from_caller, $after_wait ) = controller_targets($posix);
+    my ( $session_check,   $group_check )         = supervisor_guards($posix);
+    my ( $readiness_retry, $bounded_observation ) = check_command_custody($posix);
+    my ( $from_caller,     $after_wait )          = controller_targets($posix);
     check_signal_recipient($signals);
     my %equality = ( '==' => '=', '!=' => '≠' );
     return (
@@ -385,7 +395,8 @@ sub process_rules ( $types, $posix, $signals, $linux ) {
         'def leaseTarget (_pid : Int) : Option Int := none',
         "def ownGroup (pid session group limit : Int) : Option Int := if $minimum ≤ pid ∧ pid ≤ limit ∧ session $equality{$session_check} pid ∧ group $equality{$group_check} pid then some (groupTarget pid) else none",
         "def directCommand (pending : Option Int) (limit : Int) : Option Int := pending.bind fun pid => if $minimum ≤ pid ∧ pid ≤ limit then some pid else none",
-        'def readinessRetrySafe : Bool := ' . ( $readiness_retry ? 'true' : 'false' ),
+        'def readinessRetrySafe : Bool := ' .         ( $readiness_retry     ? 'true' : 'false' ),
+        'def lostWakeObservationBounded : Bool := ' . ( $bounded_observation ? 'true' : 'false' ),
         linux_target_rules( $linux, $posix ),
     );
 }

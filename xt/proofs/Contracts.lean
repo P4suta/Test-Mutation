@@ -25,6 +25,9 @@ example (pid limit : Int) (valid : child pid limit) :
 example : afterFalseReadiness = .observing :=
   falseReadinessRetriesObservation
 
+example : afterLostWake = .observing :=
+  lostWakeRetriesObservationWithinBound
+
 example (pid limit : Int) (request : SignalRequest) :
     signalTarget (.controller pid) request limit = none ∧
     signalTarget (.collected pid) request limit = none ∧
@@ -66,6 +69,7 @@ example (error noChild : Int) (nonzero : noChild ≠ 0) (listing : List Int) :
 #print axioms Measurement.twoConfirmations
 #print axioms Measurement.specificProcessTargets
 #print axioms Measurement.falseReadinessRetriesObservation
+#print axioms Measurement.lostWakeRetriesObservationWithinBound
 #print axioms Measurement.passiveProcessTargets
 #print axioms Measurement.ownedGroupTarget
 #print axioms Measurement.unreapedCommandTarget
