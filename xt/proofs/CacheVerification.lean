@@ -117,6 +117,10 @@ structure State where
   baseline : Bool
   deriving DecidableEq
 
+structure Snapshot where
+  generation : Generation
+  deriving DecidableEq
+
 structure BeginResult where
   state : State
   evidence : Evidence
@@ -141,6 +145,21 @@ def beginVerification (state : State) (inventory : Inventory)
       then ⟨state, pending.evidence⟩
       else freshBegin state inventory token ids
   | none => freshBegin state inventory token ids
+
+def beginFromSnapshot (state : State) (snapshot : Snapshot)
+    (inventory : Inventory) (token : Token)
+    (ids : List MutantId) : Option BeginResult :=
+  if snapshot.generation == state.generation then
+    some (beginVerification state inventory token ids)
+  else none
+
+def beginMayPublish : Option BeginResult → Bool
+  | some _ => true
+  | none => false
+
+def beginUsesCacheFreeQueue : Option BeginResult → Bool
+  | some _ => false
+  | none => true
 
 def interrupt (state : State) : State := state
 
@@ -212,6 +231,27 @@ theorem interruptionReplaysPending (state : State) (pending : Pending)
       pending.inventory token ids =
       ⟨{ state with pending := some pending }, pending.evidence⟩ := by
   simp [beginVerification, sameGeneration]
+
+theorem acceptedSnapshotUsesSameGeneration (state : State)
+    (snapshot : Snapshot) (inventory : Inventory) (token : Token)
+    (ids : List MutantId) (result : BeginResult)
+    (accepted : beginFromSnapshot state snapshot inventory token ids = some result) :
+    snapshot.generation = state.generation := by
+  simp [beginFromSnapshot] at accepted
+  exact accepted.1
+
+theorem staleSnapshotCannotBegin (state : State) (snapshot : Snapshot)
+    (inventory : Inventory) (token : Token) (ids : List MutantId)
+    (stale : snapshot.generation ≠ state.generation) :
+    beginFromSnapshot state snapshot inventory token ids = none := by
+  simp [beginFromSnapshot, stale]
+
+theorem staleSnapshotCannotPublish (state : State) (snapshot : Snapshot)
+    (inventory : Inventory) (token : Token) (ids : List MutantId)
+    (stale : snapshot.generation ≠ state.generation) :
+    let result := beginFromSnapshot state snapshot inventory token ids
+    beginMayPublish result = false ∧ beginUsesCacheFreeQueue result = true := by
+  simp [beginFromSnapshot, stale, beginMayPublish, beginUsesCacheFreeQueue]
 
 theorem interruptedStateIsUnchanged (state : State) :
     interrupt state = state := rfl
@@ -319,6 +359,18 @@ theorem staleCompletionRetriesWithoutCache (state : State)
 theorem generationCoverageIsSourceBound :
     generationCoversReusableContent = true := by
   simp [generationCoversReusableContent]
+
+theorem snapshotReadIsSourceBound :
+    recordsAndGenerationShareSnapshot = true := by
+  simp [recordsAndGenerationShareSnapshot]
+
+theorem snapshotBeginIsSourceBound :
+    beginRequiresSnapshotGeneration = true := by
+  simp [beginRequiresSnapshotGeneration]
+
+theorem snapshotRetryIsSourceBound :
+    staleSnapshotRetriesWithoutCache = true := by
+  simp [staleSnapshotRetriesWithoutCache]
 
 theorem serializedTransactionIsSourceBound :
     verificationUsesSerializedTransaction = true := by

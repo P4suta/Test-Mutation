@@ -105,6 +105,14 @@ for my $case (
     ],
     [ GenerationWithoutOriginals => 'Store', 'qw(verdict original)', 'qw(verdict)' ],
     [
+        SplitVerificationSnapshot => 'Store',
+        "records => _stored( \$db, 'verdict', \$ids )", 'records => load( $path, $ids )'
+    ],
+    [
+        CrossGenerationVerificationBegin => 'Store',
+        '$generation ne $expected_generation', '$generation eq $expected_generation'
+    ],
+    [
         DeferredVerificationTransaction => 'Store',
         'sqlite_use_immediate_transaction => 1,', 'sqlite_use_immediate_transaction => 0,'
     ],
@@ -142,6 +150,7 @@ for my $case (
         DelayedPartialMismatch => 'Runner',
         'if ( defined $changed_id ) {', 'if ( defined $changed_id && $outcome->{complete} ) {'
     ],
+    [ IgnoredStaleSnapshotStart => 'Runner', 'if ( !$verification ) {', 'if ($verification) {' ],
     [ IgnoredAgreementCompletion => 'Runner', 'if ( !$completed ) {', 'if ($completed) {' ],
     [
         StaleCompletionKeepsCache => 'Runner',

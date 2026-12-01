@@ -88,7 +88,7 @@ verify_axioms( 'BoundedWindowsProcessCaptureContracts', 'BoundedWindowsProcessCa
 cache_rules('CacheVerificationRules');
 checked('CacheVerification');
 verify_axioms( 'CacheVerificationContracts', 'CacheVerification',
-    qw(stableInventoryGenerationCoveredWithinRounds interruptionReplaysPending interruptedStateIsUnchanged completeAgreementClearsPending nextAcceptedSampleUsesSuccessorSequence partialAgreementRetries malformedAgreementRetries partialMismatchInvalidates malformedPartialMismatchInvalidates lateSameGenerationMismatchInvalidates staleGenerationCompletionIsNoOp rollbackIdentity publicationRequiresAcceptedAgreement staleCompletionRetriesWithoutCache generationCoverageIsSourceBound serializedTransactionIsSourceBound replayGenerationIsSourceBound tokenIdentityIsSourceBound agreementGuardIsSourceBound mismatchGuardIsSourceBound atomicRejectionIsSourceBound rollbackIsSourceBound interruptionIsSourceBound observationSetIsSourceBound completeSampleIsSourceBound mismatchDominanceIsSourceBound publicationGateIsSourceBound staleRetryIsSourceBound)
+    qw(stableInventoryGenerationCoveredWithinRounds interruptionReplaysPending interruptedStateIsUnchanged acceptedSnapshotUsesSameGeneration staleSnapshotCannotBegin staleSnapshotCannotPublish completeAgreementClearsPending nextAcceptedSampleUsesSuccessorSequence partialAgreementRetries malformedAgreementRetries partialMismatchInvalidates malformedPartialMismatchInvalidates lateSameGenerationMismatchInvalidates staleGenerationCompletionIsNoOp rollbackIdentity publicationRequiresAcceptedAgreement staleCompletionRetriesWithoutCache generationCoverageIsSourceBound snapshotReadIsSourceBound snapshotBeginIsSourceBound snapshotRetryIsSourceBound serializedTransactionIsSourceBound replayGenerationIsSourceBound tokenIdentityIsSourceBound agreementGuardIsSourceBound mismatchGuardIsSourceBound atomicRejectionIsSourceBound rollbackIsSourceBound interruptionIsSourceBound observationSetIsSourceBound completeSampleIsSourceBound mismatchDominanceIsSourceBound publicationGateIsSourceBound staleRetryIsSourceBound)
 );
 system( 'leanchecker',
     qw(Rules Measurement Contracts BoundedProcessCaptureRules BoundedProcessCapture BoundedProcessCaptureContracts) )
@@ -240,6 +240,8 @@ my $cache_declaration = declarations('CacheVerification.lean');
 for my $case (
     [ UnboundedRotationSequence       => 'stableInventoryGenerationCoveredWithinRounds' ],
     [ GenerationWithoutOriginals      => 'generationCoverageIsSourceBound' ],
+    [ SplitVerificationSnapshot       => 'snapshotReadIsSourceBound' ],
+    [ CrossGenerationVerificationBegin => 'snapshotBeginIsSourceBound' ],
     [ DeferredVerificationTransaction => 'serializedTransactionIsSourceBound' ],
     [ ReplayAcrossGeneration          => 'replayGenerationIsSourceBound' ],
     [ TokenWithoutGeneration          => 'tokenIdentityIsSourceBound' ],
@@ -251,8 +253,9 @@ for my $case (
     [ DuplicateObservationAccepted    => 'observationSetIsSourceBound' ],
     [ PartialAgreement                => 'completeSampleIsSourceBound', 'observationSetIsSourceBound' ],
     [ DelayedPartialMismatch          => 'mismatchDominanceIsSourceBound' ],
+    [ IgnoredStaleSnapshotStart       => 'snapshotRetryIsSourceBound' ],
     [ IgnoredAgreementCompletion      => 'publicationGateIsSourceBound', 'staleRetryIsSourceBound' ],
-    [ StaleCompletionKeepsCache       => 'staleRetryIsSourceBound' ],
+    [ StaleCompletionKeepsCache       => 'staleRetryIsSourceBound', 'snapshotRetryIsSourceBound' ],
   )
 {
     my ( $variant, @obligations ) = @$case;

@@ -21,6 +21,25 @@ example (state : State) (pending : Pending)
 example (state : State) : interrupt state = state :=
   interruptedStateIsUnchanged state
 
+example (state : State) (snapshot : Snapshot) (inventory : Inventory)
+    (token : Token) (ids : List MutantId) (result : BeginResult)
+    (accepted : beginFromSnapshot state snapshot inventory token ids = some result) :
+    snapshot.generation = state.generation :=
+  acceptedSnapshotUsesSameGeneration state snapshot inventory token ids result accepted
+
+example (state : State) (snapshot : Snapshot) (inventory : Inventory)
+    (token : Token) (ids : List MutantId)
+    (stale : snapshot.generation ≠ state.generation) :
+    beginFromSnapshot state snapshot inventory token ids = none :=
+  staleSnapshotCannotBegin state snapshot inventory token ids stale
+
+example (state : State) (snapshot : Snapshot) (inventory : Inventory)
+    (token : Token) (ids : List MutantId)
+    (stale : snapshot.generation ≠ state.generation) :
+    let result := beginFromSnapshot state snapshot inventory token ids
+    beginMayPublish result = false ∧ beginUsesCacheFreeQueue result = true :=
+  staleSnapshotCannotPublish state snapshot inventory token ids stale
+
 example (state : State) (pending : Pending) :
     let before := { state with
       generation := pending.generation
@@ -113,6 +132,9 @@ example (state : State) (evidence : Evidence)
 #print axioms CacheVerification.stableInventoryGenerationCoveredWithinRounds
 #print axioms CacheVerification.interruptionReplaysPending
 #print axioms CacheVerification.interruptedStateIsUnchanged
+#print axioms CacheVerification.acceptedSnapshotUsesSameGeneration
+#print axioms CacheVerification.staleSnapshotCannotBegin
+#print axioms CacheVerification.staleSnapshotCannotPublish
 #print axioms CacheVerification.completeAgreementClearsPending
 #print axioms CacheVerification.nextAcceptedSampleUsesSuccessorSequence
 #print axioms CacheVerification.partialAgreementRetries
@@ -125,6 +147,9 @@ example (state : State) (evidence : Evidence)
 #print axioms CacheVerification.publicationRequiresAcceptedAgreement
 #print axioms CacheVerification.staleCompletionRetriesWithoutCache
 #print axioms CacheVerification.generationCoverageIsSourceBound
+#print axioms CacheVerification.snapshotReadIsSourceBound
+#print axioms CacheVerification.snapshotBeginIsSourceBound
+#print axioms CacheVerification.snapshotRetryIsSourceBound
 #print axioms CacheVerification.serializedTransactionIsSourceBound
 #print axioms CacheVerification.replayGenerationIsSourceBound
 #print axioms CacheVerification.tokenIdentityIsSourceBound

@@ -1249,6 +1249,7 @@ sub cache_verification_lean ( $store_source, $runner_source ) {
     my $runner      = PPI::Document->new( \$runner_source ) || die 'cannot parse cache runner';
     my $rotate      = body( $store,  '_rotating_sample' );
     my $generation  = body( $store,  '_cache_generation' );
+    my $snapshot    = body( $store,  'verification_snapshot' );
     my $begin       = body( $store,  'begin_verification' );
     my $finish      = body( $store,  'finish_verification' );
     my $transaction = body( $store,  'transaction' );
@@ -1256,6 +1257,7 @@ sub cache_verification_lean ( $store_source, $runner_source ) {
     my $outcome     = body( $runner, '_verification_outcome' );
     my $check       = body( $runner, '_check_reused' );
     my $mutants     = body( $runner, '_mutants' );
+    my $open_cache  = body( $runner, '_open_cache' );
     my %rule        = (
         boundedRotation => in_order(
             $rotate,
@@ -1265,8 +1267,27 @@ sub cache_verification_lean ( $store_source, $runner_source ) {
         ),
         generationCoversReusableContent =>
           in_order( $generation, 'qw(verdict original)', 'ORDER BY id', "WHERE id = 'build'", 'Key::digest(@parts)' ),
+        recordsAndGenerationShareSnapshot => in_order(
+            $snapshot,
+            'returntransaction($db,sub{',
+            "return{records=>_stored(\$db,'verdict',\$ids),generation=>_cache_generation(\$db)};"
+          )
+          && in_order(
+            $open_cache,
+            'Test::Mutation::Store::verification_snapshot($path,$ids);',
+            'records=>$snapshot->{records},',
+            'generation=>$snapshot->{generation}'
+          ),
+        beginRequiresSnapshotGeneration => in_order(
+            $begin,
+            'my$generation=_cache_generation($db);',
+            'return[]if$generationne$expected_generation;',
+            'my$sequence=$state->{sequence}+1;',
+            "'cache-verification'"
+        ),
         verificationUsesSerializedTransaction => index( $connect, 'sqlite_use_immediate_transaction=>1' ) >= 0
-          && index( $begin,  'returntransaction($db,sub{' ) >= 0
+          && index( $snapshot, 'returntransaction($db,sub{' ) >= 0
+          && index( $begin,  'my$result=transaction($db,sub{' ) >= 0
           && index( $finish, 'returntransaction($db,sub{' ) >= 0,
         pendingReplayRequiresGeneration =>
           index( $begin, 'if$pending&&$pending->{inventory}eq$inventory&&$pending->{generation}eq$generation;' ) >= 0,
@@ -1318,6 +1339,18 @@ sub cache_verification_lean ( $store_source, $runner_source ) {
             'if(!$completed){_retry_cache($run);return;}',
             q!$run->{listener}->('mutant',$entries->{$_})for@hits;!
         ),
+        staleSnapshotRetriesWithoutCache => in_order(
+            $check,
+            'Test::Mutation::Store::begin_verification($cache->{path},\@hits,$cache->{generation});',
+            'if(!$verification){_retry_cache($run);return;}',
+            'my$sample=$verification->{ids};',
+            q!$run->{listener}->('cache_verification_started'!
+          )
+          && in_order(
+            $mutants,
+            'if($run->{cache_mismatch}||$run->{cache_retry}||$interrupted){',
+            '_measurement_jobs($run,$mutants,$baseline,undef,\%entry_of);'
+          ),
         staleCompletionRetriesWithoutCache => in_order( $check, 'if(!$completed){_retry_cache($run);return;}' )
           && in_order(
             $mutants,
