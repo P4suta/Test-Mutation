@@ -24,7 +24,9 @@ INDEXED = {
     "authorized": True,
     "distribution": "Test-Mutation",
     "indexed": True,
+    "maturity": "released",
     "release": "Test-Mutation-0.001",
+    "version": "0.001",
     "module": [
         {
             "authorized": True,

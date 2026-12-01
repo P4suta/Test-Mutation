@@ -46,6 +46,7 @@ fn sha256(bytes: &[u8]) -> Result<String> {
 
 struct Archive {
     filename: String,
+    version: String,
     digest: String,
     bytes: Vec<u8>,
 }
@@ -79,6 +80,7 @@ impl Archive {
         }
         Ok(Self {
             filename: filename.to_owned(),
+            version: version.to_owned(),
             digest,
             bytes,
         })
@@ -141,14 +143,15 @@ fn request(protocol: &str, url: &str) -> Result<Response> {
 
 enum Outcome {
     Complete(String),
-    Missing,
+    MissingArchive,
+    MissingIndex,
 }
 
-fn reconcile(cpan: &str, protocol: &str, archive: &Archive) -> Result<Outcome> {
+fn reconcile_archive(cpan: &str, protocol: &str, archive: &Archive) -> Result<Outcome> {
     let url = format!("{cpan}/authors/id/Y/YA/YASUNOBU/{}", archive.filename);
     let response = request(protocol, &url)?;
     match response.status {
-        404 => Ok(Outcome::Missing),
+        404 => Ok(Outcome::MissingArchive),
         200 if response.body.len() == archive.bytes.len()
             && sha256(&response.body)? == archive.digest =>
         {
@@ -161,6 +164,51 @@ fn reconcile(cpan: &str, protocol: &str, archive: &Archive) -> Result<Outcome> {
             "Published archive at {url} differs from the candidate"
         )),
         status => Err(format!("Archive lookup returned HTTP {status}")),
+    }
+}
+
+fn reconcile_index(metacpan: &str, protocol: &str, archive: &Archive) -> Result<Outcome> {
+    let url = format!("{metacpan}/module/Test::Mutation");
+    let response = request(protocol, &url)?;
+    match response.status {
+        404 => Ok(Outcome::MissingIndex),
+        200 if !response.has_json(r#"type == "object""#) => {
+            Err("The main package index returned invalid JSON".into())
+        }
+        200 => {
+            let release = format!("Test-Mutation-{}", archive.version);
+            let condition = format!(
+                r#".author == "YASUNOBU" and .authorized == true and
+                .distribution == "Test-Mutation" and .indexed == true and
+                .maturity == "released" and .release == "{release}" and
+                .version == "{version}" and
+                (.module | type == "array" and any(.[];
+                    .authorized == true and .indexed == true and
+                    .name == "Test::Mutation" and .version == "{version}"))"#,
+                version = archive.version
+            );
+            if response.has_json(&condition) {
+                Ok(Outcome::Complete(format!(
+                    "Verified Test::Mutation {} in the CPAN Index",
+                    archive.version
+                )))
+            } else {
+                Ok(Outcome::MissingIndex)
+            }
+        }
+        status => Err(format!("Main package lookup returned HTTP {status}")),
+    }
+}
+
+fn reconcile(cpan: &str, metacpan: &str, protocol: &str, archive: &Archive) -> Result<Outcome> {
+    match reconcile_archive(cpan, protocol, archive)? {
+        Outcome::Complete(archive_message) => match reconcile_index(metacpan, protocol, archive)? {
+            Outcome::Complete(index_message) => Ok(Outcome::Complete(format!(
+                "{archive_message}. {index_message}"
+            ))),
+            outcome => Ok(outcome),
+        },
+        outcome => Ok(outcome),
     }
 }
 
@@ -235,8 +283,13 @@ pub(crate) fn run(pause: &str, cpan: &str, metacpan: &str, protocol: &str) -> Ex
         }),
         [command, path, digest] if command == "reconcile" || command == "publish" => {
             Archive::read(path, digest).and_then(|archive| {
-                match (command.as_str(), reconcile(cpan, protocol, &archive)?) {
-                    ("publish", Outcome::Missing) => submit(pause, metacpan, protocol, &archive),
+                match (
+                    command.as_str(),
+                    reconcile(cpan, metacpan, protocol, &archive)?,
+                ) {
+                    ("publish", Outcome::MissingArchive) => {
+                        submit(pause, metacpan, protocol, &archive)
+                    }
                     (_, outcome) => Ok(outcome),
                 }
             })
@@ -248,8 +301,12 @@ pub(crate) fn run(pause: &str, cpan: &str, metacpan: &str, protocol: &str) -> Ex
             println!("{message}");
             ExitCode::SUCCESS
         }
-        Ok(Outcome::Missing) => {
+        Ok(Outcome::MissingArchive) => {
             eprintln!("The author archive is not visible on CPAN");
+            ExitCode::from(3)
+        }
+        Ok(Outcome::MissingIndex) => {
+            eprintln!("The main package is not indexed on CPAN");
             ExitCode::from(3)
         }
         Err(error) => {
