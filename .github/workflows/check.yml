@@ -122,6 +122,6 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           gmake install
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          gmake test TEST_FILES="t/unit/windows-job-stop.t t/unit/bounded-windows-process-capture.t t/unit/bounded-windows-process-policy.t t/unit/bounded-command-capture.t t/shim/harness.t t/e2e/windows-exec.t"
+          gmake test TEST_FILES="t/unit/windows-job-stop.t t/unit/bounded-windows-process-capture.t t/unit/bounded-windows-process-policy.t t/unit/bounded-command-capture.t t/unit/publication-lock.t t/unit/windows-driver-exit.t t/unit/windows-pool.t t/unit/windows-workspace-permissions.t t/contract/windows-measurement-handle.t t/shim/harness.t t/e2e/windows-exec.t"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           perl xt/bin/check-installed-driver $prefix
