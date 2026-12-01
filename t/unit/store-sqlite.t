@@ -25,6 +25,19 @@ if ( @ARGV && $ARGV[0] eq 'writer' ) {
     POSIX::_exit(0);
 }
 
+if ( @ARGV && $ARGV[0] eq 'verification' ) {
+    my ( undef, $path, $consistent ) = @ARGV;
+    binmode STDOUT, ':raw' or die "set the verification signal to raw bytes: $!";
+    STDOUT->autoflush(1);
+    print "ready\n" or die "announce the cache verification: $!";
+    my $input = readline *STDIN;
+    die "the parent closed the verification gate" unless defined $input;
+    my $evidence = JSON::PP->new->decode($input);
+    my $finished = Test::Mutation::Store::finish_verification( $path, $evidence, $consistent );
+    print "finished:$finished\n" or die "publish the verification result: $!";
+    POSIX::_exit(0);
+}
+
 my $directory = File::Temp::tempdir( CLEANUP => 1 );
 my $database  = "$directory/measurement.sqlite";
 subtest 'an empty lookup leaves the project tree untouched' => sub {
@@ -309,6 +322,54 @@ subtest 'concurrent writers publish only committed observations' => sub {
     }, undef, 'the same writer can begin a new transaction immediately after rollback';
     is Test::Mutation::Store::read_database($path)->selectrow_array(q{SELECT data FROM setting WHERE id = 'next'}),
       'ready', 'another connection can read the next commit';
+};
+
+subtest 'concurrent verification outcomes serialize by cache generation' => sub {
+    my $path      = "$directory/concurrent-verification/measurement.sqlite";
+    my $originals = {
+        build => [ 'perl', 'Makefile.PL' ],
+        tests => {
+            't/example.t' => {
+                inputs    => 'baseline',
+                includes  => [],
+                duration  => 0.25,
+                files     => {},
+                breakable => {}
+            }
+        }
+    };
+    Test::Mutation::Store::save( $path, { observed => $record }, undef, {}, $originals );
+    my $evidence = Test::Mutation::Store::begin_verification( $path, ['observed'] );
+    my @finishers;
+    for my $consistent ( 1, 0 ) {
+        my $pid = IPC::Open2::open2( my $ready, my $start, $^X, '-Ilib', '-Iblib/arch', __FILE__,
+            'verification', $path, $consistent );
+        push @finishers, [ $pid, $ready, $start, $consistent ];
+    }
+    for my $finisher (@finishers) {
+        is scalar readline( $finisher->[1] ), "ready\n",
+          'an independent verification process reached the common start gate';
+    }
+    my $input = JSON::PP->new->encode($evidence);
+    for my $finisher (@finishers) {
+        my $start = $finisher->[2];
+        print {$start} "$input\n" or die "release the verification process: $!";
+        close $start              or die "close the verification gate: $!";
+    }
+    my %finished;
+    for my $finisher (@finishers) {
+        $finished{ $finisher->[3] } = readline $finisher->[1];
+        is waitpid( $finisher->[0], 0 ), $finisher->[0], 'the parent waits for its own verification process';
+        is $?,                           0,              'a verification process commits successfully';
+        close $finisher->[1] or die "close the verification reply: $!";
+    }
+    like $finished{1}, qr/\Afinished:[01]\n\z/, 'agreement either commits first or becomes stale';
+    is $finished{0}, "finished:1\n", 'mismatch invalidation commits for the observed generation';
+    is Test::Mutation::Store::load($path), {}, 'the serialized outcomes leave no reusable verdict';
+    is Test::Mutation::Store::originals($path), { build => [], tests => {} },
+      'the serialized mismatch removes the reusable baseline';
+    isnt Test::Mutation::Store::begin_verification( $path, ['observed'] ), $evidence,
+      'the invalidated generation has no pending sample to revive';
 };
 
 subtest 'a write-only transaction returns the database acknowledgement' => sub {
