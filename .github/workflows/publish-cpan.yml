@@ -39,7 +39,7 @@ jobs:
     name: Publish the verified archive
     needs: verify
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 120
     environment: cpan
     permissions:
       actions: read  # Download the tested archive by its ID.
@@ -120,15 +120,15 @@ jobs:
           ORIGINAL_SHA256: ${{ steps.stage.outputs.sha256 }}
         run: pause publish "$CPAN_STAGING_DIR/$CPAN_ARCHIVE_NAME" "$ORIGINAL_SHA256"
       - id: reconcile
-        name: Wait for the matching public archive
+        name: Wait for the matching public archive and CPAN Index
         shell: bash
         env:
           ORIGINAL_SHA256: ${{ steps.stage.outputs.sha256 }}
         run: |
-          for ((attempt=1; attempt<=60; attempt++)); do
+          for ((attempt=1; attempt<=90; attempt++)); do
             if pause reconcile "$CPAN_STAGING_DIR/$CPAN_ARCHIVE_NAME" "$ORIGINAL_SHA256"; then exit 0; else status=$?; fi
             if [[ "$status" != 3 ]]; then exit "$status"; fi
-            if (( attempt < 60 )); then sleep 20; fi
+            if (( attempt < 90 )); then sleep 60; fi
           done
           exit 3
       - id: finish
