@@ -25,9 +25,11 @@ For a missing archive, the release workflow records its intent to submit the ori
 The adapter recognizes HTTP 200 with `{"result":"Upload succeeded"}` as the [acknowledgement of submission](https://github.com/andk/pause/blob/74add4411a0a1fc635c55b4234e480720c5175ae/lib/pause_2026/PAUSE/API/Controller/Upload.pm#L120-L138).
 
 `pause reconcile ARCHIVE SHA256` checks the exact archive under `authors/id/Y/YA/YASUNOBU/`.
-It returns 0 for a matching SHA-256 digest, 3 for HTTP 404, and 1 for an error or conflicting bytes.
+It then verifies that MetaCPAN reports the matching authorized and indexed `Test::Mutation` version.
+It returns 0 when both states match, 3 while either state is missing, and 1 for an error or conflicting bytes.
 After a duplicate response, an interrupted request, or a lost acknowledgement, repeat the read-only reconciliation with the original archive and digest.
 If the archive stays absent, inspect the PAUSE upload acknowledgement and pending uploads before authorizing any further submission.
+If only the index stays absent, inspect the PAUSE indexing email and request reindexing before publishing the GitHub draft.
 
 ## Recover a draft asset upload
 
