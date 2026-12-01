@@ -1522,8 +1522,10 @@ sub _measurement_jobs ( $run, $mutants, $baseline, $cache, $entries ) {
 }
 
 sub _check_reused ( $run, $cache, $baseline, $entries ) {
-    my @hits   = grep { defined $entries->{$_} && !$entries->{$_}{mutant}->suppressed } sort keys %$entries;
-    my $sample = Test::Mutation::Store::sample( \@hits, join q{/}, $$, Time::HiRes::time() );
+    my @hits         = grep { defined $entries->{$_} && !$entries->{$_}{mutant}->suppressed } sort keys %$entries;
+    my $verification = Test::Mutation::Store::begin_verification( $cache->{path}, \@hits );
+    my $sample       = $verification->{ids};
+    $run->{listener}->( 'cache_verification_started', { seed => $verification->{seed}, mutants => [@$sample] } );
     my $observations;
     {
         local $run->{listener} = sub { return };
@@ -1533,6 +1535,7 @@ sub _check_reused ( $run, $cache, $baseline, $entries ) {
     }
     $run->{stats}{verifications} += scalar @$observations;
     return $observations if $run->{interrupted};
+    my $changed_id;
     for my $fresh (@$observations) {
         my $id      = $fresh->{mutant}->id;
         my $cached  = $entries->{$id};
@@ -1540,12 +1543,15 @@ sub _check_reused ( $run, $cache, $baseline, $entries ) {
             my ( $before, $after ) = ( $cached->{$_}, $fresh->{$_} );
             defined $before ? !defined $after || $before ne $after : defined $after;
         } qw(status reason by);
-        next unless $changed;
+        $changed_id //= $id if $changed;
+    }
+    Test::Mutation::Store::finish_verification( $cache->{path}, $verification->{seed} );
+    if ( defined $changed_id ) {
         Test::Mutation::Store::save( $cache->{path}, {}, [], {}, { build => [], tests => {}, reset => 1 } );
         $run->{cache_mismatch} = 1;
         $run->{reused}         = 0;
         $run->{code_of_mutant} = {};
-        _warn( $run, Test::Mutation::Message::warning( 'cache-verdict-changed', id => $id ) );
+        _warn( $run, Test::Mutation::Message::warning( 'cache-verdict-changed', id => $changed_id ) );
         return;
     }
     $run->{listener}->( 'mutant', $entries->{$_} ) for @hits;
@@ -2528,9 +2534,10 @@ The optional C<detector_hints> argument maps mutant identifiers to project-relat
 When the runner resolves the full project with caching disabled, it can try a suggested covering test first if the harness rules allow it.
 The suggested test must establish C<Killed> against the current mutant.
 An inconclusive trial starts the ordinary test order from a clean workspace with the full timeout budget.
-The listener receives C<phase> with its name and time, C<resolved>, C<copy_started>, C<copy_finished>, C<baseline_started>, C<baseline_test>, C<baseline_finished>, C<mutants_started>, C<mutant_finished>, C<mutants_finished>, C<tick>, and C<finished>.
+The listener receives C<phase> with its name and time, C<resolved>, C<copy_started>, C<copy_finished>, C<baseline_started>, C<baseline_test>, C<baseline_finished>, C<cache_verification_started>, C<mutants_started>, C<mutant_finished>, C<mutants_finished>, C<tick>, and C<finished>.
 The original C<analyzed>, C<baseline>, and C<mutant> notifications remain available.
 With C<report_mutant_starts>, the listener receives C<mutant_started> with the mutant when it enters the active schedule.
+The cache verification event gives its reproducible seed and ordered mutant identifiers before measurement starts.
 The final event contains the measurement tally.
 Each C<phase> event gives the stage name and its start time.
 
