@@ -797,6 +797,12 @@ subtest 'proofs have independent generated inputs' => sub {
     ok -f $blocking, 'BlockingReadinessRead is generated';
     like Test::Mutation::Source::read_bytes($blocking), qr/namespace Measurement/,
       'the blocking readiness counterexample stays in the production Pool model';
+    my $lost_wake = "$directory/UnboundedLostWakeObservation.lean";
+    ok -f $lost_wake, 'UnboundedLostWakeObservation is generated';
+    if ( -f $lost_wake ) {
+        like Test::Mutation::Source::read_bytes($lost_wake), qr/namespace Measurement/,
+          'the lost-wake counterexample stays in the production Pool model';
+    }
     for my $name (
         qw(CacheVerificationRules UnboundedRotationSequence GenerationWithoutOriginals DeferredVerificationTransaction ReplayAcrossGeneration TokenWithoutGeneration AgreementWithoutToken MismatchAcrossGeneration SplitMismatchInvalidation FailedRollbackRetainsWrites InterruptedCompletion DuplicateObservationAccepted PartialAgreement DelayedPartialMismatch IgnoredAgreementCompletion StaleCompletionKeepsCache)
       )
@@ -834,6 +840,7 @@ subtest 'proofs have independent generated inputs' => sub {
     like $checker, qr/BoundedWindowsProcessCaptureContracts/, 'the checker replays the Windows contracts';
     like $checker, qr/MissingExtendedStartupInfo/,            'the checker rejects an inactive creation attribute list';
     like $checker, qr/BlockingReadinessRead/,                 'the checker rejects a blocking readiness read';
+    like $checker, qr/UnboundedLostWakeObservation/,          'the checker rejects an unbounded lost-wake wait';
     like $checker, qr/RepeatedCaptureSignal/,                 'the checker rejects repeated stable signal requests';
     like $checker, qr/UnrearmedCaptureSignal/,                'the checker rejects a signal request that cannot rearm';
     like $checker, qr/RetrylessWindowsJobStop/,               'the checker rejects an active-process polling exit';
