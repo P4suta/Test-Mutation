@@ -69,8 +69,13 @@ sub _unique (@texts) {
 sub _completes ($arg) {
     my $run  = $arg->{run};
     my $exit = defined $arg->{expected_exit} ? $arg->{expected_exit} : 0;
-    return 'the run exceeds its output limit'       if $run->{overflowed};
-    return 'the run exceeds its deadline'           if $run->{hung};
+    return 'the run exceeds its output limit' if $run->{overflowed};
+    if ( $run->{hung} ) {
+        my $stderr  = defined $run->{stderr} ? $run->{stderr} : q{};
+        my @samples = $stderr =~ /^Cache verification sample ([^\r\n]+)$/mg;
+        my $after   = @samples ? " after cache verification sample $samples[$#samples]" : q{};
+        return "the run exceeds its deadline$after";
+    }
     return "the run ends by signal $run->{signal}"  if $run->{signal};
     return 'the unmodified run fails'               if $run->{baseline_failures}->@*;
     return "the run exits with status $run->{exit}" if $run->{exit} != $exit;
