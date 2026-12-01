@@ -777,6 +777,16 @@ subtest 'proofs have independent generated inputs' => sub {
     like Test::Mutation::Source::read_bytes($blocking), qr/namespace Measurement/,
       'the blocking readiness counterexample stays in the production Pool model';
     for my $name (
+        qw(CacheVerificationRules UnboundedRotationSequence GenerationWithoutOriginals DeferredVerificationTransaction ReplayAcrossGeneration AgreementWithoutToken MismatchAcrossGeneration SplitMismatchInvalidation PartialAgreement DelayedPartialMismatch IgnoredAgreementCompletion StaleCompletionKeepsCache)
+      )
+    {
+        my $path = "$directory/$name.lean";
+        ok -f $path, "$name is generated";
+        next if !-f $path;
+        like Test::Mutation::Source::read_bytes($path), qr/namespace CacheVerificationRules/,
+          "$name remains separate from the other proof models";
+    }
+    for my $name (
         qw(BoundedProcessCaptureRules OverRetainedCaptureRead GrowingCaptureBudget MissedCaptureOverflow RepeatedCaptureSignal UnrearmedCaptureSignal PositiveCaptureGroup UnconfirmedCaptureGroup ReapedCaptureGroup LateCaptureRegistration StartupConfirmedChild StartupUnconfirmedGroup UnreapedStartupFailure PrematureSupervisorObservation MissingWorkerStatusStop MissingWorkerStatusChannel PrematureSupervisorReap UnwaitedWorkerStatus ReleasedSupervisorToken WallClockCaptureDeadline UnboundedCaptureCleanup UnboundedOwnershipHandshake BlockingCaptureReap IndependentStartupReapDeadline IndependentFinishReapDeadline IndependentActiveReapDeadline LatchedFailedStartupStop EarlyEintrReapRetry UnboundedStartupObservation ReleasedWorkerBeforeOwnership MissingCaptureSubreaper BypassedDescendantCleanup StatusBeforeDescendantDrain GroupTargetedDescendantCleanup IncompleteDescendantDrain BlockingDescendantDrain WallClockDescendantDrain UnconfirmedCaptureSubreaper BoundedWindowsProcessCaptureRules OverRetainedWindowsRead GrowingWindowsBudget WallClockWindowsDeadline MissedWindowsOverflowEnd MissedWindowsDeadlineEnd MissedWindowsRootExitEnd UnboundedWindowsStreamCleanup RootOnlyWindowsJobStop MissingExtendedStartupInfo RetrylessWindowsJobStop MissingWindowsCompletionEvent UnboundedWindowsCallbackWait BlockingWindowsOverlappedObservation UnboundedWindowsEventWait PerStreamWindowsReleaseDeadline FreedFailedWindowsUnregister FreedFailedWindowsStreamQuiesce BreakawayWindowsJob)
       )
     {
@@ -793,6 +803,8 @@ subtest 'proofs have independent generated inputs' => sub {
     like $runner, qr/BoundedWindowsProcessCapture\.lean/,   'the proof runner includes the Windows capture model';
     like $runner, qr/BoundedWindowsProcessCaptureContracts\.lean/,
       'the proof runner includes the Windows capture contracts';
+    like $runner, qr/CacheVerification\.lean/,          'the proof runner includes the cache verification model';
+    like $runner, qr/CacheVerificationContracts\.lean/, 'the proof runner includes the cache verification contracts';
 
     my $checker = Test::Mutation::Source::read_bytes('xt/proofs/check.pl');
     like $checker, qr/BoundedProcessCaptureRules/,            'the checker compiles the independent source rules';
@@ -808,6 +820,11 @@ subtest 'proofs have independent generated inputs' => sub {
     like $checker, qr/ReleasedWorkerBeforeOwnership/,         'the checker rejects releasing code before ownership';
     like $checker, qr/BypassedDescendantCleanup/,             'the checker rejects optional descendant cleanup';
     like $checker, qr/GroupTargetedDescendantCleanup/, 'the checker rejects group targeting for adopted descendants';
+    like $checker, qr/CacheVerificationRules/,         'the checker compiles the cache source rules';
+    like $checker, qr/CacheVerificationContracts/,     'the checker replays the cache contracts';
+    like $checker, qr/UnboundedRotationSequence/,      'the checker rejects an unbounded rotation offset';
+    like $checker, qr/DelayedPartialMismatch/,         'the checker rejects a delayed partial mismatch';
+    like $checker, qr/IgnoredAgreementCompletion/,     'the checker rejects publication after a stale agreement';
 
     my $capture_model = Test::Mutation::Source::read_bytes('xt/proofs/BoundedProcessCapture.lean');
     like $capture_model, qr/structure ProcessNode/, 'the POSIX proof models process ancestry and groups';
@@ -829,6 +846,21 @@ subtest 'proofs have independent generated inputs' => sub {
     like $windows_model, qr/inductive JobDrainPhase/,        'the Windows proof models Job cleanup states';
     like $windows_model, qr/theorem activeDescendantsRetry/, 'a positive active count stays in polling';
     like $windows_model, qr/theorem creationContainsRoot/,   'extended non-breakaway creation is contained';
+
+    my $cache_model = Test::Mutation::Source::read_bytes('xt/proofs/CacheVerification.lean');
+    like $cache_model, qr/theorem stableInventoryGenerationCoveredWithinRounds/,
+      'the cache proof covers every stable ring position within a bounded rotation';
+    like $cache_model, qr/theorem interruptionReplaysPending/,
+      'the cache proof preserves a pending sample across interruption';
+    like $cache_model, qr/theorem lateSameGenerationMismatchInvalidates/,
+      'the cache proof lets a late mismatch dominate an earlier agreement';
+    like $cache_model, qr/theorem malformedPartialMismatchInvalidates/,
+      'the cache proof invalidates an observed mismatch even beside malformed observations';
+    like $cache_model, qr/theorem staleGenerationCompletionIsNoOp/,
+      'the cache proof leaves replacement content unchanged';
+    like $cache_model, qr/theorem rollbackIdentity/, 'the cache proof restores pre-transaction state after rollback';
+    like $cache_model, qr/theorem publicationRequiresAcceptedAgreement/,
+      'the cache proof permits publication only after accepted agreement';
 };
 
 Gate::checked( 'production modules linked to the proof', scalar keys %source, at_least => 7 );
