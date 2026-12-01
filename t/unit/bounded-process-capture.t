@@ -262,6 +262,20 @@ subtest 'a bounded snapshot can request a signal for the exact child' => sub {
       'the requested signal ends only the observed child';
 };
 
+subtest 'a persistent observation requests one signal until it clears' => sub {
+    my @observations = ( 'TERM', 'TERM', undef, 'TERM' );
+    my @delivered;
+    my $state = {};
+    for ( 1 .. @observations ) {
+        BoundedProcessCapture->can('_signal_requested')->(
+            sub { return shift @observations },
+            { stdout => q{}, stderr => q{} },
+            sub { push @delivered, $_[0]; return 1 }, $state
+        );
+    }
+    is \@delivered, [ 'TERM', 'TERM' ], 'a cleared observation rearms one later signal';
+};
+
 subtest 'bounded snapshots can request later signals for the exact child' => sub {
     my ( $requested_hup, $requested_term ) = ( 0, 0 );
     my $signaled = capture_owned_process(
