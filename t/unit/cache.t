@@ -207,6 +207,57 @@ subtest 'an interrupted verification repeats its exact pending sample' => sub {
     isnt $later->{seed}, $next->{seed}, 'the next completed cycle advances to another seed';
 };
 
+subtest 'rejecting a sample invalidates verdicts and pending state atomically' => sub {
+    my $path     = "$dir/rejected-verification/measurement.sqlite";
+    my $record   = record( path => 'lib/Changed.pm', source => 'current' );
+    my $records  = { aaaaaaaaaaaa => $record };
+    my $original = {
+        inputs    => 'baseline',
+        includes  => [],
+        duration  => 0.25,
+        files     => {},
+        breakable => {}
+    };
+    my $originals = { build => [ 'perl', 'Makefile.PL' ], tests => { 't/a.t' => $original } };
+    Test::Mutation::Store::save( $path, $records, undef, {}, $originals );
+    my $pending = Test::Mutation::Store::begin_verification( $path, [ keys %$records ] );
+    my $db      = Test::Mutation::Store::database($path);
+    $db->do(
+        q{CREATE TRIGGER reject_verification_finish BEFORE INSERT ON setting WHEN NEW.id = 'cache-verification' AND instr(NEW.data, 'pending') = 0 BEGIN SELECT RAISE(ABORT,'rejected finish'); END}
+    );
+    like dies { Test::Mutation::Store::finish_verification( $path, $pending->{seed}, 0 ) }, qr/rejected finish/,
+      'a failed invalidation reports its database error';
+    is Test::Mutation::Store::load($path),      $records,   'rollback keeps every verdict';
+    is Test::Mutation::Store::originals($path), $originals, 'rollback keeps the baseline observations and build';
+    is Test::Mutation::Store::begin_verification( $path, [ keys %$records ] ), $pending,
+      'rollback keeps the exact pending sample';
+    $db->do('DROP TRIGGER reject_verification_finish');
+    ok Test::Mutation::Store::finish_verification( $path, $pending->{seed}, 0 ),
+      'a completed rejection commits one invalidation';
+    is Test::Mutation::Store::load($path), {}, 'the completed rejection removes every verdict';
+    is Test::Mutation::Store::originals($path), { build => [], tests => {} },
+      'the completed rejection removes every reusable baseline observation';
+};
+
+subtest 'completed samples cover a stable inventory within one rotation' => sub {
+    my $path   = "$dir/verification-rotation/measurement.sqlite";
+    my @ids    = map { sprintf '%012x', $_ } 1 .. 151;
+    my $cycles = 38;
+    for ( 1 .. 7 ) {
+        my $sample = Test::Mutation::Store::begin_verification( $path, \@ids );
+        Test::Mutation::Store::finish_verification( $path, $sample->{seed} );
+    }
+    for my $round ( 1, 2 ) {
+        my %seen;
+        for ( 1 .. $cycles ) {
+            my $sample = Test::Mutation::Store::begin_verification( $path, \@ids );
+            $seen{$_} = 1 for $sample->{ids}->@*;
+            Test::Mutation::Store::finish_verification( $path, $sample->{seed} );
+        }
+        is [ sort keys %seen ], \@ids, "bounded rotation $round verifies every reusable verdict";
+    }
+};
+
 subtest 'writing an inventory checks each known source while holding the writer lock' => sub {
     my $file    = "$dir/inventory.json";
     my $current = record( path => 'lib/Changed.pm',   source => 'current' );
