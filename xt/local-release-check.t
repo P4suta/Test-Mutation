@@ -121,9 +121,14 @@ subtest 'the recording command rejects a failed release gate' => sub {
     unlike $failed->[1], qr/state=success\b/, 'a failed gate cannot record success';
 };
 subtest 'the pre-push gate checks the same clean commit on every interpreter' => sub {
-    my $task    = TOML::Tiny::from_toml( Test::Mutation::Source::read_bytes('mise.toml') )->{tasks}{'check-ci'}{run};
-    my $program = ref $task eq 'ARRAY' ? join( "\n", @$task ) : $task;
-    my $check   = sub { return run_in_project( 'sh', '-ec', $program ) };
+    my $task       = TOML::Tiny::from_toml( Test::Mutation::Source::read_bytes('mise.toml') )->{tasks}{'check-ci'}{run};
+    my $program    = ref $task eq 'ARRAY' ? join( "\n", @$task ) : $task;
+    my $workflow   = Test::Mutation::Source::read_bytes('.github/workflows/check.yml');
+    my ($required) = $workflow =~ /^\h*TEST_MUTATION_REQUIRE:\h*([^\r\n]+)$/m;
+    ok defined $required, 'the hosted fast gate declares every required capability' or return;
+    like $program, qr/TEST_MUTATION_REQUIRE=\Q$required\E\h+mise run check/,
+      'the pre-push gate requires the same capabilities as hosted CI';
+    my $check = sub { return run_in_project( 'sh', '-ec', $program ) };
     is $check->(), [ 0, "run check\nrun check-ci-interpreters\n" ], 'the clean commit receives both checks';
     my $untracked = write_file( "$project/local-only.t", "uncommitted test\n" );
     my $dirty     = $check->();
