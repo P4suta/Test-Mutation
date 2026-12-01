@@ -96,7 +96,7 @@ subtest 'candidate tools stay out of the shared Actions cache' => sub {
         grep { ( $_->{uses} || q{} ) =~ m{\Ajdx/mise-action@} }
           $_->{steps}->@*
     } values %$jobs;
-    is scalar @tools,     2,       'both distribution builds install the pinned tools';
+    is scalar @tools,     2,       'the Linux build and macOS install use the pinned tools';
     is $_->{with}{cache}, 'false', 'the tool installation reads and writes no shared cache' for @tools;
 };
 
@@ -124,20 +124,28 @@ subtest 'the candidate rejects a different version or checkout' => sub {
 subtest 'the hosted gate builds and installs the selected distribution' => sub {
     is [ sort keys %$jobs ], [qw(candidate macos release verified windows)],
       'the archive is built, installed on three platforms and verified';
-    for my $job (qw(release macos)) {
-        is $jobs->{$job}{needs}, 'candidate', "$job waits for the local checks";
-        my @commands     = map { $_->{run} } grep { ( $_->{run} || q{} ) =~ /\bmise\s/ } $jobs->{$job}{steps}->@*;
-        my @proofs       = $job eq 'release' ? ('mise run proofs')             : ();
-        my $install_task = $job eq 'release' ? 'mise run verify-install-linux' : 'mise run verify-install';
-        is \@commands, [ 'mise run setup', @proofs, 'mise run dist', $install_task ],
-          "$job builds and installs the archive";
-        my ($install) = grep { ( $_->{run} || q{} ) eq $install_task } $jobs->{$job}{steps}->@*;
-        my $archive =
-          $job eq 'release'
-          ? q{${{ steps.tested.outputs.archive }}}
-          : q{Test-Mutation-${{ needs.candidate.outputs.version }}.tar.gz};
-        is $install->{env}{TEST_MUTATION_DISTRIBUTION}, $archive, "$job installs the named candidate archive";
-    }
+    is $jobs->{release}{needs}, 'candidate', 'the Linux build waits for the local checks';
+    my @commands = map { $_->{run} } grep { ( $_->{run} || q{} ) =~ /\bmise\s/ } $jobs->{release}{steps}->@*;
+    is \@commands, [ 'mise run setup', 'mise run proofs', 'mise run dist', 'mise run verify-install-linux' ],
+      'Linux builds and installs the archive';
+    my ($install) = grep { ( $_->{run} || q{} ) eq 'mise run verify-install-linux' } $jobs->{release}{steps}->@*;
+    is $install->{env}{TEST_MUTATION_DISTRIBUTION}, q{${{ steps.tested.outputs.archive }}},
+      'Linux installs the named candidate archive';
+};
+
+subtest 'macOS installs the Linux archive by artifact ID and digest' => sub {
+    my $macos = $jobs->{macos} || {};
+    is $macos->{needs}, '[candidate, release]', 'the install waits for the Linux build';
+    my @commands = map { $_->{run} } grep { ( $_->{run} || q{} ) =~ /\bmise\s/ } ( $macos->{steps} || [] )->@*;
+    is \@commands, [ 'mise run setup', 'mise run verify-install' ], 'macOS installs without rebuilding the archive';
+    my ($download) = grep { ( $_->{uses} || q{} ) =~ m{\Aactions/download-artifact@} } ( $macos->{steps} || [] )->@*;
+    is $download->{with}{'artifact-ids'}, q{${{ needs.release.outputs.artifact_id }}}, 'macOS reads the Linux artifact';
+    is $download->{with}{'digest-mismatch'}, 'error', 'a transport digest mismatch stops the install';
+    my ($verify) = grep { ( $_->{run} || q{} ) =~ /shasum/ } ( $macos->{steps} || [] )->@*;
+    is $verify->{env}{SHA256},  q{${{ needs.release.outputs.archive_sha256 }}}, 'the expected digest comes from Linux';
+    is $verify->{env}{VERSION}, q{${{ needs.candidate.outputs.version }}}, 'the version selects the candidate archive';
+    like $verify->{run}, qr{shasum.*?TEST_MUTATION_DISTRIBUTION.*?mise run verify-install}s,
+      'the verified Linux archive must pass the native installation check';
 };
 
 subtest 'Windows installs the Linux archive by artifact ID and digest' => sub {
