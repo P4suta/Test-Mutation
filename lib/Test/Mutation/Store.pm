@@ -78,6 +78,15 @@ sub sample ( $ids, $seed ) {
     return [ @ordered[ 0 .. $take - 1 ] ];
 }
 
+sub _rotating_sample ( $ids, $sequence ) {
+    my @ordered = sort @$ids;
+    my $count   = scalar @ordered;
+    return [] unless $count;
+    my $take   = List::Util::min( $count, List::Util::max( 3, POSIX::ceil( $count / 50 ) ) );
+    my $offset = ( ( $sequence - 1 ) * $take ) % $count;
+    return [ map { $ordered[ ( $offset + $_ ) % $count ] } 0 .. $take - 1 ];
+}
+
 signature_for begin_verification => ( positional => [ Str, ArrayRef [Str] ], returns => $VERIFICATION );
 
 sub begin_verification ( $path, $ids ) {
@@ -94,7 +103,7 @@ sub begin_verification ( $path, $ids ) {
 
             my $sequence = $state->{sequence} + 1;
             my $seed     = Test::Mutation::Store::Key::digest( 'cache verification sample', $inventory, $sequence );
-            $pending = { inventory => $inventory, seed => $seed, ids => sample( $ids, $seed ) };
+            $pending = { inventory => $inventory, seed => $seed, ids => _rotating_sample( $ids, $sequence ) };
             $db->do( 'INSERT OR REPLACE INTO setting VALUES (?,?)',
                 undef, 'cache-verification', $JSON->encode( { sequence => $sequence, pending => $pending } ) );
             return { seed => $seed, ids => $pending->{ids} };
@@ -102,16 +111,21 @@ sub begin_verification ( $path, $ids ) {
     );
 }
 
-signature_for finish_verification => ( positional => [ Str, Str ], returns => Bool );
+signature_for finish_verification => ( positional => [ Str, Str, Bool, { default => 1 } ], returns => Bool );
 
-sub finish_verification ( $path, $seed ) {
+sub finish_verification ( $path, $seed, $consistent ) {
     my $db = database($path);
     return transaction(
         $db,
         sub {
             my ($text) = $db->selectrow_array("SELECT data FROM setting WHERE id = 'cache-verification'");
-            my $state = _decoded( $text, $VERIFICATION_STATE ) or return 0;
-            return 0 if !$state->{pending} || $state->{pending}{seed} ne $seed;
+            my $state = _decoded( $text, $VERIFICATION_STATE ) || { sequence => 0 };
+            if ($consistent) {
+                return 0 if !$state->{pending} || $state->{pending}{seed} ne $seed;
+            }
+            else {
+                _update( $db, {}, [], {}, { build => [], tests => {}, reset => 1 } );
+            }
             delete $state->{pending};
             $db->do( 'INSERT OR REPLACE INTO setting VALUES (?,?)', undef, 'cache-verification',
                 $JSON->encode($state) );
@@ -549,11 +563,13 @@ The seed changes the selection between runs.
 Returns the seed and mutant identifiers of the pending cache verification sample.
 The first call for an inventory records a new sample in the SQLite store.
 A later call returns the same sample until L</finish_verification> completes it.
+Consecutive completed samples cover a stable inventory within the number of samples needed to observe every identifier.
 
 =head2 finish_verification
 
 Completes the pending sample with the supplied seed and returns whether it matched.
 A stale completion leaves a newer pending sample unchanged.
+Pass a false third argument to reject the sample and atomically invalidate reusable verdicts and baseline observations.
 
 =head2 load
 
