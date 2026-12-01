@@ -71,7 +71,7 @@ verify_axioms( 'Contracts', 'Measurement',
 capture_rules('BoundedProcessCaptureRules');
 checked('BoundedProcessCapture');
 verify_axioms( 'BoundedProcessCaptureContracts', 'BoundedProcessCapture',
-    qw(sharedBudgetConserved retainedBytesWithinBudget discardedReadReportsOverflow overflowStopsRetention unconfirmedCaptureHasNoSignalTarget reapedCaptureHasNoSignalTarget stopTargetsOwnedGroup confirmedStartupTargetsOwnedGroup unconfirmedStartupTargetsExactSupervisor startupRegistersBeforeSignals failedStartupReapsSupervisor deadlinesUseMonotonicTime cleanupDrainHasFiniteBound startupHandshakeHasFiniteWait boundedReapUsesNonblockingPolling boundedReapUsesMonotonicTime interruptedReapStillChecksDeadline startupObservationUsesSharedDeadline startupSignalFailureRemainsRetryable startupFailureUsesSharedDeadline finishUsesSharedDeadline activeExitUsesSharedDeadline everyCleanupPathUsesBoundedReap registeredStartupBeginsSupervision workerStatusPreservesLifetimeToken workerStatusStartsGroupStop groupStopPrecedesSupervisorReap groupOnlyStopMissesDetachedDescendant adoptedDescendantIsDirectChild drainedCustodyHasNoDirectChild ownershipConfirmationStartsWorker treeStopRequestsSupervisor treeStopDrainsDescendants descendantDrainPublishesStatus treeStatusPrecedesSupervisorReap)
+    qw(sharedBudgetConserved retainedBytesWithinBudget discardedReadReportsOverflow overflowStopsRetention stableSignalObservationDeliversOnce clearedSignalObservationRearms unconfirmedCaptureHasNoSignalTarget reapedCaptureHasNoSignalTarget stopTargetsOwnedGroup confirmedStartupTargetsOwnedGroup unconfirmedStartupTargetsExactSupervisor startupRegistersBeforeSignals failedStartupReapsSupervisor deadlinesUseMonotonicTime cleanupDrainHasFiniteBound startupHandshakeHasFiniteWait boundedReapUsesNonblockingPolling boundedReapUsesMonotonicTime interruptedReapStillChecksDeadline startupObservationUsesSharedDeadline startupSignalFailureRemainsRetryable startupFailureUsesSharedDeadline finishUsesSharedDeadline activeExitUsesSharedDeadline everyCleanupPathUsesBoundedReap registeredStartupBeginsSupervision workerStatusPreservesLifetimeToken workerStatusStartsGroupStop groupStopPrecedesSupervisorReap groupOnlyStopMissesDetachedDescendant adoptedDescendantIsDirectChild drainedCustodyHasNoDirectChild ownershipConfirmationStartsWorker treeStopRequestsSupervisor treeStopDrainsDescendants descendantDrainPublishesStatus treeStatusPrecedesSupervisorReap)
 );
 windows_capture_rules('BoundedWindowsProcessCaptureRules');
 checked('BoundedWindowsProcessCapture');
@@ -134,7 +134,9 @@ for my $case (
     [ OverRetainedCaptureRead => 'readConservesSharedBudget',    'overflowStopsRetention' ],
     [ GrowingCaptureBudget    => 'readConservesSharedBudget',    'overflowStopsRetention' ],
     [ MissedCaptureOverflow   => 'discardedReadReportsOverflow', 'overflowStopsRetention' ],
-    [ PositiveCaptureGroup    => 'stopTargetsOwnedGroup',        'confirmedStartupTargetsOwnedGroup' ],
+    [ RepeatedCaptureSignal   => 'stableSignalObservationDeliversOnce' ],
+    [ UnrearmedCaptureSignal  => 'clearedSignalObservationRearms' ],
+    [ PositiveCaptureGroup    => 'stopTargetsOwnedGroup', 'confirmedStartupTargetsOwnedGroup' ],
     [ UnconfirmedCaptureGroup => 'unconfirmedCaptureHasNoSignalTarget' ],
     [ ReapedCaptureGroup      => 'reapedCaptureHasNoSignalTarget' ],
     [ LateCaptureRegistration => 'startupRegistersBeforeSignals', 'registeredStartupBeginsSupervision' ],

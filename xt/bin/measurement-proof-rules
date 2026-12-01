@@ -92,7 +92,16 @@ for my $case (
     ],
     [ GrowingCaptureBudget  => '$state->{remaining} -= $kept', '$state->{remaining} += $kept' ],
     [ MissedCaptureOverflow => 'length($chunk) > $kept',       'length($chunk) < $kept' ],
-    [ PositiveCaptureGroup  => 'return -$pid;',                'return $pid;' ],
+    [
+        RepeatedCaptureSignal =>
+          'return 0 if defined $state->{requested_signal} && $state->{requested_signal} eq $signal;',
+        'return 0 if 0;', '_signal_requested'
+    ],
+    [
+        UnrearmedCaptureSignal => 'delete $state->{requested_signal};',
+        '$state->{requested_signal} = $signal;', '_signal_requested'
+    ],
+    [ PositiveCaptureGroup => 'return -$pid;', 'return $pid;' ],
     [
         UnconfirmedCaptureGroup => '!$ready || $reaped',
         '$ready || $reaped',

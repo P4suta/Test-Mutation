@@ -61,6 +61,29 @@ theorem overflowStopsRetention (state : Capture) (first next : Stream) (count ne
   cases first <;> cases next <;> by_cases small : count < state.remaining <;>
     simp [read, retained, keepBytes, remainingBytes, readOverflow, small] at overflow ⊢ <;> omega
 
+inductive SignalLatch where
+  | clear
+  | active
+  deriving DecidableEq
+
+def signalRequestStep : SignalLatch → Bool → SignalLatch × Nat
+  | _, false => if clearedSignalRearms then (.clear, 0) else (.active, 0)
+  | .clear, true => (.active, 1)
+  | .active, true => if repeatedSignalSuppressed then (.active, 0) else (.active, 1)
+
+theorem stableSignalObservationDeliversOnce :
+    let first := signalRequestStep .clear true
+    let repeated := signalRequestStep first.1 true
+    first.2 + repeated.2 = 1 := by
+  simp [signalRequestStep, repeatedSignalSuppressed]
+
+theorem clearedSignalObservationRearms :
+    let first := signalRequestStep .clear true
+    let cleared := signalRequestStep first.1 false
+    let rearmed := signalRequestStep cleared.1 true
+    first.2 + cleared.2 + rearmed.2 = 2 := by
+  simp [signalRequestStep, clearedSignalRearms]
+
 structure ProcessNode where
   pid : Nat
   group : Nat

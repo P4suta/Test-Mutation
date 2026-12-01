@@ -476,6 +476,35 @@ sub capture_budget_rules ($capture) {
     );
 }
 
+sub capture_signal_request_rules ($capture) {
+    my $request = body( $capture, '_signal_requested' );
+    die 'unknown capture signal request state'
+      unless in_order(
+        $request,
+        '{my($observe,$bytes,$deliver,$state)=@_;',
+        'my$signal=$observe->(@{$bytes}{qw(stdout stderr)});',
+        'if(!defined$signal){',
+        'return0;}',
+        'die"invalid capture signal $signal\n"if!$SIGNAL{$signal};',
+        '$state->{requested_signal}=$signal;',
+        '$deliver->($signal);',
+        'return1;}'
+      ) && count_fragment( $request, '$deliver->($signal);' ) == 1;
+    my $suppressed =
+      count_fragment( $request, 'return0ifdefined$state->{requested_signal}&&$state->{requested_signal}eq$signal;' ) ==
+      1;
+    my $rearmed = count_fragment( $request, 'delete$state->{requested_signal};' ) == 1;
+    my $drain   = body( $capture, '_drain' );
+    die 'unknown capture signal request owner'
+      unless count_fragment( $drain, '_signal_requested($signal_when,$state->{bytes},$control->{signal_root},$state)' )
+      == 1;
+    return (
+        'def repeatedSignalSuppressed : Bool := ' .   ( $suppressed             ? 'true' : 'false' ),
+        'def clearedSignalRearms : Bool := ' .        ( $rearmed                ? 'true' : 'false' ),
+        'def signalRequestEdgeTriggered : Bool := ' . ( $suppressed && $rearmed ? 'true' : 'false' ),
+    );
+}
+
 sub capture_group_decision ($capture) {
     my $group = body( $capture, '_owned_group_target' );
     my ( $ready_guard, $reaped_guard, $negative ) = $group =~
@@ -953,6 +982,7 @@ sub capture_lean ( $source, $tree_source ) {
     die 'unknown bounded process capture package'
       unless index( compact($capture), 'packageBoundedProcessCapture;' ) == 0;
     return join "\n", 'namespace BoundedProcessCapture', capture_budget_rules($capture),
+      capture_signal_request_rules($capture),
       capture_process_rules( $capture, $tree ), 'end BoundedProcessCapture', q{};
 }
 

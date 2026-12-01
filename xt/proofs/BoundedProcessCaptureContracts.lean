@@ -20,6 +20,19 @@ example (state : Capture) (first next : Stream) (count nextCount : Nat)
     retained (read (read state first count) next nextCount) = retained (read state first count) :=
   overflowStopsRetention state first next count nextCount overflow
 
+example :
+    let first := signalRequestStep .clear true
+    let repeated := signalRequestStep first.1 true
+    first.2 + repeated.2 = 1 :=
+  stableSignalObservationDeliversOnce
+
+example :
+    let first := signalRequestStep .clear true
+    let cleared := signalRequestStep first.1 false
+    let rearmed := signalRequestStep cleared.1 true
+    first.2 + cleared.2 + rearmed.2 = 2 :=
+  clearedSignalObservationRearms
+
 example (pid limit : Int) :
     ownedGroup pid limit false false = none :=
   unconfirmedCaptureHasNoSignalTarget pid limit
@@ -136,6 +149,8 @@ example : treeStep .statusPublished = .supervisorReaped :=
 #print axioms BoundedProcessCapture.retainedBytesWithinBudget
 #print axioms BoundedProcessCapture.discardedReadReportsOverflow
 #print axioms BoundedProcessCapture.overflowStopsRetention
+#print axioms BoundedProcessCapture.stableSignalObservationDeliversOnce
+#print axioms BoundedProcessCapture.clearedSignalObservationRearms
 #print axioms BoundedProcessCapture.unconfirmedCaptureHasNoSignalTarget
 #print axioms BoundedProcessCapture.reapedCaptureHasNoSignalTarget
 #print axioms BoundedProcessCapture.stopTargetsOwnedGroup
