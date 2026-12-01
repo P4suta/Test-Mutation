@@ -1,4 +1,4 @@
-# Verify shard results, prepared work, and POSIX process ownership
+# Verify shard results, prepared work, capture signals, and POSIX process ownership
 
 Run `mise run setup`, then `mise run proofs`.
 The command reads the Perl source, checks the theorems with Lean 4.34.1, and replays them with the kernel.
@@ -23,6 +23,15 @@ An isolated retry keeps the slot, and confirmation can hold the first verdict wh
 For any sequence of admissions, retries, confirmations, publications, and interruptions, at most `jobs` slots hold at most `2 × jobs` logical verdict states.
 Two simultaneous confirmations reach the bound for two jobs.
 Native tests measure process lifetime, the behavior of the filesystem, and recovery after interruption.
+
+## Bounded capture signals
+
+The capture helper treats a reported signal as an edge-triggered request.
+It records the request before delivery and suppresses the same signal while the observation remains active.
+An undefined observation clears the latch and permits a later request.
+The source check binds the observation, latch, delivery order, and shared drain state to the model.
+The Lean model proves one delivery for a stable observation and a new delivery after clearing.
+Counterexamples that repeat a stable request or fail to clear the latch must fail the corresponding theorem.
 
 ## POSIX process ownership
 

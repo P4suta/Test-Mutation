@@ -7,33 +7,34 @@ date: 2026-12-01
 
 ## Context
 
-Self-mutation can corrupt process supervision.
+Mutated supervision can corrupt output, timeouts, and cleanup.
 
 ## Decision
 
-Keep capture policy under `t/lib`, outside mutable code.
+Keep capture policy under `t/lib`.
 Share one byte budget and monotonic deadline across streams and cleanup.
-Block workers until the parent confirms supervisor and worker custody.
-Treat POSIX process groups as owned signal targets, not complete descendant containment.
-On Linux, register the supervisor as a subreaper before worker creation.
-Stop and reap the exact worker, then enumerated adopted children until `ECHILD`, before publishing status.
-On macOS, run process-spawning campaigns in a private Linux PID namespace.
-Mount source read only and deny network, privileges, host PIDs, and Docker control.
-On Windows, assign creation to a non-breakaway Job Object and wait for complete Job drainage.
-Retain native storage unless bounded quiescence is confirmed.
+Latch `signal_when` requests until an undefined observation rearms delivery.
+Start workers only after the parent confirms supervisor custody.
+Use POSIX groups only as owned targets, not descendant containment.
+On Linux, make the supervisor a subreaper before workers start.
+Reap the worker and adopted children through `ECHILD` before publishing status.
+Run macOS campaigns in a private Linux PID namespace.
+Mount source read-only and deny network, privileges, host PIDs, and Docker control.
+On Windows, use a non-breakaway Job Object and wait for drainage.
+Retain native storage until bounded quiescence.
 
 ## Alternatives
 
-Process-group cleanup misses descendants that create another session.
-Containerizing Linux duplicates custody and increases CI cost.
+Groups miss descendants in new sessions.
+Linux containers add custody and CI cost.
 
 ## Consequences
 
-macOS campaign tasks require Docker Desktop.
-Reconsider Linux isolation if subreaper checks fail on a supported architecture.
+macOS campaigns require Docker Desktop.
+Reconsider Linux isolation if supported architectures cannot verify subreaping.
 
 ## Confirmation
 
 Test overflow, timeout, interruption, detached sessions, isolation, and native cleanup.
-Bind worker release, custody, descendant exhaustion, and release safety to source in Lean.
-Check a detached-session counterexample to process-group containment.
+Bind latching, rearming, custody, drainage, and release safety to source in Lean.
+Reject detached-session and stable-request counterexamples.
