@@ -486,17 +486,20 @@ PERL
     }
 
     for my $case (
-        [ 'agreement',              {},                                        0, 0, 1, 0 ],
-        [ 'a stale agreement',      {},                                        0, 0, 0, 0 ],
-        [ 'an incomplete sample',   {},                                        0, 0, 1, 1 ],
-        [ 'an incomplete mismatch', { reason => 'same-code-as-mutant' },       0, 1, 1, 2 ],
-        [ 'another reason',         { reason => 'same-code-as-mutant' },       0, 1, 1, 0 ],
-        [ 'a different verdict',    { status => 'Survived', reason => undef }, 0, 1, 1, 0 ],
-        [ 'an interrupted sample',  { status => 'Survived', reason => undef }, 1, 0, 1, 0 ],
+        [ 'agreement',                           {}, 0, 0, 1, 0 ],
+        [ 'a stale agreement',                   {}, 0, 0, 0, 0 ],
+        [ 'an incomplete sample',                {}, 0, 0, 1, 1 ],
+        [ 'duplicate observations',              {}, 0, 0, 1, 0, 'duplicate' ],
+        [ 'an incomplete mismatch',              { reason => 'same-code-as-mutant' }, 0, 1, 1, 2 ],
+        [ 'a mismatch beside a duplicate',       { reason => 'same-code-as-mutant' }, 0, 1, 1, 0, 'duplicate' ],
+        [ 'a mismatch beside an unknown mutant', { reason => 'same-code-as-mutant' }, 0, 1, 1, 0, 'unknown' ],
+        [ 'another reason',                      { reason => 'same-code-as-mutant' }, 0, 1, 1, 0 ],
+        [ 'a different verdict',                 { status => 'Survived', reason => undef }, 0, 1, 1, 0 ],
+        [ 'an interrupted sample',               { status => 'Survived', reason => undef }, 1, 0, 1, 0 ],
       )
     {
-        my ( $label, $changes, $interrupted, $mismatch, $completion, $partial ) = @$case;
-        my $retry  = !$interrupted && ( $partial && !$mismatch || !$mismatch && !$completion );
+        my ( $label, $changes, $interrupted, $mismatch, $completion, $partial, $malformed ) = @$case;
+        my $retry  = !$interrupted && ( ( $partial || $malformed ) && !$mismatch || !$mismatch && !$completion );
         my %cached = (
             $detected_id  => { mutant => $detected, status => 'Killed', reason => undef, by => 't/detect.t' },
             $other_id     => { mutant => $other, status => 'Ignored', reason => 'same-code-as-original', by => undef },
@@ -513,8 +516,10 @@ PERL
         my $saved = { 'aaaaaaaaaaaa' => record() };
         Test::Mutation::Store::save( $cache_path, $saved );
         my @fresh = ( $cached{$detected_id}, { $cached{$other_id}->%*, %$changes } );
-        pop @fresh   if $partial == 1;
-        shift @fresh if $partial == 2;
+        pop @fresh                     if $partial == 1;
+        shift @fresh                   if $partial == 2;
+        push @fresh, { $fresh[0]->%* } if $malformed && $malformed eq 'duplicate';
+        push @fresh, $cached{ $excluded->id } if $malformed && $malformed eq 'unknown';
         my @completed;
         my $verification = {
             sequence   => 7,
@@ -556,10 +561,10 @@ PERL
         is $run->{code_of_mutant}, $mismatch || $retry ? {} : { $other_id => 'code' },
           "$label retains only verified deparsed code";
         is Test::Mutation::Store::load($cache_path), $mismatch ? {} : $saved, "$label determines what is left on disk";
-        is \@completed, $interrupted || $partial && !$mismatch
+        is \@completed, $interrupted || ( $partial || $malformed ) && !$mismatch
           ? []
-          : [ [ $cache_path, 'replay-token', 'cache-generation', !$mismatch ] ],
-          "$label completes only a fully compared sample";
+          : [ [ $cache_path, 'replay-token', 'cache-generation', $mismatch ? 0 : 1 ] ],
+          "$label records only accepted agreement or rejection";
         my @expected = (
             [ 'cache_verification_started', { token => 'replay-token', mutants => [ $other_id, $detected_id ] } ],
             $interrupted || $mismatch || $retry
