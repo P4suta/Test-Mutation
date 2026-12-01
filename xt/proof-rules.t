@@ -711,7 +711,7 @@ subtest 'cache verification supplies source-bound proof rules' => sub {
     my $cache_rules = ProofRules::cache_verification_lean( $store, $source{Runner} );
     like $cache_rules, qr/namespace CacheVerificationRules/, 'cache verification has a separate rule namespace';
     for my $rule (
-        qw(boundedRotation generationCoversReusableContent verificationUsesSerializedTransaction pendingReplayRequiresGeneration agreementRequiresCurrentPending mismatchRequiresCurrentGeneration rejectionIsAtomic completeSampleRequired mismatchDominatesMalformed publicationRequiresAcceptedAgreement staleCompletionRetriesWithoutCache)
+        qw(boundedRotation generationCoversReusableContent verificationUsesSerializedTransaction pendingReplayRequiresGeneration tokenBindsInventoryGenerationSequence agreementRequiresCurrentPending mismatchRequiresCurrentGeneration rejectionIsAtomic rollbackRestoresState interruptionPrecedesCompletion observationSetValidated completeSampleRequired mismatchDominatesMalformed publicationRequiresAcceptedAgreement staleCompletionRetriesWithoutCache)
       )
     {
         like $cache_rules, qr/def \Q$rule\E : Bool := true/, "$rule is bound to the production source";
@@ -733,6 +733,11 @@ subtest 'cache verification supplies source-bound proof rules' => sub {
             '$pending->{generation} eq $generation', '$pending->{generation} ne $generation'
         ],
         [
+            tokenBindsInventoryGenerationSequence => 'Store',
+            "Key::digest( 'cache verification token', \$inventory, \$generation, \$sequence )",
+            "Key::digest( 'cache verification token', \$inventory, \$sequence )"
+        ],
+        [
             agreementRequiresCurrentPending => 'Store',
             '$state->{pending}{token} ne $verification->{token}', '$state->{pending}{token} eq $verification->{token}'
         ],
@@ -746,7 +751,13 @@ subtest 'cache verification supplies source-bound proof rules' => sub {
             '_update( $db, {}, [], {}, { build => [], tests => {}, reset => 1 } );',
             '_update( $db, {}, undef, {}, undef );'
         ],
-        [ completeSampleRequired => 'Runner', '$valid && !keys %remaining', '$valid || !keys %remaining' ],
+        [ rollbackRestoresState => 'Store', '$db->rollback', '$db->ping' ],
+        [
+            interruptionPrecedesCompletion => 'Runner',
+            'return $observations if $run->{interrupted};', 'return $observations if 0;'
+        ],
+        [ observationSetValidated => 'Runner', '$valid = 0 if $seen{$id}++;', '$seen{$id}++;' ],
+        [ completeSampleRequired  => 'Runner', '$valid && !keys %remaining',  '$valid || !keys %remaining' ],
         [
             mismatchDominatesMalformed => 'Runner',
             'if ( defined $changed_id ) {', 'if ( defined $changed_id && $outcome->{complete} ) {'
@@ -777,7 +788,7 @@ subtest 'proofs have independent generated inputs' => sub {
     like Test::Mutation::Source::read_bytes($blocking), qr/namespace Measurement/,
       'the blocking readiness counterexample stays in the production Pool model';
     for my $name (
-        qw(CacheVerificationRules UnboundedRotationSequence GenerationWithoutOriginals DeferredVerificationTransaction ReplayAcrossGeneration AgreementWithoutToken MismatchAcrossGeneration SplitMismatchInvalidation PartialAgreement DelayedPartialMismatch IgnoredAgreementCompletion StaleCompletionKeepsCache)
+        qw(CacheVerificationRules UnboundedRotationSequence GenerationWithoutOriginals DeferredVerificationTransaction ReplayAcrossGeneration TokenWithoutGeneration AgreementWithoutToken MismatchAcrossGeneration SplitMismatchInvalidation FailedRollbackRetainsWrites InterruptedCompletion DuplicateObservationAccepted PartialAgreement DelayedPartialMismatch IgnoredAgreementCompletion StaleCompletionKeepsCache)
       )
     {
         my $path = "$directory/$name.lean";
@@ -825,6 +836,10 @@ subtest 'proofs have independent generated inputs' => sub {
     like $checker, qr/UnboundedRotationSequence/,      'the checker rejects an unbounded rotation offset';
     like $checker, qr/DelayedPartialMismatch/,         'the checker rejects a delayed partial mismatch';
     like $checker, qr/IgnoredAgreementCompletion/,     'the checker rejects publication after a stale agreement';
+    like $checker, qr/TokenWithoutGeneration/,         'the checker rejects a token without cache identity';
+    like $checker, qr/FailedRollbackRetainsWrites/,    'the checker rejects a rollback that keeps partial writes';
+    like $checker, qr/InterruptedCompletion/,          'the checker rejects completion after interruption';
+    like $checker, qr/DuplicateObservationAccepted/,   'the checker rejects duplicate sample observations';
 
     my $capture_model = Test::Mutation::Source::read_bytes('xt/proofs/BoundedProcessCapture.lean');
     like $capture_model, qr/structure ProcessNode/, 'the POSIX proof models process ancestry and groups';
