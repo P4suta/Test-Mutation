@@ -16,6 +16,8 @@ like $rules, qr/position % width == part - 1/, 'the one-based shard filter deter
 like $rules, qr/¬ \(outstanding ≥ jobs\)/,     'the returned capacity guard prevents one more admission at the limit';
 like $rules, qr/def readinessRetrySafe : Bool := true/,
   'the supervisor retries observation after a nonblocking readiness read';
+like $rules, qr/def lostWakeObservationBounded : Bool := true/,
+  'a silent self-pipe wait stays bounded before child reobservation';
 
 subtest 'the checked rules reject changes to the production decisions' => sub {
     my %changed = %source;
@@ -132,6 +134,14 @@ subtest 'false readiness cannot enter a blocking read' => sub {
       or die 'missing readiness boundary';
     like ProofRules::lean( \%changed ), qr/def readinessRetrySafe : Bool := false/,
       'a blocking readiness read reaches the formal counterexample';
+};
+
+subtest 'a lost child wake cannot block reobservation' => sub {
+    my %changed = %source;
+    $changed{'Pool/Posix'} =~ s/\$events->can_read\(\$CHILD_OBSERVATION_INTERVAL\)/\$events->can_read/
+      or die 'missing bounded child observation wait';
+    like ProofRules::lean( \%changed ), qr/def lostWakeObservationBounded : Bool := false/,
+      'an unbounded readiness wait reaches the lost-wake counterexample';
 };
 
 subtest 'the POSIX handler reaches its checked recipient before relaying the signal' => sub {
