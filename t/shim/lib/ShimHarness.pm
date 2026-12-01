@@ -12,7 +12,7 @@ our @EXPORT_OK =
   qw(project write_file write_spec run_perl run_bare run_command need has records all_records lib_dir record_files);
 
 # t/lib/Capability.pm lists the same names for the tests of the driver.
-my %CAPABILITY   = map { $_ => 1 } qw(toolchain file-symlinks);
+my %CAPABILITY   = map { $_ => 1 } qw(toolchain file-symlinks posix-processes windows-native);
 my $OUTPUT_LIMIT = 4 * 1024 * 1024;
 my $TIMEOUT      = 300;
 
