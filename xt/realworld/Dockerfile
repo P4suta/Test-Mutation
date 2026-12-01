@@ -43,8 +43,8 @@ COPY xt/bin/base-apt-snapshot /usr/local/bin/base-apt-snapshot
 # The base digest selects an immutable APT snapshot whose binary revisions can differ by architecture.
 # hadolint ignore=DL3008
 RUN base-apt-snapshot /etc/apt/sources.list.d/debian.sources \
-    && apt-get update \
-    && apt-get install --yes --no-install-recommends jq time \
+    && apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/debian.sources -o Dir::Etc::sourceparts=- update \
+    && apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/debian.sources -o Dir::Etc::sourceparts=- install --yes --no-install-recommends jq time \
     && rm -rf /var/lib/apt/lists/*
 USER 1000:1000
 
