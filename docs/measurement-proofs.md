@@ -28,6 +28,9 @@ Native tests measure process lifetime, the behavior of the filesystem, and recov
 
 Cached runs select consecutive windows from a sorted identifier ring.
 For a stable inventory and generation, the windows cover every identifier within one rotation.
+The store reads reusable verdicts and their generation from one SQLite transaction snapshot.
+Verification start rechecks the snapshot generation before sampling or publishing an event.
+Changed content sends every cached verdict to a cache-free queue.
 An interrupted verification reuses its pending sequence, token, generation, and identifiers.
 Agreement requires one observation for every selected identifier and a matching pending token and generation.
 A duplicate, unknown, missing, or mismatching observation prevents cached verdict publication.
@@ -37,9 +40,9 @@ A stale result leaves replacement content unchanged.
 Rollback restores the prior logical state.
 An interrupted transaction publishes no partial state.
 
-The source rules bind the generation to canonical verdict, baseline, and build bytes.
-They also bind token identity, pending-state checks, immediate transactions, atomic invalidation, rollback, observation validation, and cache-free retry to the Lean transition model.
-The checker rejects counterexamples for incomplete agreement, delayed mismatch, stale completion, split invalidation, and failed rollback.
+The source rules bind the generation to canonical verdict, baseline, and build bytes read with the reusable verdicts.
+They also bind snapshot checks, token identity, pending-state checks, immediate transactions, atomic invalidation, rollback, observation validation, and cache-free retry to the Lean transition model.
+The checker rejects counterexamples for split snapshots, cross-generation starts, ignored stale starts, incomplete agreement, delayed mismatch, stale completion, split invalidation, and failed rollback.
 
 The model treats generation digests and verification tokens as opaque identities.
 Digest equality assumes collision resistance.
