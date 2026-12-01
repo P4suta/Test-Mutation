@@ -15,8 +15,9 @@ use Test::Mutation::Types qw(PosixChildPid);
 
 our $VERSION = '0.001';
 
-my $SUPERVISOR = Dict [ pid => PosixChildPid, channel => FileHandle ];
-my $REPLY_SIZE = length pack 'CCN', 0, 0, 0;
+my $SUPERVISOR                 = Dict [ pid => PosixChildPid, channel => FileHandle ];
+my $REPLY_SIZE                 = length pack 'CCN', 0, 0, 0;
+my $CHILD_OBSERVATION_INTERVAL = 1;
 
 signature_for start => (
     positional => [ CodeRef, ArrayRef [FileHandle], ArrayRef [FileHandle], { default => sub { [] } } ],
@@ -147,7 +148,8 @@ sub _drive ( $channel, $wake, $pid, $linux ) {
         my ( $waited, $status ) = _observed( $pid, $linux );
         return ( $waited, $status, $requested ) if $waited;
 
-        for my $ready ( $events->can_read ) {
+        # A missed self-pipe edge cannot hide a child exit beyond one observation interval.
+        for my $ready ( $events->can_read($CHILD_OBSERVATION_INTERVAL) ) {
             if ( $ready == $wake ) {
                 _receive( $wake, 64 );
                 next;
