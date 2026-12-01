@@ -9,8 +9,14 @@ use Fixture qw(write_file);
 use Gate;
 use Test::Mutation::Source ();
 
-my $workflow = CPAN::Meta::YAML->read('.github/workflows/check.yml')->[0];
-my $windows  = $workflow->{jobs}{windows} || {};
+my $workflow   = CPAN::Meta::YAML->read('.github/workflows/check.yml')->[0];
+my $gate       = $workflow->{jobs}{gate} || {};
+my @gate_steps = @{ $gate->{steps} || [] };
+my ($qemu)     = grep { ( $_->{uses} || q{} ) =~ m{\Adocker/setup-qemu-action@[0-9a-f]{40}\z} } @gate_steps;
+ok defined $qemu, 'the hosted component gate pins QEMU emulation to an immutable action';
+is $qemu->{if}, q{matrix.task == 'check-components'}, 'only the component gate installs architecture emulation';
+
+my $windows = $workflow->{jobs}{windows} || {};
 is $windows->{'runs-on'}, 'windows-2025', 'the installed Windows driver runs on a native host';
 my @windows_steps = @{ $windows->{steps} || [] };
 ok scalar( grep { ( $_->{with}{distribution} || q{} ) eq 'strawberry' } @windows_steps ),
