@@ -126,11 +126,12 @@ subtest 'the hosted gate builds and installs the selected distribution' => sub {
       'the archive is built, installed on three platforms and verified';
     for my $job (qw(release macos)) {
         is $jobs->{$job}{needs}, 'candidate', "$job waits for the local checks";
-        my @commands = map { $_->{run} } grep { ( $_->{run} || q{} ) =~ /\bmise\s/ } $jobs->{$job}{steps}->@*;
-        my @proofs   = $job eq 'release' ? ('mise run proofs') : ();
-        is \@commands, [ 'mise run setup', @proofs, 'mise run dist', 'mise run verify-install' ],
+        my @commands    = map { $_->{run} } grep { ( $_->{run} || q{} ) =~ /\bmise\s/ } $jobs->{$job}{steps}->@*;
+        my @proofs      = $job eq 'release' ? ('mise run proofs') : ();
+        my $install_task = $job eq 'release' ? 'mise run verify-install-linux' : 'mise run verify-install';
+        is \@commands, [ 'mise run setup', @proofs, 'mise run dist', $install_task ],
           "$job builds and installs the archive";
-        my ($install) = grep { ( $_->{run} || q{} ) eq 'mise run verify-install' } $jobs->{$job}{steps}->@*;
+        my ($install) = grep { ( $_->{run} || q{} ) eq $install_task } $jobs->{$job}{steps}->@*;
         my $archive =
           $job eq 'release'
           ? q{${{ steps.tested.outputs.archive }}}
@@ -168,7 +169,7 @@ subtest 'the verified output waits for all platforms and names one immutable art
     my ($upload) = grep { ( $_->{uses} || q{} ) =~ m{\Aactions/upload-artifact@} } $jobs->{release}{steps}->@*;
     is $upload->{with}{name}, q{cpan-${{ env.SOURCE_SHA }}-${{ github.run_id }}-${{ github.run_attempt }}},
       'the artifact name binds the build commit, run and attempt';
-    my ($install) = grep { ( $_->{run} || q{} ) eq 'mise run verify-install' } $jobs->{release}{steps}->@*;
+    my ($install) = grep { ( $_->{run} || q{} ) eq 'mise run verify-install-linux' } $jobs->{release}{steps}->@*;
     is $upload->{with}{path}, $install->{env}{TEST_MUTATION_DISTRIBUTION}, 'the upload uses the installed archive path';
     ok $upload->{with}{path}, 'the install and upload select one archive';
     my ($download) = grep { ( $_->{uses} || q{} ) =~ m{\Aactions/download-artifact@} } ( $verified->{steps} || [] )->@*;

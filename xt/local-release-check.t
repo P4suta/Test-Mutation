@@ -194,8 +194,10 @@ subtest 'the local release tasks run a cold measurement in a bounded container' 
     is $tasks->{discover}{run}, $inside . 'prove -l -j4 xt/discovery',
       'full discovery uses the private campaign launcher';
     is $tasks->{coverage}{run}, $inside . 'perl xt/bin/measure-coverage', 'coverage uses the private campaign launcher';
-    is $tasks->{'verify-install'}{run}, $inside . 'prove -lv xt/install',
-      'installed-driver verification uses the private campaign launcher';
+    is $tasks->{'verify-install'}{run}, 'prove -lv xt/install',
+      'native installed-driver verification runs on the selected host';
+    is $tasks->{'verify-install-linux'}{run}, $inside . 'prove -lv xt/install',
+      'Linux installed-driver verification uses the private campaign launcher';
     is $tasks->{'record-release-check'}{run}, 'sh xt/bin/record-release-check',
       'the recording task executes the checked release script';
     is $tasks->{'campaign-architectures'}{run}, 'sh xt/bin/check-campaign-architectures',
