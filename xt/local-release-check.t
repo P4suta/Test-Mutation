@@ -332,8 +332,8 @@ subtest 'the isolated Linux install uses bundled dependencies' => sub {
       'the offline runtime names its read-only dependency bundle';
     like $installer, qr/\$ENV\{TEST_MUTATION_CPAN_MIRROR\}.*https:\/\/cpan[.]metacpan[.]org/,
       'native installs retain CPAN as the default source';
-    like $installer, qr/\$installer, '--from', \$mirror, '-L', \$prefix, \$archive/,
-      'the clean installation reads dependencies from the selected source';
+    like $installer, qr/\$installer, '--notest', '--from', \$mirror, '-L', \$prefix, \$archive/,
+      'the clean installation skips upstream tests and reads dependencies from the selected source';
 };
 subtest 'the private campaign launcher forwards declared control environment' => sub {
     my $launcher = Cwd::abs_path('xt/bin') . '/run-in-private-container';
