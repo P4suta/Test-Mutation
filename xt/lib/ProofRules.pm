@@ -123,7 +123,9 @@ sub check_supervisor_callers ($document) {
         _serve                                      => { start         => 1 },
         _supervise                                  => { _serve        => 1 },
         _drive                                      => { _supervise    => 1 },
+        _fcntl                                      => { _nonblocking  => 1 },
         _force                                      => { _supervise    => 1, _drive => 1 },
+        _nonblocking                                => { _supervise    => 1, _drive => 1 },
         _signal_group                               => { _serve        => 1, _drive => 1 },
         _observed                                   => { _drive        => 1 },
         _signal_command                             => { _drive        => 1, _observed => 1, _force => 1 },
@@ -185,9 +187,14 @@ sub check_command_custody ($posix) {
     my $supervise = body( $posix, '_supervise' );
     my $drive     = body( $posix, '_drive' );
     my $force     = body( $posix, '_force' );
+    my $fcntl     = body( $posix, '_fcntl' );
+    my $receive   = body( $posix, '_receive' );
+    my $nonblock  = body( $posix, '_nonblocking' );
     my $wait      = body( $posix, '_wait' );
     my $pending   = 'while(1){my($waited,$status)=_observed($pid,$linux);';
-    my $block     = '{pipemy$wake,my$wokenorreturn[0,0,0+$!];my$previous=POSIX::SigSet->new;'
+    my $block =
+        '{pipemy$wake,my$wokenorreturn[0,0,0+$!];return[0,0,0+$!]unless_nonblocking($woken);'
+      . 'my$previous=POSIX::SigSet->new;'
       . 'return[0,0,0+$!]unlessdefinedPOSIX::sigprocmask(POSIX::SIG_BLOCK(),POSIX::SigSet->new(POSIX::SIGTERM()),$previous);';
     my $fork = q!local$SIG{CHLD}=sub{syswrite$woken,q{.};return};local$SIG{TERM}=sub{return};my$child=fork;!
       . 'return[0,0,0+$!]unlessdefined$child;if(!$child){close$_orPOSIX::_exit(127)for$channel,$wake,$woken;';
@@ -207,7 +214,8 @@ sub check_command_custody ($posix) {
       && in_order(
         $drive,
         $pending . 'return($waited,$status,$requested)if$waited;for',
-        q!if(_receive($channel,1)eq'T'){($waited,$status)=_observed($pid,$linux);return($waited,$status,$requested)if$waited;!,
+        'my$request=_receive($channel,1);',
+        q!if($requesteq'T'){($waited,$status)=_observed($pid,$linux);return($waited,$status,$requested)if$waited;!,
         q!if($linux){my$acted=_signal_command($pid,'TERM');$requested||=$acted;}else{_signal_group('TERM');$requested=1;}!,
         '_force($pid,$linux);'
       )
@@ -218,7 +226,16 @@ sub check_command_custody ($posix) {
       q!{return_wait($pid,POSIX::WNOHANG())unless$linux;return(0,0)unlessTest::Mutation::Pool::Linux::exited($pid);_signal_command($pid,'KILL');return_wait($pid,0);}!
       && $wait eq
       '{my$waited;do{$waited=waitpid($pid,$flags)}while$waited<0&&$!==Errno::EINTR();return($waited,$waited<0?0+$!:$?);}';
-    return;
+    my $retry_safe = compact($posix) =~ /useFcntlqw\(F_GETFL F_SETFL O_NONBLOCK\);/
+      && $fcntl eq
+      '{my$result;do{$result=fcntl$handle,$operation,$argument}while!defined$result&&$!==Errno::EINTR();return$result;}'
+      && $nonblock eq
+      '{my$flags=_fcntl($handle,F_GETFL,0);return0unlessdefined$flags;returndefined_fcntl($handle,F_SETFL,$flags|O_NONBLOCK);}'
+      && $receive eq
+      '{my($count,$message);do{$count=sysread$channel,$message,$size}while!defined$count&&$!==Errno::EINTR();returnif!defined$count&&($!==Errno::EAGAIN()||$!==Errno::EWOULDBLOCK());return$count?$message:q{};}'
+      && in_order( $drive, 'formy$handle($channel,$wake){',    '_nonblocking($handle)', 'my$events=IO::Select->new' )
+      && in_order( $drive, 'my$request=_receive($channel,1);', 'nextunlessdefined$request;', q!if($requesteq'T'){! );
+    return $retry_safe;
 }
 
 sub controller_targets ($posix) {
@@ -354,7 +371,7 @@ sub process_rules ( $types, $posix, $signals, $linux ) {
     }
 
     my ( $session_check, $group_check ) = supervisor_guards($posix);
-    check_command_custody($posix);
+    my $readiness_retry = check_command_custody($posix);
     my ( $from_caller, $after_wait ) = controller_targets($posix);
     check_signal_recipient($signals);
     my %equality = ( '==' => '=', '!=' => '≠' );
@@ -368,6 +385,7 @@ sub process_rules ( $types, $posix, $signals, $linux ) {
         'def leaseTarget (_pid : Int) : Option Int := none',
         "def ownGroup (pid session group limit : Int) : Option Int := if $minimum ≤ pid ∧ pid ≤ limit ∧ session $equality{$session_check} pid ∧ group $equality{$group_check} pid then some (groupTarget pid) else none",
         "def directCommand (pending : Option Int) (limit : Int) : Option Int := pending.bind fun pid => if $minimum ≤ pid ∧ pid ≤ limit then some pid else none",
+        'def readinessRetrySafe : Bool := ' . ( $readiness_retry ? 'true' : 'false' ),
         linux_target_rules( $linux, $posix ),
     );
 }

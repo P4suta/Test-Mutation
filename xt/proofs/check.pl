@@ -66,7 +66,7 @@ sub verify_axioms ( $module, $namespace, @obligations ) {
 rules('Rules');
 checked('Measurement');
 verify_axioms( 'Contracts', 'Measurement',
-    qw(shardPosition sameVerdicts preparedBound twoConfirmations specificProcessTargets passiveProcessTargets ownedGroupTarget unreapedCommandTarget reservedCommandGroup liveCommandFallback confirmedAdoptedChild exhaustedChildWait)
+    qw(shardPosition sameVerdicts preparedBound twoConfirmations specificProcessTargets falseReadinessRetriesObservation passiveProcessTargets ownedGroupTarget unreapedCommandTarget reservedCommandGroup liveCommandFallback confirmedAdoptedChild exhaustedChildWait)
 );
 capture_rules('BoundedProcessCaptureRules');
 checked('BoundedProcessCapture');
@@ -112,16 +112,17 @@ sub rejects_at ( $variant, $module, $rules, $declaration, $obligations ) {
 
 my $measurement_declaration = declarations('Measurement.lean');
 for my $case (
-    [ WrongShard      => 'sameVerdicts' ],
-    [ ExtraJob        => 'preparedBound' ],
-    [ ReservedPid     => 'specificProcessTargets' ],
-    [ CallerPid       => 'passiveProcessTargets' ],
-    [ CollectedPid    => 'passiveProcessTargets' ],
-    [ ForeignSession  => 'ownedGroupTarget' ],
-    [ ForeignGroup    => 'ownedGroupTarget' ],
-    [ DifferentChild  => 'reservedCommandGroup' ],
-    [ FailedChildWait => 'confirmedAdoptedChild' ],
-    [ FailedDrain     => 'exhaustedChildWait' ],
+    [ WrongShard            => 'sameVerdicts' ],
+    [ ExtraJob              => 'preparedBound' ],
+    [ ReservedPid           => 'specificProcessTargets' ],
+    [ BlockingReadinessRead => 'falseReadinessRetriesObservation' ],
+    [ CallerPid             => 'passiveProcessTargets' ],
+    [ CollectedPid          => 'passiveProcessTargets' ],
+    [ ForeignSession        => 'ownedGroupTarget' ],
+    [ ForeignGroup          => 'ownedGroupTarget' ],
+    [ DifferentChild        => 'reservedCommandGroup' ],
+    [ FailedChildWait       => 'confirmedAdoptedChild' ],
+    [ FailedDrain           => 'exhaustedChildWait' ],
   )
 {
     my ( $variant, $obligation ) = @$case;

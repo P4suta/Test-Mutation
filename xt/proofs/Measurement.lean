@@ -66,6 +66,18 @@ theorem specificProcessTargets (pid limit : Int) (valid : child pid limit) :
   simp only [waitTarget, groupTarget]
   omega
 
+inductive ReadinessPhase where
+  | waiting
+  | observing
+  | blocked
+  deriving DecidableEq
+
+def afterFalseReadiness : ReadinessPhase :=
+  if readinessRetrySafe = true then .observing else .blocked
+
+theorem falseReadinessRetriesObservation : afterFalseReadiness = .observing := by
+  simp [afterFalseReadiness, readinessRetrySafe]
+
 inductive ProcessState where
   | controller (received : Int)
   | supervisor (pid session group : Int) (unreaped : Option Int)
