@@ -7,13 +7,15 @@ use Test::Mutation::Report::Progress;
 
 our $VERSION = '0.001';
 
-my $INTERVAL = 5;
+my $INTERVAL           = 5;
+my $SAMPLE_IDENTIFIERS = 8;
 
 my %HANDLER = (
-    phase         => \&_enter,
-    analyzed      => \&_analyzed,
-    baseline_test => sub ( $view, $data, $now ) { $view->{tested}++; return },
-    baseline      => sub ( $view, $data, $now ) {
+    phase                      => \&_enter,
+    analyzed                   => \&_analyzed,
+    cache_verification_started => \&_cache_verification,
+    baseline_test              => sub ( $view, $data, $now ) { $view->{tested}++; return },
+    baseline                   => sub ( $view, $data, $now ) {
         return _message( $view,
                 'The unmodified run passed: '
               . _plural( $data->{tests}, 'test' ) . ', '
@@ -97,6 +99,19 @@ sub _analyzed ( $view, $data, $now ) {
           . _plural( $data->{tests}, 'test' ) );
 }
 
+sub _cache_verification ( $view, $data, $now ) {
+    my $ids   = $data->{mutants};
+    my $count = scalar @$ids;
+    my @shown = @$ids[ 0 .. ( $count < $SAMPLE_IDENTIFIERS ? $count : $SAMPLE_IDENTIFIERS ) - 1 ];
+    my $more  = $count > $SAMPLE_IDENTIFIERS ? ', and ' . ( $count - $SAMPLE_IDENTIFIERS ) . ' more' : q{};
+    return _message( $view,
+            'Cache verification sample '
+          . $data->{seed} . ': '
+          . _plural( $count, 'verdict' ) . ' ('
+          . join( ', ', @shown )
+          . "$more)" );
+}
+
 sub _mutant ( $view, $data, $now ) {
     $view->{counts}{ $data->{status} }++;
     $view->{done}++;
@@ -171,5 +186,6 @@ An optional flag delays the initial log lines until the input copy has been chec
 Returns a listener for the measurement events.
 The estimate uses the elapsed time per completed mutant in the current phase.
 The final position uses the counts from the finished measurement.
+A cache verification line records its reproducible seed and at most eight selected mutant identifiers.
 
 =cut
