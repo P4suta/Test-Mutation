@@ -317,4 +317,28 @@ subtest 'the private campaign launcher denies host authority' => sub {
     unlike $launcher, qr/--privileged\b/,                   'privileged containers are forbidden';
     unlike $launcher, qr{docker\.sock},                     'the Docker control socket is forbidden';
 };
+subtest 'the private campaign launcher forwards declared control environment' => sub {
+    my $launcher = Cwd::abs_path('xt/bin') . '/run-in-private-container';
+    my $injected = "$scratch/injected";
+    my %forward  = (
+        TEST_MUTATION_REQUIRE      => "class; touch $injected",
+        DISCOVERY_TIER             => 'full',
+        DISCOVERY_SEED             => '112358',
+        TEST_MUTATION_DISTRIBUTION => 'candidate archive.tar.gz',
+    );
+    local @ENV{ keys %forward } = values %forward;
+    my ( $status, $arguments ) = run_in_project( 'sh', $launcher, qw(prove -l xt/discovery) )->@*;
+    is $status, 0, 'the launcher accepts declared control environment';
+    for my $name ( sort keys %forward ) {
+        like $arguments, qr/^--env\n\Q$name\E$/m, "$name is copied by name";
+        unlike $arguments, qr/\Q$forward{$name}\E/, "$name is not expanded into an argument";
+    }
+    ok !-e $injected, 'an environment value cannot add a host command';
+
+    delete local @ENV{ keys %forward };
+    ( $status, $arguments ) = run_in_project( 'sh', $launcher, qw(prove -l xt/discovery) )->@*;
+    is $status, 0, 'the launcher also accepts absent optional controls';
+    unlike $arguments, qr/^--env\n(?:DISCOVERY_|TEST_MUTATION_(?:DISTRIBUTION|REQUIRE))/m,
+      'absent controls add no Docker environment option';
+};
 done_testing;
