@@ -122,7 +122,7 @@ jobs:
           test ! -L "$archive"
           digest=$(sha256sum -- "$archive")
           printf 'archive=%s\nsha256=%s\nbuild_attempt=%s\n' "$archive" "${digest%% *}" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-      - run: mise run verify-install
+      - run: mise run verify-install-linux
         env:
           TEST_MUTATION_DISTRIBUTION: ${{ steps.tested.outputs.archive }}
       - name: Upload the installed CPAN archive

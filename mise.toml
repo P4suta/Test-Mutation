@@ -177,7 +177,11 @@ description = "Pack the distribution archive"
 run = ["perl Makefile.PL", "perl xt/bin/distribution-manifest", "make dist"]
 
 [tasks.verify-install]
-description = "Install the distribution archive in an empty prefix and confirm a repaired test gap"
+description = "Install the distribution archive natively in an empty prefix and confirm a repaired test gap"
+run = "prove -lv xt/install"
+
+[tasks.verify-install-linux]
+description = "Install the distribution archive in a private Linux container and confirm a repaired test gap"
 run = "sh xt/bin/run-in-private-container prove -lv xt/install"
 
 [tasks.audit]
