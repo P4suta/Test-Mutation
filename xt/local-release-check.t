@@ -274,7 +274,13 @@ subtest 'the private campaign launcher denies host authority' => sub {
     my $image    = Test::Mutation::Source::read_bytes('xt/realworld/Dockerfile');
     like $launcher,   qr/docker build --quiet --target campaign\b/, 'the launcher selects the campaign image';
     like $image,      qr/^FROM measure-self AS campaign$/m,         'the campaign extends the measured environment';
+    like $image,      qr/^COPY xt\/bin\/base-apt-snapshot \/usr\/local\/bin\/base-apt-snapshot$/m,
+      'the campaign includes the checked snapshot selector';
+    like $image, qr/\bbase-apt-snapshot \/etc\/apt\/sources[.]list[.]d\/debian[.]sources\b/,
+      'the campaign restores the repositories recorded by its base image';
     like $image,      qr/apt-get install .*\bjq\b.*\btime\b/,       'the campaign supplies the hosted gate tools';
+    unlike $image, qr/apt-get install [^\n]*\b(?:jq|time)=/,
+      'the immutable snapshot selects the binary build for each architecture';
     unlike $launcher, qr/Linux\)\s*exec/,                   'Linux campaigns cannot bypass the outer PID namespace';
     like $launcher,   qr/Linux\s*\|\s*Darwin\)\s*;;/,       'Linux and macOS share the container boundary';
     unlike $launcher, qr/--pid(?:=|\s)/,                    'the container keeps the default private PID namespace';
