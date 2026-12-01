@@ -7,7 +7,7 @@ use Test::Mutation::Source ();
 
 sub sources () {
     my %required =
-      map { $_ => 1 } qw(Select Merge Runner Pool Pool/Posix Pool/Linux Types Workspace/Processes Signals Try);
+      map { $_ => 1 } qw(Select Merge Runner Store Pool Pool/Posix Pool/Linux Types Workspace/Processes Signals Try);
     my %source;
     for my $path ( Library::modules()->@* ) {
         my $name = $path =~ s{\Alib/(?:Test/Mutation/)?}{}r =~ s{[.]pm\z}{}r;
@@ -1227,6 +1227,73 @@ sub windows_capture_lean ( $capture_source, $job_source, $xs_source ) {
     return join "\n", 'namespace BoundedWindowsProcessCapture', windows_budget_rules($capture),
       windows_end_rules($capture), windows_native_rules( $job_source, $xs_source ),
       'end BoundedWindowsProcessCapture', q{};
+}
+
+sub _boolean_rule ( $name, $holds ) {
+    return "def $name : Bool := " . ( $holds ? 'true' : 'false' );
+}
+
+sub cache_verification_lean ( $store_source, $runner_source ) {
+    my $store      = PPI::Document->new( \$store_source )  || die 'cannot parse cache store';
+    my $runner     = PPI::Document->new( \$runner_source ) || die 'cannot parse cache runner';
+    my $rotate     = body( $store,  '_rotating_sample' );
+    my $generation = body( $store,  '_cache_generation' );
+    my $begin      = body( $store,  'begin_verification' );
+    my $finish     = body( $store,  'finish_verification' );
+    my $connect    = body( $store,  '_connect' );
+    my $outcome    = body( $runner, '_verification_outcome' );
+    my $check      = body( $runner, '_check_reused' );
+    my $mutants    = body( $runner, '_mutants' );
+    my %rule       = (
+        boundedRotation => in_order(
+            $rotate,
+            'my@ordered=sort@$ids;',
+            'my$offset=((($sequence-1)%$count)*$take)%$count;',
+            'return[map{$ordered[($offset+$_)%$count]}0..$take-1];'
+        ),
+        generationCoversReusableContent =>
+          in_order( $generation, 'qw(verdict original)', 'ORDER BY id', "WHERE id = 'build'", 'Key::digest(@parts)' ),
+        verificationUsesSerializedTransaction => index( $connect, 'sqlite_use_immediate_transaction=>1' ) >= 0,
+        pendingReplayRequiresGeneration       =>
+          index( $begin, 'if$pending&&$pending->{inventory}eq$inventory&&$pending->{generation}eq$generation;' ) >= 0,
+        agreementRequiresCurrentPending => in_order(
+            $finish,
+            'if($consistent){',
+            'if!$state->{pending}||$state->{pending}{sequence}!=$verification->{sequence}'
+              . '||$state->{pending}{token}ne$verification->{token}'
+              . '||$state->{pending}{generation}ne$verification->{generation};'
+        ),
+        mismatchRequiresCurrentGeneration => in_order(
+            $finish,            'return0if_cache_generation($db)ne$verification->{generation};',
+            'if($consistent){', 'else{'
+        ),
+        rejectionIsAtomic => in_order(
+            $finish,                                                 'returntransaction($db,sub{',
+            '_update($db,{},[],{},{build=>[],tests=>{},reset=>1});', 'delete$state->{pending};',
+            "'cache-verification'",                                  'return1;'
+        ),
+        completeSampleRequired     => index( $outcome, 'complete=>$valid&&!keys%remaining' ) >= 0,
+        mismatchDominatesMalformed => in_order(
+            $check,                    'my$outcome=_verification_outcome($sample,$observations,$entries);',
+            'if(defined$changed_id){', 'finish_verification($cache->{path},$verification,0);',
+            'if(!$outcome->{complete}){'
+        ),
+        publicationRequiresAcceptedAgreement => in_order(
+            $check,
+            'my$completed=Test::Mutation::Store::finish_verification($cache->{path},$verification);',
+            'if(!$completed){_retry_cache($run);return;}',
+            q!$run->{listener}->('mutant',$entries->{$_})for@hits;!
+        ),
+        staleCompletionRetriesWithoutCache => in_order( $check, 'if(!$completed){_retry_cache($run);return;}' )
+          && in_order(
+            $mutants,
+            'if($run->{cache_mismatch}||$run->{cache_retry}||$interrupted){',
+            '_measurement_jobs($run,$mutants,$baseline,undef,\%entry_of);'
+          ),
+    );
+    return join "\n", 'namespace CacheVerificationRules',
+      ( map { _boolean_rule( $_, $rule{$_} ) } sort keys %rule ),
+      'end CacheVerificationRules', q{};
 }
 
 sub lean ($source) {
