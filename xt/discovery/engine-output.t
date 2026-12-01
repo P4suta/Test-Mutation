@@ -61,5 +61,20 @@ PERL
       ['the run exceeds its output limit'], 'an overflow cannot become a valid discovery result';
 };
 
-Gate::checked( 'discovery output capture cases', 6, at_least => 6 );
+subtest 'a deadline finding retains the pending cache sample' => sub {
+    my $run = {
+        exit              => 0,
+        signal            => 0,
+        hung              => 1,
+        stderr            => "Cache verification sample abc123: 3 verdicts (a, b, c)\n",
+        overflowed        => 0,
+        baseline_failures => [],
+        reported          => 0,
+    };
+    is [ Discovery::Check::findings( ['completes'], run => $run ) ],
+      ['the run exceeds its deadline after cache verification sample abc123: 3 verdicts (a, b, c)'],
+      'the timeout names the exact reproducible verification context';
+};
+
+Gate::checked( 'discovery output capture cases', 7, at_least => 7 );
 done_testing;
