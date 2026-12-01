@@ -145,11 +145,17 @@ PERL
     is [ map { $_->{mutant}->id } $partial->entries->@* ], \@ids, 'the result keeps the complete ordered inventory';
     is [ sort map { $_->{status} } $partial->entries->@* ], [ 'Killed', ('Pending') x ( @ids - 1 ) ],
       'only the completed sample keeps its verdict';
+    my $path        = "$project/.mutation/measurement.sqlite";
+    my $pending     = Test::Mutation::Store::begin_verification( $path, \@ids );
+    my ($completed) = map { $_->{mutant}->id } grep { $_->{status} eq 'Killed' } $partial->entries->@*;
+    ok grep( { $_ eq $completed } $pending->{ids}->@* ), 'the pending sample includes the completed observation';
     unlink "$ENV{SAMPLE_PROGRESS}/first" or die "remove the observation: $!";
     rmdir $ENV{SAMPLE_PROGRESS}          or die "disable the interrupt: $!";
     my ($resumed) = run_fixture( $project, %options );
     is $resumed->reused, scalar @ids, 'the interrupt preserves the previously completed cache';
     is [ map { $_->{status} } $resumed->entries->@* ], [ ('Killed') x @ids ], 'a new run verifies the cached results';
+    my $later = Test::Mutation::Store::begin_verification( $path, \@ids );
+    isnt $later->{seed}, $pending->{seed}, 'the resumed verification completes the pending sample';
 };
 
 done_testing;
