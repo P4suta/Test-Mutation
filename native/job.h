@@ -23,9 +23,14 @@ struct tm_process {
 };
 
 static tm_process *tm_cleanup_pending;
+static tm_process *tm_cleanup_pending_tail;
+static SRWLOCK tm_cleanup_lock = SRWLOCK_INIT;
 
 #ifndef TM_STOP_TIMEOUT_MILLISECONDS
 #define TM_STOP_TIMEOUT_MILLISECONDS 5000
+#endif
+#ifndef TM_DEFERRED_RETRY_LIMIT
+#define TM_DEFERRED_RETRY_LIMIT 32
 #endif
 
 static VOID CALLBACK
@@ -85,17 +90,22 @@ tm_pipe(tm_process *process, tm_stream *stream, HANDLE *writer, SECURITY_ATTRIBU
 }
 
 static DWORD
-tm_stop(tm_process *process)
+tm_remaining(ULONGLONG started)
+{
+    ULONGLONG elapsed = GetTickCount64() - started;
+    return elapsed >= TM_STOP_TIMEOUT_MILLISECONDS ? 0 : TM_STOP_TIMEOUT_MILLISECONDS - (DWORD)elapsed;
+}
+
+static DWORD
+tm_stop_started(tm_process *process, ULONGLONG started)
 {
     JOBOBJECT_BASIC_ACCOUNTING_INFORMATION accounting;
-    ULONGLONG started;
     DWORD waited;
     if (!process->root || process->stopped)
         return ERROR_SUCCESS;
     if (!TerminateJobObject(process->job, 1))
         return GetLastError();
-    started = GetTickCount64();
-    waited = WaitForSingleObject(process->root, TM_STOP_TIMEOUT_MILLISECONDS);
+    waited = WaitForSingleObject(process->root, tm_remaining(started));
     if (waited == WAIT_FAILED)
         return GetLastError();
     if (waited == WAIT_TIMEOUT)
@@ -110,17 +120,16 @@ tm_stop(tm_process *process)
             process->stopped = TRUE;
             return ERROR_SUCCESS;
         }
-        if (GetTickCount64() - started >= TM_STOP_TIMEOUT_MILLISECONDS)
+        if (!tm_remaining(started))
             return ERROR_TIMEOUT;
         Sleep(1);
     }
 }
 
 static DWORD
-tm_remaining(ULONGLONG started)
+tm_stop(tm_process *process)
 {
-    ULONGLONG elapsed = GetTickCount64() - started;
-    return elapsed >= TM_STOP_TIMEOUT_MILLISECONDS ? 0 : TM_STOP_TIMEOUT_MILLISECONDS - (DWORD)elapsed;
+    return tm_stop_started(process, GetTickCount64());
 }
 
 static DWORD
@@ -184,9 +193,8 @@ tm_unregister(tm_process *process, ULONGLONG started)
 }
 
 static DWORD
-tm_release(tm_process *process, BOOL *released)
+tm_release_started(tm_process *process, BOOL *released, ULONGLONG started)
 {
-    ULONGLONG started;
     DWORD error = ERROR_SUCCESS;
     DWORD current;
     BOOL quiescent = TRUE;
@@ -196,10 +204,11 @@ tm_release(tm_process *process, BOOL *released)
         *released = TRUE;
         return ERROR_SUCCESS;
     }
-    started = GetTickCount64();
-    current = tm_stop(process);
-    if (current)
+    current = tm_stop_started(process, started);
+    if (current) {
         error = current;
+        quiescent = FALSE;
+    }
     current = tm_unregister(process, started);
     if (current) {
         if (!error)
@@ -229,33 +238,87 @@ tm_release(tm_process *process, BOOL *released)
     return error;
 }
 
+static DWORD
+tm_release(tm_process *process, BOOL *released)
+{
+    return tm_release_started(process, released, GetTickCount64());
+}
+
 static void
 tm_defer_release(tm_process *process)
 {
-    if (!process || process->cleanup_deferred)
+    if (!process)
         return;
+    AcquireSRWLockExclusive(&tm_cleanup_lock);
+    if (process->cleanup_deferred) {
+        ReleaseSRWLockExclusive(&tm_cleanup_lock);
+        return;
+    }
     process->cleanup_deferred = TRUE;
-    process->cleanup_next = tm_cleanup_pending;
-    tm_cleanup_pending = process;
+    process->cleanup_next = NULL;
+    if (tm_cleanup_pending_tail)
+        tm_cleanup_pending_tail->cleanup_next = process;
+    else
+        tm_cleanup_pending = process;
+    tm_cleanup_pending_tail = process;
+    ReleaseSRWLockExclusive(&tm_cleanup_lock);
 }
 
 static DWORD
 tm_retry_releases(void)
 {
-    tm_process **link = &tm_cleanup_pending;
+    tm_process *batch = NULL;
+    tm_process *batch_tail = NULL;
+    tm_process *retry = NULL;
+    tm_process *retry_tail = NULL;
+    tm_process *process;
+    ULONGLONG started = GetTickCount64();
     DWORD error = ERROR_SUCCESS;
-    while (*link) {
-        tm_process *process = *link;
+    size_t count = 0;
+
+    AcquireSRWLockExclusive(&tm_cleanup_lock);
+    while (tm_cleanup_pending && count < TM_DEFERRED_RETRY_LIMIT) {
+        process = tm_cleanup_pending;
+        tm_cleanup_pending = process->cleanup_next;
+        if (!tm_cleanup_pending)
+            tm_cleanup_pending_tail = NULL;
+        process->cleanup_next = NULL;
+        if (batch_tail)
+            batch_tail->cleanup_next = process;
+        else
+            batch = process;
+        batch_tail = process;
+        ++count;
+    }
+    ReleaseSRWLockExclusive(&tm_cleanup_lock);
+
+    process = batch;
+    while (process) {
         tm_process *next = process->cleanup_next;
         DWORD current;
         BOOL released;
-        current = tm_release(process, &released);
+        process->cleanup_next = NULL;
+        current = tm_release_started(process, &released, started);
         if (current && !error)
             error = current;
-        if (released)
-            *link = next;
+        if (!released) {
+            if (retry_tail)
+                retry_tail->cleanup_next = process;
+            else
+                retry = process;
+            retry_tail = process;
+        }
+        process = next;
+    }
+
+    if (retry) {
+        AcquireSRWLockExclusive(&tm_cleanup_lock);
+        if (tm_cleanup_pending_tail)
+            tm_cleanup_pending_tail->cleanup_next = retry;
         else
-            link = &process->cleanup_next;
+            tm_cleanup_pending = retry;
+        tm_cleanup_pending_tail = retry_tail;
+        ReleaseSRWLockExclusive(&tm_cleanup_lock);
     }
     return error;
 }
