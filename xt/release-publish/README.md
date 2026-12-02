@@ -26,8 +26,8 @@ The adapter recognizes HTTP 200 with `{"result":"Upload succeeded"}` as the [ack
 
 `pause reconcile ARCHIVE SHA256` checks the exact archive under `authors/id/Y/YA/YASUNOBU/`.
 It checks that `02packages.details.txt.gz` maps `Test::Mutation` to the matching version and archive.
-It then verifies that MetaCPAN reports the matching authorized and indexed release.
-It returns 0 when both states match, 3 while either state is missing, and 1 for an error or conflicting bytes.
+MetaCPAN supplies the public permission records used by preflight, but its unversioned module response doesn't decide reconciliation.
+The command returns 0 when the archive and canonical package index match, 3 while either state is missing, and 1 for an error or conflicting bytes.
 After a duplicate response, an interrupted request, or a lost acknowledgement, repeat the read-only reconciliation with the original archive and digest.
 If the archive stays absent, inspect the PAUSE upload acknowledgement and pending uploads before authorizing any further submission.
 If only the index stays absent, inspect the PAUSE indexing email and request reindexing before publishing the GitHub draft.

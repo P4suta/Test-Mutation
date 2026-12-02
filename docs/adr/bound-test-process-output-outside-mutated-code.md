@@ -12,27 +12,31 @@ Mutated supervision can corrupt output, timeouts, and cleanup.
 ## Decision
 
 Keep capture policy under `t/lib`.
-Share one byte budget and monotonic deadline across streams and cleanup.
-Latch `signal_when` requests until an undefined observation rearms delivery.
-Start workers only after the parent confirms supervisor custody.
+Share one byte budget across stdout and stderr.
+Use one monotonic deadline for custody startup and capture.
+Start cleanup's deadline when cleanup begins.
+On Windows, start it after Job stop returns.
+Latch `signal_when` requests until `undef` rearms delivery.
+Confirm supervisor custody before starting workers.
 Use POSIX groups only as owned targets, not descendant containment.
-On Linux, make the supervisor a subreaper before workers start.
-Reap the worker and adopted children through `ECHILD` before publishing status.
+Make the Linux supervisor a subreaper.
+Reap workers and adopted children through `ECHILD` before status.
 Run macOS campaigns in a private Linux PID namespace.
-Mount source read-only and deny network, privileges, host PIDs, and Docker control.
-Forward only named campaign controls through Docker's environment copying.
-On Windows, use a non-breakaway Job Object and wait for drainage.
-Keep native storage until bounded quiescence.
+Mount source read-only.
+Deny network, privileges, host PIDs, and Docker control.
+Forward only named campaign environment.
+Use a non-breakaway Windows Job Object and wait for drainage.
+Keep native storage through bounded quiescence.
 
 ## Alternatives
 
-Groups miss descendants in new sessions.
-Linux containers add custody and CI cost.
+Groups miss new-session descendants.
+Containers add custody and CI cost.
 
 ## Consequences
 
 macOS campaigns require Docker Desktop.
-Reconsider Linux isolation if supported architectures can't verify subreaping.
+Revisit isolation when supported systems verify subreaping.
 
 ## Confirmation
 
