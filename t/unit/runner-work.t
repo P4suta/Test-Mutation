@@ -149,6 +149,23 @@ PERL
       'both probes preserve the filename and load the exact workspace file';
 };
 
+subtest 'the standalone trace keeps its package with CRLF source' => sub {
+    my $served = project();
+    my $source = Test::Mutation::Source::read_bytes('lib/Test/Mutation/Shim.pm');
+    $source =~ s/\r?\n/\r\n/g;
+    write_file( "$served/Test/Mutation/Shim.pm", $source );
+    my $workspace = Test::Mutation::Workspace::acquire($root);
+    my $run       = { workspace => $workspace };
+    {
+        local @INC = ( $served, @INC );
+        Test::Mutation::Runner::_prepare_work($run);
+    }
+    my $package = Test::Mutation::Witness::trace_package( $run->{work} );
+    like Test::Mutation::Source::read_bytes( "$run->{work}/trace.pl" ), qr/^package \Q$package\E;\r?$/m,
+      'the standalone resolver declares its path-bound package';
+    ok $workspace->release(0), 'the workspace is releasable after generating the trace';
+};
+
 subtest 'compilation retains the selected interpreter, file and working tree' => sub {
     my $workspace = Test::Mutation::Workspace::acquire($root);
     my $run       = { root => $root, project => $root, config => $config, workspace => $workspace, perl => $^X };
