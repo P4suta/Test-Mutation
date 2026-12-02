@@ -171,6 +171,12 @@ for my $file (@$files) {
     push @found, SelfMutationCaptureGate::violations( $file, $code )->@*;
 }
 my $exceptions = {
+    't/e2e/repeated-verdicts.t:217 captures a child through an unbounded single pipe' =>
+      'the child loads no project module and prints one hash key from eight single-byte literals',
+    't/unit/git.t:29 captures a child through an unbounded single pipe' =>
+      'Git prints one object identifier from the temporary test repository',
+    't/unit/launch.t:70 captures a child through an unbounded single pipe' =>
+      'the child loads a temporary fixture module and prints one digit',
     't/unit/pool-edges.t:160 redirects STDOUT to an unbounded scalar' =>
       'the pool owns task output, and the driver scalar remains undefined',
     't/unit/pool-edges.t:161 redirects STDERR to an unbounded scalar' =>
