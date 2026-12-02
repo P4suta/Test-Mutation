@@ -7,16 +7,22 @@ typedef struct {
     char bytes[65536];
 } tm_stream;
 
-typedef struct {
+typedef struct tm_process tm_process;
+
+struct tm_process {
     HANDLE port;
     HANDLE job;
     HANDLE root;
     HANDLE root_wait;
     HANDLE unregister_event;
+    tm_process *cleanup_next;
     DWORD pid;
     BOOL stopped;
+    BOOL cleanup_deferred;
     tm_stream streams[2];
-} tm_process;
+};
+
+static tm_process *tm_cleanup_pending;
 
 #ifndef TM_STOP_TIMEOUT_MILLISECONDS
 #define TM_STOP_TIMEOUT_MILLISECONDS 5000
@@ -220,6 +226,37 @@ tm_release(tm_process *process, BOOL *released)
     tm_close(process->port);
     HeapFree(GetProcessHeap(), 0, process);
     *released = TRUE;
+    return error;
+}
+
+static void
+tm_defer_release(tm_process *process)
+{
+    if (!process || process->cleanup_deferred)
+        return;
+    process->cleanup_deferred = TRUE;
+    process->cleanup_next = tm_cleanup_pending;
+    tm_cleanup_pending = process;
+}
+
+static DWORD
+tm_retry_releases(void)
+{
+    tm_process **link = &tm_cleanup_pending;
+    DWORD error = ERROR_SUCCESS;
+    while (*link) {
+        tm_process *process = *link;
+        tm_process *next = process->cleanup_next;
+        DWORD current;
+        BOOL released;
+        current = tm_release(process, &released);
+        if (current && !error)
+            error = current;
+        if (released)
+            *link = next;
+        else
+            link = &process->cleanup_next;
+    }
     return error;
 }
 
