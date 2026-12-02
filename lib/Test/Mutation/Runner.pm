@@ -809,12 +809,16 @@ sub _prepare_work ($run) {
     _spew( "$work/shim/Test/Mutation/Shim/G$generation.pm", $shim );
 
     # A standalone target can load its own module under the name used for the preloaded shim.
-    $shim =~ s/^\Qpackage Test::Mutation::Shim::G$generation;\E(?=\r?$)/package $trace;/m
-      or die Test::Mutation::Message::text_of( 'shim-unprepared', generation => $generation ) . "\n";
-    _spew( "$work/trace.pl",                                                $shim );
+    _spew( "$work/trace.pl", _standalone_shim_text( $shim, $trace, $generation ) );
     _spew( "$work/compiler/B/Test/Mutation/CompilerInputs/G$generation.pm", $compiler );
     $run->{generation} = $generation;
     return;
+}
+
+sub _standalone_shim_text ( $text, $package, $generation ) {
+    $text =~ s/^\Qpackage Test::Mutation::Shim::G$generation;\E(?=\r?$)/package $package;/m
+      or die Test::Mutation::Message::text_of( 'shim-unprepared', generation => $generation ) . "\n";
+    return $text;
 }
 
 signature_for shim_text => ( positional => [Str], returns => Str );
