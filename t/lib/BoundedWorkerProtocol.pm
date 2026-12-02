@@ -126,15 +126,33 @@ sub _fork_controllers ( $workers, $arguments, $records ) {
 }
 
 sub _wait_controllers ( $pids, $records, $record_limit ) {
-    my @results;
+    my ( @results, @errors );
     for my $index ( 0 .. $#$pids ) {
-        my $pid = $pids->[$index];
-        die "wait for bounded worker controller $pid: $!\n"   if waitpid( $pid, 0 ) != $pid;
-        die "bounded worker controller $pid failed with $?\n" if $?;
-        my $record = JSON::PP->new->decode( _read_bounded( $records->[$index], $record_limit ) );
-        die $record->{error} if exists $record->{error};
+        my $pid    = $pids->[$index];
+        my $waited = waitpid( $pid, 0 );
+        my $status = $?;
+        if ( $waited != $pid ) {
+            push @errors, "wait for bounded worker controller $pid: $!\n";
+            next;
+        }
+        if ($status) {
+            push @errors, "bounded worker controller $pid failed with $status\n";
+            next;
+        }
+        my ( $record, $error );
+        my $decoded = eval {
+            $record = JSON::PP->new->decode( _read_bounded( $records->[$index], $record_limit ) );
+            1;
+        };
+        $error = $@               if !$decoded;
+        $error = $record->{error} if $decoded && exists $record->{error};
+        if ($error) {
+            push @errors, $error;
+            next;
+        }
         push @results, $record->{result};
     }
+    die join q{}, @errors if @errors;
     return \@results;
 }
 
@@ -144,14 +162,39 @@ sub _thread_controllers ($arguments) {
 }
 
 sub _join_controllers ($threads) {
-    my @results;
+    my ( @results, @errors );
     for my $thread (@$threads) {
-        my $record = $thread->join;
-        die $thread->error   if $thread->error;
-        die $record->{error} if exists $record->{error};
+        my ( $record, $error );
+        my $joined = eval {
+            $record = $thread->join;
+            1;
+        };
+        $error = $@               if !$joined;
+        $error = $thread->error   if !$error && $thread->error;
+        $error = $record->{error} if !$error && exists $record->{error};
+        if ($error) {
+            push @errors, $error;
+            next;
+        }
         push @results, $record->{result};
     }
+    die join q{}, @errors if @errors;
     return \@results;
+}
+
+sub _release_and_collect ( $release, $collect ) {
+    my ( $results, $primary, $cleanup );
+    my $released = eval { $release->(); 1 };
+    $primary = $@ if !$released;
+    my $collected = eval {
+        $results = $collect->();
+        1;
+    };
+    $cleanup = $@                            if !$collected;
+    die "$primary\nworker cleanup: $cleanup" if $primary && $cleanup;
+    die $primary                             if $primary;
+    die $cleanup                             if $cleanup;
+    return $results;
 }
 
 sub _release_gate ( $workers, $ready, $start, $deadline, $input_limit, $before_release ) {
@@ -191,6 +234,11 @@ sub _validated (%arg) {
     $arg{environment} = {%ENV}             if !defined $arg{environment};
     $arg{input_limit} = $arg{output_limit} if !defined $arg{input_limit};
     Carp::croak("a positive input limit is required\n") if $arg{input_limit} <= 0;
+
+    for my $worker ( @{ $arg{workers} } ) {
+        my $input = defined $worker->{input} ? $worker->{input} : q{};
+        Carp::croak("worker input exceeds $arg{input_limit} bytes\n") if length($input) > $arg{input_limit};
+    }
     return \%arg;
 }
 
@@ -207,13 +255,22 @@ sub run_bounded_workers (%given) {
     if ( $^O eq 'MSWin32' ) {
         Carp::croak("bounded worker threads are unavailable\n") if !$Config{useithreads};
         my $threads = _thread_controllers( \@arguments );
-        _release_gate( $arg->{workers}, \@ready, \@start, $deadline, $arg->{input_limit}, $arg->{before_release} );
-        return _join_controllers($threads);
+        return _release_and_collect(
+            sub {
+                _release_gate( $arg->{workers}, \@ready, \@start, $deadline, $arg->{input_limit},
+                    $arg->{before_release} );
+            },
+            sub { return _join_controllers($threads) },
+        );
     }
 
     my $pids = _fork_controllers( $arg->{workers}, \@arguments, \@record );
-    _release_gate( $arg->{workers}, \@ready, \@start, $deadline, $arg->{input_limit}, $arg->{before_release} );
-    return _wait_controllers( $pids, \@record, $arg->{output_limit} * 6 + 8_192 );
+    return _release_and_collect(
+        sub {
+            _release_gate( $arg->{workers}, \@ready, \@start, $deadline, $arg->{input_limit}, $arg->{before_release} );
+        },
+        sub { return _wait_controllers( $pids, \@record, $arg->{output_limit} * 6 + 8_192 ) },
+    );
 }
 
 1;
