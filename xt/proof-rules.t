@@ -316,6 +316,8 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
     like $capture_rules, qr/def captureChild \(pid limit : Int\) : Prop := 2 ≤ pid ∧ pid ≤ limit/,
       'the capture child has a specific positive identifier';
     like $capture_rules, qr/ready = true ∧ reaped = false/, 'only a confirmed unreaped child owns a target';
+    like $capture_rules, qr/def activeCleanupGroup .* observed = 0/,
+      'active cleanup targets a group only while the supervisor remains observable';
     like $capture_rules, qr/some \(-pid\)/,                 'the stop target is the owned process group';
     like $capture_rules,
       qr/def startupTarget \(pid limit : Int\) \(live confirmed reaped : Bool\) : Option Int := if live = true then if confirmed = true then ownedGroup pid limit true reaped else ownedRoot pid limit true reaped else none/,
@@ -392,6 +394,12 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
         [ 'return -$pid;',         'return $pid;',          qr/some pid/ ],
         [ '!$ready || $reaped',    '$ready || $reaped',     qr/ready = false/, '_owned_group_target' ],
         [ '!$ready || $reaped',    '!$ready || !$reaped',   qr/reaped = true/, '_owned_group_target' ],
+        [
+            'return 1 if !$waited;',
+            'return 1 if $waited == $capture->{pid};',
+            qr/def activeCleanupGroup .* observed = pid/,
+            '_observe_child'
+        ],
         [ '? _owned_group_target', '? _owned_child_target', qr/confirmed = true then ownedRoot/, '_startup_target' ],
         [ ': _owned_child_target', ': _owned_group_target', qr/else ownedGroup/,                 '_startup_target' ],
         [
