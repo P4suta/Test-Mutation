@@ -31,6 +31,8 @@ subtest 'the gate rejects unbounded capture around mutant-loaded subprocesses' =
       ['t/example.t:1 captures a child through an unbounded single pipe'], 'a quote-like single-pipe mode';
     is violations("open my \$output, q{-|}, \$^X, 'child.pl' or die \$!; my \@all = readline \$output;\n"),
       ['t/example.t:1 captures a child through an unbounded single pipe'], 'a list-context pipe slurp';
+    is violations("open my \$child, '-|', \$^X, 'child.pl' or die \$!; readline \$child;\n"),
+      ['t/example.t:1 captures a child through an unbounded single pipe'], 'a line without a byte bound';
     is violations(
         "open my \$output, q{-|}, 'ps', '-axo', 'pid=,command=', \$^X, 'child.pl' or die \$!; local \$/; readline \$output;\n"
       ), ['t/example.t:1 captures a child through an unbounded single pipe'],
@@ -71,6 +73,13 @@ my $stderr = do { local $/; readline $errors };
 PERL
     is violations($open3), ['t/example.t:3 captures a child through unbounded open3 pipes'],
       'sequential stdout and stderr reads';
+    my $open2 = <<'PERL';
+use IPC::Open2 ();
+my $pid = IPC::Open2::open2(my $out, my $in, $^X, 'child.pl');
+readline $out;
+PERL
+    is violations($open2), ['t/example.t:2 captures a child through unbounded open2 pipes'],
+      'a bidirectional child pipe';
 };
 
 subtest 'the gate accepts bounded capture and narrowly fixed output' => sub {
@@ -89,9 +98,8 @@ PERL
     is violations("# qx{perl child.pl}\nmy \$description = 'open3';\n"),  [], 'comments and strings';
     is violations("open my \$probe, '-|', 'git', '--version' or die \$!; readline \$probe;\n"), [],
       'a single bounded read from an external probe';
-    is violations(
-        "open my \$child, '-|', \$^X, 'child.pl' or die \$!; my \$description = 'local \$/; readline \$child'; readline \$child;\n"
-    ), [], 'a string cannot turn one bounded read into a slurp';
+    is violations("my \$description = 'open my child pipe; local \$/; readline child';\n"), [],
+      'a string cannot introduce a child pipe';
     is violations("my \$version = qx{git --version 2>/dev/null};\n"), [], 'a silenced fixed-output probe';
     is violations("open my \$ps, q{-|}, 'ps', '-axo', 'pid=,command=' or die \$!; my \@rows = <\$ps>;\n"), [],
       'a bounded external process snapshot';
@@ -172,6 +180,6 @@ my $exceptions = {
 };
 Gate::findings( 'self-mutation capture', SelfMutationCaptureGate::apply_exceptions( \@found, $exceptions ) );
 Gate::checked( 'self-mutation files', scalar @$files, at_least => 250 );
-Gate::checked( 'capture patterns',    28,             at_least => 28 );
+Gate::checked( 'capture patterns',    29,             at_least => 29 );
 
 done_testing;
