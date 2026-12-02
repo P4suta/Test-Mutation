@@ -1,5 +1,6 @@
 use strict;
 use warnings;
+use Errno      ();
 use File::Temp ();
 use POSIX      ();
 use Test::More;
@@ -9,6 +10,36 @@ use BoundedProcessCapture qw(capture_owned_process);
 
 die "capture isolation requires a private PID namespace\n" if !$ENV{TEST_MUTATION_CAPTURE_ISOLATED};
 
+my $test_process = $$;
+my %direct_children;
+
+sub remember_direct_child {
+    my ($pid) = @_;
+    die "remember a positive direct-child identifier\n"
+      if !defined $pid || $pid !~ /\A[1-9][0-9]*\z/ || $pid > POSIX::INT_MAX();
+    $direct_children{$pid} = 1;
+    return $pid;
+}
+
+sub reap_direct_child {
+    my ($pid) = @_;
+    while (1) {
+        my $waited = waitpid $pid, 0;
+        next if $waited < 0 && $! == Errno::EINTR();
+        delete $direct_children{$pid};
+        return $waited;
+    }
+}
+
+END {
+    if ( $$ == $test_process ) {
+        for my $pid ( keys %direct_children ) {
+            CORE::kill 'KILL', $pid if CORE::kill 0, $pid;
+            reap_direct_child($pid);
+        }
+    }
+}
+
 my $marker    = File::Temp->new;
 my $unrelated = fork;
 die "fork unrelated child: $!\n" if !defined $unrelated;
@@ -16,6 +47,7 @@ if ( !$unrelated ) {
     Time::HiRes::sleep(30);
     exit 0;
 }
+$unrelated = remember_direct_child($unrelated);
 
 my $result = capture_owned_process(
     output_limit => 4096,
@@ -52,7 +84,7 @@ ok !kill( 0, $descendant ), 'the owned group stop reaches a captured descendant'
 ok kill( 0,  $unrelated ),  'the owned group stop leaves an unrelated child alive';
 
 kill 'KILL', $unrelated;
-waitpid $unrelated, 0;
+reap_direct_child($unrelated);
 
 subtest 'output overflow stops a descendant that created another session' => sub {
     my $detached = File::Temp->new;
@@ -118,6 +150,7 @@ if ( !$supervisor ) {
     );
     exit 0;
 }
+$supervisor = remember_direct_child($supervisor);
 
 my @interrupted;
 for ( 1 .. 200 ) {
@@ -130,7 +163,7 @@ for ( 1 .. 200 ) {
 }
 is scalar @interrupted, 2, 'the interrupted capture records its root and descendant';
 kill 'TERM', $supervisor;
-waitpid $supervisor, 0;
+reap_direct_child($supervisor);
 
 for ( 1 .. 100 ) {
     last if !grep { kill 0, $_ } @interrupted;
@@ -242,6 +275,7 @@ for my $after_handshake ( 0, 1 ) {
         );
         exit 0;
     }
+    $startup_supervisor = remember_direct_child($startup_supervisor);
 
     my $starting_pid;
     for ( 1 .. 200 ) {
@@ -255,7 +289,7 @@ for my $after_handshake ( 0, 1 ) {
     }
     ok defined $starting_pid, 'the startup interrupt observes the forked child';
     kill 'TERM', $startup_supervisor;
-    waitpid $startup_supervisor, 0;
+    reap_direct_child($startup_supervisor);
     for ( 1 .. 100 ) {
         last if !defined $starting_pid || !kill 0, $starting_pid;
         Time::HiRes::sleep(0.01);
