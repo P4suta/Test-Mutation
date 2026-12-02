@@ -239,6 +239,7 @@ sub check_command_custody ($posix) {
     my $bounded_observation =
          @observation_intervals == 1
       && $observation_intervals[0] > 0
+      && count_fragment( $drive, '$events->can_read' ) == 1
       && count_fragment( $drive, '$events->can_read($CHILD_OBSERVATION_INTERVAL)' ) == 1
       && in_order(
         $drive,
