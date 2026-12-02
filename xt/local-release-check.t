@@ -71,8 +71,7 @@ sub run_in_project (@command) {
 sub record () { return run_in_project( 'sh', $runner ) }
 
 sub run_mounts ($arguments) {
-    my ($options) = $arguments =~ /^run\n(.*?)^sha256:[a-f0-9]{64}\n/ms;
-    die 'missing Docker run image' unless defined $options;
+    my $options = run_arguments($arguments);
     my @options = split /\n/, $options;
     my @mounts;
     while (@options) {
@@ -86,6 +85,12 @@ sub run_mounts ($arguments) {
         }
     }
     return \@mounts;
+}
+
+sub run_arguments ($arguments) {
+    my ($options) = $arguments =~ /^run\n(.*?)^sha256:[a-f0-9]{64}\n/ms;
+    die 'missing Docker run image' unless defined $options;
+    return $options;
 }
 
 sub expected_mounts ($hints) {
@@ -225,6 +230,9 @@ subtest 'the local release tasks run a cold measurement in a bounded container' 
     is $tasks->{mutation}{run},           $steps[1],                       'the developer task uses the same isolation';
     is $tasks->{'discover-mutants'}{run}, "$steps[1] prove -l xt/mutants", 'the corpus also runs in isolation';
     tool( 'docker', <<'SH' );
+if [ "$1" = run ]; then
+    printf 'distribution=%s\n' "${TEST_MUTATION_DISTRIBUTION:-}" >> "$CHECK_LOG"
+fi
 printf '%s\n' "$@" >> "$CHECK_LOG"
 case "$1" in
     build) printf 'sha256:%064d\n' 1 ;;
@@ -357,9 +365,50 @@ subtest 'the private campaign launcher forwards declared control environment' =>
     is $launch_status, 0, 'the launcher accepts declared control environment';
     for my $name ( sort keys %forward ) {
         like $arguments,   qr/^--env\n\Q$name\E$/m, "$name is copied by name";
-        unlike $arguments, qr/\Q$forward{$name}\E/, "$name is not expanded into an argument";
+        unlike run_arguments($arguments), qr/\Q$forward{$name}\E/, "$name is not expanded into an argument";
     }
+    like $arguments, qr/^distribution=\Q$forward{TEST_MUTATION_DISTRIBUTION}\E$/m,
+      'a relative distribution path keeps its checkout-relative meaning';
+    is run_mounts($arguments),
+      bag {
+        item('--tmpfs=/work:exec,size=3g,uid=1000,gid=1000,mode=0755');
+        item('--tmpfs=/tmp:exec,size=512m,mode=1777');
+        item("--mount=type=bind,source=$project,target=/repo,readonly");
+        end;
+      },
+      'the private launcher mounts only the read-only checkout and private scratch filesystems';
     ok !-e $injected, 'an environment value cannot add a host command';
+
+    my $checkout_archive = write_file( "$project/release candidate.tar.gz", "candidate\n" );
+    local $ENV{TEST_MUTATION_DISTRIBUTION} = $checkout_archive;
+    ( $launch_status, $arguments ) = run_in_project( 'sh', $launcher, qw(prove -l xt/install) )->@*;
+    is $launch_status, 0, 'the launcher accepts an absolute archive in the checkout';
+    like $arguments, qr{^distribution=/repo/release candidate[.]tar[.]gz$}m,
+      'a checkout archive resolves through the read-only checkout mount';
+    is run_mounts($arguments),
+      bag {
+        item('--tmpfs=/work:exec,size=3g,uid=1000,gid=1000,mode=0755');
+        item('--tmpfs=/tmp:exec,size=512m,mode=1777');
+        item("--mount=type=bind,source=$project,target=/repo,readonly");
+        end;
+      },
+      'a checkout archive needs no additional host mount';
+
+    my $external_archive = write_file( "$scratch/external candidate.tar.gz", "candidate\n" );
+    local $ENV{TEST_MUTATION_DISTRIBUTION} = $external_archive;
+    ( $launch_status, $arguments ) = run_in_project( 'sh', $launcher, qw(prove -l xt/install) )->@*;
+    is $launch_status, 0, 'the launcher accepts an absolute archive outside the checkout';
+    like $arguments, qr{^distribution=/distribution[.]tar[.]gz$}m,
+      'an external archive receives one fixed container path';
+    is run_mounts($arguments),
+      bag {
+        item('--tmpfs=/work:exec,size=3g,uid=1000,gid=1000,mode=0755');
+        item('--tmpfs=/tmp:exec,size=512m,mode=1777');
+        item("--mount=type=bind,source=$project,target=/repo,readonly");
+        item("--mount=type=bind,source=$external_archive,target=/distribution.tar.gz,readonly");
+        end;
+      },
+      'an external archive adds exactly one read-only file mount';
 
     delete local @ENV{ keys %forward };
     ( $launch_status, $arguments ) = run_in_project( 'sh', $launcher, qw(prove -l xt/discovery) )->@*;
