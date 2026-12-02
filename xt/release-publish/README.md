@@ -2,7 +2,7 @@
 
 The Perl Authors Upload Server (PAUSE) accepts distribution archives for the Comprehensive Perl Archive Network (CPAN).
 Compile the adapter from the protected release controller before fetching credentials.
-The adapter uses the runner's OpenSSL, jq, and curl 8.3 or later.
+The adapter uses the runner's OpenSSL, jq, gzip, and curl 8.3 or later.
 
 ```sh
 rustc --edition=2021 -D warnings xt/release-publish/pause.rs -o "$RUNNER_TEMP/pause"
@@ -25,7 +25,8 @@ For a missing archive, the release workflow records its intent to submit the ori
 The adapter recognizes HTTP 200 with `{"result":"Upload succeeded"}` as the [acknowledgement of submission](https://github.com/andk/pause/blob/74add4411a0a1fc635c55b4234e480720c5175ae/lib/pause_2026/PAUSE/API/Controller/Upload.pm#L120-L138).
 
 `pause reconcile ARCHIVE SHA256` checks the exact archive under `authors/id/Y/YA/YASUNOBU/`.
-It then verifies that MetaCPAN reports the matching authorized and indexed `Test::Mutation` version.
+It checks that `02packages.details.txt.gz` maps `Test::Mutation` to the matching version and archive.
+It then verifies that MetaCPAN reports the matching authorized and indexed release.
 It returns 0 when both states match, 3 while either state is missing, and 1 for an error or conflicting bytes.
 After a duplicate response, an interrupted request, or a lost acknowledgement, repeat the read-only reconciliation with the original archive and digest.
 If the archive stays absent, inspect the PAUSE upload acknowledgement and pending uploads before authorizing any further submission.
