@@ -83,7 +83,7 @@ verify_axioms( 'BoundedProcessCaptureContracts', 'BoundedProcessCapture',
 windows_capture_rules('BoundedWindowsProcessCaptureRules');
 checked('BoundedWindowsProcessCapture');
 verify_axioms( 'BoundedWindowsProcessCaptureContracts', 'BoundedWindowsProcessCapture',
-    qw(sharedStreamBudgetConserved retainedBytesWithinSharedBudget outputLimitRequestsJobEnd deadlineRequestsJobEnd deadlineUsesMonotonicTime rootExitRequestsJobEnd jobEndBoundsStreamDrain creationContainsRoot activeDescendantsRetry zeroActiveCompletesDrain rootExitUsesWholeJobDrain nativeReleaseWaitsAreBounded jobStopAdvancesNativeRelease callbackCompletionAdvancesRelease streamCompletionAdvancesRelease failedCallbackQuiescenceRetainsStorage failedStreamQuiescenceRetainsStorage acquirePreservesMarkerInvariant releasePreservesMarkerInvariant failedCheckedReleasePreservesLease retryAfterRemovalFailureReleasesLease sharedCandidateSurvivesOneRelease lastOwnerRemovesCandidate releasedCandidateCannotAuthorizeReuse identityBoundMarkerRejectsStaleCandidate numberOnlyMarkerAuthorizesStaleCandidate markerReferenceCountIsSourceBound lastOwnerRemovalIsSourceBound checkedReleaseIsSourceBound failedReleaseRetryIsSourceBound destructorFallbackIsSourceBound publicationCleanupIsSourceBound nativeHandleReleaseOrderIsSourceBound nativeOwnerRetentionIsSourceBound launchFailureCleanupIsSourceBound observationReleaseOrderIsSourceBound poolCleanupOrderIsSourceBound completionReleaseIsSourceBound markerIdentityIsSourceBound resolverIdentityIsSourceBound productionObservationLeaseLifecycle)
+    qw(sharedStreamBudgetConserved retainedBytesWithinSharedBudget outputLimitRequestsJobEnd deadlineRequestsJobEnd deadlineUsesMonotonicTime rootExitRequestsJobEnd jobEndBoundsStreamDrain creationContainsRoot activeDescendantsRetry zeroActiveCompletesDrain rootExitUsesWholeJobDrain nativeReleaseWaitsAreBounded jobStopAdvancesNativeRelease callbackCompletionAdvancesRelease streamCompletionAdvancesRelease failedCallbackQuiescenceRetainsStorage failedStreamQuiescenceRetainsStorage acquirePreservesMarkerInvariant releasePreservesMarkerInvariant failedCheckedReleasePreservesLease retryAfterRemovalFailureReleasesLease uncheckedFailureDiscardsGhostOwner reacquireAfterUncheckedFailureRemovesMarker sharedCandidateSurvivesOneRelease lastOwnerRemovesCandidate releasedCandidateCannotAuthorizeReuse identityBoundMarkerRejectsStaleCandidate numberOnlyMarkerAuthorizesStaleCandidate markerReferenceCountIsSourceBound lastOwnerRemovalIsSourceBound checkedReleaseIsSourceBound failedReleaseRetryIsSourceBound destructorFallbackIsSourceBound publicationCleanupIsSourceBound nativeHandleReleaseOrderIsSourceBound nativeOwnerRetentionIsSourceBound launchFailureCleanupIsSourceBound observationReleaseOrderIsSourceBound poolCleanupOrderIsSourceBound completionReleaseIsSourceBound markerIdentityIsSourceBound resolverIdentityIsSourceBound uncheckedFailureDiscardIsSourceBound productionObservationLeaseLifecycle)
 );
 cache_rules('CacheVerificationRules');
 checked('CacheVerification');
@@ -234,8 +234,12 @@ for my $case (
         LeakedObservationMarker => 'lastOwnerRemovalIsSourceBound',
         'failedReleaseRetryIsSourceBound', 'productionObservationLeaseLifecycle'
     ],
-    [ UncheckedObservationRelease     => 'checkedReleaseIsSourceBound',     'productionObservationLeaseLifecycle' ],
-    [ FailedMarkerRemovalDropsLease   => 'failedReleaseRetryIsSourceBound', 'productionObservationLeaseLifecycle' ],
+    [ UncheckedObservationRelease   => 'checkedReleaseIsSourceBound',     'productionObservationLeaseLifecycle' ],
+    [ FailedMarkerRemovalDropsLease => 'failedReleaseRetryIsSourceBound', 'productionObservationLeaseLifecycle' ],
+    [
+        UncheckedFailureLeavesGhostOwner => 'uncheckedFailureDiscardIsSourceBound',
+        'productionObservationLeaseLifecycle'
+    ],
     [ MissingMarkerDestructorFallback => 'destructorFallbackIsSourceBound', 'productionObservationLeaseLifecycle' ],
     [ FailedPublicationLeavesMarker   => 'publicationCleanupIsSourceBound', 'productionObservationLeaseLifecycle' ],
     [
