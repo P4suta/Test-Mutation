@@ -492,14 +492,10 @@ sub capture_signal_request_rules ($capture) {
     my $request = body( $capture, '_signal_requested' );
     die 'unknown capture signal request state'
       unless in_order(
-        $request,
-        '{my($observe,$bytes,$deliver,$state)=@_;',
-        'my$signal=$observe->(@{$bytes}{qw(stdout stderr)});',
-        'if(!defined$signal){',
-        'return0;}',
-        'die"invalid capture signal $signal\n"if!$SIGNAL{$signal};',
-        '$state->{requested_signal}=$signal;',
-        '$deliver->($signal);',
+        $request,                              '{my($observe,$bytes,$deliver,$state)=@_;',
+        'my$signal=$observe->(',               'if(!defined$signal){',
+        'return0;}',                           'die"invalid capture signal $signal\n"if!$SIGNAL{$signal};',
+        '$state->{requested_signal}=$signal;', '$deliver->($signal);',
         'return1;}'
       ) && count_fragment( $request, '$deliver->($signal);' ) == 1;
     my $suppressed =
@@ -507,6 +503,11 @@ sub capture_signal_request_rules ($capture) {
       1;
     my $rearmed = count_fragment( $request, 'delete$state->{requested_signal};' ) == 1
       && in_order( $request, 'if(!defined$signal){', 'delete$state->{requested_signal};', 'return0;}' );
+    my $snapshot_detached = in_order(
+        $request,
+        'my($stdout,$stderr)=@{$bytes}{qw(stdout stderr)};',
+        'my$signal=$observe->($stdout,$stderr);'
+    ) && count_fragment( $request, '$observe->(@{$bytes}{qw(stdout stderr)})' ) == 0;
     my $drain = body( $capture, '_drain' );
     die 'unknown capture signal request owner'
       unless count_fragment( $drain, '_signal_requested($signal_when,$state->{bytes},$control->{signal_root},$state)' )
@@ -515,6 +516,7 @@ sub capture_signal_request_rules ($capture) {
         'def repeatedSignalSuppressed : Bool := ' .   ( $suppressed             ? 'true' : 'false' ),
         'def clearedSignalRearms : Bool := ' .        ( $rearmed                ? 'true' : 'false' ),
         'def signalRequestEdgeTriggered : Bool := ' . ( $suppressed && $rearmed ? 'true' : 'false' ),
+        'def observerSnapshotDetached : Bool := ' .   ( $snapshot_detached      ? 'true' : 'false' ),
     );
 }
 
@@ -944,6 +946,61 @@ sub capture_operation_deadline_rule ($capture) {
     return 0;
 }
 
+sub capture_tree_clock_rule ($tree) {
+    my $remaining = body( $tree, '_remaining' );
+    die 'unknown descendant cleanup deadline helper'
+      unless in_order( $remaining, '{my($deadline)=@_;', 'returnif!defined$deadline;', 'my$remaining=$deadline-',
+        'die"capture descendant cleanup deadline expired\n"if$remaining<=0;',
+        'return$remaining;}' );
+    return $remaining =~ /CLOCK_MONOTONIC/ ? 1 : 0;
+}
+
+sub capture_tree_read_deadline_rule ($tree) {
+    my $read = body( $tree, '_read_proc' );
+    die 'unknown bounded procfs read'
+      unless in_order(
+        $read,                                    '{my($path,$deadline)=@_;',
+        "openmy\$handle,'<:raw',\$pathorreturn;", 'while(1){',
+        'my$count=sysread$handle,my$chunk,8192;', 'nextif!defined$count&&$!==Errno::EINTR();',
+        'returnif!defined$count;',                'lastif!$count;',
+        '$text.=$chunk;',                         'returnif!close$handle;',
+        'return$text;}'
+      );
+    return in_order( $read, 'while(1){', '_remaining($deadline);', 'my$count=sysread$handle,my$chunk,8192;' )
+      ? 1
+      : 0;
+}
+
+sub capture_tree_pid_deadline_rule ($tree) {
+    my $children = body( $tree, '_children' );
+    die 'unknown bounded descendant enumeration'
+      unless in_order(
+        $children,                                             '{my($deadline)=@_;',
+        q!_read_proc('/proc/self/status',$deadline)!,          '$status!~/^NStgid:',
+        '_read_proc("/proc/self/task/$$/children",$deadline)', 'formy$pid(@pids){',
+        '$pid==$$',                                            '$pid>POSIX::INT_MAX()',
+        'return\@pids;}'
+      );
+    return in_order( $children, 'formy$pid(@pids){', '_remaining($deadline);', 'returnif$pid!~' ) ? 1 : 0;
+}
+
+sub capture_tree_reap_deadline_rules ($tree) {
+    my $exited = body( $tree, '_reap_exited' );
+    die 'unknown bounded descendant reap'
+      unless in_order( $exited, '{my($deadline)=@_;', 'while(1){', 'my$waited=waitpid-1,',
+        'nextif$waited>0;', 'die"reap captured descendant: $!\n"if$waited<0;', 'return0;}' );
+    my $reap_checked  = in_order( $exited, 'while(1){', '_remaining($deadline);', 'my$waited=waitpid-1,' );
+    my $eintr_checked = $reap_checked
+      && count_fragment( $exited, 'nextif$waited<0&&$!==Errno::EINTR();' ) == 1;
+    return ( $reap_checked ? 1 : 0, $eintr_checked ? 1 : 0 );
+}
+
+sub capture_tree_signal_deadline_rule ($tree) {
+    my $drain = body( $tree, 'reap_descendants_until' );
+    return in_order( $drain, 'formy$pid(@$children){', '_remaining($deadline);', 'local$!=0;',
+        q!my$sent=CORE::kill'KILL',$pid;! ) ? 1 : 0;
+}
+
 sub capture_tree_rules ($tree) {
     die 'unknown bounded Linux process tree package'
       unless index( compact($tree), 'packageBoundedLinuxProcessTree;' ) == 0;
@@ -954,37 +1011,34 @@ sub capture_tree_rules ($tree) {
         'syscall($prctl,$GET_CHILD_SUBREAPER,$active,0,0,0)',
         "unpack('i',\$active)==1"
     );
-    my $children = body( $tree, '_children' );
-    die 'unknown bounded descendant enumeration'
-      unless in_order(
-        $children,            q!_read_proc('/proc/self/status')!,
-        '$status!~/^NStgid:', '_read_proc("/proc/self/task/$$/children")',
-        '$pid==$$',           '$pid>POSIX::INT_MAX()', 'return\@pids;'
-      );
-
     my $exited      = body( $tree, '_reap_exited' );
     my $drain       = body( $tree, 'reap_descendants_until' );
     my $nonblocking = count_fragment( $exited, 'waitpid-1,POSIX::WNOHANG()' ) == 1;
     my $no_children =
          in_order( $exited, 'my$waited=waitpid-1,POSIX::WNOHANG();', 'return1if$waited<0&&$!==Errno::ECHILD();' )
-      && in_order( $drain, 'return1if_reap_exited();', 'my$children=_children();' );
-    my $direct_children =
-         in_order( $drain, 'my$children=_children();', 'formy$pid(@$children){', q!my$sent=CORE::kill'KILL',$pid;! )
+      && in_order( $drain, 'return1if_reap_exited($deadline);', 'my$children=_children($deadline);' );
+    my $direct_children = in_order( $drain, 'my$children=_children($deadline);',
+        'formy$pid(@$children){', q!my$sent=CORE::kill'KILL',$pid;! )
       && count_fragment( $drain, "CORE::kill'KILL',-\$pid" ) == 0;
-    my $monotonic = in_order(
-        $drain,
-        'my$remaining=$deadline-Time::HiRes::clock_gettime(Time::HiRes::CLOCK_MONOTONIC());',
-        'die"capture descendant cleanup deadline expired\n"if$remaining<=0;'
-    );
-    my @operations = sort map { $_->content } process_calls($tree);
+    my $monotonic     = capture_tree_clock_rule($tree);
+    my $read_deadline = capture_tree_read_deadline_rule($tree);
+    my $pid_deadline  = capture_tree_pid_deadline_rule($tree);
+    my ( $reap_deadline, $eintr_deadline ) = capture_tree_reap_deadline_rules($tree);
+    my $signal_deadline = capture_tree_signal_deadline_rule($tree);
+    my @operations      = sort map { $_->content } process_calls($tree);
     die 'unverified bounded descendant process call: ' . join( q{ }, @operations )
       unless join( q{ }, @operations ) eq join( q{ }, 'CORE::kill', ('syscall') x 3, 'waitpid' );
     return (
-        'def subreaperRegistrationConfirmed : Bool := ' .       ( $subreaper_confirmed ? 'true' : 'false' ),
-        'def descendantDrainUsesNonblockingWait : Bool := ' .   ( $nonblocking         ? 'true' : 'false' ),
-        'def descendantDrainWaitsForNoChildren : Bool := ' .    ( $no_children         ? 'true' : 'false' ),
-        'def descendantSignalsUseDirectChildren : Bool := ' .   ( $direct_children     ? 'true' : 'false' ),
-        'def descendantDrainUsesMonotonicDeadline : Bool := ' . ( $monotonic           ? 'true' : 'false' ),
+        'def subreaperRegistrationConfirmed : Bool := ' .            ( $subreaper_confirmed ? 'true' : 'false' ),
+        'def descendantDrainUsesNonblockingWait : Bool := ' .        ( $nonblocking         ? 'true' : 'false' ),
+        'def descendantDrainWaitsForNoChildren : Bool := ' .         ( $no_children         ? 'true' : 'false' ),
+        'def descendantSignalsUseDirectChildren : Bool := ' .        ( $direct_children     ? 'true' : 'false' ),
+        'def descendantDrainUsesMonotonicDeadline : Bool := ' .      ( $monotonic           ? 'true' : 'false' ),
+        'def descendantReapIterationChecksDeadline : Bool := ' .     ( $reap_deadline       ? 'true' : 'false' ),
+        'def descendantEintrRetryChecksDeadline : Bool := ' .        ( $eintr_deadline      ? 'true' : 'false' ),
+        'def descendantProcReadIterationChecksDeadline : Bool := ' . ( $read_deadline       ? 'true' : 'false' ),
+        'def descendantPidValidationChecksDeadline : Bool := ' .     ( $pid_deadline        ? 'true' : 'false' ),
+        'def descendantSignalIterationChecksDeadline : Bool := ' .   ( $signal_deadline     ? 'true' : 'false' ),
     );
 }
 
