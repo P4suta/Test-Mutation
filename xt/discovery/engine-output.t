@@ -15,7 +15,7 @@ my @signals;
 local $BoundedProcessCapture::DELIVER = sub {    ## no critic (Variables::ProhibitPackageVars)
     my ( $signal, $target ) = @_;
     push @signals, [ $signal, $target ];
-    return CORE::kill $signal, $target < 0 ? -$target : $target;
+    return CORE::kill $signal, $target;
 };
 
 my $waiting = $project->write(
@@ -34,8 +34,9 @@ my $signaled = Discovery::Engine->new( command => $waiting )->execute(
 );
 is [ $signaled->@{qw(stderr signal hung)} ], [ "ready\n", 15, 0 ],
   'the discovery observer requests a signal from a bounded output snapshot';
-is $signals[0][0], 'TERM', 'the observer names the requested signal';
-cmp_ok $signals[0][1], '>', 1, 'the observer signal names the exact positive child';
+is [ grep { $_->[0] eq 'TERM' } @signals ], [], 'the observer request stays on the supervisor channel';
+my @unsafe_cleanup = grep { $_->[0] ne 'KILL' || $_->[1] >= -1 } @signals;
+ok @signals && !@unsafe_cleanup, 'direct delivery remains limited to an owned cleanup group';
 
 subtest 'the discovery runner rejects output beyond its shared bound' => sub {
     @signals = ();
