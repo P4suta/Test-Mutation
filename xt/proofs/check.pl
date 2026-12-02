@@ -131,6 +131,7 @@ for my $case (
     [ ReservedPid                  => 'specificProcessTargets' ],
     [ BlockingReadinessRead        => 'falseReadinessRetriesObservation' ],
     [ UnboundedLostWakeObservation => 'lostWakeRetriesObservationWithinBound' ],
+    [ PrecedingUnboundedLostWakeObservation => 'lostWakeRetriesObservationWithinBound' ],
     [ CallerPid                    => 'passiveProcessTargets' ],
     [ CollectedPid                 => 'passiveProcessTargets' ],
     [ ForeignSession               => 'ownedGroupTarget' ],

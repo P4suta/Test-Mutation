@@ -79,6 +79,11 @@ for my $case (
         UnboundedLostWakeObservation => 'Pool/Posix',
         '$events->can_read($CHILD_OBSERVATION_INTERVAL)', '$events->can_read'
     ],
+    [
+        PrecedingUnboundedLostWakeObservation => 'Pool/Posix',
+        '$events->can_read($CHILD_OBSERVATION_INTERVAL)',
+        '$events->can_read(); $events->can_read($CHILD_OBSERVATION_INTERVAL)'
+    ],
     [ ReservedPid     => 'Types',      'IntRange [ 2,',                     'IntRange [ 1,' ],
     [ ForeignGroup    => 'Pool/Posix', 'getpgrp(0) == $pid',                'getpgrp(0) != $pid' ],
     [ ForeignSession  => 'Pool/Posix', '$session == $$',                    '$session != $$' ],
