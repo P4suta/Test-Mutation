@@ -1187,9 +1187,12 @@ subtest 'Renovate reads the Debian repositories of the proof image' => sub {
 };
 
 subtest 'the campaign follows the package snapshot of its base image' => sub {
+    my $targets_campaign = sub ($rule) {
+        return scalar grep { $_ eq 'xt/realworld/Dockerfile' } @{ $rule->{matchFileNames} || [] };
+    };
     my $updates  = JSON::PP::decode_json( Test::Mutation::Source::read_bytes('.github/renovate.json') );
     my @packages = grep {
-             join( q{,}, @{ $_->{matchFileNames} || [] } ) eq 'xt/realworld/Dockerfile'
+             $targets_campaign->($_)
           && join( q{,}, @{ $_->{matchManagers}    || [] } ) eq 'dockerfile'
           && join( q{,}, @{ $_->{matchDatasources} || [] } ) eq 'deb'
     } $updates->{packageRules}->@*;
@@ -1199,7 +1202,7 @@ subtest 'the campaign follows the package snapshot of its base image' => sub {
         matchDatasources => ['deb'],
     };
     my @fixture = grep {
-             join( q{,}, @{ $_->{matchFileNames} || [] } ) eq 'xt/realworld/Dockerfile'
+             $targets_campaign->($_)
           && join( q{,}, @{ $_->{matchManagers}    || [] } ) eq 'dockerfile'
           && join( q{,}, @{ $_->{matchDatasources} || [] } ) eq 'deb'
     } $multiple_paths;
