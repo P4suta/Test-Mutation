@@ -945,6 +945,12 @@ subtest 'proofs have independent generated inputs' => sub {
         like Test::Mutation::Source::read_bytes($lost_wake), qr/namespace Measurement/,
           'the lost-wake counterexample stays in the production Pool model';
     }
+    my $preceding_wait = "$directory/PrecedingUnboundedLostWakeObservation.lean";
+    ok -f $preceding_wait, 'PrecedingUnboundedLostWakeObservation is generated';
+    if ( -f $preceding_wait ) {
+        like Test::Mutation::Source::read_bytes($preceding_wait), qr/namespace Measurement/,
+          'the preceding unbounded wait counterexample stays in the production Pool model';
+    }
     for my $name (
         qw(CacheVerificationRules UnboundedRotationSequence GenerationWithoutOriginals SplitVerificationSnapshot CrossGenerationVerificationBegin DeferredVerificationTransaction ReplayAcrossGeneration TokenWithoutGeneration AgreementWithoutToken MismatchAcrossGeneration SplitMismatchInvalidation FailedRollbackRetainsWrites InterruptedCompletion DuplicateObservationAccepted PartialAgreement DelayedPartialMismatch IgnoredStaleSnapshotStart IgnoredAgreementCompletion StaleCompletionKeepsCache)
       )
@@ -993,6 +999,8 @@ subtest 'proofs have independent generated inputs' => sub {
     like $checker, qr/MissingExtendedStartupInfo/,            'the checker rejects an inactive creation attribute list';
     like $checker, qr/BlockingReadinessRead/,                 'the checker rejects a blocking readiness read';
     like $checker, qr/UnboundedLostWakeObservation/,          'the checker rejects an unbounded lost-wake wait';
+    like $checker, qr/PrecedingUnboundedLostWakeObservation/,
+      'the checker rejects an unbounded wait before the bounded lost-wake wait';
     like $checker, qr/RepeatedCaptureSignal/,                 'the checker rejects repeated stable signal requests';
     like $checker, qr/UnrearmedCaptureSignal/,                'the checker rejects a signal request that cannot rearm';
     like $checker, qr/RetrylessWindowsJobStop/,               'the checker rejects an active-process polling exit';
