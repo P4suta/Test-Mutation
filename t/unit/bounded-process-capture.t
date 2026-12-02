@@ -210,6 +210,28 @@ subtest 'worker completion retains the supervisor control channel for descendant
     close $request or die "close supervisor control writer: $!\n";
 };
 
+subtest 'root signals cross the supervisor control channel' => sub {
+    pipe my $control, my $request or die "create signal control pipe: $!\n";
+    my @direct;
+    my $capture = {
+        root_pid    => 42,
+        owned       => 1,
+        worker_done => 0,
+        stop_writer => $request,
+    };
+    {
+        local $BoundedProcessCapture::DELIVER = sub { push @direct, [@_]; return 1 };
+        BoundedProcessCapture->can('_signal_root')->( $capture, 'TERM' );
+    }
+    my @readable = IO::Select->new($control)->can_read(0.01);
+    my $record   = q{};
+    sysread $control, $record, 2 if @readable;
+    is $record,  "T\n", 'the signal request is addressed to the owning supervisor';
+    is \@direct, [],     'the parent never signals the numeric worker PID';
+    close $control or die "close signal control reader: $!\n";
+    close $request or die "close signal control writer: $!\n";
+};
+
 subtest 'the deadline stops a quiet child' => sub {
     my ( $timed, $error );
     {
