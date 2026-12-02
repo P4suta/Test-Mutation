@@ -209,6 +209,11 @@ subtest 'the local release tasks run a cold measurement in a bounded container' 
       'one maintained task builds every campaign package architecture';
     ok scalar grep( { $_ eq 'campaign-architectures' } $tasks->{'check-components'}{depends}->@* ),
       'the local pull-request gate checks both campaign architectures';
+    is $tasks->{'check-hosted-policy'}{run}, $inside . 'prove -l xt',
+      'the hosted fast gate runs the author policy in isolation';
+    is [ sort( $tasks->{'check-hosted-policy'}{depends}->@* ) ],
+      [qw(audit capture-isolation secrets test-release-tools)],
+      'the hosted fast gate omits runtime and architecture matrices covered by dedicated checks';
     is $tasks->{check}{run}, [ 'mise run check-components', 'mise run e2e' ],
       'one local machine runs the separately hosted CI jobs without resource contention';
     my @release = $tasks->{'release-gate'}{run}->@*;
