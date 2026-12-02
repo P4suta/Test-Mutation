@@ -832,6 +832,16 @@ subtest 'proofs have independent generated inputs' => sub {
         like Test::Mutation::Source::read_bytes($path), qr/namespace Bounded(?:Windows)?ProcessCapture/,
           "$name remains separate from the production Pool model";
     }
+    for my $name (
+        qw(UncountedObservationMarker LeakedObservationMarker FailedPublicationLeavesMarker DroppedObservationLease MissingObservationRelease UnboundMarkerIdentity UnvalidatedMarkerIdentity)
+      )
+    {
+        my $path = "$directory/$name.lean";
+        ok -f $path, "$name is generated";
+        next if !-f $path;
+        like Test::Mutation::Source::read_bytes($path), qr/namespace BoundedWindowsProcessCapture/,
+          "$name remains in the Windows capture proof model";
+    }
 
     my $runner = Test::Mutation::Source::read_bytes('xt/bin/check-measurement-proofs');
     like $runner, qr/BoundedProcessCapture\.lean/,          'the proof runner includes the bounded capture model';
@@ -854,8 +864,15 @@ subtest 'proofs have independent generated inputs' => sub {
     like $checker, qr/UnrearmedCaptureSignal/,                'the checker rejects a signal request that cannot rearm';
     like $checker, qr/RetrylessWindowsJobStop/,               'the checker rejects an active-process polling exit';
     like $checker, qr/BreakawayWindowsJob/,                   'the checker rejects a Job breakaway flag';
-    like $checker, qr/ReleasedWorkerBeforeOwnership/,         'the checker rejects releasing code before ownership';
-    like $checker, qr/BypassedDescendantCleanup/,             'the checker rejects optional descendant cleanup';
+    like $checker, qr/UncountedObservationMarker/,            'the checker rejects an uncounted marker owner';
+    like $checker, qr/LeakedObservationMarker/,               'the checker rejects a marker left after release';
+    like $checker, qr/FailedPublicationLeavesMarker/,         'the checker rejects a partially published marker';
+    like $checker, qr/DroppedObservationLease/,               'the checker rejects an owner dropped after launch';
+    like $checker, qr/MissingObservationRelease/,             'the checker rejects an owner retained after completion';
+    like $checker, qr/UnboundMarkerIdentity/,          'the checker rejects a path identity substituted for the handle';
+    like $checker, qr/UnvalidatedMarkerIdentity/,      'the checker rejects an unchecked marker identity';
+    like $checker, qr/ReleasedWorkerBeforeOwnership/,  'the checker rejects releasing code before ownership';
+    like $checker, qr/BypassedDescendantCleanup/,      'the checker rejects optional descendant cleanup';
     like $checker, qr/GroupTargetedDescendantCleanup/, 'the checker rejects group targeting for adopted descendants';
     like $checker, qr/CacheVerificationRules/,         'the checker compiles the cache source rules';
     like $checker, qr/CacheVerificationContracts/,     'the checker replays the cache contracts';
@@ -887,9 +904,22 @@ subtest 'proofs have independent generated inputs' => sub {
       'the cleanup model reaches descendant exhaustion before status publication';
 
     my $windows_model = Test::Mutation::Source::read_bytes('xt/proofs/BoundedWindowsProcessCapture.lean');
-    like $windows_model, qr/inductive JobDrainPhase/,        'the Windows proof models Job cleanup states';
-    like $windows_model, qr/theorem activeDescendantsRetry/, 'a positive active count stays in polling';
-    like $windows_model, qr/theorem creationContainsRoot/,   'extended non-breakaway creation is contained';
+    like $windows_model, qr/inductive JobDrainPhase/,         'the Windows proof models Job cleanup states';
+    like $windows_model, qr/theorem activeDescendantsRetry/,  'a positive active count stays in polling';
+    like $windows_model, qr/theorem creationContainsRoot/,    'extended non-breakaway creation is contained';
+    like $windows_model, qr/structure ObservationLeaseState/, 'the Windows proof models marker ownership';
+    like $windows_model, qr/theorem acquirePreservesMarkerInvariant/,
+      'acquiring a marker lease preserves its ownership invariant';
+    like $windows_model, qr/theorem releasePreservesMarkerInvariant/,
+      'releasing a marker lease preserves its ownership invariant';
+    like $windows_model, qr/theorem sharedCandidateSurvivesOneRelease/, 'one shared owner keeps the candidate marker';
+    like $windows_model, qr/theorem lastOwnerRemovesCandidate/,         'the last owner removes the candidate marker';
+    like $windows_model, qr/theorem releasedCandidateCannotAuthorizeReuse/,
+      'a released marker cannot authorize a reused handle number';
+    like $windows_model, qr/theorem numberOnlyMarkerAuthorizesStaleCandidate/,
+      'the former number-only marker has a checked stale-handle counterexample';
+    like $windows_model, qr/theorem productionObservationLeaseLifecycle/,
+      'the production observation lifecycle is bound to the checked source rules';
 
     my $cache_model = Test::Mutation::Source::read_bytes('xt/proofs/CacheVerification.lean');
     like $cache_model, qr/theorem stableInventoryGenerationCoveredWithinRounds/,
