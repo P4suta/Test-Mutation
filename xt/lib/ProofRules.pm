@@ -1162,7 +1162,9 @@ sub windows_capture_owner_rules ($body) {
     my $primary_failure =
       in_order( $body, '$primary=$@if!$completed;',
         'nextif!eval{Carp::carp("Windows capture cleanup: $cleanup_error");1};',
-        'Carp::croak($primary);}' );
+        'Carp::croak($primary);}' )
+      && count_fragment( $body, 'Carp::croak(' ) == 1
+      && $body !~ /(?:\A|[;{}])die(?:\(|["'])/;
     return ( $success_release, $failure_release, $primary_failure );
 }
 
@@ -1268,7 +1270,7 @@ sub windows_unregister_rules ($job) {
         'if(waited==WAIT_TIMEOUT)returnERROR_TIMEOUT;',
         'if(waited!=WAIT_OBJECT_0)returnERROR_GEN_FAILURE;',
         'tm_close(process->unregister_event);'
-    );
+    ) && count_fragment( $unregister, 'tm_close(process->unregister_event);' ) == 2;
     return (
         'def releaseUnregisterUsesCompletionEvent : Bool := '
           . ( $unregister_target eq 'process->unregister_event' ? 'true' : 'false' ),
@@ -1313,6 +1315,9 @@ sub windows_release_rules ($job) {
         'current=tm_release_handle(&process->root);', 'if(!HeapFree(GetProcessHeap(),0,process))'
       )
       && count_fragment( $release, 'quiescent=FALSE;' ) == 3
+      && count_fragment( $release,
+        'current=tm_stop_started(process,started);if(current){error=current;quiescent=FALSE;}' ) == 1
+      && count_fragment( $release, 'if(current){if(!error)error=current;quiescent=FALSE;}' ) == 2
       && count_fragment( $release, 'HeapFree(GetProcessHeap(),0,process)' ) == 1;
     my $reports_ownership = in_order(
         $release,
@@ -1360,6 +1365,8 @@ sub windows_deferred_release_rules ($job) {
     my $unique =
          index( $guard, 'process->cleanup_deferred' ) >= 0
       && count_fragment( $defer, 'process->cleanup_deferred=TRUE;' ) == 1
+      && count_fragment( $defer, 'process->cleanup_deferred=FALSE;' ) == 0
+      && count_fragment( $retry, 'process->cleanup_deferred=FALSE;' ) == 0
       && count_fragment( $defer, 'AcquireSRWLockExclusive(&tm_cleanup_lock);' ) == 1
       && count_fragment( $defer, 'ReleaseSRWLockExclusive(&tm_cleanup_lock);' ) == 2;
     my ($failed_retry) = $retry                                =~ /if\(!released\)\{(.*?)\}process=next;/s;
@@ -1369,7 +1376,8 @@ sub windows_deferred_release_rules ($job) {
       && $retry_owner eq 'process'
       && in_order( $retry, 'if(!released){', 'retry_tail=', 'if(retry){',
         'tm_cleanup_pending_tail->cleanup_next=retry;',
-        'tm_cleanup_pending=retry;', 'tm_cleanup_pending_tail=retry_tail;' );
+        'tm_cleanup_pending=retry;', 'tm_cleanup_pending_tail=retry_tail;' )
+      && count_fragment( $retry, 'tm_cleanup_pending=NULL;' ) == 0;
     return (
         'def deferredOwnerIsUnique : Bool := ' .             ( $unique           ? 'true' : 'false' ),
         'def deferredRetryKeepsIncompleteOwner : Bool := ' . ( $keeps_incomplete ? 'true' : 'false' ),
@@ -1396,10 +1404,19 @@ sub windows_retry_boundary_rules ($xs) {
       /void_launch\(port,program,search,command,environment,cwd,witness,relay,input\)(.*?)MODULE=Test::MutationPACKAGE=Test::Mutation::Pool::Windows::Process/s;
     my ($port) = $xs =~ /MODULE=Test::MutationPACKAGE=Test::Mutation::Pool::Windows::Port(.*?)INCLUDE:report\.xsi/s;
     die 'unknown Windows deferred retry boundaries' unless defined $new_port && defined $launch && defined $port;
-    my $new_port_retry = in_order( $new_port, 'cleanup_error=tm_retry_releases();', 'CreateIoCompletionPort(' );
-    my $launch_retry   = in_order( $launch,   'cleanup_error=tm_retry_releases();', 'tm_spawn(' );
-    my $port_retry     = in_order( $port, 'tm_close(tm_pointer(object,TM_PORT));',
-        'sv_setiv(SvRV(object),0);', 'cleanup_error=tm_retry_releases();' );
+    my $new_port_retry = in_order( $new_port, 'cleanup_error=tm_retry_releases();', 'CreateIoCompletionPort(' )
+      && index(
+        $new_port,
+        'CODE:cleanup_error=tm_retry_releases();if(cleanup_error)tm_cleanup_warning("Deferredtestjob",cleanup_error);port=CreateIoCompletionPort('
+      ) >= 0;
+    my $launch_retry = in_order( $launch, 'cleanup_error=tm_retry_releases();', 'tm_spawn(' )
+      && index( $launch,
+        'PPCODE:cleanup_error=tm_retry_releases();if(cleanup_error)tm_cleanup_warning("Deferredtestjob",cleanup_error);handle=tm_pointer(port,TM_PORT);'
+      ) >= 0;
+    my $port_retry = in_order( $port, 'tm_close(tm_pointer(object,TM_PORT));',
+        'sv_setiv(SvRV(object),0);', 'cleanup_error=tm_retry_releases();' )
+      && index( $port,
+        'CODE:tm_close(tm_pointer(object,TM_PORT));sv_setiv(SvRV(object),0);cleanup_error=tm_retry_releases();' ) >= 0;
     return ( $new_port_retry && $launch_retry && $port_retry, $new_port_retry, $launch_retry, $port_retry );
 }
 
@@ -1417,7 +1434,8 @@ sub windows_process_owner_rules ($xs) {
       && count_fragment( $release, 'tm_release(process,&released)' ) == 1
       && count_fragment( $destroy, 'tm_release(process,&released)' ) == 1;
     my $explicit_keeps_pointer =
-      in_order( $release, 'error=tm_release(process,&released);', 'if(released)tm_clear_pointer(object,TM_PROCESS);' );
+      in_order( $release, 'error=tm_release(process,&released);', 'if(released)tm_clear_pointer(object,TM_PROCESS);' )
+      && count_fragment( $release, 'tm_clear_pointer(object,TM_PROCESS);' ) == 1;
     my $destructor_defers = in_order(
         $destroy,
         'error=tm_release(process,&released);',

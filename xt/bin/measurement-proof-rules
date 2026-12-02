@@ -514,6 +514,10 @@ for my $case (
         ReplacedWindowsCapturePrimaryFailure => 'Carp::croak($primary);',
         'Carp::croak(join q{}, @cleanup_errors);'
     ],
+    [
+        InterruptedWindowsCaptureFailure => 'Carp::croak($primary);',
+        'die "cleanup interrupted"; Carp::croak($primary);'
+    ],
   )
 {
     my ( $name, $before, $after ) = @$case;
@@ -528,6 +532,28 @@ for my $case (
         'tm_unregister(tm_process *process, ULONGLONG started)'
     ],
     [
+        ClosedEarlyWindowsUnregisterEvent =>
+          'waited = WaitForSingleObject(process->unregister_event, tm_remaining(started));',
+        "tm_close(process->unregister_event);\n    waited = WaitForSingleObject(process->unregister_event, tm_remaining(started));",
+        'tm_unregister(tm_process *process, ULONGLONG started)'
+    ],
+    [
+        IgnoredWindowsStopReleaseFailure => "current = tm_stop_started(process, started);\n    if (current) {",
+        "current = tm_stop_started(process, started);\n    if (FALSE) {",
+        'tm_release_started(tm_process *process, BOOL *released, ULONGLONG started)'
+    ],
+    [
+        IgnoredWindowsUnregisterReleaseFailure => "current = tm_unregister(process, started);\n    if (current) {",
+        "current = tm_unregister(process, started);\n    if (FALSE) {",
+        'tm_release_started(tm_process *process, BOOL *released, ULONGLONG started)'
+    ],
+    [
+        IgnoredWindowsStreamReleaseFailure =>
+          "current = tm_quiesce(&process->streams[i], started);\n        if (current) {",
+        "current = tm_quiesce(&process->streams[i], started);\n        if (FALSE) {",
+        'tm_release_started(tm_process *process, BOOL *released, ULONGLONG started)'
+    ],
+    [
         UnreportedWindowsNativeRelease =>
           "if (!HeapFree(GetProcessHeap(), 0, process))\n        return GetLastError();\n    *released = TRUE;",
         "if (!HeapFree(GetProcessHeap(), 0, process))\n        return GetLastError();\n    *released = FALSE;"
@@ -539,6 +565,14 @@ for my $case (
     [
         DuplicateDeferredWindowsOwner => 'if (process->cleanup_deferred)',
         'if (FALSE)'
+    ],
+    [
+        ResetDeferredWindowsOwner => 'process->cleanup_deferred = TRUE;',
+        "process->cleanup_deferred = TRUE;\n    process->cleanup_deferred = FALSE;"
+    ],
+    [
+        DroppedDeferredWindowsQueueHead => 'tm_cleanup_pending_tail = retry_tail;',
+        "tm_cleanup_pending_tail = retry_tail;\n        tm_cleanup_pending = NULL;"
     ],
   )
 {
@@ -554,6 +588,10 @@ for my $case (
     [
         ClearedWindowsPointerBeforeRelease => "if (released)\n            tm_clear_pointer(object, TM_PROCESS);",
         "if (!released)\n            tm_clear_pointer(object, TM_PROCESS);"
+    ],
+    [
+        UnconditionallyClearedWindowsPointer => "if (released)\n            tm_clear_pointer(object, TM_PROCESS);",
+        "if (released)\n            tm_clear_pointer(object, TM_PROCESS);\n        tm_clear_pointer(object, TM_PROCESS);"
     ],
     [
         DroppedDeferredWindowsOwner => "if (!released)\n            tm_defer_release(process);",
@@ -594,6 +632,26 @@ for my $case (
         $name, $windows_xs_source, $scope,
         'cleanup_error = tm_retry_releases();',
         'cleanup_error = ERROR_SUCCESS;'
+    );
+    write_windows_capture_rules( $name, $windows_capture_source, $windows_job_source, $altered );
+}
+
+for my $case (
+    [ UnreachableNewPortDeferredRetry => '_new_port()' ],
+    [
+        UnreachableLaunchDeferredRetry =>
+          '_launch(port, program, search, command, environment, cwd, witness, relay, input)'
+    ],
+    [
+        UnreachablePortDestroyDeferredRetry => 'MODULE = Test::Mutation  PACKAGE = Test::Mutation::Pool::Windows::Port'
+    ],
+  )
+{
+    my ( $name, $scope ) = @$case;
+    my $altered = altered_windows_scope(
+        $name, $windows_xs_source, $scope,
+        'cleanup_error = tm_retry_releases();',
+        'if (FALSE) { cleanup_error = tm_retry_releases(); }'
     );
     write_windows_capture_rules( $name, $windows_capture_source, $windows_job_source, $altered );
 }

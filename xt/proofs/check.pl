@@ -253,6 +253,19 @@ for my $case (
         'captureFailureReleasesNativeOwner', 'cleanupWarningPreservesPrimaryException'
     ],
     [ ClosedPendingWindowsUnregisterEvent => 'incompleteUnregisterRetainsEvent' ],
+    [ ClosedEarlyWindowsUnregisterEvent   => 'incompleteUnregisterRetainsEvent' ],
+    [
+        IgnoredWindowsStopReleaseFailure => 'failedCallbackQuiescenceRetainsStorage',
+        'failedStreamQuiescenceRetainsStorage'
+    ],
+    [
+        IgnoredWindowsUnregisterReleaseFailure => 'failedCallbackQuiescenceRetainsStorage',
+        'failedStreamQuiescenceRetainsStorage'
+    ],
+    [
+        IgnoredWindowsStreamReleaseFailure => 'failedCallbackQuiescenceRetainsStorage',
+        'failedStreamQuiescenceRetainsStorage'
+    ],
     [
         UnreportedWindowsNativeRelease => 'successfulNativeReleaseReportsCompletion',
         'captureSuccessReleasesNativeOwner',      'captureFailureReleasesNativeOwner',
@@ -262,6 +275,10 @@ for my $case (
     ],
     [
         ClearedWindowsPointerBeforeRelease => 'explicitReleaseRetainsPointerOnFailure',
+        'captureSuccessReleasesNativeOwner', 'captureFailureReleasesNativeOwner'
+    ],
+    [
+        UnconditionallyClearedWindowsPointer => 'explicitReleaseRetainsPointerOnFailure',
         'captureSuccessReleasesNativeOwner', 'captureFailureReleasesNativeOwner'
     ],
     [
@@ -279,13 +296,28 @@ for my $case (
         'incompleteDeferredRetryRetainsOwner'
     ],
     [
+        ResetDeferredWindowsOwner => 'deferredCleanupPreservesExclusiveOwnership',
+        'incompleteDeferredRetryRetainsOwner'
+    ],
+    [ DroppedDeferredWindowsQueueHead => 'incompleteDeferredRetryRetainsOwner' ],
+    [
         ClobberedWindowsCleanupWarningException => 'cleanupWarningPreservesPrimaryException',
         'captureFailureReleasesNativeOwner', 'captureFailurePreservesPrimaryError'
+    ],
+    [
+        InterruptedWindowsCaptureFailure => 'captureFailurePreservesPrimaryError',
+        'captureFailureReleasesNativeOwner', 'cleanupWarningPreservesPrimaryException'
     ],
     [ MissingNewPortDeferredRetry => 'lifecycleBoundariesRetryDeferredCleanup' ],
     [ MissingLaunchDeferredRetry  => 'lifecycleBoundariesRetryDeferredCleanup' ],
     [
         MissingPortDestroyDeferredRetry => 'lifecycleBoundariesRetryDeferredCleanup',
+        'processKeepsPortRetryBoundary'
+    ],
+    [ UnreachableNewPortDeferredRetry => 'lifecycleBoundariesRetryDeferredCleanup' ],
+    [ UnreachableLaunchDeferredRetry  => 'lifecycleBoundariesRetryDeferredCleanup' ],
+    [
+        UnreachablePortDestroyDeferredRetry => 'lifecycleBoundariesRetryDeferredCleanup',
         'processKeepsPortRetryBoundary'
     ],
     [ DroppedWindowsProcessPortOwner => 'processKeepsPortRetryBoundary' ],
