@@ -49,6 +49,12 @@ for my $signal ( sort keys %status_of ) {
         write_file( "$root/t/slow.t", <<'TEST' );
 use Test::More tests => 1;
 use Calc;
+$SIG{TERM} = sub {
+    open my $cleaned, '>', $ENV{MUTATION_INTERRUPT_CLEANED} or die "open cleanup marker: $!";
+    print {$cleaned} $$ or die "write cleanup marker: $!";
+    close $cleaned or die "close cleanup marker: $!";
+    exit 0;
+};
 open my $ready, '>', $ENV{MUTATION_INTERRUPT_READY} or die "open: $!";
 print {$ready} $$ or die "write: $!";
 close $ready or die "close: $!";
