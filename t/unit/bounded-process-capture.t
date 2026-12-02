@@ -11,6 +11,31 @@ use Capability;
 
 Capability::need( 'posix-processes', $^O ne 'MSWin32', 'owned process groups require POSIX' );
 
+sub process_has_exited ($pid) {
+    die "observe a positive process identifier\n"
+      if !defined $pid || $pid !~ /\A[1-9][0-9]*\z/ || $pid > POSIX::INT_MAX();
+    return 1 if !CORE::kill 0, $pid;
+    return 0 if $^O ne 'linux';
+    open my $status, '<', "/proc/$pid/status" or return !CORE::kill( 0, $pid );
+    while ( my $line = <$status> ) {
+        if ( $line =~ /\AState:\s+Z\b/ ) {
+            close $status or die "close process status: $!\n";
+            return 1;
+        }
+    }
+    close $status or die "close process status: $!\n";
+    return !CORE::kill( 0, $pid );
+}
+
+sub process_exits_within ($pid) {
+    my $deadline = Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) + 1;
+    while ( Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) < $deadline ) {
+        return 1 if process_has_exited($pid);
+        Time::HiRes::sleep(0.01);
+    }
+    return process_has_exited($pid);
+}
+
 my $result = capture_owned_process(
     output_limit => 64,
     timeout      => 2,
@@ -415,13 +440,8 @@ subtest 'a capture error still reaps the owned child' => sub {
     open my $record, '<', $marker->filename or die "read child marker: $!\n";
     my $pid = readline $record;
     close $record or die "close child marker: $!\n";
-    my $waited = waitpid $pid, POSIX::WNOHANG();
-    is $waited, -1, 'the capture already reaped the exact child';
-
-    if ( !$waited ) {
-        CORE::kill 'KILL', $pid;
-        waitpid $pid, 0;
-    }
+    chomp $pid;
+    ok process_exits_within($pid), 'the non-parent worker exits within the cleanup bound';
 };
 
 subtest 'a failed group stop still has a finite cleanup deadline' => sub {
