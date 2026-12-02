@@ -318,7 +318,7 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
     like $capture_rules, qr/ready = true ∧ reaped = false/, 'only a confirmed unreaped child owns a target';
     like $capture_rules, qr/def activeCleanupGroup .* observed = 0/,
       'active cleanup targets a group only while the supervisor remains observable';
-    like $capture_rules, qr/some \(-pid\)/,                 'the stop target is the owned process group';
+    like $capture_rules, qr/some \(-pid\)/, 'the stop target is the owned process group';
     like $capture_rules,
       qr/def startupTarget \(pid limit : Int\) \(live confirmed reaped : Bool\) : Option Int := if live = true then if confirmed = true then ownedGroup pid limit true reaped else ownedRoot pid limit true reaped else none/,
       'startup cleanup uses a confirmed group or the exact child';
@@ -391,9 +391,9 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
             qr/signalRequestEdgeTriggered : Bool := false/,
             '_signal_requested'
         ],
-        [ 'return -$pid;',         'return $pid;',          qr/some pid/ ],
-        [ '!$ready || $reaped',    '$ready || $reaped',     qr/ready = false/, '_owned_group_target' ],
-        [ '!$ready || $reaped',    '!$ready || !$reaped',   qr/reaped = true/, '_owned_group_target' ],
+        [ 'return -$pid;',      'return $pid;',        qr/some pid/ ],
+        [ '!$ready || $reaped', '$ready || $reaped',   qr/ready = false/, '_owned_group_target' ],
+        [ '!$ready || $reaped', '!$ready || !$reaped', qr/reaped = true/, '_owned_group_target' ],
         [
             'return 1 if !$waited;',
             'return 1 if $waited == $capture->{pid};',
@@ -1009,22 +1009,22 @@ subtest 'proofs have independent generated inputs' => sub {
     like $checker, qr/UnboundedLostWakeObservation/,          'the checker rejects an unbounded lost-wake wait';
     like $checker, qr/PrecedingUnboundedLostWakeObservation/,
       'the checker rejects an unbounded wait before the bounded lost-wake wait';
-    like $checker, qr/RepeatedCaptureSignal/,                 'the checker rejects repeated stable signal requests';
-    like $checker, qr/UnrearmedCaptureSignal/,                'the checker rejects a signal request that cannot rearm';
-    like $checker, qr/ObservedExitAsActiveCapture/,            'the checker rejects a reaped supervisor as active';
-    like $checker, qr/RetrylessWindowsJobStop/,               'the checker rejects an active-process polling exit';
-    like $checker, qr/BreakawayWindowsJob/,                   'the checker rejects a Job breakaway flag';
-    like $checker, qr/UncountedObservationMarker/,            'the checker rejects an uncounted marker owner';
-    like $checker, qr/LeakedObservationMarker/,               'the checker rejects a marker left after release';
-    like $checker, qr/UncheckedObservationRelease/,           'the checker requires checked marker release';
-    like $checker, qr/FailedPublicationLeavesMarker/,         'the checker rejects a partially published marker';
-    like $checker, qr/FailedMarkerRemovalDropsLease/,         'the checker preserves a failed marker removal for retry';
-    like $checker, qr/UncheckedFailureLeavesGhostOwner/,      'the checker discards an unretryable destructor owner';
-    like $checker, qr/MissingMarkerDestructorFallback/,       'the checker requires destructor cleanup after an error';
-    like $checker, qr/DroppedHandleLeaseBeforeRelease/,       'the checker releases a handle before dropping its lease';
-    like $checker, qr/DroppedObservationLease/,               'the checker rejects an owner dropped after launch';
-    like $checker, qr/LeakedFailedLaunchObservation/,         'the checker releases an owner after a failed launch';
-    like $checker, qr/DroppedObservationOwnerBeforeRelease/,  'the checker releases an owner before deleting its slot';
+    like $checker, qr/RepeatedCaptureSignal/,                'the checker rejects repeated stable signal requests';
+    like $checker, qr/UnrearmedCaptureSignal/,               'the checker rejects a signal request that cannot rearm';
+    like $checker, qr/ObservedExitAsActiveCapture/,          'the checker rejects a reaped supervisor as active';
+    like $checker, qr/RetrylessWindowsJobStop/,              'the checker rejects an active-process polling exit';
+    like $checker, qr/BreakawayWindowsJob/,                  'the checker rejects a Job breakaway flag';
+    like $checker, qr/UncountedObservationMarker/,           'the checker rejects an uncounted marker owner';
+    like $checker, qr/LeakedObservationMarker/,              'the checker rejects a marker left after release';
+    like $checker, qr/UncheckedObservationRelease/,          'the checker requires checked marker release';
+    like $checker, qr/FailedPublicationLeavesMarker/,        'the checker rejects a partially published marker';
+    like $checker, qr/FailedMarkerRemovalDropsLease/,        'the checker preserves a failed marker removal for retry';
+    like $checker, qr/UncheckedFailureLeavesGhostOwner/,     'the checker discards an unretryable destructor owner';
+    like $checker, qr/MissingMarkerDestructorFallback/,      'the checker requires destructor cleanup after an error';
+    like $checker, qr/DroppedHandleLeaseBeforeRelease/,      'the checker releases a handle before dropping its lease';
+    like $checker, qr/DroppedObservationLease/,              'the checker rejects an owner dropped after launch';
+    like $checker, qr/LeakedFailedLaunchObservation/,        'the checker releases an owner after a failed launch';
+    like $checker, qr/DroppedObservationOwnerBeforeRelease/, 'the checker releases an owner before deleting its slot';
     like $checker, qr/ObservationStateChangedBeforeRelease/, 'the checker releases an owner before changing pool state';
     like $checker, qr/MissingObservationRelease/,            'the checker rejects an owner retained after completion';
     like $checker, qr/UnboundMarkerIdentity/,          'the checker rejects a path identity substituted for the handle';

@@ -198,7 +198,7 @@ for my $case (
         '$ready || $reaped',
         '_owned_group_target'
     ],
-    [ ReapedCaptureGroup      => '!$ready || $reaped',    '!$ready || !$reaped',   '_owned_group_target' ],
+    [ ReapedCaptureGroup => '!$ready || $reaped', '!$ready || !$reaped', '_owned_group_target' ],
     [
         ObservedExitAsActiveCapture => 'return 1 if !$waited;',
         'return 1 if $waited == $capture->{pid};', '_observe_child'

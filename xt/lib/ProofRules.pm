@@ -949,9 +949,9 @@ sub capture_tree_rules ($tree) {
 }
 
 sub capture_process_rules ( $capture, $tree ) {
-    my ( $ready, $reaped, $target )           = capture_group_decision($capture);
+    my ( $ready, $reaped, $target )            = capture_group_decision($capture);
     my ( $observation, $observation_deadline ) = capture_observation_rule($capture);
-    my ( $startup, $startup_target_deadline ) = capture_startup_target_rule($capture);
+    my ( $startup, $startup_target_deadline )  = capture_startup_target_rule($capture);
     my @lifecycle = capture_startup_lifecycle_rules($capture);
     my ( $reap_nonblocking, $reap_monotonic, $reap_interrupt_deadline ) = check_capture_identity_operations($capture);
     my ( $keeps_token, $startup_retry, $startup_stop_deadline, $tree_channel ) = check_capture_signal_paths($capture);

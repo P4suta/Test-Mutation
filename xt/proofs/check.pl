@@ -126,19 +126,19 @@ sub rejects_at ( $variant, $module, $rules, $declaration, $obligations ) {
 
 my $measurement_declaration = declarations('Measurement.lean');
 for my $case (
-    [ WrongShard                   => 'sameVerdicts' ],
-    [ ExtraJob                     => 'preparedBound' ],
-    [ ReservedPid                  => 'specificProcessTargets' ],
-    [ BlockingReadinessRead        => 'falseReadinessRetriesObservation' ],
-    [ UnboundedLostWakeObservation => 'lostWakeRetriesObservationWithinBound' ],
+    [ WrongShard                            => 'sameVerdicts' ],
+    [ ExtraJob                              => 'preparedBound' ],
+    [ ReservedPid                           => 'specificProcessTargets' ],
+    [ BlockingReadinessRead                 => 'falseReadinessRetriesObservation' ],
+    [ UnboundedLostWakeObservation          => 'lostWakeRetriesObservationWithinBound' ],
     [ PrecedingUnboundedLostWakeObservation => 'lostWakeRetriesObservationWithinBound' ],
-    [ CallerPid                    => 'passiveProcessTargets' ],
-    [ CollectedPid                 => 'passiveProcessTargets' ],
-    [ ForeignSession               => 'ownedGroupTarget' ],
-    [ ForeignGroup                 => 'ownedGroupTarget' ],
-    [ DifferentChild               => 'reservedCommandGroup' ],
-    [ FailedChildWait              => 'confirmedAdoptedChild' ],
-    [ FailedDrain                  => 'exhaustedChildWait' ],
+    [ CallerPid                             => 'passiveProcessTargets' ],
+    [ CollectedPid                          => 'passiveProcessTargets' ],
+    [ ForeignSession                        => 'ownedGroupTarget' ],
+    [ ForeignGroup                          => 'ownedGroupTarget' ],
+    [ DifferentChild                        => 'reservedCommandGroup' ],
+    [ FailedChildWait                       => 'confirmedAdoptedChild' ],
+    [ FailedDrain                           => 'exhaustedChildWait' ],
   )
 {
     my ( $variant, $obligation ) = @$case;
@@ -147,18 +147,18 @@ for my $case (
 
 my $capture_declaration = declarations('BoundedProcessCapture.lean');
 for my $case (
-    [ OverRetainedCaptureRead => 'readConservesSharedBudget',    'overflowStopsRetention' ],
-    [ GrowingCaptureBudget    => 'readConservesSharedBudget',    'overflowStopsRetention' ],
-    [ MissedCaptureOverflow   => 'discardedReadReportsOverflow', 'overflowStopsRetention' ],
-    [ RepeatedCaptureSignal   => 'stableSignalObservationDeliversOnce' ],
-    [ UnrearmedCaptureSignal  => 'clearedSignalObservationRearms' ],
-    [ PositiveCaptureGroup    => 'stopTargetsOwnedGroup', 'confirmedStartupTargetsOwnedGroup' ],
-    [ UnconfirmedCaptureGroup => 'unconfirmedCaptureHasNoSignalTarget' ],
-    [ ReapedCaptureGroup      => 'reapedCaptureHasNoSignalTarget' ],
+    [ OverRetainedCaptureRead     => 'readConservesSharedBudget',    'overflowStopsRetention' ],
+    [ GrowingCaptureBudget        => 'readConservesSharedBudget',    'overflowStopsRetention' ],
+    [ MissedCaptureOverflow       => 'discardedReadReportsOverflow', 'overflowStopsRetention' ],
+    [ RepeatedCaptureSignal       => 'stableSignalObservationDeliversOnce' ],
+    [ UnrearmedCaptureSignal      => 'clearedSignalObservationRearms' ],
+    [ PositiveCaptureGroup        => 'stopTargetsOwnedGroup', 'confirmedStartupTargetsOwnedGroup' ],
+    [ UnconfirmedCaptureGroup     => 'unconfirmedCaptureHasNoSignalTarget' ],
+    [ ReapedCaptureGroup          => 'reapedCaptureHasNoSignalTarget' ],
     [ ObservedExitAsActiveCapture => 'observedExitHasNoCleanupTarget' ],
-    [ LateCaptureRegistration => 'startupRegistersBeforeSignals', 'registeredStartupBeginsSupervision' ],
-    [ StartupConfirmedChild   => 'confirmedStartupTargetsOwnedGroup' ],
-    [ StartupUnconfirmedGroup => 'unconfirmedStartupTargetsExactSupervisor' ],
+    [ LateCaptureRegistration     => 'startupRegistersBeforeSignals', 'registeredStartupBeginsSupervision' ],
+    [ StartupConfirmedChild       => 'confirmedStartupTargetsOwnedGroup' ],
+    [ StartupUnconfirmedGroup     => 'unconfirmedStartupTargetsExactSupervisor' ],
     [
         UnreapedStartupFailure => 'failedStartupReapsSupervisor',
         'startupFailureUsesSharedDeadline',
