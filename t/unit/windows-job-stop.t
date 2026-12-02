@@ -204,6 +204,7 @@ main(void)
 {
     tm_process process;
     DWORD error;
+    BOOL released;
 
     mode = 0;
     reset_process(&process);
@@ -219,30 +220,38 @@ main(void)
 
     mode = 2;
     prepare_release(&process);
-    tm_release(&process);
-    if (freed)
+    error = tm_release(&process, &released);
+    if (error != ERROR_TIMEOUT || released || freed)
         return 31;
     if (unregister_completion != (HANDLE)6)
         return 32;
     if (!callback_waited || callback_wait == INFINITE || callback_wait > TM_STOP_TIMEOUT_MILLISECONDS)
         return 33;
-    if (callback_event_closed || overlapped_wait || !job_closed)
+    if (callback_event_closed || overlapped_wait || job_closed || process.unregister_event != (HANDLE)6)
         return 34;
+    mode = 4;
+    error = tm_release(&process, &released);
+    if (error || !released || !freed || !callback_event_closed || !job_closed)
+        return 35;
 
     mode = 3;
     prepare_release(&process);
-    tm_release(&process);
-    if (freed || unregister_completion != (HANDLE)6 || !callback_event_closed)
+    error = tm_release(&process, &released);
+    if (error != ERROR_TIMEOUT || released || freed || unregister_completion != (HANDLE)6 || !callback_event_closed)
         return 40;
     if (!stream_waited || stream_wait == INFINITE || stream_wait > TM_STOP_TIMEOUT_MILLISECONDS)
         return 41;
-    if (overlapped_wait || !job_closed)
+    if (overlapped_wait || job_closed)
         return 42;
+    mode = 4;
+    error = tm_release(&process, &released);
+    if (error || !released || !freed || !job_closed)
+        return 43;
 
     mode = 4;
     prepare_release(&process);
-    tm_release(&process);
-    if (!freed || unregister_completion != (HANDLE)6 || !callback_event_closed)
+    error = tm_release(&process, &released);
+    if (error || !released || !freed || unregister_completion != (HANDLE)6 || !callback_event_closed)
         return 50;
     if (overlapped_wait || !callback_waited || !stream_waited)
         return 51;
@@ -252,17 +261,21 @@ main(void)
 
     mode = 5;
     prepare_release(&process);
-    tm_release(&process);
-    if (!freed || unregister_completion != (HANDLE)6 || !callback_event_closed || !callback_waited)
+    error = tm_release(&process, &released);
+    if (error || !released || !freed || unregister_completion != (HANDLE)6 || !callback_event_closed || !callback_waited)
         return 60;
 
     mode = 6;
     prepare_release(&process);
-    tm_release(&process);
-    if (freed || unregister_completion != (HANDLE)6 || !callback_event_closed)
+    error = tm_release(&process, &released);
+    if (error != ERROR_GEN_FAILURE || released || freed || unregister_completion != (HANDLE)6 || !callback_event_closed)
         return 70;
-    if (callback_waited || stream_waited || !job_closed)
+    if (callback_waited || stream_waited || job_closed)
         return 71;
+    mode = 4;
+    error = tm_release(&process, &released);
+    if (error || !released || !freed || !job_closed)
+        return 72;
     return 0;
 }
 C
