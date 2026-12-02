@@ -883,6 +883,31 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
       qr/unregisterEventSurvivesIncompleteWait : Bool := false/,
       'closing an unsignaled unregister event reaches the formal rule';
 
+    my $early_closed_event = $native;
+    $early_closed_event =~ s/waited = WaitForSingleObject\(process->unregister_event, tm_remaining\(started\)\);/
+      tm_close(process->unregister_event);\n    waited = WaitForSingleObject(process->unregister_event, tm_remaining(started));/
+      or die 'missing callback completion wait';
+    like ProofRules::windows_capture_lean( $capture, $early_closed_event, $xs ),
+      qr/unregisterEventSurvivesIncompleteWait : Bool := false/,
+      'closing the unregister event before its wait reaches the formal rule';
+
+    for my $case (
+        [ 'tm_stop_started(process, started)',         'IgnoredWindowsStopReleaseFailure' ],
+        [ 'tm_unregister(process, started)',           'IgnoredWindowsUnregisterReleaseFailure' ],
+        [ 'tm_quiesce(&process->streams[i], started)', 'IgnoredWindowsStreamReleaseFailure' ],
+      )
+    {
+        my ( $call, $name ) = @$case;
+        my $ignored = $native;
+        my $start   = index $ignored, "current = $call;";
+        my $guard   = index $ignored, 'if (current) {', $start;
+        die "missing release failure guard for $name" if $start < 0 || $guard < 0;
+        substr $ignored, $guard, length('if (current) {'), 'if (FALSE) {';
+        like ProofRules::windows_capture_lean( $capture, $ignored, $xs ),
+          qr/quiesceFailureRetainsStorage : Bool := false/,
+          "$name reaches the formal rule";
+    }
+
     my $dropped_retry = $native;
     $dropped_retry =~ s/retry_tail = process;/retry_tail = NULL;/
       or die 'missing deferred cleanup retention';
@@ -898,6 +923,14 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
       qr/explicitReleaseKeepsPointerUntilReleased : Bool := false/,
       'clearing the pointer before release reaches the formal rule';
 
+    my $unconditional_pointer_clear = $xs;
+    $unconditional_pointer_clear =~
+      s/if \(released\)\n            tm_clear_pointer\(object, TM_PROCESS\);/if (released)\n            tm_clear_pointer(object, TM_PROCESS);\n        tm_clear_pointer(object, TM_PROCESS);/
+      or die 'missing guarded pointer clear';
+    like ProofRules::windows_capture_lean( $capture, $native, $unconditional_pointer_clear ),
+      qr/explicitReleaseKeepsPointerUntilReleased : Bool := false/,
+      'an unconditional pointer clear reaches the formal rule';
+
     my $dropped_owner = $xs;
     $dropped_owner =~
       s/if \(!released\)\n            tm_defer_release\(process\);/if (released)\n            tm_defer_release(process);/
@@ -912,6 +945,22 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
     like ProofRules::windows_capture_lean( $capture, $duplicate_owner, $xs ),
       qr/deferredOwnerIsUnique : Bool := false/,
       'duplicate deferred ownership reaches the formal rule';
+
+    my $reset_owner = $native;
+    $reset_owner =~
+      s/process->cleanup_deferred = TRUE;/process->cleanup_deferred = TRUE;\n    process->cleanup_deferred = FALSE;/
+      or die 'missing deferred ownership assignment';
+    like ProofRules::windows_capture_lean( $capture, $reset_owner, $xs ),
+      qr/deferredOwnerIsUnique : Bool := false/,
+      'resetting deferred ownership reaches the formal rule';
+
+    my $dropped_queue_head = $native;
+    $dropped_queue_head =~
+      s/tm_cleanup_pending_tail = retry_tail;/tm_cleanup_pending_tail = retry_tail;\n        tm_cleanup_pending = NULL;/
+      or die 'missing deferred queue append';
+    like ProofRules::windows_capture_lean( $capture, $dropped_queue_head, $xs ),
+      qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
+      'dropping the deferred queue head reaches the formal rule';
 
     my $clobbered_exception = $xs;
     $clobbered_exception =~ s/PerlIO_printf\(Perl_error_log,/warn(/
@@ -948,6 +997,36 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
         like ProofRules::windows_capture_lean( $capture, $native, $changed ), qr/\Q$rule\E : Bool := false/,
           'a missing lifecycle retry reaches the formal rule';
     }
+
+    for my $case (
+        [ '_new_port()', 'newPortRetriesDeferredCleanup' ],
+        [
+            '_launch(port, program, search, command, environment, cwd, witness, relay, input)',
+            'launchRetriesDeferredCleanup'
+        ],
+        [
+            'MODULE = Test::Mutation  PACKAGE = Test::Mutation::Pool::Windows::Port',
+            'portDestroyRetriesDeferredCleanup'
+        ],
+      )
+    {
+        my ( $boundary, $rule ) = @$case;
+        my $changed = $xs;
+        my $start   = index $changed, $boundary;
+        my $retry   = index $changed, 'cleanup_error = tm_retry_releases();', $start;
+        die "missing deferred retry at $boundary" if $start < 0 || $retry < 0;
+        substr $changed, $retry, length('cleanup_error = tm_retry_releases();'),
+          'if (FALSE) { cleanup_error = tm_retry_releases(); }';
+        like ProofRules::windows_capture_lean( $capture, $native, $changed ), qr/\Q$rule\E : Bool := false/,
+          'an unreachable lifecycle retry reaches the formal rule';
+    }
+
+    my $interrupted_primary = $capture;
+    $interrupted_primary =~ s/Carp::croak\(\$primary\);/die "cleanup interrupted"; Carp::croak(\$primary);/
+      or die 'missing primary capture failure';
+    like ProofRules::windows_capture_lean( $interrupted_primary, $native, $xs ),
+      qr/captureFailurePreservesPrimary : Bool := false/,
+      'a throw before the primary capture failure reaches the formal rule';
 };
 
 subtest 'Windows observation leases bind source lifetime and handle identity' => sub {
@@ -1192,7 +1271,7 @@ subtest 'proofs have independent generated inputs' => sub {
           "$name remains separate from the other proof models";
     }
     for my $name (
-        qw(BoundedProcessCaptureRules AliasedCaptureObserverSnapshot UnboundedDescendantReapIteration UnboundedDescendantEintrRetry UnboundedDescendantProcRead UnboundedDescendantPidValidation UnboundedDescendantSignalIteration OverRetainedCaptureRead GrowingCaptureBudget MissedCaptureOverflow RepeatedCaptureSignal UnrearmedCaptureSignal MisplacedCaptureSignalRearm PositiveCaptureGroup UnconfirmedCaptureGroup ReapedCaptureGroup ObservedExitAsActiveCapture LateCaptureRegistration StartupConfirmedChild StartupUnconfirmedGroup UnreapedStartupFailure PrematureSupervisorObservation MissingWorkerStatusStop MissingWorkerStatusChannel PrematureSupervisorReap UnwaitedWorkerStatus ReleasedSupervisorToken WallClockCaptureDeadline UnboundedCaptureCleanup UnboundedOwnershipHandshake BlockingCaptureReap IndependentStartupReapDeadline IndependentFinishReapDeadline IndependentActiveReapDeadline RegeneratedCapturePhaseDeadline ClosedControlAfterWorkerWait ParentDirectWorkerSignal LatchedFailedStartupStop EarlyEintrReapRetry UnboundedStartupObservation ReleasedWorkerBeforeOwnership MissingCaptureSubreaper BypassedDescendantCleanup StatusBeforeDescendantDrain GroupTargetedDescendantCleanup IncompleteDescendantDrain BlockingDescendantDrain WallClockDescendantDrain UnconfirmedCaptureSubreaper BoundedWindowsProcessCaptureRules OverRetainedWindowsRead GrowingWindowsBudget WallClockWindowsDeadline MissedWindowsOverflowEnd MissedWindowsDeadlineEnd MissedWindowsRootExitEnd UnboundedWindowsStreamCleanup RootOnlyWindowsJobStop MissingExtendedStartupInfo RetrylessWindowsJobStop MissingWindowsCompletionEvent UnboundedWindowsCallbackWait BlockingWindowsOverlappedObservation UnboundedWindowsEventWait PerStreamWindowsReleaseDeadline FreedFailedWindowsUnregister FreedFailedWindowsStreamQuiesce MissingWindowsCaptureSuccessRelease MissingWindowsCaptureFailureRelease ReplacedWindowsCapturePrimaryFailure ClosedPendingWindowsUnregisterEvent UnreportedWindowsNativeRelease ClearedWindowsPointerBeforeRelease DroppedDeferredWindowsOwner DroppedDeferredWindowsRetry MissingDeferredWindowsRetryBoundary DuplicateDeferredWindowsOwner ClobberedWindowsCleanupWarningException MissingNewPortDeferredRetry MissingLaunchDeferredRetry MissingPortDestroyDeferredRetry DroppedWindowsProcessPortOwner BreakawayWindowsJob)
+        qw(BoundedProcessCaptureRules AliasedCaptureObserverSnapshot UnboundedDescendantReapIteration UnboundedDescendantEintrRetry UnboundedDescendantProcRead UnboundedDescendantPidValidation UnboundedDescendantSignalIteration OverRetainedCaptureRead GrowingCaptureBudget MissedCaptureOverflow RepeatedCaptureSignal UnrearmedCaptureSignal MisplacedCaptureSignalRearm PositiveCaptureGroup UnconfirmedCaptureGroup ReapedCaptureGroup ObservedExitAsActiveCapture LateCaptureRegistration StartupConfirmedChild StartupUnconfirmedGroup UnreapedStartupFailure PrematureSupervisorObservation MissingWorkerStatusStop MissingWorkerStatusChannel PrematureSupervisorReap UnwaitedWorkerStatus ReleasedSupervisorToken WallClockCaptureDeadline UnboundedCaptureCleanup UnboundedOwnershipHandshake BlockingCaptureReap IndependentStartupReapDeadline IndependentFinishReapDeadline IndependentActiveReapDeadline RegeneratedCapturePhaseDeadline ClosedControlAfterWorkerWait ParentDirectWorkerSignal LatchedFailedStartupStop EarlyEintrReapRetry UnboundedStartupObservation ReleasedWorkerBeforeOwnership MissingCaptureSubreaper BypassedDescendantCleanup StatusBeforeDescendantDrain GroupTargetedDescendantCleanup IncompleteDescendantDrain BlockingDescendantDrain WallClockDescendantDrain UnconfirmedCaptureSubreaper BoundedWindowsProcessCaptureRules OverRetainedWindowsRead GrowingWindowsBudget WallClockWindowsDeadline MissedWindowsOverflowEnd MissedWindowsDeadlineEnd MissedWindowsRootExitEnd UnboundedWindowsStreamCleanup RootOnlyWindowsJobStop MissingExtendedStartupInfo RetrylessWindowsJobStop MissingWindowsCompletionEvent UnboundedWindowsCallbackWait BlockingWindowsOverlappedObservation UnboundedWindowsEventWait PerStreamWindowsReleaseDeadline FreedFailedWindowsUnregister FreedFailedWindowsStreamQuiesce MissingWindowsCaptureSuccessRelease MissingWindowsCaptureFailureRelease ReplacedWindowsCapturePrimaryFailure ClosedPendingWindowsUnregisterEvent ClosedEarlyWindowsUnregisterEvent UnreportedWindowsNativeRelease IgnoredWindowsStopReleaseFailure IgnoredWindowsUnregisterReleaseFailure IgnoredWindowsStreamReleaseFailure ClearedWindowsPointerBeforeRelease UnconditionallyClearedWindowsPointer DroppedDeferredWindowsOwner DroppedDeferredWindowsRetry MissingDeferredWindowsRetryBoundary DuplicateDeferredWindowsOwner ResetDeferredWindowsOwner DroppedDeferredWindowsQueueHead ClobberedWindowsCleanupWarningException InterruptedWindowsCaptureFailure MissingNewPortDeferredRetry MissingLaunchDeferredRetry MissingPortDestroyDeferredRetry UnreachableNewPortDeferredRetry UnreachableLaunchDeferredRetry UnreachablePortDestroyDeferredRetry DroppedWindowsProcessPortOwner BreakawayWindowsJob)
       )
     {
         my $path = "$directory/$name.lean";
@@ -1231,47 +1310,58 @@ subtest 'proofs have independent generated inputs' => sub {
     like $checker, qr/UnboundedLostWakeObservation/,          'the checker rejects an unbounded lost-wake wait';
     like $checker, qr/PrecedingUnboundedLostWakeObservation/,
       'the checker rejects an unbounded wait before the bounded lost-wake wait';
-    like $checker, qr/RepeatedCaptureSignal/,                'the checker rejects repeated stable signal requests';
-    like $checker, qr/UnrearmedCaptureSignal/,               'the checker rejects a signal request that cannot rearm';
-    like $checker, qr/MisplacedCaptureSignalRearm/,          'the checker rejects a misplaced signal rearm';
-    like $checker, qr/ObservedExitAsActiveCapture/,          'the checker rejects a reaped supervisor as active';
-    like $checker, qr/RegeneratedCapturePhaseDeadline/,      'the checker rejects a per-phase deadline';
-    like $checker, qr/ClosedControlAfterWorkerWait/,         'the checker rejects an early control-reader close';
-    like $checker, qr/ParentDirectWorkerSignal/,             'the checker rejects direct parent worker signaling';
-    like $checker, qr/AliasedCaptureObserverSnapshot/,       'the checker rejects a live capture observer alias';
-    like $checker, qr/UnboundedDescendantReapIteration/,     'the checker bounds each descendant reap iteration';
-    like $checker, qr/UnboundedDescendantEintrRetry/,        'the checker bounds each descendant EINTR retry';
-    like $checker, qr/UnboundedDescendantProcRead/,          'the checker bounds each descendant procfs read';
-    like $checker, qr/UnboundedDescendantPidValidation/,     'the checker bounds each descendant PID validation';
-    like $checker, qr/UnboundedDescendantSignalIteration/,   'the checker bounds each descendant signal iteration';
-    like $checker, qr/RetrylessWindowsJobStop/,              'the checker rejects an active-process polling exit';
-    like $checker, qr/BreakawayWindowsJob/,                  'the checker rejects a Job breakaway flag';
-    like $checker, qr/MissingWindowsCaptureSuccessRelease/,  'the checker rejects a successful capture leak';
-    like $checker, qr/MissingWindowsCaptureFailureRelease/,  'the checker rejects a failed capture leak';
-    like $checker, qr/ReplacedWindowsCapturePrimaryFailure/, 'the checker preserves the primary capture failure';
-    like $checker, qr/ClosedPendingWindowsUnregisterEvent/,  'the checker retains an incomplete unregister event';
-    like $checker, qr/UnreportedWindowsNativeRelease/,       'the checker requires native ownership reporting';
-    like $checker, qr/ClearedWindowsPointerBeforeRelease/,   'the checker retains an unreleased Perl pointer';
-    like $checker, qr/DroppedDeferredWindowsOwner/,          'the checker transfers incomplete destructor ownership';
-    like $checker, qr/DroppedDeferredWindowsRetry/,          'the checker retains failed deferred cleanup';
-    like $checker, qr/MissingDeferredWindowsRetryBoundary/,  'the checker requires deferred cleanup retry boundaries';
-    like $checker, qr/DuplicateDeferredWindowsOwner/,        'the checker rejects duplicate deferred ownership';
+    like $checker, qr/RepeatedCaptureSignal/,                  'the checker rejects repeated stable signal requests';
+    like $checker, qr/UnrearmedCaptureSignal/,                 'the checker rejects a signal request that cannot rearm';
+    like $checker, qr/MisplacedCaptureSignalRearm/,            'the checker rejects a misplaced signal rearm';
+    like $checker, qr/ObservedExitAsActiveCapture/,            'the checker rejects a reaped supervisor as active';
+    like $checker, qr/RegeneratedCapturePhaseDeadline/,        'the checker rejects a per-phase deadline';
+    like $checker, qr/ClosedControlAfterWorkerWait/,           'the checker rejects an early control-reader close';
+    like $checker, qr/ParentDirectWorkerSignal/,               'the checker rejects direct parent worker signaling';
+    like $checker, qr/AliasedCaptureObserverSnapshot/,         'the checker rejects a live capture observer alias';
+    like $checker, qr/UnboundedDescendantReapIteration/,       'the checker bounds each descendant reap iteration';
+    like $checker, qr/UnboundedDescendantEintrRetry/,          'the checker bounds each descendant EINTR retry';
+    like $checker, qr/UnboundedDescendantProcRead/,            'the checker bounds each descendant procfs read';
+    like $checker, qr/UnboundedDescendantPidValidation/,       'the checker bounds each descendant PID validation';
+    like $checker, qr/UnboundedDescendantSignalIteration/,     'the checker bounds each descendant signal iteration';
+    like $checker, qr/RetrylessWindowsJobStop/,                'the checker rejects an active-process polling exit';
+    like $checker, qr/BreakawayWindowsJob/,                    'the checker rejects a Job breakaway flag';
+    like $checker, qr/MissingWindowsCaptureSuccessRelease/,    'the checker rejects a successful capture leak';
+    like $checker, qr/MissingWindowsCaptureFailureRelease/,    'the checker rejects a failed capture leak';
+    like $checker, qr/ReplacedWindowsCapturePrimaryFailure/,   'the checker preserves the primary capture failure';
+    like $checker, qr/ClosedPendingWindowsUnregisterEvent/,    'the checker retains an incomplete unregister event';
+    like $checker, qr/ClosedEarlyWindowsUnregisterEvent/,      'the checker rejects an event closed before its wait';
+    like $checker, qr/UnreportedWindowsNativeRelease/,         'the checker requires native ownership reporting';
+    like $checker, qr/IgnoredWindowsStopReleaseFailure/,       'the checker observes a failed Job stop';
+    like $checker, qr/IgnoredWindowsUnregisterReleaseFailure/, 'the checker observes a failed callback unregister';
+    like $checker, qr/IgnoredWindowsStreamReleaseFailure/,     'the checker observes a failed stream quiescence';
+    like $checker, qr/ClearedWindowsPointerBeforeRelease/,     'the checker retains an unreleased Perl pointer';
+    like $checker, qr/UnconditionallyClearedWindowsPointer/,   'the checker rejects an unconditional pointer clear';
+    like $checker, qr/DroppedDeferredWindowsOwner/,            'the checker transfers incomplete destructor ownership';
+    like $checker, qr/DroppedDeferredWindowsRetry/,            'the checker retains failed deferred cleanup';
+    like $checker, qr/MissingDeferredWindowsRetryBoundary/,    'the checker requires deferred cleanup retry boundaries';
+    like $checker, qr/DuplicateDeferredWindowsOwner/,          'the checker rejects duplicate deferred ownership';
+    like $checker, qr/ResetDeferredWindowsOwner/,              'the checker rejects a reset deferred owner';
+    like $checker, qr/DroppedDeferredWindowsQueueHead/,        'the checker rejects a dropped deferred queue';
     like $checker, qr/ClobberedWindowsCleanupWarningException/,
       'the checker preserves an active exception across cleanup warnings';
+    like $checker, qr/InterruptedWindowsCaptureFailure/, 'the checker rejects a throw before the primary failure';
     like $checker, qr/MissingNewPortDeferredRetry/,      'the checker retries deferred cleanup before port creation';
     like $checker, qr/MissingLaunchDeferredRetry/,       'the checker retries deferred cleanup before process launch';
     like $checker, qr/MissingPortDestroyDeferredRetry/,  'the checker retries deferred cleanup during port destruction';
-    like $checker, qr/DroppedWindowsProcessPortOwner/,   'the checker keeps a port retry boundary for each process';
-    like $checker, qr/UncountedObservationMarker/,       'the checker rejects an uncounted marker owner';
-    like $checker, qr/LeakedObservationMarker/,          'the checker rejects a marker left after release';
-    like $checker, qr/UncheckedObservationRelease/,      'the checker requires checked marker release';
-    like $checker, qr/FailedPublicationLeavesMarker/,    'the checker rejects a partially published marker';
-    like $checker, qr/FailedMarkerRemovalDropsLease/,    'the checker preserves a failed marker removal for retry';
-    like $checker, qr/UncheckedFailureLeavesGhostOwner/, 'the checker discards an unretryable destructor owner';
-    like $checker, qr/MissingMarkerDestructorFallback/,  'the checker requires destructor cleanup after an error';
-    like $checker, qr/DroppedHandleLeaseBeforeRelease/,  'the checker releases a handle before dropping its lease';
-    like $checker, qr/DroppedObservationLease/,          'the checker rejects an owner dropped after launch';
-    like $checker, qr/LeakedFailedLaunchObservation/,    'the checker releases an owner after a failed launch';
+    like $checker, qr/UnreachableNewPortDeferredRetry/,  'the checker rejects an unreachable port creation retry';
+    like $checker, qr/UnreachableLaunchDeferredRetry/,   'the checker rejects an unreachable process launch retry';
+    like $checker, qr/UnreachablePortDestroyDeferredRetry/, 'the checker rejects an unreachable port destruction retry';
+    like $checker, qr/DroppedWindowsProcessPortOwner/,      'the checker keeps a port retry boundary for each process';
+    like $checker, qr/UncountedObservationMarker/,          'the checker rejects an uncounted marker owner';
+    like $checker, qr/LeakedObservationMarker/,             'the checker rejects a marker left after release';
+    like $checker, qr/UncheckedObservationRelease/,         'the checker requires checked marker release';
+    like $checker, qr/FailedPublicationLeavesMarker/,       'the checker rejects a partially published marker';
+    like $checker, qr/FailedMarkerRemovalDropsLease/,       'the checker preserves a failed marker removal for retry';
+    like $checker, qr/UncheckedFailureLeavesGhostOwner/,    'the checker discards an unretryable destructor owner';
+    like $checker, qr/MissingMarkerDestructorFallback/,     'the checker requires destructor cleanup after an error';
+    like $checker, qr/DroppedHandleLeaseBeforeRelease/,     'the checker releases a handle before dropping its lease';
+    like $checker, qr/DroppedObservationLease/,             'the checker rejects an owner dropped after launch';
+    like $checker, qr/LeakedFailedLaunchObservation/,       'the checker releases an owner after a failed launch';
     like $checker, qr/DroppedObservationOwnerBeforeRelease/, 'the checker releases an owner before deleting its slot';
     like $checker, qr/ObservationStateChangedBeforeRelease/, 'the checker releases an owner before changing pool state';
     like $checker, qr/MissingObservationRelease/,            'the checker rejects an owner retained after completion';
