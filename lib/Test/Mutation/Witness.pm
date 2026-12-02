@@ -3,14 +3,19 @@ use v5.36;
 use Digest::SHA            ();
 use Encode                 ();
 use Fcntl                  ();
+use Hash::Util::FieldHash  qw(fieldhash);
 use POSIX                  ();
 use Types::Standard        qw(FileHandle Int Maybe Str StrMatch Tuple);
 use Types::Common::Numeric qw(PositiveOrZeroInt PositiveInt);
 use Type::Params           qw(signature_for);
 use Test::Mutation::Error;
 use Test::Mutation::Tree;
+use Test::Mutation::Witness::MarkerLease;
 
 our $VERSION = '0.001';
+
+fieldhash my %HANDLE_LEASE;
+my %MARKER_OWNERS;
 
 signature_for insert =>
   ( positional => [ Str, PositiveOrZeroInt, PositiveInt, PositiveOrZeroInt, Str, PositiveInt ], returns => Str );
@@ -233,7 +238,9 @@ sub native_handle ($directory) {
     my $hint = "$work/records/handle-$native";
     sysopen my $marker, $hint, Fcntl::O_WRONLY() | Fcntl::O_CREAT(), oct '600'
       or Test::Mutation::Error::raise( 'file-unwritable', path => $hint, reason => "$!" );
+    my $lease = Test::Mutation::Witness::MarkerLease->new( path => $hint, owners => \%MARKER_OWNERS );
     close $marker or Test::Mutation::Error::raise( 'file-unclosable', path => $hint, reason => "$!" );
+    $HANDLE_LEASE{$handle} = $lease;
     return wantarray ? ( $handle, $native ) : $handle;
 }
 
@@ -277,7 +284,7 @@ A descendant that clears its environment can still identify its test by the devi
 =head2 native_handle
 
 Opens the directory of a Windows test and returns its Perl filehandle and inheritable native handle.
-The pool passes the native handle to the new process and keeps the Perl filehandle until process creation completes.
+The pool passes the native handle to the new process and keeps the Perl filehandle until the native job and its descendants complete.
 A scalar caller receives the Perl filehandle.
 
 =cut

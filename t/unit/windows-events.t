@@ -422,7 +422,7 @@ subtest 'sub-millisecond waits round up and an elapsed deadline does not block' 
     is $r->{result}, 1,        'the empty pool still waits for its own completion port';
 };
 
-subtest 'each observation stays owned until its native launch has returned' => sub {
+subtest 'each observation stays owned until its native job has completed' => sub {
     my ( $held, @directories );
     no warnings qw(once redefine);
     local *Test::Mutation::Witness::native_handle = sub ($directory) {
@@ -441,7 +441,7 @@ subtest 'each observation stays owned until its native launch has returned' => s
     );
     is \@directories,         ['C:\work\abc'], 'the observation belongs to the requested task directory';
     is $r->{launched}[0][-2], 73,              'the Windows handle reaches the kernel';
-    ok !defined $held, 'the parent releases its observation after launch';
+    ok !defined $held, 'the parent releases its observation after the job';
 };
 
 subtest 'the first native pool loads the XS module once' => sub {

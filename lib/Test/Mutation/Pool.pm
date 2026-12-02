@@ -375,7 +375,8 @@ sub _finished ( $slot, $now ) {
 sub _close_streams ( $pool, $slot ) {
     if ( $pool->{windows} ) {
         $pool->{windows}{streams} -= $slot->{open};
-        delete $slot->{job};
+        my $job = delete $slot->{job};
+        $pool->{windows}->release_observation($job) if $job;
         return;
     }
     for my $handle ( values $slot->{handles}->%* ) {
