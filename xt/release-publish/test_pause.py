@@ -1,15 +1,16 @@
+# ruff: noqa: ANN001, ANN002, ANN201, ANN202, ANN206, CPY001, D100, D101, D102, INP001, PLW1510, PT009, S603, S607
+
 import gzip
 import hashlib
 import json
-from email import policy
-from email.parser import BytesParser
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 import subprocess
 import tempfile
 import threading
 import unittest
-
+from email import policy
+from email.parser import BytesParser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 FILENAME = "Test-Mutation-0.001.tar.gz"
@@ -36,7 +37,7 @@ INDEXED = {
             "indexed": True,
             "name": "Test::Mutation",
             "version": "0.001",
-        }
+        },
     ],
 }
 
@@ -48,7 +49,7 @@ def _package_index(version: str = "0.001", path: str = PACKAGE_PATH) -> bytes:
             "Columns: package name, version, path\n"
             "\n"
             f"Test::Mutation {version} {path}\n"
-        ).encode()
+        ).encode(),
     )
 
 
@@ -61,7 +62,7 @@ class Request(BaseHTTPRequestHandler):
 
     def reply(self, request_body):
         self.server.requests.append(
-            (self.command, self.path, self.headers, request_body)
+            (self.command, self.path, self.headers, request_body),
         )
         response = self.server.replies[self.path]
         if callable(response):
@@ -110,7 +111,7 @@ class Pause(unittest.TestCase):
             PACKAGE_INDEX: (200, _package_index()),
         }
         thread = threading.Thread(
-            target=self.server.serve_forever, kwargs={"poll_interval": 0.01}
+            target=self.server.serve_forever, kwargs={"poll_interval": 0.01},
         )
         thread.start()
         self.addCleanup(self.server.server_close)
@@ -122,7 +123,7 @@ class Pause(unittest.TestCase):
         if token is not None:
             env["PAUSE_TOKEN"] = token
         return subprocess.run(
-            [self.binary, *args], cwd=self.work.name, env=env, capture_output=True
+            [self.binary, *args], cwd=self.work.name, env=env, capture_output=True,
         )
 
     def author(self):
@@ -137,7 +138,7 @@ class Pause(unittest.TestCase):
         self.assertIn(b"authentication remains unverified", result.stdout)
         self.assertNotIn(TOKEN.encode(), result.stderr + result.stdout)
         self.assertEqual(
-            [path for _, path, _, _ in self.server.requests], [AUTHOR, PERMISSION]
+            [path for _, path, _, _ in self.server.requests], [AUTHOR, PERMISSION],
         )
         for method, _, headers, _ in self.server.requests:
             self.assertEqual(method, "GET")
@@ -168,7 +169,7 @@ class Pause(unittest.TestCase):
             ("OTHER", "Test::Mutation", "YASUNOBU", [], 1),
         ]:
             with self.subTest(
-                account=account, module=module, owner=owner, maintainers=maintainers
+                account=account, module=module, owner=owner, maintainers=maintainers,
             ):
                 self.server.replies[AUTHOR] = (
                     200,
@@ -189,7 +190,7 @@ class Pause(unittest.TestCase):
             with self.subTest(status=status):
                 self.server.replies[PERMISSION] = (status, body)
                 self.assertEqual(
-                    self.run_adapter("preflight", token=TOKEN).returncode, 1
+                    self.run_adapter("preflight", token=TOKEN).returncode, 1,
                 )
 
     def test_submits_the_approved_bytes_once_using_the_scoped_token(self):
@@ -212,12 +213,12 @@ class Pause(unittest.TestCase):
         self.assertEqual(headers["Authorization"], "Bearer " + TOKEN)
         self.assertNotIn(TOKEN.encode(), body)
         message = BytesParser(policy=policy.default).parsebytes(
-            b"Content-Type: " + headers["Content-Type"].encode() + b"\r\n\r\n" + body
+            b"Content-Type: " + headers["Content-Type"].encode() + b"\r\n\r\n" + body,
         )
         parts = list(message.iter_parts())
         self.assertEqual(len(parts), 1)
         self.assertEqual(
-            parts[0].get_param("name", header="Content-Disposition"), "file"
+            parts[0].get_param("name", header="Content-Disposition"), "file",
         )
         self.assertEqual(parts[0].get_filename(), FILENAME)
         self.assertEqual(parts[0].get_payload(decode=True), CONTENT)
@@ -239,7 +240,7 @@ class Pause(unittest.TestCase):
                     expected.append(("GET", MODULE))
                     expected.append(("GET", PACKAGE_INDEX))
                 self.assertEqual(
-                    [entry[:2] for entry in self.server.requests], expected
+                    [entry[:2] for entry in self.server.requests], expected,
                 )
 
     def test_an_unconfirmed_submission_never_repeats_the_post(self):
@@ -296,6 +297,17 @@ class Pause(unittest.TestCase):
         self.assertEqual(
             [(method, path) for method, path, _, _ in self.server.requests],
             [("GET", PUBLISHED), ("GET", MODULE), ("GET", PACKAGE_INDEX)],
+        )
+
+    def test_newer_metacpan_release_cannot_block_the_exact_cpan_archive(self):
+        self.server.replies[PUBLISHED] = (200, CONTENT)
+        newer = {**INDEXED, "release": "Test-Mutation-0.002", "version": "0.002"}
+        self.server.replies[MODULE] = (200, json.dumps(newer).encode())
+        result = self.run_adapter("reconcile", self.archive, DIGEST)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            [(method, path) for method, path, _, _ in self.server.requests],
+            [("GET", PUBLISHED), ("GET", PACKAGE_INDEX)],
         )
 
     def test_metacpan_match_requires_the_authoritative_main_package_index(self):
@@ -387,7 +399,7 @@ class Pause(unittest.TestCase):
         self.archive.write_bytes(b"")
         self.server.replies[PUBLISHED] = (200, b"")
         result = self.run_adapter(
-            "reconcile", self.archive, hashlib.sha256(b"").hexdigest()
+            "reconcile", self.archive, hashlib.sha256(b"").hexdigest(),
         )
         self.assertEqual(result.returncode, 1)
         self.assertEqual(self.server.requests, [])
@@ -402,7 +414,7 @@ class Pause(unittest.TestCase):
                 path = Path(self.work.name) / name
                 path.write_bytes(CONTENT)
                 self.assertEqual(
-                    self.run_adapter("reconcile", path, DIGEST).returncode, 1
+                    self.run_adapter("reconcile", path, DIGEST).returncode, 1,
                 )
         self.assertEqual(self.server.requests, [])
 
