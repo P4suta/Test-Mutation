@@ -36,12 +36,16 @@ sub _release ( $self, $checked ) {
         $self->_released(1);
         return;
     }
-    if ( unlink($path) || !-e $path ) {
+    my $removed = unlink $path;
+    my $reason  = "$!";
+    if ( $removed || !-e $path ) {
         delete $owners->{$path};
         $self->_released(1);
         return;
     }
-    Test::Mutation::Error::raise( 'file-unremovable', path => $path, reason => "$!" ) if $checked;
+    Test::Mutation::Error::raise( 'file-unremovable', path => $path, reason => $reason ) if $checked;
+    delete $owners->{$path};
+    $self->_released(1);
     return;
 }
 
