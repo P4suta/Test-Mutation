@@ -214,9 +214,19 @@ run = [
 description = "Build hosted gate tools on every supported container architecture"
 run = "sh xt/bin/check-campaign-architectures"
 
+[tasks.check-discovery-oracles]
+description = "Run the discovery oracle suite without the local component dependency"
+run = "sh xt/bin/run-in-private-container prove -l xt/discovery"
+
 [tasks.check-hosted-policy]
 description = "Run hosted policy checks without repeating the runtime or architecture matrices"
-depends = ["capture-isolation", "audit", "secrets", "test-release-tools"]
+depends = [
+  "capture-isolation",
+  "audit",
+  "secrets",
+  "test-release-tools",
+  "check-discovery-oracles",
+]
 run = "sh xt/bin/run-in-private-container prove -l xt"
 
 [tasks.check-components]
