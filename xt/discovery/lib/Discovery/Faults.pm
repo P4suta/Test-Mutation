@@ -112,7 +112,7 @@ sub digest_bench () {
     return $bench;
 }
 
-sub _repeated_signal ( $state, $signal, $mutants, $removal ) {
+sub repeated_signal_request ( $state, $signal, $mutants, $removal ) {
     if ( !$state->{first} ) {
         return if !$mutants;
         $state->{first} = 1;
@@ -134,9 +134,8 @@ sub signalled_twice ( $engine, $bench, $signal ) {
         $bench->{project},
         poll   => 0.001,
         during => sub ($at) {
-            return _repeated_signal(
-                \%state,
-                $signal,
+            return repeated_signal_request(
+                \%state, $signal,
                 $MOMENT{'the mutants'}{reached}->($at),
                 $MOMENT{'the removal of the copies'}{reached}->($at),
             );
