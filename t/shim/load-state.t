@@ -25,6 +25,18 @@ sub run_with_mutant {
     return ( $run, [ map { join q{ }, $_->[0], defined $_->[2] ? $_->[2] : () } @{ records($root) } ], $root, $error );
 }
 
+sub assert_abrupt_exit {
+    my ( $run, $error, $label ) = @_;
+    if ( $^O eq 'MSWin32' ) {
+        is $error, undef, "$label has no containment error on Windows";
+        ok $run && $run->{status}, "$label has a nonzero Windows exit status";
+        is $run && $run->{signal}, 0, "$label does not synthesize a POSIX signal on Windows";
+        return;
+    }
+    like $error, qr/was not contained: terminated by signal 9/, "$label reports its POSIX signal";
+    return;
+}
+
 subtest 'a mutant that fails to compile is recorded as a load failure' => sub {
     my ( $run, $kinds ) = run_with_mutant(
         mutant => "package Foo::Bar;\nsub answer { return 42 +* }\n1;\n",
@@ -40,14 +52,14 @@ subtest 'a compile failure is visible in a process that never reaches its end' =
         mutant => "package Foo::Bar;\nsub answer { return 42 +* }\n1;\n",
         script => "my \$ok = eval { require Foo::Bar; 1 };\nkill 'KILL', \$\$;\n",
     );
-    like $error, qr/was not contained: terminated by signal 9/, 'the harness rejects the signaled program';
+    assert_abrupt_exit( $run, $error, 'the compile failure' );
     is_deeply $kinds, ['seen opened'], 'the hook opened the file before the process died';
 
     ( $run, $kinds, undef, $error ) = run_with_mutant(
         mutant => "package Foo::Bar;\nsub answer { return 41 }\n1;\n",
         script => "require Foo::Bar;\nkill 'KILL', \$\$;\n",
     );
-    like $error, qr/was not contained: terminated by signal 9/, 'the harness rejects the second signaled program';
+    assert_abrupt_exit( $run, $error, 'the successful compile' );
     is_deeply $kinds, [ 'seen opened', 'seen' ], 'a mutant that compiles is recorded when it compiles';
 };
 
