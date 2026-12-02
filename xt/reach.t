@@ -182,8 +182,11 @@ my $gate_job = $workflow->{jobs}{gate};
 my @runners  = @{ $gate_job->{strategy}{matrix}{include} || [] };
 my @groups   = map { [ commands( $tasks, $_->{task} ) ] } @runners;
 my @local    = commands( $tasks, 'check' );
+my @hosted_policy = commands( $tasks, 'check-hosted-policy' );
 is [ map { $_->{task} } @runners ], [qw(check-hosted-policy e2e)],
   'the hosted gate runs policy and end-to-end checks without repeating the local matrices';
+is scalar( grep { $_ eq $tasks->{'discover-fast'}{run} } @hosted_policy ), 1,
+  'the hosted policy gate runs the discovery oracle suite exactly once';
 my $author = $tasks->{'test-release-tools'} || {};
 is $author->{tools}, { node => '26.13.1', rust => '1.100.0' }, 'the author tests select their own toolchains';
 my ($proposals) = grep { /npm ci / } @local;
