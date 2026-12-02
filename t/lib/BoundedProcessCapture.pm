@@ -186,7 +186,7 @@ sub _drain {
         remaining     => $control->{limit},
         overflowed    => 0,
         timed_out     => 0,
-        deadline      => _now() + $control->{timeout},
+        deadline      => $control->{deadline},
     };
     my $signal_when = $control->{signal_when};
 
@@ -446,7 +446,7 @@ sub _start {
     my $started = eval {
         _restore_start_signals($capture);
         close $ready_writer or die "close ownership writer: $!\n";
-        _confirm_owned( $ready, $capture, _now() + $arg->{timeout} )
+        _confirm_owned( $ready, $capture, $arg->{deadline} )
           or die "capture ownership was not confirmed\n";
         close $stop                         or die "close worker stop reader: $!\n";
         close $start                        or die "close worker start reader: $!\n";
@@ -531,7 +531,7 @@ sub _finish {
     my ( $bytes, $primary );
     my $control = {
         limit    => $arg->{output_limit},
-        timeout  => $arg->{timeout},
+        deadline => $arg->{deadline},
         stop     => sub { _stop($capture) },
         complete => sub {
             ( $capture->{worker_status} ) = @_;
@@ -582,6 +582,7 @@ sub capture_owned_process {
     die "a positive output limit is required\n" if !$arg{output_limit} || $arg{output_limit} <= 0;
     die "a positive timeout is required\n"      if !$arg{timeout}      || $arg{timeout} <= 0;
     die "signal_when must be code\n"            if defined $arg{signal_when} && ref $arg{signal_when} ne 'CODE';
+    $arg{deadline} = _now() + $arg{timeout};
     my $capture = _start( \%arg );
     my ( $result, $error );
     my $finished = eval {

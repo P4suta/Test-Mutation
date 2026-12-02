@@ -469,7 +469,7 @@ subtest 'output cleanup and supervisor reap share one deadline' => sub {
             $active->{reaped} = 1;
             return 0;
         };
-        BoundedProcessCapture->can('_finish')->( $capture, { output_limit => 64, timeout => 1 } );
+        BoundedProcessCapture->can('_finish')->( $capture, { output_limit => 64, deadline => 101 } );
     }
     is $reap_deadline, 41, 'reap receives the original output cleanup deadline';
 };
@@ -480,6 +480,7 @@ subtest 'END cleanup has one finite deadline for every active child' => sub {
         {
             output_limit => 64,
             timeout      => 3,
+            deadline     => BoundedProcessCapture->can('_now')->() + 3,
             code         => sub {
                 Time::HiRes::sleep(3);
                 return 0;
