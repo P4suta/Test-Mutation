@@ -200,12 +200,79 @@ fn reconcile_index(metacpan: &str, protocol: &str, archive: &Archive) -> Result<
     }
 }
 
+fn package_index_matches(bytes: &[u8], archive: &Archive) -> Result<bool> {
+    let unpacked = execute(
+        tool("/usr/bin/gzip").args(["--decompress", "--stdout"]),
+        bytes,
+    )?;
+    let text = std::str::from_utf8(&unpacked.stdout)
+        .map_err(|_| "The main package index is not UTF-8".to_owned())?;
+    let mut lines = text.lines();
+    let mut header = Vec::new();
+    let mut separated = false;
+    for line in lines.by_ref() {
+        if line.trim().is_empty() {
+            separated = true;
+            break;
+        }
+        header.push(line);
+    }
+    let field_is = |name: &str, value: &str| {
+        header.iter().any(|line| {
+            line.split_once(':')
+                .is_some_and(|(key, actual)| key == name && actual.trim() == value)
+        })
+    };
+    if !separated
+        || !field_is("File", "02packages.details.txt")
+        || !field_is("Columns", "package name, version, path")
+    {
+        return Err("The main package index has an invalid header".into());
+    }
+    let mut main_package = None;
+    for line in lines.filter(|line| !line.trim().is_empty()) {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        if fields.len() != 3 {
+            return Err("The main package index has an invalid package row".into());
+        }
+        if fields[0] == "Test::Mutation" {
+            if main_package.replace((fields[1], fields[2])).is_some() {
+                return Err("The main package index contains duplicate package rows".into());
+            }
+        }
+    }
+    let expected_path = format!("Y/YA/YASUNOBU/{}", archive.filename);
+    Ok(matches!(
+        main_package,
+        Some((version, path)) if version == archive.version && path == expected_path
+    ))
+}
+
+fn reconcile_main_package_index(cpan: &str, protocol: &str, archive: &Archive) -> Result<Outcome> {
+    let url = format!("{cpan}/modules/02packages.details.txt.gz");
+    let response = request(protocol, &url)?;
+    match response.status {
+        404 => Ok(Outcome::MissingIndex),
+        200 if package_index_matches(&response.body, archive)? => Ok(Outcome::Complete(format!(
+            "Verified Test::Mutation {} in 02packages.details.txt",
+            archive.version
+        ))),
+        200 => Ok(Outcome::MissingIndex),
+        status => Err(format!("Main package index lookup returned HTTP {status}")),
+    }
+}
+
 fn reconcile(cpan: &str, metacpan: &str, protocol: &str, archive: &Archive) -> Result<Outcome> {
     match reconcile_archive(cpan, protocol, archive)? {
         Outcome::Complete(archive_message) => match reconcile_index(metacpan, protocol, archive)? {
-            Outcome::Complete(index_message) => Ok(Outcome::Complete(format!(
-                "{archive_message}. {index_message}"
-            ))),
+            Outcome::Complete(index_message) => {
+                match reconcile_main_package_index(cpan, protocol, archive)? {
+                    Outcome::Complete(package_message) => Ok(Outcome::Complete(format!(
+                        "{archive_message}. {index_message}. {package_message}"
+                    ))),
+                    outcome => Ok(outcome),
+                }
+            }
             outcome => Ok(outcome),
         },
         outcome => Ok(outcome),

@@ -41,7 +41,7 @@ INDEXED = {
 }
 
 
-def package_index(version="0.001", path=PACKAGE_PATH):
+def _package_index(version: str = "0.001", path: str = PACKAGE_PATH) -> bytes:
     return gzip.compress(
         (
             "File: 02packages.details.txt\n"
@@ -107,7 +107,7 @@ class Pause(unittest.TestCase):
         self.server.requests = []
         self.server.replies = {
             MODULE: (200, json.dumps(INDEXED).encode()),
-            PACKAGE_INDEX: (200, package_index()),
+            PACKAGE_INDEX: (200, _package_index()),
         }
         thread = threading.Thread(
             target=self.server.serve_forever, kwargs={"poll_interval": 0.01}
@@ -237,6 +237,7 @@ class Pause(unittest.TestCase):
                 expected = [("GET", PUBLISHED)]
                 if content == CONTENT:
                     expected.append(("GET", MODULE))
+                    expected.append(("GET", PACKAGE_INDEX))
                 self.assertEqual(
                     [entry[:2] for entry in self.server.requests], expected
                 )
@@ -294,7 +295,7 @@ class Pause(unittest.TestCase):
         self.assertIn(DIGEST.encode(), result.stdout)
         self.assertEqual(
             [(method, path) for method, path, _, _ in self.server.requests],
-            [("GET", PUBLISHED), ("GET", MODULE)],
+            [("GET", PUBLISHED), ("GET", MODULE), ("GET", PACKAGE_INDEX)],
         )
 
     def test_metacpan_match_requires_the_authoritative_main_package_index(self):
@@ -307,7 +308,7 @@ class Pause(unittest.TestCase):
                 self.server.requests.clear()
                 self.server.replies[PACKAGE_INDEX] = (
                     200,
-                    package_index(version, path),
+                    _package_index(version, path),
                 )
                 result = self.run_adapter("reconcile", self.archive, DIGEST)
                 self.assertEqual(result.returncode, 3, result.stderr)
