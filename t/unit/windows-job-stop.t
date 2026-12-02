@@ -28,6 +28,9 @@ static HANDLE unregister_completion;
 static BOOL overlapped_wait;
 static BOOL freed;
 static BOOL job_closed;
+static BOOL root_closed;
+static BOOL stream_pipe_closed;
+static BOOL stream_event_closed;
 static BOOL callback_event_closed;
 static BOOL callback_waited;
 static BOOL stream_waited;
@@ -138,6 +141,12 @@ fake_close(HANDLE handle)
 {
     if (handle == (HANDLE)1)
         job_closed = TRUE;
+    if (handle == (HANDLE)2)
+        root_closed = TRUE;
+    if (handle == (HANDLE)3)
+        stream_event_closed = TRUE;
+    if (handle == (HANDLE)5)
+        stream_pipe_closed = TRUE;
     if (handle == (HANDLE)6)
         callback_event_closed = TRUE;
     return TRUE;
@@ -182,6 +191,9 @@ reset_process(tm_process *process)
     overlapped_wait = FALSE;
     freed = FALSE;
     job_closed = FALSE;
+    root_closed = FALSE;
+    stream_pipe_closed = FALSE;
+    stream_event_closed = FALSE;
     callback_event_closed = FALSE;
     callback_waited = FALSE;
     stream_waited = FALSE;
@@ -227,12 +239,16 @@ main(void)
         return 32;
     if (!callback_waited || callback_wait == INFINITE || callback_wait > TM_STOP_TIMEOUT_MILLISECONDS)
         return 33;
-    if (callback_event_closed || overlapped_wait || job_closed || process.unregister_event != (HANDLE)6)
+    if (callback_event_closed || overlapped_wait || job_closed || root_closed || stream_pipe_closed
+        || stream_event_closed || process.unregister_event != (HANDLE)6)
         return 34;
-    mode = 4;
-    error = tm_release(&process, &released);
-    if (error || !released || !freed || !callback_event_closed || !job_closed)
+    tm_defer_release(&process);
+    if (tm_cleanup_pending != &process)
         return 35;
+    mode = 4;
+    error = tm_retry_releases();
+    if (error || tm_cleanup_pending || !freed || !callback_event_closed || !job_closed)
+        return 36;
 
     mode = 3;
     prepare_release(&process);
@@ -241,7 +257,8 @@ main(void)
         return 40;
     if (!stream_waited || stream_wait == INFINITE || stream_wait > TM_STOP_TIMEOUT_MILLISECONDS)
         return 41;
-    if (overlapped_wait || job_closed)
+    if (overlapped_wait || job_closed || root_closed || stream_pipe_closed || stream_event_closed
+        || !process.streams[0].pending)
         return 42;
     mode = 4;
     error = tm_release(&process, &released);
