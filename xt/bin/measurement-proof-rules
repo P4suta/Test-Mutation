@@ -348,7 +348,7 @@ for my $case (
     ],
     [
         LeakedObservationMarker => 'Witness/MarkerLease',
-        'if ( unlink($path) || !-e $path ) {', 'if (0) {'
+        'my $removed = unlink $path;', 'my $removed = 0;'
     ],
     [
         UncheckedObservationRelease => 'Witness/MarkerLease',
@@ -356,8 +356,13 @@ for my $case (
     ],
     [
         FailedMarkerRemovalDropsLease => 'Witness/MarkerLease',
-        "Test::Mutation::Error::raise( 'file-unremovable', path => \$path, reason => \"\$!\" ) if \$checked;",
+        "Test::Mutation::Error::raise( 'file-unremovable', path => \$path, reason => \$reason ) if \$checked;",
         '$self->_released(1) if $checked;'
+    ],
+    [
+        UncheckedFailureLeavesGhostOwner => 'Witness/MarkerLease',
+        "    Test::Mutation::Error::raise( 'file-unremovable', path => \$path, reason => \$reason ) if \$checked;\n    delete \$owners->{\$path};\n    \$self->_released(1);",
+        "    Test::Mutation::Error::raise( 'file-unremovable', path => \$path, reason => \$reason ) if \$checked;\n    return;"
     ],
     [ MissingMarkerDestructorFallback => 'Witness/MarkerLease', '$self->_release(0);', 'return;' ],
     [

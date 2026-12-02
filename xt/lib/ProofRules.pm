@@ -1248,26 +1248,32 @@ sub windows_observation_rules ( $witness_source, $lease_source, $windows_source,
     my $close               = body( $pool,    '_close_streams' );
     my $resolve             = body( $shim,    '_write_native_record_directory' );
     my $marker              = body( $shim,    '_native_marker_identity' );
-    my $failure_at          = index $release_impl, "Test::Mutation::Error::raise('file-unremovable',";
     my %rule                = (
         markerReferenceCounted => in_order( $build, '++$self->owners->{$self->path};', 'return;' ),
         lastOwnerRemovesMarker => in_order(
-            $release_impl,                  'if($owners->{$path}>1){',
-            '--$owners->{$path};',          '$self->_released(1);',
-            'return;',                      '}',
-            'if(unlink($path)||!-e$path){', 'delete$owners->{$path};',
-            '$self->_released(1);',         'return;'
+            $release_impl,             'if($owners->{$path}>1){',
+            '--$owners->{$path};',     '$self->_released(1);',
+            'return;',                 '}',
+            'my$removed=unlink$path;', 'my$reason="$!";',
+            'if($removed||!-e$path){', 'delete$owners->{$path};',
+            '$self->_released(1);',    'return;'
         ),
         checkedReleaseReportsFailure => in_order( $release, '$self->_release(1);', 'return;' ),
-        failedReleaseRetainsOwner    => $failure_at >= 0
-          && in_order(
-            $release_impl, 'if(unlink($path)||!-e$path){',
-            'delete$owners->{$path};', '$self->_released(1);', 'return;', '}',
-            "Test::Mutation::Error::raise('file-unremovable',",
-            'if$checked;', 'return;'
-          )
-          && index( $release_impl, 'delete$owners->{$path};', $failure_at ) < 0
-          && index( $release_impl, '$self->_released(1);',    $failure_at ) < 0,
+        failedReleaseRetainsOwner    => in_order(
+            $release_impl,                                      'my$removed=unlink$path;',
+            'my$reason="$!";',                                  'if($removed||!-e$path){',
+            'delete$owners->{$path};',                          '$self->_released(1);',
+            'return;',                                          '}',
+            "Test::Mutation::Error::raise('file-unremovable',", 'reason=>$reason',
+            'if$checked;'
+        ),
+        uncheckedFailureDiscardsOwner => in_order(
+            $release_impl,             'my$reason="$!";',
+            'if($removed||!-e$path){', 'delete$owners->{$path};',
+            '$self->_released(1);',    'return;',
+            '}',                       'delete$owners->{$path};',
+            '$self->_released(1);',    'return;'
+        ),
         destructorRetriesUnreleasedMarker => in_order( $destroy, '$self->_release(0);', 'return;' ),
         publicationFailureRemovesMarker   => in_order(
             $native,
@@ -1328,7 +1334,7 @@ sub windows_observation_rules ( $witness_source, $lease_source, $windows_source,
     );
     return join "\n",
       map { _boolean_rule( $_, $rule{$_} ) }
-      qw(markerReferenceCounted lastOwnerRemovesMarker checkedReleaseReportsFailure failedReleaseRetainsOwner destructorRetriesUnreleasedMarker publicationFailureRemovesMarker nativeHandleReleasePrecedesLeaseDrop nativeJobRetainsObservationOwner launchFailureReleasesObservationOwner observationReleasePrecedesOwnerDrop poolCleanupReleasesBeforeStateChange nativeJobCompletionReleasesObservationOwner markerBindsDirectoryIdentity resolverValidatesMarkerIdentity);
+      qw(markerReferenceCounted lastOwnerRemovesMarker checkedReleaseReportsFailure failedReleaseRetainsOwner uncheckedFailureDiscardsOwner destructorRetriesUnreleasedMarker publicationFailureRemovesMarker nativeHandleReleasePrecedesLeaseDrop nativeJobRetainsObservationOwner launchFailureReleasesObservationOwner observationReleasePrecedesOwnerDrop poolCleanupReleasesBeforeStateChange nativeJobCompletionReleasesObservationOwner markerBindsDirectoryIdentity resolverValidatesMarkerIdentity);
 }
 
 sub windows_capture_lean (
