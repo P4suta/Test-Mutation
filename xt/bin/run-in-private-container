@@ -35,7 +35,7 @@ case "${digest}" in
 esac
 
 run_private() {
-	set -- --entrypoint sh "${image}" -ec 'mkdir -p /work/home /work/tmp; exec "$@"' sh "$@"
+	set -- --entrypoint sh "${image}" -ec 'mkdir -p /work/home /work/tmp; git config --global --add safe.directory /repo; exec "$@"' sh "$@"
 	if [ "${TEST_MUTATION_REQUIRE+x}" = x ]; then
 		set -- --env TEST_MUTATION_REQUIRE "$@"
 	fi
