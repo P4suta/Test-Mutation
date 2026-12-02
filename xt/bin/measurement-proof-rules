@@ -257,6 +257,18 @@ for my $case (
         '_reap_until( $capture, _now() + $CLEANUP_TIMEOUT )', '_cleanup_active'
     ],
     [
+        RegeneratedCapturePhaseDeadline => 'deadline => $arg->{deadline},',
+        'deadline => _now() + $arg->{timeout},', '_finish'
+    ],
+    [
+        ClosedControlAfterWorkerWait => 'return ( $?, $stopping );',
+        'close $stop; return ( $?, $stopping );', '_supervise_worker'
+    ],
+    [
+        ParentDirectWorkerSignal => '_write_record( $capture->{stop_writer}, $record )',
+        '$DELIVER->( $signal, $capture->{root_pid} )', '_signal_root'
+    ],
+    [
         LatchedFailedStartupStop => '$capture->{stopped} = 1 if $sent || $! == Errno::ESRCH();',
         '$capture->{stopped} = 1;', '_stop_starting'
     ],
