@@ -158,6 +158,16 @@ mkdir "$work/records" or die "create records: $!";
       'a later explicit release retries the marker';
     undef $unremovable;
     ok !-e $hint, 'the successful retry removes the candidate number';
+
+    $failed_observation_unlink = 1;
+    my $abandoned = Test::Mutation::Witness::native_handle($task);
+    undef $abandoned;
+    ok -e $hint, 'a failed destructor fallback can leave only an identity-validated stale marker';
+    $failed_observation_unlink = 0;
+    my $replacement = Test::Mutation::Witness::native_handle($task);
+    Test::Mutation::Witness::release_native_handle($replacement);
+    undef $replacement;
+    ok !-e $hint, 'a replacement owner is not blocked by a ghost reference from failed fallback cleanup';
 }
 my $child = write_file( "$work/reserve.pl", <<'PERL' );
 use strict;
