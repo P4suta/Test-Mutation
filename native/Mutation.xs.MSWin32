@@ -112,10 +112,8 @@ tm_error(const char *operation, DWORD error)
 static void
 tm_cleanup_warning(const char *operation, DWORD error)
 {
-    SV *exception = newSVsv(ERRSV);
-    warn("%s cleanup failed with Windows error %lu\n", operation, (unsigned long)error);
-    sv_setsv(ERRSV, exception);
-    SvREFCNT_dec(exception);
+    PerlIO_printf(Perl_error_log, "%s cleanup failed with Windows error %lu\n",
+                  operation, (unsigned long)error);
 }
 
 static void
