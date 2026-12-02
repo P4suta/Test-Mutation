@@ -2,10 +2,18 @@ package BoundedCommandCapture;
 use v5.36;
 use Carp ();
 use Cwd  ();
+use Encode ();
 use Exporter 'import';
+use utf8 ();
 
 our @EXPORT_OK = qw(capture_command);
 our $WINDOWS   = $^O eq 'MSWin32' ? 1 : 0;
+
+sub _bounded_diagnostic ( $diagnostic, $limit ) {
+    my $bytes      = utf8::is_utf8($diagnostic) ? Encode::encode_utf8($diagnostic) : $diagnostic;
+    my $overflowed = length($bytes) > $limit ? 1 : 0;
+    return ( substr( $bytes, 0, $limit ), $overflowed );
+}
 
 sub _capture_posix (%arg) {
     require BoundedProcessCapture;
@@ -48,11 +56,13 @@ sub _capture_windows (%arg) {
     die $error     if !BoundedWindowsProcessCapture::is_launch_failure($error);
     my $message = "$error";
     $message =~ s/\n\z//;
+    my ( $diagnostic, $overflowed ) =
+      _bounded_diagnostic( "exec $arg{command}[0]: $message\n", $arg{output_limit} );
     return {
         exit       => 127,
         stdout     => q{},
-        stderr     => "exec $arg{command}[0]: $message\n",
-        overflowed => 0,
+        stderr     => $diagnostic,
+        overflowed => $overflowed,
         timed_out  => 0,
     };
 }
