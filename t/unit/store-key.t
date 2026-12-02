@@ -252,22 +252,25 @@ subtest 'the interpreter key requires the binary and configuration of the Perl t
       Test::Mutation::Store::Key::digest( $perl, $binary, $perl, $binary, $configuration ),
       'the active interpreter includes its binary and compiled configuration';
     my $program = "$scratch/project perl";
-    my $actual  = $perl;
     local $ENV{PERL5LIB} =
       $^O eq 'MSWin32' ? join( $Config{path_sep}, "$scratch/lib", $Config{archlib}, $Config{privlib} ) : $ENV{PERL5LIB};
 
     if ( $^O eq 'MSWin32' ) {
         $program .= '.exe';
         File::Copy::copy( $perl, $program ) or die "copy the selected Perl: $!";
-        $actual = Test::Mutation::Pool::capture( [ $program, '-e', 'print $^X' ], $scratch )->{output};
-        $configuration =
-          Test::Mutation::Pool::capture( [ $program, '-MConfig', '-e', 'print Config::config_sh()' ], $scratch )
-          ->{output};
     }
     else {
         write_file( $program, "#!$perl\nexec {q{$perl}} q{$perl}, \@ARGV or die \$!;\n" );
         chmod oct '755', $program or die $!;
     }
+    my $probe =
+      Test::Mutation::Pool::capture( [ $program, '-MConfig', '-e', 'print $^X, "\0", Config::config_sh()' ], $scratch );
+    is [ $probe->@{qw(exit signal errors)} ], [ 0, 0, q{} ],
+      'the relocated interpreter can report its executable and configuration'
+      or return;
+    my ( $actual, $reported_configuration ) = split /\0/, $probe->{output}, 2;
+    ok length($reported_configuration), 'the relocated interpreter reports its complete configuration' or return;
+    $configuration = $reported_configuration;
     {
         local $ENV{PERL5OPT} = '-MUnknown::MeasurementOption';
         is Test::Mutation::Store::Key::interpreter($program),
