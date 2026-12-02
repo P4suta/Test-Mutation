@@ -12,7 +12,7 @@ sub bounded_database ($directory) {
     my $database = Devel::Cover::DB->new( base => $directory, runs => {}, changed_files => {} );
     my ( %digests, $criteria );
     for my $path (@paths) {
-        my $raw = Devel::Cover::DB->new( base => $directory, db => $path );
+        my $raw   = Devel::Cover::DB->new( base => $directory, db => $path );
         my @names = keys $raw->{runs}->%*;
         die "coverage run $path must contain one witness\n" if @names != 1;
         my $run = $raw->{runs}{ $names[0] };

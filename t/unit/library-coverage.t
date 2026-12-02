@@ -52,6 +52,7 @@ sub raw_run ( $directory, $name, $digest, $statement, $branch ) {
         digests   => { 'lib/One.pm' => $digest },
     };
     Devel::Cover::DB->new( db => $path, runs => { $name => $run } )->write;
+    return;
 }
 
 subtest 'raw runs are reduced into one bounded coverage witness' => sub {
