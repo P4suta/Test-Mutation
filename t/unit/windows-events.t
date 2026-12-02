@@ -215,6 +215,7 @@ subtest 'Windows launches never hold a POSIX process identifier' => sub {
 subtest 'an observation owner lives exactly as long as its native job' => sub {
     my $weak;
     my $exit_code = \&WindowsEvents::Job::exit_code;
+    my $end_job   = \&WindowsEvents::Job::end_job;
     no warnings qw(once redefine);    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
     local *Test::Mutation::Witness::native_handle = sub ($directory) {
         my $owner = bless {}, 'WindowsEvents::ObservationOwner';
@@ -226,6 +227,10 @@ subtest 'an observation owner lives exactly as long as its native job' => sub {
         ok defined $weak, 'the candidate handle remains registered while the native job can create descendants';
         return $exit_code->($job);
     };
+    local *WindowsEvents::Job::end_job = sub ($job) {
+        ok defined $weak, 'the observation remains owned while the native job closes its descendants';
+        return $end_job->($job);
+    };
     my $p = job( 0, 0, [ [undef] ], [ [undef] ] );
     exercise(
         sub ($clock) {
@@ -234,6 +239,24 @@ subtest 'an observation owner lives exactly as long as its native job' => sub {
         [ $p, 21 ]
     );
     ok !defined $weak, 'the completed native job releases its candidate handle';
+};
+
+subtest 'a failed native launch releases its observation owner' => sub {
+    my $weak;
+    no warnings qw(once redefine);    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+    local *Test::Mutation::Witness::native_handle = sub ($directory) {
+        my $owner = bless {}, 'WindowsEvents::FailedObservationOwner';
+        $weak = $owner;
+        Scalar::Util::weaken($weak);
+        return ( $owner, 47 );
+    };
+    exercise(
+        sub ($clock) {
+            run_tasks( $clock, sub { }, task( observation => { directory => 'C:\\work\\tmp\\1', descriptor => 5 } ) );
+        },
+        sub { ok defined $weak, 'the owner reaches the native launch'; return ( undef, 5 ) }
+    );
+    ok !defined $weak, 'a launch without a native job leaves no observation owner';
 };
 
 subtest 'a deadline terminates only the active job' => sub {
@@ -349,6 +372,36 @@ subtest 'a callback failure releases every remaining native job' => sub {
     }, qr/callback failed/, 'the callback exception reaches the caller';
     is $busy->{ended},               1, 'the other job ended';
     is $observed->{selector}->count, 1, 'the retained selector has released every stream';
+};
+
+subtest 'a callback failure releases every observation owner' => sub {
+    my ( @owners, @weak );
+    no warnings qw(once redefine);    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+    local *Test::Mutation::Witness::native_handle = sub ($directory) {
+        my $owner = bless {}, 'WindowsEvents::FailedCallbackObservationOwner';
+        push @owners, $owner;
+        push @weak,   $owner;
+        Scalar::Util::weaken( $weak[-1] );
+        return ( $owner, 47 + @owners );
+    };
+    my $ready = job( 0, 0, [ [undef] ], [ [undef] ] );
+    my $busy  = job( 1, 8, [ [] ],      [ [] ] );
+    like dies {
+        exercise(
+            sub ($clock) {
+                run_tasks(
+                    $clock,
+                    sub { die "callback failed\n" },
+                    task( observation => { directory => 'C:\\work\\tmp\\1', descriptor => 5 } ),
+                    task( observation => { directory => 'C:\\work\\tmp\\2', descriptor => 5 } )
+                );
+            },
+            [ $ready, 10 ],
+            [ $busy,  20 ]
+        );
+    }, qr/callback failed/, 'the callback exception reaches the caller';
+    @owners = ();
+    is [ grep { defined } @weak ], [], 'normal completion and exceptional cleanup release both observation owners';
 };
 
 subtest 'an interruption polls for completed jobs before ending the turn' => sub {
