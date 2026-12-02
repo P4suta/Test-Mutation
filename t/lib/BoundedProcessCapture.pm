@@ -123,7 +123,8 @@ sub _capture_status {
 
 sub _signal_requested {
     my ( $observe, $bytes, $deliver, $state ) = @_;
-    my $signal = $observe->( @{$bytes}{qw(stdout stderr)} );
+    my ( $stdout, $stderr ) = @{$bytes}{qw(stdout stderr)};
+    my $signal = $observe->( $stdout, $stderr );
     if ( !defined $signal ) {
         delete $state->{requested_signal};
         return 0;
