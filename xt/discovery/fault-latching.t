@@ -2,6 +2,7 @@ use v5.36;
 use Test2::V0;
 use lib 't/lib', 'xt/discovery/lib';
 use Discovery::Faults;
+use Gate;
 
 my %state;
 is Discovery::Faults::repeated_signal_request( \%state, 'TERM', 1, 0 ), 'TERM',
@@ -16,10 +17,12 @@ ok $state{again}, 'the delivered cleanup request receives credit';
 is Discovery::Faults::repeated_signal_request( \%state, 'TERM', 1, 1 ), undef,
   'the completed state makes no third request';
 
-my %early;
-is Discovery::Faults::repeated_signal_request( \%early, 'TERM', 0, 1 ), undef,
-  'cleanup cannot receive credit before the first request';
-ok !$early{again}, 'an early cleanup observation remains uncredited';
+subtest 'the transition rejects cleanup before the first request' => sub {
+    my %early;
+    is Discovery::Faults::repeated_signal_request( \%early, 'TERM', 0, 1 ), undef,
+      'cleanup cannot receive credit before the first request';
+    ok !$early{again}, 'an early cleanup observation remains uncredited';
+};
 
 my %transient;
 is Discovery::Faults::repeated_signal_request( \%transient, 'TERM', 1, 0 ), 'TERM',
@@ -30,4 +33,5 @@ is Discovery::Faults::repeated_signal_request( \%transient, 'TERM', 1, 0 ), 'TER
   'the cleanup moment remains latched until its request is delivered';
 ok $transient{again}, 'the latched cleanup request receives credit';
 
+Gate::checked( 'signal request transitions', 13, at_least => 13 );
 done_testing;
