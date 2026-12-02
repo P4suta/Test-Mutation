@@ -73,6 +73,13 @@ sub _visible_from ( $outer, $inner ) {
     return 0;
 }
 
+sub _bindings_overlap ( $one, $two ) {
+    return 1 if $one->{scope} == $two->{scope};
+    return _before( $one->{token}, $two->{token} ) if _visible_from( $one->{scope}, $two->{scope} );
+    return _before( $two->{token}, $one->{token} ) if _visible_from( $two->{scope}, $one->{scope} );
+    return 0;
+}
+
 sub _bounded_handle_violations ( $path, $document ) {
     my ( @captures, @handles, @bindings );
     my $positive_limit = qr{[1-9][0-9_]*(?:\s*[*]\s*[1-9][0-9_]*)*};
@@ -91,24 +98,31 @@ sub _bounded_handle_violations ( $path, $document ) {
         my ( $stream, $handle ) = $content =~ /\Alocal\s+[*](STDOUT|STDERR)\s*=\s*(\$\w+)\s*;\z/s;
         next if !defined $stream;
         my ($first) = $statement->tokens;
-        push @bindings, { stream => $stream, handle => $handle, scope => $scope, line => _line($first) };
+        push @bindings,
+          { stream => $stream, handle => $handle, scope => $scope, token => $first, line => _line($first) };
     }
 
     my @violations;
     for my $binding (@bindings) {
-        my ($peer) = grep { $_->{scope} == $binding->{scope} && $_->{stream} ne $binding->{stream} } @bindings;
         my $stream = lc $binding->{stream};
         my $other  = $stream eq 'stdout' ? 'stderr' : 'stdout';
-        my ($pair) = grep {
-                 _visible_from( $_->{scope}, $binding->{scope} )
-              && $_->{$stream} eq $binding->{handle}
-              && ( !$peer || $_->{$other} eq $peer->{handle} )
-        } @handles;
-        my ($capture) =
-          $pair
-          ? grep { $_->{variable} eq $pair->{capture} && _visible_from( $_->{scope}, $pair->{scope} ) } @captures
-          : ();
-        push @violations, "$path:$binding->{line} binds $binding->{stream} to an unbounded handle" if !$capture;
+        my @peers = grep { $_->{stream} ne $binding->{stream} && _bindings_overlap( $binding, $_ ) } @bindings;
+        my @requirements = @peers ? @peers : (undef);
+        my $bounded = 1;
+        for my $peer (@requirements) {
+            my ($pair) = grep {
+                     _visible_from( $_->{scope}, $binding->{scope} )
+                  && ( !$peer || _visible_from( $_->{scope}, $peer->{scope} ) )
+                  && $_->{$stream} eq $binding->{handle}
+                  && ( !$peer || $_->{$other} eq $peer->{handle} )
+            } @handles;
+            my ($capture) =
+              $pair
+              ? grep { $_->{variable} eq $pair->{capture} && _visible_from( $_->{scope}, $pair->{scope} ) } @captures
+              : ();
+            $bounded = 0 if !$capture;
+        }
+        push @violations, "$path:$binding->{line} binds $binding->{stream} to an unbounded handle" if !$bounded;
     }
     return @violations;
 }
@@ -148,7 +162,7 @@ sub _source ( $root, $path ) {
 }
 
 sub _support_modules ($root) {
-    my %module;
+    my ( %module, %literal );
     my @trees = grep { -d } map { File::Spec->catdir( $root, $_ ) } qw(t xt);
     for my $tree (@trees) {
         File::Find::find(
@@ -159,16 +173,18 @@ sub _support_modules ($root) {
                     my $path = File::Spec->abs2rel( $File::Find::name, $root );
                     $path =~ tr{\\}{/};
                     return if $path =~ m{\At/(?:fixtures|corpus)/};
-                    my ($name) = $path =~ m{\A(?:t|xt)/(?:.*/)?lib/(.+)[.]pm\z};
+                    my ( $library, $name ) = $path =~ m{\A((?:t|xt)/(?:.*/)?lib)/(.+)[.]pm\z};
                     return if !defined $name;
-                    $name =~ s{/}{::}g;
-                    push $module{$name}->@*, $path;
+                    my $literal_name = "$name.pm";
+                    my $module_name  = $name =~ s{/}{::}gr;
+                    push $module{$module_name}->@*,          $path;
+                    push $literal{$library}{$literal_name}->@*, $path;
                 },
             },
             $tree,
         );
     }
-    return \%module;
+    return { module => \%module, literal => \%literal };
 }
 
 sub _included_modules ($code) {
@@ -176,16 +192,46 @@ sub _included_modules ($code) {
       grep { defined $_->module } @{ _document($code)->find('PPI::Statement::Include') || [] };
 }
 
+sub _literal_requirements ($code) {
+    my @libraries;
+    my @requirements;
+    for my $statement ( @{ _document($code)->find('PPI::Statement::Include') || [] } ) {
+        my @tokens = _significant_tokens($statement);
+        next if !@tokens;
+        if ( $tokens[0]->content eq 'use' && @tokens > 1 && $tokens[1]->content eq 'lib' ) {
+            push @libraries,
+              map  { _value($_) }
+              grep { $_->isa('PPI::Token::Quote') } @tokens[ 2 .. $#tokens ];
+            next;
+        }
+        next if $tokens[0]->content ne 'require';
+        my ($literal) = grep { $_->isa('PPI::Token::Quote') } @tokens[ 1 .. $#tokens ];
+        push @requirements, _value($literal) if $literal;
+    }
+    return ( \@libraries, \@requirements );
+}
+
 sub reachable_files ( $root, $include, $exclude ) {
     $root = File::Spec->rel2abs($root);
-    my $modules = _support_modules($root);
+    my $support = _support_modules($root);
     my @pending = Test::Mutation::Project::files( $root, $include, $exclude )->@*;
     my %seen;
     while ( defined( my $file = shift @pending ) ) {
         next if $seen{$file}++;
         my $source = _source( $root, $file );
         for my $module ( _included_modules($source) ) {
-            push @pending, grep { !$seen{$_} } @{ $modules->{$module} || [] };
+            push @pending, grep { !$seen{$_} } @{ $support->{module}{$module} || [] };
+        }
+        my ( $libraries, $requirements ) = _literal_requirements($source);
+        for my $library (@$libraries) {
+            $library =~ tr{\\}{/};
+            $library =~ s{\A[.]/}{};
+            next if $library =~ m{(?:\A|/)[.][.](?:/|\z)};
+            for my $requirement (@$requirements) {
+                $requirement =~ tr{\\}{/};
+                next if $requirement =~ m{(?:\A|/)[.][.](?:/|\z)};
+                push @pending, grep { !$seen{$_} } @{ $support->{literal}{$library}{$requirement} || [] };
+            }
         }
     }
     return [ sort keys %seen ];
@@ -240,7 +286,7 @@ sub _open_violation ( $path, $document, $statement ) {
     } 0 .. $#tokens;
     return if !defined $open_index;
 
-    my ($mode_index) = grep { _value( $tokens[$_] ) =~ /\A(?:-|>)\|?[^>]*\z/ } $open_index + 1 .. $#tokens;
+    my ($mode_index) = grep { _value( $tokens[$_] ) =~ /\A(?:-\||[+]?>>?|>&)\z/ } $open_index + 1 .. $#tokens;
     return if !defined $mode_index;
     my $mode = _value( $tokens[$mode_index] );
 
@@ -261,7 +307,7 @@ sub _open_violation ( $path, $document, $statement ) {
         return if !defined $handle || !_opened_unbounded_handle( $document, $statement, $handle );
         return "$path:" . _line( $tokens[$open_index] ) . " binds $stream to an unbounded handle";
     }
-    return if $mode !~ /\A>/;
+    return if $mode !~ /\A[+]?>/;
 
     return
       if $statement->content =~ /(?:\bFile::Spec->devnull(?:[(][)])?|['"]\/dev\/null['"])\s*[)]?\s*(?:or\b|;|\z)/;
