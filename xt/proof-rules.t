@@ -1193,7 +1193,18 @@ subtest 'the campaign follows the package snapshot of its base image' => sub {
           && join( q{,}, @{ $_->{matchManagers}    || [] } ) eq 'dockerfile'
           && join( q{,}, @{ $_->{matchDatasources} || [] } ) eq 'deb'
     } $updates->{packageRules}->@*;
-    is \@packages, [], 'Renovate updates the base digest instead of a separate mutable package index';
+    my $multiple_paths = {
+        matchFileNames   => [ 'Dockerfile', 'xt/realworld/Dockerfile' ],
+        matchManagers    => ['dockerfile'],
+        matchDatasources => ['deb'],
+    };
+    my @fixture = grep {
+             join( q{,}, @{ $_->{matchFileNames} || [] } ) eq 'xt/realworld/Dockerfile'
+          && join( q{,}, @{ $_->{matchManagers}    || [] } ) eq 'dockerfile'
+          && join( q{,}, @{ $_->{matchDatasources} || [] } ) eq 'deb'
+    } $multiple_paths;
+    is scalar @fixture, 1,  'a rule with multiple paths still targets the campaign image';
+    is \@packages,      [], 'Renovate updates the base digest instead of a separate mutable package index';
 };
 
 done_testing;
