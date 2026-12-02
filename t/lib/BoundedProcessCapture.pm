@@ -13,7 +13,9 @@ use BoundedLinuxProcessTree qw(adopt_descendants reap_descendants_until);
 our @EXPORT_OK       = qw(capture_owned_process);
 our $DELIVER         = sub { return CORE::kill $_[0], $_[1] };
 our $CLEANUP_TIMEOUT = 1;
-my %SIGNAL = map { $_ => 1 } qw(HUP INT QUIT PIPE TERM);
+my %SIGNAL_RECORD = ( HUP => "H\n", INT => "I\n", QUIT => "Q\n", PIPE => "P\n", TERM => "T\n" );
+my %RECORD_SIGNAL = reverse %SIGNAL_RECORD;
+my %SIGNAL        = map { $_ => 1 } keys %SIGNAL_RECORD;
 my %ACTIVE;
 
 sub _now {
@@ -289,9 +291,9 @@ sub _become_supervisor {
 
 sub _supervise_worker {
     my ( $pid, $stop ) = @_;
-    my $events    = IO::Select->new($stop);
-    my $stopping  = 0;
-    my $requested = 0;
+    my $events         = IO::Select->new($stop);
+    my $stopping       = 0;
+    my $kill_requested = 0;
     while (1) {
         my $waited = waitpid $pid, POSIX::WNOHANG();
         if ( $waited == $pid ) {
@@ -304,12 +306,15 @@ sub _supervise_worker {
         my $read = sysread $stop, my $record, 2;
         next                                  if !defined $read && $! == Errno::EINTR();
         die "read capture stop request: $!\n" if !defined $read;
-        die "invalid capture stop request\n"  if $read && $record ne "K\n";
-        $stopping = 1;
-        next if $requested++;
+        my $signal = !$read || $record eq "K\n" ? 'KILL' : $RECORD_SIGNAL{$record};
+        die "invalid capture control request\n" if !defined $signal;
+        if ( $signal eq 'KILL' ) {
+            $stopping = 1;
+            next if $kill_requested++;
+        }
         local $! = 0;
-        my $sent = CORE::kill 'KILL', $pid;
-        die "stop captured worker $pid: $!\n" if !$sent && $! != Errno::ESRCH();
+        my $sent = CORE::kill $signal, $pid;
+        die "signal captured worker $pid with $signal: $!\n" if !$sent && $! != Errno::ESRCH();
     }
     return;
 }
@@ -519,10 +524,13 @@ sub _stop {
 
 sub _signal_root {
     my ( $capture, $signal ) = @_;
-    my $target = _owned_child_target( @{$capture}{qw(root_pid owned worker_done)} );
-    return if !defined $target;
-    $DELIVER->( $signal, $target );
-    return;
+    return if !$capture->{owned} || $capture->{worker_done};
+    my $record = $SIGNAL_RECORD{$signal};
+    die "invalid capture signal $signal\n" if !defined $record;
+    local $SIG{PIPE} = 'IGNORE';
+    _write_record( $capture->{stop_writer}, $record )
+      or die "request capture worker signal $signal: $!\n";
+    return 1;
 }
 
 sub _finish {
