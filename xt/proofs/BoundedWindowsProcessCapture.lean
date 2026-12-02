@@ -201,4 +201,216 @@ theorem failedStreamQuiescenceRetainsStorage :
   simp [nativeReleaseStep, releaseStreamsWaitIsBounded, releaseObservationIsNonblocking,
     quiesceFailureRetainsStorage]
 
+inductive MarkerRemoval where
+  | succeeded
+  | failed
+  deriving DecidableEq
+
+structure ObservationLeaseState where
+  owners : Nat
+  markerPresent : Bool
+  deriving DecidableEq
+
+def markerInvariant (state : ObservationLeaseState) : Prop :=
+  state.markerPresent = decide (0 < state.owners)
+
+def acquireObservationLease (state : ObservationLeaseState) : ObservationLeaseState :=
+  ⟨state.owners + 1, true⟩
+
+def releaseObservationLease
+    (state : ObservationLeaseState) (removal : MarkerRemoval) : ObservationLeaseState :=
+  if state.owners = 0 then
+    state
+  else if state.owners = 1 then
+    match removal with
+    | .succeeded => ⟨0, false⟩
+    | .failed => state
+  else
+    ⟨state.owners - 1, true⟩
+
+def uncheckedReleaseObservationLease
+    (state : ObservationLeaseState) (removal : MarkerRemoval) : ObservationLeaseState :=
+  if state.owners = 0 then
+    state
+  else if state.owners = 1 then
+    match removal with
+    | .succeeded => ⟨0, false⟩
+    | .failed => ⟨0, true⟩
+  else
+    ⟨state.owners - 1, true⟩
+
+theorem acquirePreservesMarkerInvariant (state : ObservationLeaseState) :
+    markerInvariant (acquireObservationLease state) := by
+  simp [markerInvariant, acquireObservationLease]
+
+theorem releasePreservesMarkerInvariant
+    (state : ObservationLeaseState) (removal : MarkerRemoval) (valid : markerInvariant state) :
+    markerInvariant (releaseObservationLease state removal) := by
+  by_cases empty : state.owners = 0
+  · have marker : state.markerPresent = false := by
+      simpa [markerInvariant, empty] using valid
+    simp [releaseObservationLease, markerInvariant, empty, marker]
+  by_cases last : state.owners = 1
+  · have marker : state.markerPresent = true := by
+      simpa [markerInvariant, last] using valid
+    cases removal <;> simp [releaseObservationLease, markerInvariant, last, marker]
+  · have remaining : 0 < state.owners - 1 := by omega
+    simp [releaseObservationLease, markerInvariant, empty, last, remaining]
+
+theorem failedCheckedReleasePreservesLease :
+    releaseObservationLease ⟨1, true⟩ .failed = ⟨1, true⟩ := by
+  simp [releaseObservationLease]
+
+theorem retryAfterRemovalFailureReleasesLease :
+    releaseObservationLease (releaseObservationLease ⟨1, true⟩ .failed) .succeeded = ⟨0, false⟩ := by
+  simp [releaseObservationLease]
+
+theorem sharedCandidateSurvivesOneRelease (additionalOwners : Nat) :
+    releaseObservationLease ⟨additionalOwners + 2, true⟩ .succeeded =
+      ⟨additionalOwners + 1, true⟩ := by
+  simp [releaseObservationLease] <;> omega
+
+theorem lastOwnerRemovesCandidate :
+    releaseObservationLease ⟨1, true⟩ .succeeded = ⟨0, false⟩ := by
+  simp [releaseObservationLease]
+
+structure DirectoryIdentity where
+  volume : Nat
+  file : Nat
+  deriving DecidableEq
+
+structure ObservationCandidate where
+  handleNumber : Nat
+  identity : DirectoryIdentity
+  deriving DecidableEq
+
+def identityMarkerAuthorizes
+    (published : Option ObservationCandidate) (candidate : ObservationCandidate) : Bool :=
+  decide (published = some candidate)
+
+def numberOnlyMarkerAuthorizes
+    (published : Option Nat) (candidate : ObservationCandidate) : Bool :=
+  decide (published = some candidate.handleNumber)
+
+def removeIdentityMarker (_published : Option ObservationCandidate) : Option ObservationCandidate :=
+  none
+
+def uncheckedIdentityMarker
+    (published : Option ObservationCandidate) (removal : MarkerRemoval) : Option ObservationCandidate :=
+  match removal with
+  | .succeeded => none
+  | .failed => published
+
+theorem uncheckedFailureDiscardsGhostOwner (candidate : ObservationCandidate) :
+    uncheckedReleaseObservationLease ⟨1, true⟩ .failed = ⟨0, true⟩ ∧
+      uncheckedIdentityMarker (some candidate) .failed = some candidate := by
+  simp [uncheckedReleaseObservationLease, uncheckedIdentityMarker]
+
+theorem reacquireAfterUncheckedFailureRemovesMarker (candidate : ObservationCandidate) :
+    releaseObservationLease
+          (acquireObservationLease (uncheckedReleaseObservationLease ⟨1, true⟩ .failed)) .succeeded =
+        ⟨0, false⟩ ∧
+      removeIdentityMarker (uncheckedIdentityMarker (some candidate) .failed) = none := by
+  simp [uncheckedReleaseObservationLease, acquireObservationLease, releaseObservationLease,
+    removeIdentityMarker]
+
+theorem releasedCandidateCannotAuthorizeReuse (completed reused : ObservationCandidate) :
+    identityMarkerAuthorizes (removeIdentityMarker (some completed)) reused = false := by
+  simp [identityMarkerAuthorizes, removeIdentityMarker]
+
+theorem identityBoundMarkerRejectsStaleCandidate :
+    identityMarkerAuthorizes
+      (some ⟨7, ⟨1, 1⟩⟩) ⟨7, ⟨1, 2⟩⟩ = false := by
+  decide
+
+theorem numberOnlyMarkerAuthorizesStaleCandidate :
+    let completed : ObservationCandidate := ⟨7, ⟨1, 1⟩⟩
+    let reused : ObservationCandidate := ⟨7, ⟨1, 2⟩⟩
+    completed.identity ≠ reused.identity ∧
+      numberOnlyMarkerAuthorizes (some completed.handleNumber) reused = true := by
+  decide
+
+theorem markerReferenceCountIsSourceBound : markerReferenceCounted = true := by
+  simp [markerReferenceCounted]
+
+theorem lastOwnerRemovalIsSourceBound : lastOwnerRemovesMarker = true := by
+  simp [lastOwnerRemovesMarker]
+
+theorem checkedReleaseIsSourceBound : checkedReleaseReportsFailure = true := by
+  simp [checkedReleaseReportsFailure]
+
+theorem failedReleaseRetryIsSourceBound : failedReleaseRetainsOwner = true := by
+  simp [failedReleaseRetainsOwner]
+
+theorem destructorFallbackIsSourceBound : destructorRetriesUnreleasedMarker = true := by
+  simp [destructorRetriesUnreleasedMarker]
+
+theorem publicationCleanupIsSourceBound : publicationFailureRemovesMarker = true := by
+  simp [publicationFailureRemovesMarker]
+
+theorem nativeHandleReleaseOrderIsSourceBound : nativeHandleReleasePrecedesLeaseDrop = true := by
+  simp [nativeHandleReleasePrecedesLeaseDrop]
+
+theorem nativeOwnerRetentionIsSourceBound : nativeJobRetainsObservationOwner = true := by
+  simp [nativeJobRetainsObservationOwner]
+
+theorem launchFailureCleanupIsSourceBound : launchFailureReleasesObservationOwner = true := by
+  simp [launchFailureReleasesObservationOwner]
+
+theorem observationReleaseOrderIsSourceBound : observationReleasePrecedesOwnerDrop = true := by
+  simp [observationReleasePrecedesOwnerDrop]
+
+theorem poolCleanupOrderIsSourceBound : poolCleanupReleasesBeforeStateChange = true := by
+  simp [poolCleanupReleasesBeforeStateChange]
+
+theorem completionReleaseIsSourceBound : nativeJobCompletionReleasesObservationOwner = true := by
+  simp [nativeJobCompletionReleasesObservationOwner]
+
+theorem markerIdentityIsSourceBound : markerBindsDirectoryIdentity = true := by
+  simp [markerBindsDirectoryIdentity]
+
+theorem resolverIdentityIsSourceBound : resolverValidatesMarkerIdentity = true := by
+  simp [resolverValidatesMarkerIdentity]
+
+theorem uncheckedFailureDiscardIsSourceBound : uncheckedFailureDiscardsOwner = true := by
+  simp [uncheckedFailureDiscardsOwner]
+
+def productionObservationRules : Prop :=
+  markerReferenceCounted = true ∧
+    lastOwnerRemovesMarker = true ∧
+    checkedReleaseReportsFailure = true ∧
+    failedReleaseRetainsOwner = true ∧
+    destructorRetriesUnreleasedMarker = true ∧
+    uncheckedFailureDiscardsOwner = true ∧
+    publicationFailureRemovesMarker = true ∧
+    nativeHandleReleasePrecedesLeaseDrop = true ∧
+    nativeJobRetainsObservationOwner = true ∧
+    launchFailureReleasesObservationOwner = true ∧
+    observationReleasePrecedesOwnerDrop = true ∧
+    poolCleanupReleasesBeforeStateChange = true ∧
+    nativeJobCompletionReleasesObservationOwner = true ∧
+    markerBindsDirectoryIdentity = true ∧
+    resolverValidatesMarkerIdentity = true
+
+def emptyObservationLease : ObservationLeaseState :=
+  ⟨0, false⟩
+
+def sharedObservationLease : ObservationLeaseState :=
+  acquireObservationLease (acquireObservationLease emptyObservationLease)
+
+theorem productionObservationLeaseLifecycle :
+    productionObservationRules ∧
+      markerInvariant sharedObservationLease ∧
+      releaseObservationLease sharedObservationLease .succeeded = ⟨1, true⟩ ∧
+      releaseObservationLease
+          (releaseObservationLease sharedObservationLease .succeeded) .succeeded = emptyObservationLease := by
+  simp [productionObservationRules, markerReferenceCounted, lastOwnerRemovesMarker,
+    checkedReleaseReportsFailure, failedReleaseRetainsOwner, destructorRetriesUnreleasedMarker,
+    uncheckedFailureDiscardsOwner, publicationFailureRemovesMarker, nativeHandleReleasePrecedesLeaseDrop,
+    nativeJobRetainsObservationOwner, launchFailureReleasesObservationOwner,
+    observationReleasePrecedesOwnerDrop, poolCleanupReleasesBeforeStateChange,
+    nativeJobCompletionReleasesObservationOwner, markerBindsDirectoryIdentity,
+    resolverValidatesMarkerIdentity, markerInvariant, sharedObservationLease, emptyObservationLease,
+    acquireObservationLease, releaseObservationLease]
+
 end BoundedWindowsProcessCapture

@@ -74,6 +74,58 @@ example :
       quiesceFailureRetainsStorage = true :=
   failedStreamQuiescenceRetainsStorage
 
+example (state : ObservationLeaseState) :
+    markerInvariant (acquireObservationLease state) :=
+  acquirePreservesMarkerInvariant state
+
+example (state : ObservationLeaseState) (removal : MarkerRemoval)
+    (valid : markerInvariant state) :
+    markerInvariant (releaseObservationLease state removal) :=
+  releasePreservesMarkerInvariant state removal valid
+
+example : releaseObservationLease ⟨1, true⟩ .failed = ⟨1, true⟩ :=
+  failedCheckedReleasePreservesLease
+
+example :
+    releaseObservationLease (releaseObservationLease ⟨1, true⟩ .failed) .succeeded = ⟨0, false⟩ :=
+  retryAfterRemovalFailureReleasesLease
+
+example (additionalOwners : Nat) :
+    releaseObservationLease ⟨additionalOwners + 2, true⟩ .succeeded =
+      ⟨additionalOwners + 1, true⟩ :=
+  sharedCandidateSurvivesOneRelease additionalOwners
+
+example : releaseObservationLease ⟨1, true⟩ .succeeded = ⟨0, false⟩ :=
+  lastOwnerRemovesCandidate
+
+example (completed reused : ObservationCandidate) :
+    identityMarkerAuthorizes (removeIdentityMarker (some completed)) reused = false :=
+  releasedCandidateCannotAuthorizeReuse completed reused
+
+example :
+    identityMarkerAuthorizes
+      (some ⟨7, ⟨1, 1⟩⟩) ⟨7, ⟨1, 2⟩⟩ = false :=
+  identityBoundMarkerRejectsStaleCandidate
+
+example :
+    let completed : ObservationCandidate := ⟨7, ⟨1, 1⟩⟩
+    let reused : ObservationCandidate := ⟨7, ⟨1, 2⟩⟩
+    completed.identity ≠ reused.identity ∧
+      numberOnlyMarkerAuthorizes (some completed.handleNumber) reused = true :=
+  numberOnlyMarkerAuthorizesStaleCandidate
+
+example (candidate : ObservationCandidate) :
+    uncheckedReleaseObservationLease ⟨1, true⟩ .failed = ⟨0, true⟩ ∧
+      uncheckedIdentityMarker (some candidate) .failed = some candidate :=
+  uncheckedFailureDiscardsGhostOwner candidate
+
+example (candidate : ObservationCandidate) :
+    releaseObservationLease
+          (acquireObservationLease (uncheckedReleaseObservationLease ⟨1, true⟩ .failed)) .succeeded =
+        ⟨0, false⟩ ∧
+      removeIdentityMarker (uncheckedIdentityMarker (some candidate) .failed) = none :=
+  reacquireAfterUncheckedFailureRemovesMarker candidate
+
 #print axioms BoundedWindowsProcessCapture.sharedStreamBudgetConserved
 #print axioms BoundedWindowsProcessCapture.retainedBytesWithinSharedBudget
 #print axioms BoundedWindowsProcessCapture.outputLimitRequestsJobEnd
@@ -91,3 +143,30 @@ example :
 #print axioms BoundedWindowsProcessCapture.streamCompletionAdvancesRelease
 #print axioms BoundedWindowsProcessCapture.failedCallbackQuiescenceRetainsStorage
 #print axioms BoundedWindowsProcessCapture.failedStreamQuiescenceRetainsStorage
+#print axioms BoundedWindowsProcessCapture.acquirePreservesMarkerInvariant
+#print axioms BoundedWindowsProcessCapture.releasePreservesMarkerInvariant
+#print axioms BoundedWindowsProcessCapture.failedCheckedReleasePreservesLease
+#print axioms BoundedWindowsProcessCapture.retryAfterRemovalFailureReleasesLease
+#print axioms BoundedWindowsProcessCapture.sharedCandidateSurvivesOneRelease
+#print axioms BoundedWindowsProcessCapture.lastOwnerRemovesCandidate
+#print axioms BoundedWindowsProcessCapture.releasedCandidateCannotAuthorizeReuse
+#print axioms BoundedWindowsProcessCapture.identityBoundMarkerRejectsStaleCandidate
+#print axioms BoundedWindowsProcessCapture.numberOnlyMarkerAuthorizesStaleCandidate
+#print axioms BoundedWindowsProcessCapture.uncheckedFailureDiscardsGhostOwner
+#print axioms BoundedWindowsProcessCapture.reacquireAfterUncheckedFailureRemovesMarker
+#print axioms BoundedWindowsProcessCapture.markerReferenceCountIsSourceBound
+#print axioms BoundedWindowsProcessCapture.lastOwnerRemovalIsSourceBound
+#print axioms BoundedWindowsProcessCapture.checkedReleaseIsSourceBound
+#print axioms BoundedWindowsProcessCapture.failedReleaseRetryIsSourceBound
+#print axioms BoundedWindowsProcessCapture.destructorFallbackIsSourceBound
+#print axioms BoundedWindowsProcessCapture.publicationCleanupIsSourceBound
+#print axioms BoundedWindowsProcessCapture.nativeHandleReleaseOrderIsSourceBound
+#print axioms BoundedWindowsProcessCapture.nativeOwnerRetentionIsSourceBound
+#print axioms BoundedWindowsProcessCapture.launchFailureCleanupIsSourceBound
+#print axioms BoundedWindowsProcessCapture.observationReleaseOrderIsSourceBound
+#print axioms BoundedWindowsProcessCapture.poolCleanupOrderIsSourceBound
+#print axioms BoundedWindowsProcessCapture.completionReleaseIsSourceBound
+#print axioms BoundedWindowsProcessCapture.markerIdentityIsSourceBound
+#print axioms BoundedWindowsProcessCapture.resolverIdentityIsSourceBound
+#print axioms BoundedWindowsProcessCapture.uncheckedFailureDiscardIsSourceBound
+#print axioms BoundedWindowsProcessCapture.productionObservationLeaseLifecycle
