@@ -38,6 +38,8 @@ static DWORD callback_wait;
 static DWORD stream_wait;
 static DWORD callback_waits;
 static DWORD waited_total;
+static BOOL close_failed;
+static BOOL free_failed;
 
 static BOOL WINAPI
 fake_terminate(HANDLE job, UINT code)
@@ -144,6 +146,11 @@ fake_overlapped(HANDLE pipe, LPOVERLAPPED read, LPDWORD size, BOOL wait)
 static BOOL WINAPI
 fake_close(HANDLE handle)
 {
+    if (mode == 7 && handle == (HANDLE)1 && !close_failed) {
+        close_failed = TRUE;
+        SetLastError(ERROR_ACCESS_DENIED);
+        return FALSE;
+    }
     if (handle == (HANDLE)1)
         job_closed = TRUE;
     if (handle == (HANDLE)2)
@@ -163,6 +170,11 @@ fake_free(HANDLE heap, DWORD flags, LPVOID memory)
     (void)heap;
     (void)flags;
     (void)memory;
+    if (mode == 8 && !free_failed) {
+        free_failed = TRUE;
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return FALSE;
+    }
     freed = TRUE;
     return TRUE;
 }
@@ -207,6 +219,8 @@ reset_process(tm_process *process)
     stream_wait = 0;
     callback_waits = 0;
     waited_total = 0;
+    close_failed = FALSE;
+    free_failed = FALSE;
 }
 
 static void
@@ -334,6 +348,26 @@ main(void)
         if (error || !freed || tm_cleanup_pending)
             return 93;
     }
+
+    mode = 7;
+    prepare_release(&process);
+    error = tm_release(&process, &released);
+    if (error != ERROR_ACCESS_DENIED || released || freed || process.job != (HANDLE)1)
+        return 100;
+    mode = 4;
+    error = tm_release(&process, &released);
+    if (error || !released || !freed)
+        return 101;
+
+    mode = 8;
+    prepare_release(&process);
+    error = tm_release(&process, &released);
+    if (error != ERROR_NOT_ENOUGH_MEMORY || released || freed)
+        return 110;
+    mode = 4;
+    error = tm_release(&process, &released);
+    if (error || !released || !freed)
+        return 111;
     return 0;
 }
 C
