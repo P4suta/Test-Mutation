@@ -170,7 +170,7 @@ sub _capture ( $process, $port, $arg ) {
         my $released = eval { $process->release; 1 };
         push @cleanup_errors, $@ if !$released;
         for my $cleanup_error (@cleanup_errors) {
-            eval { Carp::carp("Windows capture cleanup: $cleanup_error"); 1 };
+            next if !eval { Carp::carp("Windows capture cleanup: $cleanup_error"); 1 };
         }
         Carp::croak($primary);
     }
