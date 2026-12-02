@@ -95,12 +95,32 @@ tm_private_directory(const WCHAR *parent, const WCHAR *path)
     return ERROR_SUCCESS;
 }
 
+static SV *
+tm_pointer_value(SV *object, const char *type)
+{
+    SV *referent;
+    SV **value;
+    if (!sv_derived_from(object, type) || !SvROK(object))
+        croak("Expected %s", type);
+    referent = SvRV(object);
+    if (SvTYPE(referent) != SVt_PVAV)
+        return referent;
+    value = av_fetch((AV *)referent, 0, FALSE);
+    if (!value)
+        croak("Missing native pointer for %s", type);
+    return *value;
+}
+
 static void *
 tm_pointer(SV *object, const char *type)
 {
-    if (!sv_derived_from(object, type) || !SvROK(object))
-        croak("Expected %s", type);
-    return INT2PTR(void *, SvIV(SvRV(object)));
+    return INT2PTR(void *, SvIV(tm_pointer_value(object, type)));
+}
+
+static void
+tm_clear_pointer(SV *object, const char *type)
+{
+    sv_setiv(tm_pointer_value(object, type), 0);
 }
 
 static void
@@ -153,6 +173,15 @@ tm_file_snapshot(HANDLE file)
 
 #define TM_PORT "Test::Mutation::Pool::Windows::Port"
 #define TM_PROCESS "Test::Mutation::Pool::Windows::Process"
+
+static SV *
+tm_process_object(tm_process *process, SV *port)
+{
+    AV *owner = newAV();
+    av_push(owner, newSViv(PTR2IV(process)));
+    av_push(owner, newSVsv(port));
+    return sv_bless(newRV_noinc((SV *)owner), gv_stashpv(TM_PROCESS, GV_ADD));
+}
 
 MODULE = Test::Mutation  PACKAGE = Test::Mutation::Pool::Windows
 
@@ -243,7 +272,7 @@ _launch(port, program, search, command, environment, cwd, witness, relay, input)
             XPUSHs(&PL_sv_undef);
             mXPUSHu(error);
         } else {
-            XPUSHs(sv_2mortal(sv_setref_pv(newSV(0), TM_PROCESS, process)));
+            XPUSHs(sv_2mortal(tm_process_object(process, port)));
             mXPUSHu(process->pid);
         }
 
@@ -335,7 +364,7 @@ release(object)
         process = tm_pointer(object, TM_PROCESS);
         error = tm_release(process, &released);
         if (released)
-            sv_setiv(SvRV(object), 0);
+            tm_clear_pointer(object, TM_PROCESS);
         if (error)
             tm_error("Releasing test job", error);
 
@@ -351,7 +380,7 @@ DESTROY(object)
         error = tm_release(process, &released);
         if (!released)
             tm_defer_release(process);
-        sv_setiv(SvRV(object), 0);
+        tm_clear_pointer(object, TM_PROCESS);
         if (error)
             tm_cleanup_warning("Releasing test job", error);
 
