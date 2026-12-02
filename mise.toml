@@ -214,6 +214,11 @@ run = [
 description = "Build hosted gate tools on every supported container architecture"
 run = "sh xt/bin/check-campaign-architectures"
 
+[tasks.check-hosted-policy]
+description = "Run hosted policy checks without repeating the runtime or architecture matrices"
+depends = ["capture-isolation", "audit", "secrets", "test-release-tools"]
+run = "sh xt/bin/run-in-private-container prove -l xt"
+
 [tasks.check-components]
 description = "Run component tests, discovery, structural checks, and audits"
 depends = [
