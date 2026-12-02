@@ -970,7 +970,7 @@ subtest 'proofs have independent generated inputs' => sub {
           "$name remains separate from the other proof models";
     }
     for my $name (
-        qw(BoundedProcessCaptureRules OverRetainedCaptureRead GrowingCaptureBudget MissedCaptureOverflow RepeatedCaptureSignal UnrearmedCaptureSignal PositiveCaptureGroup UnconfirmedCaptureGroup ReapedCaptureGroup LateCaptureRegistration StartupConfirmedChild StartupUnconfirmedGroup UnreapedStartupFailure PrematureSupervisorObservation MissingWorkerStatusStop MissingWorkerStatusChannel PrematureSupervisorReap UnwaitedWorkerStatus ReleasedSupervisorToken WallClockCaptureDeadline UnboundedCaptureCleanup UnboundedOwnershipHandshake BlockingCaptureReap IndependentStartupReapDeadline IndependentFinishReapDeadline IndependentActiveReapDeadline LatchedFailedStartupStop EarlyEintrReapRetry UnboundedStartupObservation ReleasedWorkerBeforeOwnership MissingCaptureSubreaper BypassedDescendantCleanup StatusBeforeDescendantDrain GroupTargetedDescendantCleanup IncompleteDescendantDrain BlockingDescendantDrain WallClockDescendantDrain UnconfirmedCaptureSubreaper BoundedWindowsProcessCaptureRules OverRetainedWindowsRead GrowingWindowsBudget WallClockWindowsDeadline MissedWindowsOverflowEnd MissedWindowsDeadlineEnd MissedWindowsRootExitEnd UnboundedWindowsStreamCleanup RootOnlyWindowsJobStop MissingExtendedStartupInfo RetrylessWindowsJobStop MissingWindowsCompletionEvent UnboundedWindowsCallbackWait BlockingWindowsOverlappedObservation UnboundedWindowsEventWait PerStreamWindowsReleaseDeadline FreedFailedWindowsUnregister FreedFailedWindowsStreamQuiesce BreakawayWindowsJob)
+        qw(BoundedProcessCaptureRules OverRetainedCaptureRead GrowingCaptureBudget MissedCaptureOverflow RepeatedCaptureSignal UnrearmedCaptureSignal PositiveCaptureGroup UnconfirmedCaptureGroup ReapedCaptureGroup ObservedExitAsActiveCapture LateCaptureRegistration StartupConfirmedChild StartupUnconfirmedGroup UnreapedStartupFailure PrematureSupervisorObservation MissingWorkerStatusStop MissingWorkerStatusChannel PrematureSupervisorReap UnwaitedWorkerStatus ReleasedSupervisorToken WallClockCaptureDeadline UnboundedCaptureCleanup UnboundedOwnershipHandshake BlockingCaptureReap IndependentStartupReapDeadline IndependentFinishReapDeadline IndependentActiveReapDeadline LatchedFailedStartupStop EarlyEintrReapRetry UnboundedStartupObservation ReleasedWorkerBeforeOwnership MissingCaptureSubreaper BypassedDescendantCleanup StatusBeforeDescendantDrain GroupTargetedDescendantCleanup IncompleteDescendantDrain BlockingDescendantDrain WallClockDescendantDrain UnconfirmedCaptureSubreaper BoundedWindowsProcessCaptureRules OverRetainedWindowsRead GrowingWindowsBudget WallClockWindowsDeadline MissedWindowsOverflowEnd MissedWindowsDeadlineEnd MissedWindowsRootExitEnd UnboundedWindowsStreamCleanup RootOnlyWindowsJobStop MissingExtendedStartupInfo RetrylessWindowsJobStop MissingWindowsCompletionEvent UnboundedWindowsCallbackWait BlockingWindowsOverlappedObservation UnboundedWindowsEventWait PerStreamWindowsReleaseDeadline FreedFailedWindowsUnregister FreedFailedWindowsStreamQuiesce BreakawayWindowsJob)
       )
     {
         my $path = "$directory/$name.lean";
@@ -1011,6 +1011,7 @@ subtest 'proofs have independent generated inputs' => sub {
       'the checker rejects an unbounded wait before the bounded lost-wake wait';
     like $checker, qr/RepeatedCaptureSignal/,                 'the checker rejects repeated stable signal requests';
     like $checker, qr/UnrearmedCaptureSignal/,                'the checker rejects a signal request that cannot rearm';
+    like $checker, qr/ObservedExitAsActiveCapture/,            'the checker rejects a reaped supervisor as active';
     like $checker, qr/RetrylessWindowsJobStop/,               'the checker rejects an active-process polling exit';
     like $checker, qr/BreakawayWindowsJob/,                   'the checker rejects a Job breakaway flag';
     like $checker, qr/UncountedObservationMarker/,            'the checker rejects an uncounted marker owner';
@@ -1055,6 +1056,8 @@ subtest 'proofs have independent generated inputs' => sub {
       'a stable capture observation has one formal signal delivery';
     like $capture_model, qr/theorem clearedSignalObservationRearms/,
       'a cleared capture observation formally rearms one later delivery';
+    like $capture_model, qr/theorem observedExitHasNoCleanupTarget/,
+      'an observed supervisor exit has no cleanup target';
     like $capture_model, qr/theorem ownershipConfirmationStartsWorker/,
       'the startup model releases code only after ownership confirmation';
     like $capture_model, qr/theorem treeStopDrainsDescendants/,
