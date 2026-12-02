@@ -352,6 +352,8 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
       'interrupted startup observation still checks the shared deadline';
     like $capture_rules, qr/def startupFailureSharesDeadline : Bool := true/,
       'startup failure cleanup shares one deadline';
+    like $capture_rules, qr/def operationPhasesShareDeadline : Bool := true/,
+      'startup and output capture spend one operation deadline';
     like $capture_rules, qr/def finishSharesDeadline : Bool := true/,
       'normal and exceptional finish cleanup share one deadline';
     like $capture_rules, qr/def activeCleanupSharesDeadline : Bool := true/,
@@ -374,6 +376,10 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
       'descendant cleanup uses one monotonic deadline';
     like $capture_rules, qr/def statusPublishedAfterDescendantDrain : Bool := true/,
       'the supervisor publishes status after draining adopted descendants';
+    like $capture_rules, qr/def controlReaderCoversDescendantCleanup : Bool := true/,
+      'the supervisor retains its control reader through descendant cleanup';
+    like $capture_rules, qr/def rootSignalsUseSupervisorChannel : Bool := true/,
+      'the parent routes worker signals through the owning supervisor';
 
     for my $case (
         [ 'length($chunk) < $state->{remaining}', 'length($chunk) > $state->{remaining}', qr/count > remaining/ ],
@@ -441,6 +447,18 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
             qr/supervisorHoldsLifetimeToken : Bool := false/, '_become_supervisor'
         ],
         [
+            'return ( $?, $stopping );',
+            'close $stop; return ( $?, $stopping );',
+            qr/controlReaderCoversDescendantCleanup : Bool := false/,
+            '_supervise_worker'
+        ],
+        [
+            '_write_record( $capture->{stop_writer}, $record )',
+            '$DELIVER->( $signal, $capture->{root_pid} )',
+            qr/rootSignalsUseSupervisorChannel : Bool := false/,
+            '_signal_root'
+        ],
+        [
             'my @readable = $select->can_read($remaining);',
             'my @readable = $select->can_read;',
             qr/startupHandshakeFinite : Bool := false/,
@@ -457,6 +475,12 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
             '_reap_until( $capture, _now() + $CLEANUP_TIMEOUT )',
             qr/startupFailureSharesDeadline : Bool := false/,
             '_abort_start'
+        ],
+        [
+            'deadline => $arg->{deadline},',
+            'deadline => _now() + $arg->{timeout},',
+            qr/operationPhasesShareDeadline : Bool := false/,
+            '_finish'
         ],
         [
             '_reap_until( $capture, $cleanup_deadline )',
