@@ -527,6 +527,19 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
         like ProofRules::capture_lean( $changed, $tree ), $model, 'a changed capture decision reaches the formal rule';
     }
 
+    my $misplaced_rearm = $capture;
+    my $rearm           = 'delete $state->{requested_signal};';
+    my $request_start   = index( $misplaced_rearm, 'sub _signal_requested {' );
+    my $rearm_at        = index $misplaced_rearm, $rearm, $request_start;
+    die 'missing signal rearm' if $request_start < 0 || $rearm_at < 0;
+    substr $misplaced_rearm, $rearm_at, length($rearm), q{};
+    my $undefined_return = "        return 0;\n    }";
+    my $return_at        = index $misplaced_rearm, $undefined_return, $request_start;
+    die 'missing undefined signal return' if $return_at < 0;
+    substr $misplaced_rearm, $return_at, length($undefined_return), "$undefined_return\n    $rearm";
+    like ProofRules::capture_lean( $misplaced_rearm, $tree ), qr/signalRequestEdgeTriggered : Bool := false/,
+      'a signal rearm outside the undefined-observation branch reaches the formal rule';
+
     my $late_registration = $capture;
     my $registration      = '$ACTIVE{$pid} = { owner => $$, capture => $capture };';
     $late_registration =~ s/\Q$registration\E// or die 'missing startup registration';
@@ -994,7 +1007,7 @@ subtest 'proofs have independent generated inputs' => sub {
           "$name remains separate from the other proof models";
     }
     for my $name (
-        qw(BoundedProcessCaptureRules OverRetainedCaptureRead GrowingCaptureBudget MissedCaptureOverflow RepeatedCaptureSignal UnrearmedCaptureSignal PositiveCaptureGroup UnconfirmedCaptureGroup ReapedCaptureGroup ObservedExitAsActiveCapture LateCaptureRegistration StartupConfirmedChild StartupUnconfirmedGroup UnreapedStartupFailure PrematureSupervisorObservation MissingWorkerStatusStop MissingWorkerStatusChannel PrematureSupervisorReap UnwaitedWorkerStatus ReleasedSupervisorToken WallClockCaptureDeadline UnboundedCaptureCleanup UnboundedOwnershipHandshake BlockingCaptureReap IndependentStartupReapDeadline IndependentFinishReapDeadline IndependentActiveReapDeadline RegeneratedCapturePhaseDeadline ClosedControlAfterWorkerWait ParentDirectWorkerSignal LatchedFailedStartupStop EarlyEintrReapRetry UnboundedStartupObservation ReleasedWorkerBeforeOwnership MissingCaptureSubreaper BypassedDescendantCleanup StatusBeforeDescendantDrain GroupTargetedDescendantCleanup IncompleteDescendantDrain BlockingDescendantDrain WallClockDescendantDrain UnconfirmedCaptureSubreaper BoundedWindowsProcessCaptureRules OverRetainedWindowsRead GrowingWindowsBudget WallClockWindowsDeadline MissedWindowsOverflowEnd MissedWindowsDeadlineEnd MissedWindowsRootExitEnd UnboundedWindowsStreamCleanup RootOnlyWindowsJobStop MissingExtendedStartupInfo RetrylessWindowsJobStop MissingWindowsCompletionEvent UnboundedWindowsCallbackWait BlockingWindowsOverlappedObservation UnboundedWindowsEventWait PerStreamWindowsReleaseDeadline FreedFailedWindowsUnregister FreedFailedWindowsStreamQuiesce BreakawayWindowsJob)
+        qw(BoundedProcessCaptureRules OverRetainedCaptureRead GrowingCaptureBudget MissedCaptureOverflow RepeatedCaptureSignal UnrearmedCaptureSignal MisplacedCaptureSignalRearm PositiveCaptureGroup UnconfirmedCaptureGroup ReapedCaptureGroup ObservedExitAsActiveCapture LateCaptureRegistration StartupConfirmedChild StartupUnconfirmedGroup UnreapedStartupFailure PrematureSupervisorObservation MissingWorkerStatusStop MissingWorkerStatusChannel PrematureSupervisorReap UnwaitedWorkerStatus ReleasedSupervisorToken WallClockCaptureDeadline UnboundedCaptureCleanup UnboundedOwnershipHandshake BlockingCaptureReap IndependentStartupReapDeadline IndependentFinishReapDeadline IndependentActiveReapDeadline RegeneratedCapturePhaseDeadline ClosedControlAfterWorkerWait ParentDirectWorkerSignal LatchedFailedStartupStop EarlyEintrReapRetry UnboundedStartupObservation ReleasedWorkerBeforeOwnership MissingCaptureSubreaper BypassedDescendantCleanup StatusBeforeDescendantDrain GroupTargetedDescendantCleanup IncompleteDescendantDrain BlockingDescendantDrain WallClockDescendantDrain UnconfirmedCaptureSubreaper BoundedWindowsProcessCaptureRules OverRetainedWindowsRead GrowingWindowsBudget WallClockWindowsDeadline MissedWindowsOverflowEnd MissedWindowsDeadlineEnd MissedWindowsRootExitEnd UnboundedWindowsStreamCleanup RootOnlyWindowsJobStop MissingExtendedStartupInfo RetrylessWindowsJobStop MissingWindowsCompletionEvent UnboundedWindowsCallbackWait BlockingWindowsOverlappedObservation UnboundedWindowsEventWait PerStreamWindowsReleaseDeadline FreedFailedWindowsUnregister FreedFailedWindowsStreamQuiesce BreakawayWindowsJob)
       )
     {
         my $path = "$directory/$name.lean";
@@ -1035,6 +1048,7 @@ subtest 'proofs have independent generated inputs' => sub {
       'the checker rejects an unbounded wait before the bounded lost-wake wait';
     like $checker, qr/RepeatedCaptureSignal/,                'the checker rejects repeated stable signal requests';
     like $checker, qr/UnrearmedCaptureSignal/,               'the checker rejects a signal request that cannot rearm';
+    like $checker, qr/MisplacedCaptureSignalRearm/,          'the checker rejects a misplaced signal rearm';
     like $checker, qr/ObservedExitAsActiveCapture/,          'the checker rejects a reaped supervisor as active';
     like $checker, qr/RegeneratedCapturePhaseDeadline/,      'the checker rejects a per-phase deadline';
     like $checker, qr/ClosedControlAfterWorkerWait/,         'the checker rejects an early control-reader close';
