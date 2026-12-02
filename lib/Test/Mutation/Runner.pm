@@ -1610,11 +1610,11 @@ sub _mutants ( $run, $mutants, $baseline, $sample_only = 0 ) {
     my $next_job = _measurement_jobs( $run, $mutants, $baseline, $cache, \%entry_of );
     if ( $cache && $run->{reused} ) {
         my $interrupted = _check_reused( $run, $cache, $baseline, \%entry_of );
-        if ( $run->{cache_mismatch} && keys $run->{reused_originals}->%* ) {
+        if ( ( $run->{cache_mismatch} || $run->{cache_retry} ) && keys $run->{reused_originals}->%* ) {
             $baseline = _complete_baseline( $run, { tests => {}, missing => $run->{test_paths} } );
             $run->{rechecked_baseline} = $baseline;
             return [] if $baseline->{failures}->@*;
-            $cache = _open_cache( $run, $baseline, $mutants );
+            $cache = _open_cache( $run, $baseline, $mutants ) if $run->{cache_mismatch};
         }
         if ( $run->{cache_mismatch} || $run->{cache_retry} || $interrupted ) {
             %entry_of = ();
