@@ -200,6 +200,9 @@ def cleanupPathSharesDeadline : CleanupPath → Bool
 theorem startupFailureUsesSharedDeadline : cleanupPathSharesDeadline .startupFailure = true := by
   simp [cleanupPathSharesDeadline, startupFailureSharesDeadline]
 
+theorem capturePhasesShareOperationDeadline : operationPhasesShareDeadline = true := by
+  simp [operationPhasesShareDeadline]
+
 theorem finishUsesSharedDeadline :
     cleanupPathSharesDeadline .normalFinish = true ∧
       cleanupPathSharesDeadline .exceptionalFinish = true := by
@@ -251,6 +254,12 @@ theorem workerStatusStartsGroupStop : captureStep .workerStatusReady = .stopping
 
 theorem groupStopPrecedesSupervisorReap : captureStep .stoppingGroup = .supervisorReaped := by
   simp [captureStep, supervisorReapedAfterGroupStop]
+
+theorem descendantCleanupRetainsControlReader : controlReaderCoversDescendantCleanup = true := by
+  simp [controlReaderCoversDescendantCleanup]
+
+theorem workerSignalsRequireSupervisorMediation : rootSignalsUseSupervisorChannel = true := by
+  simp [rootSignalsUseSupervisorChannel]
 
 inductive TreePhase where
   | ownershipPending
