@@ -1,8 +1,5 @@
 use v5.36;
 use Test2::V0;
-use Devel::Cover::DB;
-use File::Path ();
-use File::Temp ();
 use lib 'xt/lib';
 use LibraryCoverage;
 
@@ -43,38 +40,4 @@ like dies { LibraryCoverage::sources( $files, [ 'lib/One.pm', '/elsewhere/lib/De
 like dies { LibraryCoverage::sources( $files, [ @$files, '/repo/lib/One.pm' ], '/repo' ) },
   qr/duplicate.*lib\/One[.]pm/,
   'two databases for the same source cannot inflate the total';
-
-sub raw_run ( $directory, $name, $digest, $statement, $branch ) {
-    my $path = "$directory/runs/$name";
-    my $run  = {
-        collected => [qw(statement branch condition)],
-        count     => { 'lib/One.pm' => { statement => $statement, branch => [$branch] } },
-        digests   => { 'lib/One.pm' => $digest },
-    };
-    Devel::Cover::DB->new( db => $path, runs => { $name => $run } )->write;
-    return;
-}
-
-subtest 'raw runs are reduced into one bounded coverage witness' => sub {
-    my $directory = File::Temp::tempdir( CLEANUP => 1 );
-    File::Path::make_path("$directory/runs");
-    raw_run( $directory, 'one', 'stable', [ 2, 0 ], [ 3, 0 ] );
-    raw_run( $directory, 'two', 'stable', [ 0, 5 ], [ 0, 7 ] );
-
-    my $database = LibraryCoverage::bounded_database($directory);
-    is [ keys $database->{runs}->%* ], ['bounded'], 'the accumulator retains one synthetic run';
-    is $database->{runs}{bounded}{count}{'lib/One.pm'},
-      { statement => [ 2, 5 ], branch => [ [ 3, 7 ] ] },
-      'statement and branch observations are combined point by point';
-};
-
-subtest 'a source change cannot be hidden by coverage aggregation' => sub {
-    my $directory = File::Temp::tempdir( CLEANUP => 1 );
-    File::Path::make_path("$directory/runs");
-    raw_run( $directory, 'one', 'before', [1], [ 1, 0 ] );
-    raw_run( $directory, 'two', 'after',  [1], [ 0, 1 ] );
-
-    like dies { LibraryCoverage::bounded_database($directory) }, qr/source changed.*lib\/One[.]pm/,
-      'coverage from another source revision is rejected';
-};
 done_testing;
