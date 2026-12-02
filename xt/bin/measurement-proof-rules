@@ -199,6 +199,10 @@ for my $case (
         '_owned_group_target'
     ],
     [ ReapedCaptureGroup      => '!$ready || $reaped',    '!$ready || !$reaped',   '_owned_group_target' ],
+    [
+        ObservedExitAsActiveCapture => 'return 1 if !$waited;',
+        'return 1 if $waited == $capture->{pid};', '_observe_child'
+    ],
     [ StartupConfirmedChild   => '? _owned_group_target', '? _owned_child_target', '_startup_target' ],
     [ StartupUnconfirmedGroup => ': _owned_child_target', ': _owned_group_target', '_startup_target' ],
     [

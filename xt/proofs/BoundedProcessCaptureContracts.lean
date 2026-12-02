@@ -41,6 +41,10 @@ example (pid limit : Int) (ready : Bool) :
     ownedGroup pid limit ready true = none :=
   reapedCaptureHasNoSignalTarget pid limit ready
 
+example (pid limit : Int) (ready reaped : Bool) :
+    activeCleanupGroup pid limit pid ready reaped = none :=
+  observedExitHasNoCleanupTarget pid limit ready reaped
+
 example (pid limit target : Int) (ready : Bool)
     (sent : ownedGroup pid limit ready false = some target) :
     target = -pid :=
@@ -153,6 +157,7 @@ example : treeStep .statusPublished = .supervisorReaped :=
 #print axioms BoundedProcessCapture.clearedSignalObservationRearms
 #print axioms BoundedProcessCapture.unconfirmedCaptureHasNoSignalTarget
 #print axioms BoundedProcessCapture.reapedCaptureHasNoSignalTarget
+#print axioms BoundedProcessCapture.observedExitHasNoCleanupTarget
 #print axioms BoundedProcessCapture.stopTargetsOwnedGroup
 #print axioms BoundedProcessCapture.confirmedStartupTargetsOwnedGroup
 #print axioms BoundedProcessCapture.unconfirmedStartupTargetsExactSupervisor

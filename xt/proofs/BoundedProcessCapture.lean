@@ -124,6 +124,11 @@ theorem reapedCaptureHasNoSignalTarget (pid limit : Int) (ready : Bool) :
     ownedGroup pid limit ready true = none := by
   simp [ownedGroup]
 
+theorem observedExitHasNoCleanupTarget (pid limit : Int) (ready reaped : Bool) :
+    activeCleanupGroup pid limit pid ready reaped = none := by
+  simp only [activeCleanupGroup]
+  split <;> simp_all [ownedGroup, captureChild]
+
 theorem stopTargetsOwnedGroup (pid limit target : Int) (ready : Bool)
     (sent : ownedGroup pid limit ready false = some target) :
     target = -pid := by
