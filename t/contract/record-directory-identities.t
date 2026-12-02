@@ -78,6 +78,12 @@ mkdir "$work/records" or die "create records: $!";
     ok ref($owner) && defined fileno($owner), 'a scalar caller retains ownership of an open handle';
     is [ $create[0]->@[ 1, 2, 4, 5 ] ], [ 1, 14, 3, 16 ], 'the file API opens the directory with cooperative sharing';
     is $flags[0], [ 42, 1, 1 ], 'the child can inherit the registered handle';
+    my $hint = "$work/records/handle-42";
+    ok -f $hint, 'a live native handle publishes its candidate number';
+    undef $owner;
+    ok -f $hint, 'another owner keeps the shared candidate number registered';
+    undef $list_owner;
+    ok !-e $hint, 'the last owner removes the candidate number before it can become stale';
 
     $failure = 'open';
     like Raised::error( sub { Test::Mutation::Witness::native_handle($task) } ),
@@ -107,6 +113,7 @@ mkdir "$work/records" or die "create records: $!";
     local $failed_observation_close = 1;
     like Raised::error( sub { Test::Mutation::Witness::native_handle($task) } ),
       [ 'environment', 'file-unclosable', qr/handle-42/ ], 'a failed publication close rejects the observation';
+    ok !-e $hint, 'a failed publication leaves no candidate number';
 }
 my $child = write_file( "$work/reserve.pl", <<'PERL' );
 use strict;

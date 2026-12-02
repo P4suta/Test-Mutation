@@ -212,6 +212,30 @@ subtest 'Windows launches never hold a POSIX process identifier' => sub {
     );
 };
 
+subtest 'an observation owner lives exactly as long as its native job' => sub {
+    my $weak;
+    my $exit_code = \&WindowsEvents::Job::exit_code;
+    no warnings qw(once redefine);    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+    local *Test::Mutation::Witness::native_handle = sub ($directory) {
+        my $owner = bless {}, 'WindowsEvents::ObservationOwner';
+        $weak = $owner;
+        Scalar::Util::weaken($weak);
+        return ( $owner, 47 );
+    };
+    local *WindowsEvents::Job::exit_code = sub ($job) {
+        ok defined $weak, 'the candidate handle remains registered while the native job can create descendants';
+        return $exit_code->($job);
+    };
+    my $p = job( 0, 0, [ [undef] ], [ [undef] ] );
+    exercise(
+        sub ($clock) {
+            run_tasks( $clock, sub { }, task( observation => { directory => 'C:\\work\\tmp\\1', descriptor => 5 } ) );
+        },
+        [ $p, 21 ]
+    );
+    ok !defined $weak, 'the completed native job releases its candidate handle';
+};
+
 subtest 'a deadline terminates only the active job' => sub {
     my $p    = job( 1, 5, [ [], [undef] ], [ [], [undef] ] );
     my $long = job( 0, 6, [ ["1..1\nok 1\n"], [undef] ], [ [undef] ] );
