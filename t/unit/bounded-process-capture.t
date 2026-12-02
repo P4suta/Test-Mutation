@@ -239,7 +239,7 @@ subtest 'tree containment falls back after a failed supervisor stop request' => 
     BoundedProcessCapture->can('_stop')->($capture);
     is \@signals, [ [ 'KILL', -42 ] ], 'the failed tree request reaches the group stop hook';
     like $capture->{cleanup_errors}[0], qr/request capture tree stop/, 'the control-channel failure remains visible';
-    like $capture->{cleanup_errors}[1], qr/stop capture group -42/, 'the group-stop failure remains visible';
+    like $capture->{cleanup_errors}[1], qr/stop capture group -42/,    'the group-stop failure remains visible';
     close $request_writer or die "close failed cleanup request writer: $!\n";
 };
 
@@ -373,8 +373,8 @@ subtest 'an observer receives detached output snapshots' => sub {
     BoundedProcessCapture->can('_signal_requested')->(
         sub {
             @observed = @_;
-            $_[0] = 'changed stdout';
-            $_[1] = 'changed stderr';
+            $_[0]     = 'changed stdout';
+            $_[1]     = 'changed stderr';
             return;
         },
         $bytes,

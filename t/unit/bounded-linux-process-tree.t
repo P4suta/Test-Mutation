@@ -1,7 +1,7 @@
 use v5.36;
 use Test2::V0;
-use English   qw(-no_match_vars);
-use Errno     ();
+use English    qw(-no_match_vars);
+use Errno      ();
 use File::Temp ();
 
 our ( $WAIT_PROBE, $READ_PROBE );
