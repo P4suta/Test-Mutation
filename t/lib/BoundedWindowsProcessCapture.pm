@@ -161,10 +161,18 @@ sub _capture ( $process, $port, $arg ) {
         1;
     };
     $primary = $@ if !$completed;
-    if ( !$completed && !$ended_job ) {
-        eval { $process->end_job; 1 } or Carp::carp("Windows capture cleanup: $@");
+    if ( !$completed ) {
+        my @cleanup_errors;
+        if ( !$ended_job ) {
+            my $ended = eval { $process->end_job; 1 };
+            push @cleanup_errors, $@ if !$ended;
+        }
+        my $released = eval { $process->release; 1 };
+        push @cleanup_errors, $@ if !$released;
+        Carp::carp("Windows capture cleanup: $_") for @cleanup_errors;
+        Carp::croak($primary);
     }
-    Carp::croak($primary) if !$completed;
+    $process->release;
     return {
         exit       => $exit,
         stdout     => $state->{bytes}[0],
