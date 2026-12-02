@@ -152,6 +152,7 @@ for my $case (
     [ MissedCaptureOverflow       => 'discardedReadReportsOverflow', 'overflowStopsRetention' ],
     [ RepeatedCaptureSignal       => 'stableSignalObservationDeliversOnce' ],
     [ UnrearmedCaptureSignal      => 'clearedSignalObservationRearms' ],
+    [ MisplacedCaptureSignalRearm => 'clearedSignalObservationRearms' ],
     [ PositiveCaptureGroup        => 'stopTargetsOwnedGroup', 'confirmedStartupTargetsOwnedGroup' ],
     [ UnconfirmedCaptureGroup     => 'unconfirmedCaptureHasNoSignalTarget' ],
     [ ReapedCaptureGroup          => 'reapedCaptureHasNoSignalTarget' ],

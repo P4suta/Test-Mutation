@@ -63,6 +63,20 @@ sub altered_capture_tree ( $name, $before, $after ) {
     return $altered;
 }
 
+sub misplaced_capture_signal_rearm () {
+    my $altered       = $capture_source;
+    my $rearm         = 'delete $state->{requested_signal};';
+    my $request_start = index( $altered, 'sub _signal_requested {' );
+    my $rearm_at      = index $altered, $rearm, $request_start;
+    die 'expected signal rearm' if $request_start < 0 || $rearm_at < 0;
+    substr $altered, $rearm_at, length($rearm), q{};
+    my $undefined_return = "        return 0;\n    }";
+    my $return_at        = index $altered, $undefined_return, $request_start;
+    die 'expected undefined signal return' if $return_at < 0;
+    substr $altered, $return_at, length($undefined_return), "$undefined_return\n    $rearm";
+    return $altered;
+}
+
 sub altered_windows_source ( $name, $source, $before, $after ) {
     my $altered = $source;
     my $changed = $altered =~ s/\Q$before\E/$after/;
@@ -304,6 +318,8 @@ for my $case (
     my ( $name, $before, $after, $scope ) = @$case;
     write_capture_rules( $name, altered_capture( $name, $before, $after, $scope ) );
 }
+
+write_capture_rules( 'MisplacedCaptureSignalRearm', misplaced_capture_signal_rearm() );
 
 my $late_registration = $capture_source;
 my $registration      = '$ACTIVE{$pid} = { owner => $$, capture => $capture };';

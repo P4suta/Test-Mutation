@@ -505,8 +505,9 @@ sub capture_signal_request_rules ($capture) {
     my $suppressed =
       count_fragment( $request, 'return0ifdefined$state->{requested_signal}&&$state->{requested_signal}eq$signal;' ) ==
       1;
-    my $rearmed = count_fragment( $request, 'delete$state->{requested_signal};' ) == 1;
-    my $drain   = body( $capture, '_drain' );
+    my $rearmed = count_fragment( $request, 'delete$state->{requested_signal};' ) == 1
+      && in_order( $request, 'if(!defined$signal){', 'delete$state->{requested_signal};', 'return0;}' );
+    my $drain = body( $capture, '_drain' );
     die 'unknown capture signal request owner'
       unless count_fragment( $drain, '_signal_requested($signal_when,$state->{bytes},$control->{signal_root},$state)' )
       == 1;
