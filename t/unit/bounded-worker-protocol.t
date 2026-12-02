@@ -1,6 +1,6 @@
 use v5.36;
 use Test2::V0;
-use Cwd        ();
+use Cwd         ();
 use Time::HiRes ();
 use lib 't/lib';
 use BoundedWorkerProtocol qw(await_worker_start run_bounded_workers);
@@ -32,12 +32,15 @@ sub worker ( $mode, $delay = 0 ) {
 }
 
 subtest 'every worker reaches one gate before any worker starts' => sub {
-    my $results = run_bounded_workers(
-        workers      => [ worker('echo'), worker( 'echo', 0.2 ) ],
-        cwd          => $cwd,
-        output_limit => 1_024,
-        timeout      => 3,
+    my $before_release = 0;
+    my $results        = run_bounded_workers(
+        workers        => [ worker('echo'), worker( 'echo', 0.2 ) ],
+        cwd            => $cwd,
+        output_limit   => 1_024,
+        timeout        => 3,
+        before_release => sub { $before_release++ },
     );
+    is $before_release, 1, 'the caller observes the state held by every ready worker before release';
     is [ map { $_->{stdout} } @$results ], [ "echo\n", "echo\n" ],
       'both independently captured workers receive their input after the shared gate opens';
     is [ map { $_->{exit} } @$results ], [ 0, 0 ], 'both workers finish successfully';
