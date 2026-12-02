@@ -7,6 +7,8 @@ use Test::Mutation::Error;
 
 our $VERSION = '0.001';
 
+with 'Test::Mutation::Value';
+
 has path      => ( is => 'ro', isa => Str, required => 1 );
 has owners    => ( is => 'ro', isa => HashRef [Int], required => 1 );
 has _released => ( is => 'rw', isa => Bool, default => 0 );
@@ -48,6 +50,8 @@ sub _release ( $self, $checked ) {
     $self->_released(1);
     return;
 }
+
+signature_for DESTROY => ( method => InstanceOf [__PACKAGE__], positional => [], returns => Undef );
 
 sub DESTROY ($self) {
     local ( $., $@, $!, $^E, $? ) = ( $., $@, $!, $^E, $? );
