@@ -167,39 +167,6 @@ fn reconcile_archive(cpan: &str, protocol: &str, archive: &Archive) -> Result<Ou
     }
 }
 
-fn reconcile_index(metacpan: &str, protocol: &str, archive: &Archive) -> Result<Outcome> {
-    let url = format!("{metacpan}/module/Test::Mutation");
-    let response = request(protocol, &url)?;
-    match response.status {
-        404 => Ok(Outcome::MissingIndex),
-        200 if !response.has_json(r#"type == "object""#) => {
-            Err("The main package index returned invalid JSON".into())
-        }
-        200 => {
-            let release = format!("Test-Mutation-{}", archive.version);
-            let condition = format!(
-                r#".author == "YASUNOBU" and .authorized == true and
-                .distribution == "Test-Mutation" and .indexed == true and
-                .maturity == "released" and .release == "{release}" and
-                .version == "{version}" and
-                (.module | type == "array" and any(.[];
-                    .authorized == true and .indexed == true and
-                    .name == "Test::Mutation" and .version == "{version}"))"#,
-                version = archive.version
-            );
-            if response.has_json(&condition) {
-                Ok(Outcome::Complete(format!(
-                    "Verified Test::Mutation {} in the CPAN Index",
-                    archive.version
-                )))
-            } else {
-                Ok(Outcome::MissingIndex)
-            }
-        }
-        status => Err(format!("Main package lookup returned HTTP {status}")),
-    }
-}
-
 fn package_index_matches(bytes: &[u8], archive: &Archive) -> Result<bool> {
     let unpacked = execute(
         tool("/usr/bin/gzip").args(["--decompress", "--stdout"]),
@@ -262,19 +229,16 @@ fn reconcile_main_package_index(cpan: &str, protocol: &str, archive: &Archive) -
     }
 }
 
-fn reconcile(cpan: &str, metacpan: &str, protocol: &str, archive: &Archive) -> Result<Outcome> {
+fn reconcile(cpan: &str, protocol: &str, archive: &Archive) -> Result<Outcome> {
     match reconcile_archive(cpan, protocol, archive)? {
-        Outcome::Complete(archive_message) => match reconcile_index(metacpan, protocol, archive)? {
-            Outcome::Complete(index_message) => {
-                match reconcile_main_package_index(cpan, protocol, archive)? {
-                    Outcome::Complete(package_message) => Ok(Outcome::Complete(format!(
-                        "{archive_message}. {index_message}. {package_message}"
-                    ))),
-                    outcome => Ok(outcome),
-                }
+        Outcome::Complete(archive_message) => {
+            match reconcile_main_package_index(cpan, protocol, archive)? {
+                Outcome::Complete(package_message) => Ok(Outcome::Complete(format!(
+                    "{archive_message}. {package_message}"
+                ))),
+                outcome => Ok(outcome),
             }
-            outcome => Ok(outcome),
-        },
+        }
         outcome => Ok(outcome),
     }
 }
@@ -352,7 +316,7 @@ pub(crate) fn run(pause: &str, cpan: &str, metacpan: &str, protocol: &str) -> Ex
             Archive::read(path, digest).and_then(|archive| {
                 match (
                     command.as_str(),
-                    reconcile(cpan, metacpan, protocol, &archive)?,
+                    reconcile(cpan, protocol, &archive)?,
                 ) {
                     ("publish", Outcome::MissingArchive) => {
                         submit(pause, metacpan, protocol, &archive)

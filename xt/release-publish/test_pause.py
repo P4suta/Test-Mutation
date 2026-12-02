@@ -111,7 +111,8 @@ class Pause(unittest.TestCase):
             PACKAGE_INDEX: (200, _package_index()),
         }
         thread = threading.Thread(
-            target=self.server.serve_forever, kwargs={"poll_interval": 0.01},
+            target=self.server.serve_forever,
+            kwargs={"poll_interval": 0.01},
         )
         thread.start()
         self.addCleanup(self.server.server_close)
@@ -123,7 +124,10 @@ class Pause(unittest.TestCase):
         if token is not None:
             env["PAUSE_TOKEN"] = token
         return subprocess.run(
-            [self.binary, *args], cwd=self.work.name, env=env, capture_output=True,
+            [self.binary, *args],
+            cwd=self.work.name,
+            env=env,
+            capture_output=True,
         )
 
     def author(self):
@@ -138,7 +142,8 @@ class Pause(unittest.TestCase):
         self.assertIn(b"authentication remains unverified", result.stdout)
         self.assertNotIn(TOKEN.encode(), result.stderr + result.stdout)
         self.assertEqual(
-            [path for _, path, _, _ in self.server.requests], [AUTHOR, PERMISSION],
+            [path for _, path, _, _ in self.server.requests],
+            [AUTHOR, PERMISSION],
         )
         for method, _, headers, _ in self.server.requests:
             self.assertEqual(method, "GET")
@@ -169,7 +174,10 @@ class Pause(unittest.TestCase):
             ("OTHER", "Test::Mutation", "YASUNOBU", [], 1),
         ]:
             with self.subTest(
-                account=account, module=module, owner=owner, maintainers=maintainers,
+                account=account,
+                module=module,
+                owner=owner,
+                maintainers=maintainers,
             ):
                 self.server.replies[AUTHOR] = (
                     200,
@@ -190,7 +198,8 @@ class Pause(unittest.TestCase):
             with self.subTest(status=status):
                 self.server.replies[PERMISSION] = (status, body)
                 self.assertEqual(
-                    self.run_adapter("preflight", token=TOKEN).returncode, 1,
+                    self.run_adapter("preflight", token=TOKEN).returncode,
+                    1,
                 )
 
     def test_submits_the_approved_bytes_once_using_the_scoped_token(self):
@@ -218,7 +227,8 @@ class Pause(unittest.TestCase):
         parts = list(message.iter_parts())
         self.assertEqual(len(parts), 1)
         self.assertEqual(
-            parts[0].get_param("name", header="Content-Disposition"), "file",
+            parts[0].get_param("name", header="Content-Disposition"),
+            "file",
         )
         self.assertEqual(parts[0].get_filename(), FILENAME)
         self.assertEqual(parts[0].get_payload(decode=True), CONTENT)
@@ -237,10 +247,10 @@ class Pause(unittest.TestCase):
                 self.assertEqual(result.returncode, code, result.stderr)
                 expected = [("GET", PUBLISHED)]
                 if content == CONTENT:
-                    expected.append(("GET", MODULE))
                     expected.append(("GET", PACKAGE_INDEX))
                 self.assertEqual(
-                    [entry[:2] for entry in self.server.requests], expected,
+                    [entry[:2] for entry in self.server.requests],
+                    expected,
                 )
 
     def test_an_unconfirmed_submission_never_repeats_the_post(self):
@@ -296,7 +306,7 @@ class Pause(unittest.TestCase):
         self.assertIn(DIGEST.encode(), result.stdout)
         self.assertEqual(
             [(method, path) for method, path, _, _ in self.server.requests],
-            [("GET", PUBLISHED), ("GET", MODULE), ("GET", PACKAGE_INDEX)],
+            [("GET", PUBLISHED), ("GET", PACKAGE_INDEX)],
         )
 
     def test_newer_metacpan_release_cannot_block_the_exact_cpan_archive(self):
@@ -310,7 +320,7 @@ class Pause(unittest.TestCase):
             [("GET", PUBLISHED), ("GET", PACKAGE_INDEX)],
         )
 
-    def test_metacpan_match_requires_the_authoritative_main_package_index(self):
+    def test_exact_archive_requires_the_authoritative_main_package_index(self):
         self.server.replies[PUBLISHED] = (200, CONTENT)
         for version, path in [
             ("0.000", PACKAGE_PATH),
@@ -326,7 +336,7 @@ class Pause(unittest.TestCase):
                 self.assertEqual(result.returncode, 3, result.stderr)
                 self.assertEqual(
                     [entry[1] for entry in self.server.requests],
-                    [PUBLISHED, MODULE, PACKAGE_INDEX],
+                    [PUBLISHED, PACKAGE_INDEX],
                 )
 
     def test_main_package_index_distinguishes_lag_from_invalid_data(self):
@@ -344,36 +354,17 @@ class Pause(unittest.TestCase):
                 self.assertEqual(result.returncode, code, result.stderr)
                 self.assertEqual(
                     [entry[1] for entry in self.server.requests],
-                    [PUBLISHED, MODULE, PACKAGE_INDEX],
-                )
-
-    def test_public_archive_waits_for_the_indexed_main_package(self):
-        self.server.replies[PUBLISHED] = (200, CONTENT)
-        stale = {**INDEXED, "release": "Test-Mutation-0.000"}
-        for response, code in [
-            ((404, b""), 3),
-            ((200, json.dumps(stale).encode()), 3),
-            ((200, b"not json"), 1),
-            ((503, b"unavailable"), 1),
-        ]:
-            with self.subTest(response=response[0], code=code):
-                self.server.requests.clear()
-                self.server.replies[MODULE] = response
-                result = self.run_adapter("reconcile", self.archive, DIGEST)
-                self.assertEqual(result.returncode, code, result.stderr)
-                self.assertEqual(
-                    [(method, path) for method, path, _, _ in self.server.requests],
-                    [("GET", PUBLISHED), ("GET", MODULE)],
+                    [PUBLISHED, PACKAGE_INDEX],
                 )
 
     def test_public_archive_without_an_index_never_repeats_the_post(self):
         self.server.replies[PUBLISHED] = (200, CONTENT)
-        self.server.replies[MODULE] = (404, b"")
+        self.server.replies[PACKAGE_INDEX] = (404, b"")
         result = self.run_adapter("publish", self.archive, DIGEST, token=TOKEN)
         self.assertEqual(result.returncode, 3, result.stderr)
         self.assertEqual(
             [(method, path) for method, path, _, _ in self.server.requests],
-            [("GET", PUBLISHED), ("GET", MODULE)],
+            [("GET", PUBLISHED), ("GET", PACKAGE_INDEX)],
         )
 
     def test_missing_archive_is_distinct_from_a_conflicting_upload_or_provider_error(
@@ -399,7 +390,9 @@ class Pause(unittest.TestCase):
         self.archive.write_bytes(b"")
         self.server.replies[PUBLISHED] = (200, b"")
         result = self.run_adapter(
-            "reconcile", self.archive, hashlib.sha256(b"").hexdigest(),
+            "reconcile",
+            self.archive,
+            hashlib.sha256(b"").hexdigest(),
         )
         self.assertEqual(result.returncode, 1)
         self.assertEqual(self.server.requests, [])
@@ -414,7 +407,8 @@ class Pause(unittest.TestCase):
                 path = Path(self.work.name) / name
                 path.write_bytes(CONTENT)
                 self.assertEqual(
-                    self.run_adapter("reconcile", path, DIGEST).returncode, 1,
+                    self.run_adapter("reconcile", path, DIGEST).returncode,
+                    1,
                 )
         self.assertEqual(self.server.requests, [])
 
