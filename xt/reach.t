@@ -199,6 +199,8 @@ my @heavy          = grep { $_ =~ $HEAVY } @tests;
 my @isolated_tests = grep { reached( $isolated, $_ ) } @tests;
 is \@isolated_tests, ['t/isolation/bounded-process-capture.t'],
   'only the process-group safety test requires a private PID namespace';
+is driver_isolation_overlap( $driver, \@isolated_tests ), [],
+  'the hosted interpreter driver never reaches a private-namespace safety test';
 
 # The safety test cannot run in a hosted interpreter process because a regression could signal unrelated processes.
 my @found = (
