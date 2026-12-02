@@ -153,11 +153,12 @@ sub _join_controllers ($threads) {
     return \@results;
 }
 
-sub _release_gate ( $workers, $ready, $start, $deadline, $input_limit ) {
+sub _release_gate ( $workers, $ready, $start, $deadline, $input_limit, $before_release ) {
     while ( grep { !-e $_ } @$ready ) {
         die "worker ready gate deadline expired\n" if _now() >= $deadline;
         Time::HiRes::sleep($INTERVAL);
     }
+    $before_release->() if defined $before_release;
     for my $index ( 0 .. $#$workers ) {
         my $input = defined $workers->[$index]{input} ? $workers->[$index]{input} : q{};
         die "worker input exceeds $input_limit bytes\n" if length($input) > $input_limit;
@@ -179,6 +180,8 @@ sub _validated (%arg) {
     Carp::croak("a positive output limit is required\n") if !$arg{output_limit} || $arg{output_limit} <= 0;
     Carp::croak("a positive timeout is required\n")      if !$arg{timeout}      || $arg{timeout} <= 0;
     Carp::croak("environment must be a hash\n") if defined $arg{environment} && ref $arg{environment} ne 'HASH';
+    Carp::croak("before_release must be code\n")
+      if defined $arg{before_release} && ref $arg{before_release} ne 'CODE';
     $arg{cwd}         = Cwd::getcwd()      if !defined $arg{cwd};
     $arg{environment} = {%ENV}             if !defined $arg{environment};
     $arg{input_limit} = $arg{output_limit} if !defined $arg{input_limit};
@@ -199,12 +202,12 @@ sub run_bounded_workers (%given) {
     if ( $^O eq 'MSWin32' ) {
         Carp::croak("bounded worker threads are unavailable\n") if !$Config::Config{useithreads};
         my $threads = _thread_controllers( \@arguments );
-        _release_gate( $arg->{workers}, \@ready, \@start, $deadline, $arg->{input_limit} );
+        _release_gate( $arg->{workers}, \@ready, \@start, $deadline, $arg->{input_limit}, $arg->{before_release} );
         return _join_controllers($threads);
     }
 
     my $pids = _fork_controllers( $arg->{workers}, \@arguments, \@record );
-    _release_gate( $arg->{workers}, \@ready, \@start, $deadline, $arg->{input_limit} );
+    _release_gate( $arg->{workers}, \@ready, \@start, $deadline, $arg->{input_limit}, $arg->{before_release} );
     return _wait_controllers( $pids, \@record, $arg->{output_limit} * 6 + 8_192 );
 }
 
