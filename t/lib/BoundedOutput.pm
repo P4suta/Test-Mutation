@@ -60,7 +60,11 @@ sub PRINT ( $self, @values ) {
 }
 
 sub PRINTF ( $self, $format, @values ) {
-    return $self->PRINT( sprintf $format, @values );
+    die "captured $self->{stream} is closed\n" if $self->{closed};
+    my $content = sprintf $format, @values;
+    $content = Encode::encode( 'UTF-8', $content )
+      if defined $self->{layer} && $self->{layer} =~ /encoding[(]UTF-8[)]/i;
+    return $self->{capture}->_append( $self->{stream}, $content );
 }
 
 sub WRITE ( $self, $content, $length, $offset = 0 ) {
