@@ -78,7 +78,7 @@ verify_axioms( 'Contracts', 'Measurement',
 capture_rules('BoundedProcessCaptureRules');
 checked('BoundedProcessCapture');
 verify_axioms( 'BoundedProcessCaptureContracts', 'BoundedProcessCapture',
-    qw(sharedBudgetConserved retainedBytesWithinBudget discardedReadReportsOverflow overflowStopsRetention stableSignalObservationDeliversOnce clearedSignalObservationRearms unconfirmedCaptureHasNoSignalTarget reapedCaptureHasNoSignalTarget observedExitHasNoCleanupTarget stopTargetsOwnedGroup confirmedStartupTargetsOwnedGroup unconfirmedStartupTargetsExactSupervisor startupRegistersBeforeSignals failedStartupReapsSupervisor deadlinesUseMonotonicTime cleanupDrainHasFiniteBound startupHandshakeHasFiniteWait boundedReapUsesNonblockingPolling boundedReapUsesMonotonicTime interruptedReapStillChecksDeadline startupObservationUsesSharedDeadline startupSignalFailureRemainsRetryable startupFailureUsesSharedDeadline capturePhasesShareOperationDeadline finishUsesSharedDeadline activeExitUsesSharedDeadline everyCleanupPathUsesBoundedReap registeredStartupBeginsSupervision workerStatusPreservesLifetimeToken workerStatusStartsGroupStop groupStopPrecedesSupervisorReap descendantCleanupRetainsControlReader workerSignalsRequireSupervisorMediation groupOnlyStopMissesDetachedDescendant adoptedDescendantIsDirectChild drainedCustodyHasNoDirectChild ownershipConfirmationStartsWorker treeStopRequestsSupervisor treeStopDrainsDescendants descendantDrainPublishesStatus treeStatusPrecedesSupervisorReap)
+    qw(sharedBudgetConserved retainedBytesWithinBudget discardedReadReportsOverflow overflowStopsRetention stableSignalObservationDeliversOnce clearedSignalObservationRearms observerUsesDetachedSnapshot unconfirmedCaptureHasNoSignalTarget reapedCaptureHasNoSignalTarget observedExitHasNoCleanupTarget stopTargetsOwnedGroup confirmedStartupTargetsOwnedGroup unconfirmedStartupTargetsExactSupervisor startupRegistersBeforeSignals failedStartupReapsSupervisor deadlinesUseMonotonicTime cleanupDrainHasFiniteBound startupHandshakeHasFiniteWait boundedReapUsesNonblockingPolling boundedReapUsesMonotonicTime interruptedReapStillChecksDeadline startupObservationUsesSharedDeadline startupSignalFailureRemainsRetryable startupFailureUsesSharedDeadline capturePhasesShareOperationDeadline finishUsesSharedDeadline activeExitUsesSharedDeadline everyCleanupPathUsesBoundedReap registeredStartupBeginsSupervision workerStatusPreservesLifetimeToken workerStatusStartsGroupStop groupStopPrecedesSupervisorReap descendantCleanupRetainsControlReader workerSignalsRequireSupervisorMediation groupOnlyStopMissesDetachedDescendant adoptedDescendantIsDirectChild drainedCustodyHasNoDirectChild ownershipConfirmationStartsWorker treeStopRequestsSupervisor treeStopDrainsDescendants descendantReapIterationsStayBounded descendantEintrRetriesStayBounded descendantProcReadsStayBounded descendantPidValidationStaysBounded descendantSignalIterationsStayBounded descendantDrainPublishesStatus treeStatusPrecedesSupervisorReap)
 );
 windows_capture_rules('BoundedWindowsProcessCaptureRules');
 checked('BoundedWindowsProcessCapture');
@@ -147,19 +147,28 @@ for my $case (
 
 my $capture_declaration = declarations('BoundedProcessCapture.lean');
 for my $case (
-    [ OverRetainedCaptureRead     => 'readConservesSharedBudget',    'overflowStopsRetention' ],
-    [ GrowingCaptureBudget        => 'readConservesSharedBudget',    'overflowStopsRetention' ],
-    [ MissedCaptureOverflow       => 'discardedReadReportsOverflow', 'overflowStopsRetention' ],
-    [ RepeatedCaptureSignal       => 'stableSignalObservationDeliversOnce' ],
-    [ UnrearmedCaptureSignal      => 'clearedSignalObservationRearms' ],
-    [ MisplacedCaptureSignalRearm => 'clearedSignalObservationRearms' ],
-    [ PositiveCaptureGroup        => 'stopTargetsOwnedGroup', 'confirmedStartupTargetsOwnedGroup' ],
-    [ UnconfirmedCaptureGroup     => 'unconfirmedCaptureHasNoSignalTarget' ],
-    [ ReapedCaptureGroup          => 'reapedCaptureHasNoSignalTarget' ],
-    [ ObservedExitAsActiveCapture => 'observedExitHasNoCleanupTarget' ],
-    [ LateCaptureRegistration     => 'startupRegistersBeforeSignals', 'registeredStartupBeginsSupervision' ],
-    [ StartupConfirmedChild       => 'confirmedStartupTargetsOwnedGroup' ],
-    [ StartupUnconfirmedGroup     => 'unconfirmedStartupTargetsExactSupervisor' ],
+    [ AliasedCaptureObserverSnapshot => 'observerUsesDetachedSnapshot' ],
+    [
+        UnboundedDescendantReapIteration => 'descendantReapIterationsStayBounded',
+        'descendantEintrRetriesStayBounded', 'treeStopDrainsDescendants'
+    ],
+    [ UnboundedDescendantEintrRetry      => 'descendantEintrRetriesStayBounded',     'treeStopDrainsDescendants' ],
+    [ UnboundedDescendantProcRead        => 'descendantProcReadsStayBounded',        'treeStopDrainsDescendants' ],
+    [ UnboundedDescendantPidValidation   => 'descendantPidValidationStaysBounded',   'treeStopDrainsDescendants' ],
+    [ UnboundedDescendantSignalIteration => 'descendantSignalIterationsStayBounded', 'treeStopDrainsDescendants' ],
+    [ OverRetainedCaptureRead            => 'readConservesSharedBudget',             'overflowStopsRetention' ],
+    [ GrowingCaptureBudget               => 'readConservesSharedBudget',             'overflowStopsRetention' ],
+    [ MissedCaptureOverflow              => 'discardedReadReportsOverflow',          'overflowStopsRetention' ],
+    [ RepeatedCaptureSignal              => 'stableSignalObservationDeliversOnce' ],
+    [ UnrearmedCaptureSignal             => 'clearedSignalObservationRearms' ],
+    [ MisplacedCaptureSignalRearm        => 'clearedSignalObservationRearms' ],
+    [ PositiveCaptureGroup               => 'stopTargetsOwnedGroup', 'confirmedStartupTargetsOwnedGroup' ],
+    [ UnconfirmedCaptureGroup            => 'unconfirmedCaptureHasNoSignalTarget' ],
+    [ ReapedCaptureGroup                 => 'reapedCaptureHasNoSignalTarget' ],
+    [ ObservedExitAsActiveCapture        => 'observedExitHasNoCleanupTarget' ],
+    [ LateCaptureRegistration            => 'startupRegistersBeforeSignals', 'registeredStartupBeginsSupervision' ],
+    [ StartupConfirmedChild              => 'confirmedStartupTargetsOwnedGroup' ],
+    [ StartupUnconfirmedGroup            => 'unconfirmedStartupTargetsExactSupervisor' ],
     [
         UnreapedStartupFailure => 'failedStartupReapsSupervisor',
         'startupFailureUsesSharedDeadline',
@@ -198,11 +207,14 @@ for my $case (
         StatusBeforeDescendantDrain => 'treeStopDrainsDescendants',
         'descendantDrainPublishesStatus', 'descendantCleanupRetainsControlReader'
     ],
-    [ GroupTargetedDescendantCleanup => 'treeStopDrainsDescendants' ],
-    [ IncompleteDescendantDrain      => 'treeStopDrainsDescendants' ],
-    [ BlockingDescendantDrain        => 'treeStopDrainsDescendants' ],
-    [ WallClockDescendantDrain       => 'treeStopDrainsDescendants' ],
-    [ UnconfirmedCaptureSubreaper    => 'treeStopRequestsSupervisor' ],
+    [
+        GroupTargetedDescendantCleanup => 'treeStopDrainsDescendants',
+        'descendantSignalIterationsStayBounded'
+    ],
+    [ IncompleteDescendantDrain   => 'treeStopDrainsDescendants' ],
+    [ BlockingDescendantDrain     => 'treeStopDrainsDescendants' ],
+    [ WallClockDescendantDrain    => 'treeStopDrainsDescendants' ],
+    [ UnconfirmedCaptureSubreaper => 'treeStopRequestsSupervisor' ],
   )
 {
     my ( $variant, @obligations ) = @$case;

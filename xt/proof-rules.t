@@ -618,14 +618,11 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
             'Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() )', 'Time::HiRes::time()',
             qr/descendantDrainUsesMonotonicDeadline : Bool := false/,       '_remaining'
         ],
-        [ '_remaining( $deadline );', q{}, qr/descendantReapIterationChecksDeadline : Bool := false/, '_reap_exited' ],
+        [ '_remaining($deadline);', q{}, qr/descendantReapIterationChecksDeadline : Bool := false/, '_reap_exited' ],
+        [ '_remaining($deadline);', q{}, qr/descendantProcReadIterationChecksDeadline : Bool := false/, '_read_proc' ],
+        [ '_remaining($deadline);', q{}, qr/descendantPidValidationChecksDeadline : Bool := false/,     '_children' ],
         [
-            '_remaining( $deadline );',                                    q{},
-            qr/descendantProcReadIterationChecksDeadline : Bool := false/, '_read_proc'
-        ],
-        [ '_remaining( $deadline );', q{}, qr/descendantPidValidationChecksDeadline : Bool := false/, '_children' ],
-        [
-            '_remaining( $deadline );',                                  q{},
+            '_remaining($deadline);',                                    q{},
             qr/descendantSignalIterationChecksDeadline : Bool := false/, 'reap_descendants_until'
         ],
       )

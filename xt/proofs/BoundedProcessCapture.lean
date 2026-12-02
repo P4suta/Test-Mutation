@@ -84,6 +84,9 @@ theorem clearedSignalObservationRearms :
     first.2 + cleared.2 + rearmed.2 = 2 := by
   simp [signalRequestStep, clearedSignalRearms]
 
+theorem observerUsesDetachedSnapshot : observerSnapshotDetached = true := by
+  simp [observerSnapshotDetached]
+
 structure ProcessNode where
   pid : Nat
   group : Nat
@@ -283,7 +286,10 @@ def treeStep : TreePhase → TreePhase
   | .stopRequested =>
       if workerStatusAfterExactWait && treeCleanupCannotBeBypassed &&
           descendantSignalsUseDirectChildren && descendantDrainWaitsForNoChildren &&
-          descendantDrainUsesNonblockingWait && descendantDrainUsesMonotonicDeadline then
+          descendantDrainUsesNonblockingWait && descendantDrainUsesMonotonicDeadline &&
+          descendantReapIterationChecksDeadline && descendantEintrRetryChecksDeadline &&
+          descendantProcReadIterationChecksDeadline && descendantPidValidationChecksDeadline &&
+          descendantSignalIterationChecksDeadline then
         .descendantsDrained
       else
         .failed
@@ -304,7 +310,25 @@ theorem treeStopRequestsSupervisor : treeStep .workerRunning = .stopRequested :=
 theorem treeStopDrainsDescendants : treeStep .stopRequested = .descendantsDrained := by
   simp [treeStep, workerStatusAfterExactWait, treeCleanupCannotBeBypassed,
     descendantSignalsUseDirectChildren, descendantDrainWaitsForNoChildren,
-    descendantDrainUsesNonblockingWait, descendantDrainUsesMonotonicDeadline]
+    descendantDrainUsesNonblockingWait, descendantDrainUsesMonotonicDeadline,
+    descendantReapIterationChecksDeadline, descendantEintrRetryChecksDeadline,
+    descendantProcReadIterationChecksDeadline, descendantPidValidationChecksDeadline,
+    descendantSignalIterationChecksDeadline]
+
+theorem descendantReapIterationsStayBounded : descendantReapIterationChecksDeadline = true := by
+  simp [descendantReapIterationChecksDeadline]
+
+theorem descendantEintrRetriesStayBounded : descendantEintrRetryChecksDeadline = true := by
+  simp [descendantEintrRetryChecksDeadline]
+
+theorem descendantProcReadsStayBounded : descendantProcReadIterationChecksDeadline = true := by
+  simp [descendantProcReadIterationChecksDeadline]
+
+theorem descendantPidValidationStaysBounded : descendantPidValidationChecksDeadline = true := by
+  simp [descendantPidValidationChecksDeadline]
+
+theorem descendantSignalIterationsStayBounded : descendantSignalIterationChecksDeadline = true := by
+  simp [descendantSignalIterationChecksDeadline]
 
 theorem descendantDrainPublishesStatus : treeStep .descendantsDrained = .statusPublished := by
   simp [treeStep, statusPublishedAfterDescendantDrain]

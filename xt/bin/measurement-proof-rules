@@ -63,6 +63,15 @@ sub altered_capture_tree ( $name, $before, $after ) {
     return $altered;
 }
 
+sub altered_capture_tree_scope ( $name, $scope, $before, $after ) {
+    my $altered = $capture_tree_source;
+    my $start   = index $altered, "sub $scope {";
+    my $at      = index $altered, $before, $start;
+    die "expected scoped capture tree source change for $name" if $start < 0 || $at < 0;
+    substr $altered, $at, length($before), $after;
+    return $altered;
+}
+
 sub misplaced_capture_signal_rearm () {
     my $altered       = $capture_source;
     my $rearm         = 'delete $state->{requested_signal};';
@@ -321,6 +330,15 @@ for my $case (
 
 write_capture_rules( 'MisplacedCaptureSignalRearm', misplaced_capture_signal_rearm() );
 
+my $aliased_observer = $capture_source;
+my $snapshot_copy    = 'my ( $stdout, $stderr ) = @{$bytes}{qw(stdout stderr)};';
+$aliased_observer =~ s/\Q$snapshot_copy\E// or die 'expected observer snapshot copy';
+my $snapshot_call = '$observe->( $stdout, $stderr )';
+my $aliased_call  = '$observe->( @{$bytes}{qw(stdout stderr)} )';
+$aliased_observer =~ s/\Q$snapshot_call\E/$aliased_call/
+  or die 'expected observer snapshot call';
+write_capture_rules( 'AliasedCaptureObserverSnapshot', $aliased_observer );
+
 my $late_registration = $capture_source;
 my $registration      = '$ACTIVE{$pid} = { owner => $$, capture => $capture };';
 $late_registration =~ s/\Q$registration\E// or die 'expected startup registration';
@@ -330,6 +348,27 @@ die 'expected startup signal restoration' if $registration_start < 0 || $registr
 substr $late_registration, $registration_at, length('_restore_start_signals($capture);'),
   "_restore_start_signals(\$capture); $registration";
 write_capture_rules( 'LateCaptureRegistration', $late_registration );
+
+for my $case (
+    [ UnboundedDescendantReapIteration   => '_reap_exited' ],
+    [ UnboundedDescendantProcRead        => '_read_proc' ],
+    [ UnboundedDescendantPidValidation   => '_children' ],
+    [ UnboundedDescendantSignalIteration => 'reap_descendants_until' ],
+  )
+{
+    my ( $name, $scope ) = @$case;
+    write_capture_rules( $name, $capture_source,
+        altered_capture_tree_scope( $name, $scope, '_remaining($deadline);', q{} ) );
+}
+
+my $unbounded_eintr = altered_capture_tree_scope(
+    'UnboundedDescendantEintrRetry',              '_reap_exited',
+    'my $waited = waitpid -1, POSIX::WNOHANG();', 'RETRY: my $waited = waitpid -1, POSIX::WNOHANG();'
+);
+my $eintr_retry = 'next                                 if $waited < 0 && $! == Errno::EINTR();';
+$unbounded_eintr =~ s/\Q$eintr_retry\E/goto RETRY                           if \$waited < 0 && \$! == Errno::EINTR();/
+  or die 'expected descendant EINTR retry';
+write_capture_rules( 'UnboundedDescendantEintrRetry', $capture_source, $unbounded_eintr );
 
 for my $case (
     [ GroupTargetedDescendantCleanup => "CORE::kill 'KILL', \$pid",     "CORE::kill 'KILL', -\$pid" ],

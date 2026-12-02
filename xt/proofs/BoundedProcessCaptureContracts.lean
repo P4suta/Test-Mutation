@@ -33,6 +33,9 @@ example :
     first.2 + cleared.2 + rearmed.2 = 2 :=
   clearedSignalObservationRearms
 
+example : observerSnapshotDetached = true :=
+  observerUsesDetachedSnapshot
+
 example (pid limit : Int) :
     ownedGroup pid limit false false = none :=
   unconfirmedCaptureHasNoSignalTarget pid limit
@@ -152,6 +155,21 @@ example : treeStep .workerRunning = .stopRequested :=
 example : treeStep .stopRequested = .descendantsDrained :=
   treeStopDrainsDescendants
 
+example : descendantReapIterationChecksDeadline = true :=
+  descendantReapIterationsStayBounded
+
+example : descendantEintrRetryChecksDeadline = true :=
+  descendantEintrRetriesStayBounded
+
+example : descendantProcReadIterationChecksDeadline = true :=
+  descendantProcReadsStayBounded
+
+example : descendantPidValidationChecksDeadline = true :=
+  descendantPidValidationStaysBounded
+
+example : descendantSignalIterationChecksDeadline = true :=
+  descendantSignalIterationsStayBounded
+
 example : treeStep .descendantsDrained = .statusPublished :=
   descendantDrainPublishesStatus
 
@@ -164,6 +182,7 @@ example : treeStep .statusPublished = .supervisorReaped :=
 #print axioms BoundedProcessCapture.overflowStopsRetention
 #print axioms BoundedProcessCapture.stableSignalObservationDeliversOnce
 #print axioms BoundedProcessCapture.clearedSignalObservationRearms
+#print axioms BoundedProcessCapture.observerUsesDetachedSnapshot
 #print axioms BoundedProcessCapture.unconfirmedCaptureHasNoSignalTarget
 #print axioms BoundedProcessCapture.reapedCaptureHasNoSignalTarget
 #print axioms BoundedProcessCapture.observedExitHasNoCleanupTarget
@@ -197,5 +216,10 @@ example : treeStep .statusPublished = .supervisorReaped :=
 #print axioms BoundedProcessCapture.ownershipConfirmationStartsWorker
 #print axioms BoundedProcessCapture.treeStopRequestsSupervisor
 #print axioms BoundedProcessCapture.treeStopDrainsDescendants
+#print axioms BoundedProcessCapture.descendantReapIterationsStayBounded
+#print axioms BoundedProcessCapture.descendantEintrRetriesStayBounded
+#print axioms BoundedProcessCapture.descendantProcReadsStayBounded
+#print axioms BoundedProcessCapture.descendantPidValidationStaysBounded
+#print axioms BoundedProcessCapture.descendantSignalIterationsStayBounded
 #print axioms BoundedProcessCapture.descendantDrainPublishesStatus
 #print axioms BoundedProcessCapture.treeStatusPrecedesSupervisorReap
