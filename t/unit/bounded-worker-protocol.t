@@ -5,6 +5,7 @@ use File::Temp  ();
 use Time::HiRes ();
 use lib 't/lib';
 use BoundedWorkerProtocol qw(await_worker_start run_bounded_workers);
+use Capability;
 
 if ( @ARGV && $ARGV[0] eq 'worker' ) {
     my ( undef, $mode, $delay ) = @ARGV;
@@ -77,7 +78,7 @@ subtest 'one deadline stops a worker that never finishes' => sub {
 };
 
 subtest 'a failed ready-state inspection still reaps its worker' => sub {
-    skip_all 'the process liveness probe requires POSIX' if $^O eq 'MSWin32';
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'the process liveness probe requires POSIX' ) or return;
     my $directory = File::Temp::tempdir( CLEANUP => 1 );
     my $marker    = "$directory/worker.pid";
     my $pending   = worker('record');
