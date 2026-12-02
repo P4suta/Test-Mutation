@@ -2,6 +2,24 @@ import Measurement
 
 open Measurement
 
+example [DecidableEq α] (point : α) (runs : List (Finset α)) :
+    point ∈ compactCoverage runs ↔ ∃ run ∈ runs, point ∈ run :=
+  compactCoverageMembership point runs
+
+example [DecidableEq α] (left right : Finset α) :
+    coverageMerge left right = coverageMerge right left :=
+  coverageMergeCommutative left right
+
+example [DecidableEq α] (left middle right : Finset α) :
+    coverageMerge (coverageMerge left middle) right = coverageMerge left (coverageMerge middle right) :=
+  coverageMergeAssociative left middle right
+
+example [DecidableEq α] (witness : Finset α) : coverageMerge witness witness = witness :=
+  coverageMergeIdempotent witness
+
+example (runs : List α) : compactedRunCount runs ≤ 1 :=
+  compactedRunCountBound runs
+
 example (observations : List α) (width : Nat) (positive : 0 < width)
     (conclude : List α → β) :
     conclude (interleave observations.length width (shard observations width)) =
@@ -77,3 +95,8 @@ example (error noChild : Int) (nonzero : noChild ≠ 0) (listing : List Int) :
 #print axioms Measurement.liveCommandFallback
 #print axioms Measurement.confirmedAdoptedChild
 #print axioms Measurement.exhaustedChildWait
+#print axioms Measurement.compactCoverageMembership
+#print axioms Measurement.coverageMergeCommutative
+#print axioms Measurement.coverageMergeAssociative
+#print axioms Measurement.coverageMergeIdempotent
+#print axioms Measurement.compactedRunCountBound
