@@ -105,9 +105,11 @@ sub _validate (%arg) {
     Carp::croak("a command is required\n")               if ref $arg{command} ne 'ARRAY' || !@{ $arg{command} };
     Carp::croak("a positive output limit is required\n") if !$arg{output_limit}          || $arg{output_limit} <= 0;
     Carp::croak("a positive timeout is required\n")      if !$arg{timeout}               || $arg{timeout} <= 0;
-    my $input = defined $arg{input} ? $arg{input} : q{};
-    Carp::croak("Windows capture input must contain bytes\n")                if utf8::is_utf8($input);
-    Carp::croak("Windows capture input exceeds ${INPUT_LIMIT}-byte limit\n") if length($input) > $INPUT_LIMIT;
+    my $input = $arg{input};
+    Carp::croak("Windows capture input must contain bytes\n")
+      if defined $input && utf8::is_utf8($input);
+    Carp::croak("Windows capture input exceeds ${INPUT_LIMIT}-byte limit\n")
+      if defined $input && length($input) > $INPUT_LIMIT;
     Carp::croak("on_start must be code\n") if defined $arg{on_start} && ref $arg{on_start} ne 'CODE';
     return $input;
 }
