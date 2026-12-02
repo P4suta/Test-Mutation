@@ -1557,6 +1557,8 @@ sub windows_observation_rules ( $witness_source, $lease_source, $windows_source,
     my $close               = body( $pool,    '_close_streams' );
     my $resolve             = body( $shim,    '_write_native_record_directory' );
     my $marker              = body( $shim,    '_native_marker_identity' );
+    my $marker_read         = body( $shim,    '_native_marker_read' );
+    my $marker_close        = body( $shim,    '_native_marker_close' );
     my %rule                = (
         markerReferenceCounted => in_order( $build, '++$self->owners->{$self->path};', 'return;' ),
         lastOwnerRemovesMarker => in_order(
@@ -1636,10 +1638,14 @@ sub windows_observation_rules ( $witness_source, $lease_source, $windows_source,
           )
           && in_order(
             $marker,
-            'my$count=sysread$marker,my$identity,128;',
-            'my$extra=defined$count&&$count<128?sysread$marker,my$discard,1:undef;',
+            'my$count=_native_marker_read($marker,\$identity,128);',
+            'my$extra=defined$count&&$count<128?_native_marker_read($marker,\$discard,1):undef;',
+            'my$closed=_native_marker_close($marker);',
+            'returnif!$closed||!defined$count||!$count||$count>=128||!defined$extra||$extra;',
             'return$identity=~/\\A(\\d+-\\d+)\\z/?$1:undef;'
-          ),
+          )
+          && index( $marker_read,  'returnsysread$marker,${$buffer},$length;' ) >= 0
+          && index( $marker_close, 'returnclose$marker;' ) >= 0,
     );
     return join "\n",
       map { _boolean_rule( $_, $rule{$_} ) }
