@@ -118,7 +118,7 @@ subtest 'a native marker requires one complete bounded read and a successful clo
     {
         no warnings 'redefine';
         my $reads = 0;
-        local *Test::Mutation::Shim::_native_marker_read = sub {    ## no critic (Subroutines::ProtectPrivateSubs)
+        local *Test::Mutation::Shim::_native_marker_read = sub {    ## no critic (Subroutines::ProtectPrivateSubs Variables::ProtectPrivateVars)
             $reads++;
             return;
         };
@@ -128,7 +128,7 @@ subtest 'a native marker requires one complete bounded read and a successful clo
     {
         no warnings 'redefine';
         my $reads = 0;
-        local *Test::Mutation::Shim::_native_marker_read = sub {    ## no critic (Subroutines::ProtectPrivateSubs)
+        local *Test::Mutation::Shim::_native_marker_read = sub {    ## no critic (Subroutines::ProtectPrivateSubs Variables::ProtectPrivateVars)
             my ( undef, $buffer ) = @_;
             $reads++;
             if ( $reads == 1 ) {
@@ -142,7 +142,7 @@ subtest 'a native marker requires one complete bounded read and a successful clo
     }
     {
         no warnings 'redefine';
-        local *Test::Mutation::Shim::_native_marker_close = sub {    ## no critic (Subroutines::ProtectPrivateSubs)
+        local *Test::Mutation::Shim::_native_marker_close = sub {    ## no critic (Subroutines::ProtectPrivateSubs Variables::ProtectPrivateVars)
             CORE::close( $_[0] );
             return 0;
         };

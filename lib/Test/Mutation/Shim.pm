@@ -614,12 +614,23 @@ sub _write_native_record_directory {
 
 sub _native_marker_identity {
     my ($path) = @_;
-    open my $marker, '<:raw', $path or return;
-    my $count  = sysread $marker, my $identity, 128;
-    my $extra  = defined $count && $count < 128 ? sysread $marker, my $discard, 1 : undef;
-    my $closed = close $marker;
+    open my $marker, '<:raw', $path or return;    ## no critic (InputOutput::RequireBriefOpen)
+    my ( $identity, $discard );
+    my $count  = _native_marker_read( $marker, \$identity, 128 );
+    my $extra  = defined $count && $count < 128 ? _native_marker_read( $marker, \$discard, 1 ) : undef;
+    my $closed = _native_marker_close($marker);
     return if !$closed || !defined $count || !$count || $count >= 128 || !defined $extra || $extra;
     return $identity =~ /\A(\d+-\d+)\z/ ? $1 : undef;
+}
+
+sub _native_marker_read {
+    my ( $marker, $buffer, $length ) = @_;
+    return sysread $marker, ${$buffer}, $length;
+}
+
+sub _native_marker_close {
+    my ($marker) = @_;
+    return close $marker;
 }
 
 sub _write_key {
