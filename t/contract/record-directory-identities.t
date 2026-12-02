@@ -76,7 +76,7 @@ mkdir "$work/records" or die "create records: $!";
             $^E = 5;    ## no critic (RequireLocalizedPunctuationVars)
             return 0;
         }
-        open $owner, '<', $file or die "open mock handle: $!";
+        sysopen $owner, $task, Fcntl::O_RDONLY() or die "open mock handle: $!";
         $descriptor = fileno $owner;
         return 1;
     };

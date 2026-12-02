@@ -595,6 +595,8 @@ sub _write_native_record_directory {
     closedir $hints;
     my ( %directories, @handles );
     for my $number (@numbers) {
+        my $expected = _native_marker_identity("$records/handle-$number");
+        next unless defined $expected;
         next unless Win32API::File::GetFileType($number) == Win32API::File::FILE_TYPE_DISK();
         my $handle = Symbol::gensym();
         next unless Win32API::File::OsFHandleOpen( $handle, $number, 'rb' );
@@ -602,11 +604,22 @@ sub _write_native_record_directory {
         my @stat = stat $handle;
         next unless @stat && -d _ && $stat[1];
         my $key = join '-', @stat[ 0, 1 ];
+        next unless $key eq $expected;
         $directories{$key} = 1 if -d "$records/$key";
     }
     my @keys = keys %directories;
     return unless @keys == 1;
     return _write_key( $reply, $keys[0] );
+}
+
+sub _native_marker_identity {
+    my ($path) = @_;
+    open my $marker, '<:raw', $path or return;
+    my $count  = sysread $marker, my $identity, 128;
+    my $extra  = defined $count && $count < 128 ? sysread $marker, my $discard, 1 : undef;
+    my $closed = close $marker;
+    return if !$closed || !defined $count || !$count || $count >= 128 || !defined $extra || $extra;
+    return $identity =~ /\A(\d+-\d+)\z/ ? $1 : undef;
 }
 
 sub _write_key {

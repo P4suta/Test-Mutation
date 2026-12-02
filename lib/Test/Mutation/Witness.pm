@@ -234,11 +234,22 @@ sub native_handle ($directory) {
     my $inherit = Win32API::File::HANDLE_FLAG_INHERIT();
     Win32API::File::SetHandleInformation( $native, $inherit, $inherit )
       or Test::Mutation::Error::raise( 'test-streams-unset', reason => "$^E" );
-    my $work = Test::Mutation::Tree::parent( Test::Mutation::Tree::parent($directory) );
-    my $hint = "$work/records/handle-$native";
-    sysopen my $marker, $hint, Fcntl::O_WRONLY() | Fcntl::O_CREAT(), oct '600'
+    my @identity = stat $handle;
+    Test::Mutation::Error::raise( 'test-streams-unset', reason => 'the directory handle has no stable identity' )
+      unless @identity && $identity[1];
+    my $published = join '-', @identity[ 0, 1 ];
+    my $work      = Test::Mutation::Tree::parent( Test::Mutation::Tree::parent($directory) );
+    my $hint      = "$work/records/handle-$native";
+    my $lease;
+    sysopen my $marker, $hint, Fcntl::O_WRONLY() | Fcntl::O_CREAT() | Fcntl::O_TRUNC(), oct '600'
       or Test::Mutation::Error::raise( 'file-unwritable', path => $hint, reason => "$!" );
-    my $lease = Test::Mutation::Witness::MarkerLease->new( path => $hint, owners => \%MARKER_OWNERS );
+    $lease = Test::Mutation::Witness::MarkerLease->new( path => $hint, owners => \%MARKER_OWNERS );
+    my $written = syswrite $marker, $published, length $published;
+    Test::Mutation::Error::raise(
+        'file-unwritable',
+        path   => $hint,
+        reason => defined $written ? "wrote $written of " . length($published) . ' bytes' : "$!"
+    ) unless defined $written && $written == length $published;
     close $marker or Test::Mutation::Error::raise( 'file-unclosable', path => $hint, reason => "$!" );
     $HANDLE_LEASE{$handle} = $lease;
     return wantarray ? ( $handle, $native ) : $handle;

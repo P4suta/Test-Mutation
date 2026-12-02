@@ -155,21 +155,36 @@ PERL
         mkdir "$root/$directory" or die "create $directory: $!";
     }
     write_file( "$root/file", 'ordinary file' );
-    write_file( "$root/records/handle-$_", q{} ) for 0, 1;
+    my %identity = (
+        first        => '7-101',
+        second       => '7-102',
+        unregistered => '7-103',
+        file         => '7-104',
+        zero         => '7-0',
+        pipe         => '7-101',
+        stale        => '7-101',
+    );
     my @cases = ( [ 'first,first', '7-101' ], [ 'first,second', undef ], [ 'stale,pipe', undef ], );
     for my $invalid (qw(pipe stale file zero unregistered)) {
         push @cases, [ "$invalid,first", '7-101' ], [ "first,$invalid", '7-101' ];
     }
+    push @cases, [ 'first,first', undef, [ '7-102',     '7-102' ],     'reused marker numbers' ];
+    push @cases, [ 'first,first', undef, [ 'malformed', 'malformed' ], 'malformed marker identities' ];
+    my $sequence = 0;
     for my $case (@cases) {
-        my ( $roles, $wanted ) = @$case;
-        my $reply = "$root/reply-$roles";
+        my ( $roles, $wanted, $markers, $label ) = @$case;
+        my @roles = split /,/, $roles;
+        $markers ||= [ map { $identity{$_} } @roles ];
+        write_file( "$root/records/handle-$_", $markers->[$_] ) for 0, 1;
+        my $reply = "$root/reply-" . $sequence++;
         my $run   = run_bare(
             root => $root,
             env  => { CANDIDATE_HANDLES => $roles },
             args => [ "-I$root", '-MHandleFixture', $script, '--native-record-directory', "$root/records", $reply ]
         );
-        is $run->{status}, defined($wanted) ? 0 : 1, "$roles gives the expected resolver status" or diag $run->{stderr};
-        is scalar reply_bytes($reply), $wanted,      "$roles publishes only an unambiguous registered directory";
+        $label ||= $roles;
+        is $run->{status}, defined($wanted) ? 0 : 1, "$label gives the expected resolver status" or diag $run->{stderr};
+        is scalar reply_bytes($reply), $wanted,      "$label publishes only an unambiguous registered directory";
     }
 };
 
