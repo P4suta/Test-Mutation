@@ -4,18 +4,22 @@ use lib 't/lib';
 use BoundedWindowsProcessCapture ();
 use Encode                       ();
 
+## no critic (Modules::RequireFilenameMatchesPackage)
 {
+
     package Local::OrderedEnvironment;
 
-    sub TIEHASH ( $class, $pairs ) { return bless { pairs => $pairs, index => 0 }, $class }
-    sub FIRSTKEY ($self) { $self->{index} = 0; return $self->{pairs}[0][0] }
-    sub NEXTKEY ( $self, $previous ) { return $self->{pairs}[ ++$self->{index} ][0] }
+    sub TIEHASH  ( $class, $pairs )   { return bless { pairs => $pairs, index => 0 }, $class }
+    sub FIRSTKEY ($self)              { $self->{index} = 0; return $self->{pairs}[0][0] }
+    sub NEXTKEY  ( $self, $previous ) { return $self->{pairs}[ ++$self->{index} ][0] }
+
     sub FETCH ( $self, $key ) {
         for my $pair ( $self->{pairs}->@* ) { return $pair->[1] if $pair->[0] eq $key }
         return;
     }
     sub SCALAR ($self) { return scalar $self->{pairs}->@* }
 }
+## use critic
 
 sub Local::ReadyWindowsStreams::read_stream ( $self, $index ) {
     ++$self->{reads}[$index];

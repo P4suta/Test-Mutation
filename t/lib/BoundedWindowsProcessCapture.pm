@@ -44,10 +44,11 @@ sub _command_line ($command) {
 sub _launch_arguments ( $command, $cwd, $environment ) {
     $cwd = _characters($cwd);
     my %variables = map { uc( _characters($_) ) => _characters( $ENV{$_} ) } grep { defined $ENV{$_} } keys %ENV;
-    my @changes = map {
-        my $value = $environment->{$_};
-        [ uc( _characters($_) ), defined $value ? _characters($value) : undef ]
-    } keys %$environment;
+    my @changes;
+    for my $key ( keys %$environment ) {
+        my $value = $environment->{$key};
+        push @changes, [ uc( _characters($key) ), defined $value ? _characters($value) : undef ];
+    }
     for my $change (@changes) {
         delete $variables{ $change->[0] } if !defined $change->[1];
     }
