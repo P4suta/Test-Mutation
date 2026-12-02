@@ -263,6 +263,7 @@ subtest 'the interpreter key requires the binary and configuration of the Perl t
         write_file( $program, "#!$perl\nexec {q{$perl}} q{$perl}, \@ARGV or die \$!;\n" );
         chmod oct '755', $program or die $!;
     }
+    $program = Cwd::abs_path($program);
     my $probe =
       Test::Mutation::Pool::capture( [ $program, '-MConfig', '-e', 'print $^X, "\0", Config::config_sh()' ], $scratch );
     is [ $probe->@{qw(exit signal errors)} ], [ 0, 0, q{} ],
