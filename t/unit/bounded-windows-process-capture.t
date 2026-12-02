@@ -53,6 +53,18 @@ my $timeout = capture_windows_process(
 );
 is $timeout->{timed_out}, 1, 'the deadline ends a quiet Windows job';
 
+subtest 'omitted stdin does not require writable temporary storage' => sub {
+    my $unavailable = File::Temp::tempdir( CLEANUP => 1 ) . '/missing';
+    local @ENV{qw(TEMP TMP)} = ( $unavailable, $unavailable );
+    my $without_input = capture_windows_process(
+        command      => [ $^X, '-e', 'print eof(STDIN) ? q{eof} : q{open}' ],
+        cwd          => Cwd::getcwd(),
+        output_limit => 64,
+        timeout      => 5,
+    );
+    is $without_input->{stdout}, 'eof', 'the absent input stream reads EOF from the null device';
+};
+
 subtest 'native cwd bytes combine with Unicode relative search paths' => sub {
     require Win32;
     my $page = 'cp' . Win32::GetACP();
