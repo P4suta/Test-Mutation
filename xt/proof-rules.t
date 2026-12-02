@@ -142,6 +142,12 @@ subtest 'a lost child wake cannot block reobservation' => sub {
       or die 'missing bounded child observation wait';
     like ProofRules::lean( \%changed ), qr/def lostWakeObservationBounded : Bool := false/,
       'an unbounded readiness wait reaches the lost-wake counterexample';
+
+    %changed = %source;
+    $changed{'Pool/Posix'} =~ s/\$events->can_read\(\$CHILD_OBSERVATION_INTERVAL\)/\$events->can_read(); $&/
+      or die 'missing bounded child observation wait';
+    like ProofRules::lean( \%changed ), qr/def lostWakeObservationBounded : Bool := false/,
+      'an unbounded wait before the bounded wait reaches the lost-wake counterexample';
 };
 
 subtest 'the POSIX handler reaches its checked recipient before relaying the signal' => sub {
