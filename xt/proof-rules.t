@@ -710,6 +710,24 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
       'native release shares one deadline across callback and streams';
     like $windows_rules, qr/def quiesceFailureRetainsStorage : Bool := true/,
       'failed quiescence closes the Job and retains callback storage';
+    like $windows_rules, qr/def captureSuccessReleasesOwner : Bool := true/,
+      'successful capture releases native ownership explicitly';
+    like $windows_rules, qr/def captureFailureReleasesOwner : Bool := true/,
+      'failed capture still attempts native ownership release';
+    like $windows_rules, qr/def captureFailurePreservesPrimary : Bool := true/,
+      'cleanup diagnostics do not replace the capture failure';
+    like $windows_rules, qr/def unregisterEventSurvivesIncompleteWait : Bool := true/,
+      'an incomplete callback wait keeps its completion event';
+    like $windows_rules, qr/def nativeReleaseReportsOwnership : Bool := true/,
+      'native release reports whether storage was freed';
+    like $windows_rules, qr/def explicitReleaseKeepsPointerUntilReleased : Bool := true/,
+      'explicit release keeps the Perl pointer while native ownership remains';
+    like $windows_rules, qr/def destructorDefersIncompleteRelease : Bool := true/,
+      'destruction moves incomplete cleanup to a native owner';
+    like $windows_rules, qr/def deferredRetryKeepsIncompleteOwner : Bool := true/,
+      'a failed deferred retry remains owned';
+    like $windows_rules, qr/def deferredRetryRunsAtLifecycleBoundaries : Bool := true/,
+      'later native lifecycle boundaries retry deferred cleanup';
 
     for my $case (
         [
@@ -733,6 +751,17 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
         [
             'perl',       '_cleanup_wait( $remaining, $cleanup_deadline )',
             '$remaining', qr/boundedStreamCleanup : Bool := false/
+        ],
+        [ 'perl', '$process->release;\n    return {', 'return {', qr/captureSuccessReleasesOwner : Bool := false/ ],
+        [
+            'perl',
+            'my $released = eval { $process->release; 1 };',
+            'my $released = 1;',
+            qr/captureFailureReleasesOwner : Bool := false/
+        ],
+        [
+            'perl',                                    'Carp::croak($primary);',
+            'Carp::croak(join q{}, @cleanup_errors);', qr/captureFailurePreservesPrimary : Bool := false/
         ],
         [
             'perl',
@@ -822,6 +851,49 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
       or die 'missing end_job native boundary';
     like dies { ProofRules::windows_capture_lean( $capture, $native, $unlinked ) }, qr/end_job native boundary/,
       'the Perl end_job method remains linked to whole-Job cleanup';
+
+    my $unreported_release = $native;
+    my $release_start      = index( $unreported_release, 'static DWORD\ntm_release' );
+    my $released_at        = index $unreported_release, '*released = TRUE;', $release_start;
+    die 'missing native release ownership result' if $release_start < 0 || $released_at < 0;
+    substr $unreported_release, $released_at, length('*released = TRUE;'), '*released = FALSE;';
+    like ProofRules::windows_capture_lean( $capture, $unreported_release, $xs ),
+      qr/nativeReleaseReportsOwnership : Bool := false/,
+      'release that frees storage without reporting completion reaches the formal rule';
+
+    my $closed_event = $native;
+    my $unregister   = index( $closed_event, 'static DWORD\ntm_unregister' );
+    my $timeout      = "if (waited == WAIT_TIMEOUT)\n        return ERROR_TIMEOUT;";
+    my $timeout_at   = index $closed_event, $timeout, $unregister;
+    die 'missing callback timeout' if $unregister < 0 || $timeout_at < 0;
+    substr $closed_event, $timeout_at, length($timeout),
+      "if (waited == WAIT_TIMEOUT) {\n        tm_close(process->unregister_event);\n        return ERROR_TIMEOUT;\n    }";
+    like ProofRules::windows_capture_lean( $capture, $closed_event, $xs ),
+      qr/unregisterEventSurvivesIncompleteWait : Bool := false/,
+      'closing an unsignaled unregister event reaches the formal rule';
+
+    my $dropped_retry = $native;
+    $dropped_retry =~ s/else\n            link = &process->cleanup_next;/else\n            *link = next;/
+      or die 'missing deferred cleanup retention';
+    like ProofRules::windows_capture_lean( $capture, $dropped_retry, $xs ),
+      qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
+      'dropping an incomplete deferred owner reaches the formal rule';
+
+    my $early_pointer_clear = $xs;
+    $early_pointer_clear =~
+      s/if \(released\)\n            sv_setiv\(SvRV\(object\), 0\);/if (!released)\n            sv_setiv(SvRV(object), 0);/
+      or die 'missing explicit release pointer guard';
+    like ProofRules::windows_capture_lean( $capture, $native, $early_pointer_clear ),
+      qr/explicitReleaseKeepsPointerUntilReleased : Bool := false/,
+      'clearing the pointer before release reaches the formal rule';
+
+    my $dropped_owner = $xs;
+    $dropped_owner =~
+      s/if \(!released\)\n            tm_defer_release\(process\);/if (released)\n            tm_defer_release(process);/
+      or die 'missing destructor deferred owner';
+    like ProofRules::windows_capture_lean( $capture, $native, $dropped_owner ),
+      qr/destructorDefersIncompleteRelease : Bool := false/,
+      'destruction without a deferred owner reaches the formal rule';
 };
 
 subtest 'Windows observation leases bind source lifetime and handle identity' => sub {
