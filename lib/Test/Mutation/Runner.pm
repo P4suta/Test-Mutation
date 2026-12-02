@@ -816,7 +816,7 @@ sub _prepare_work ($run) {
 }
 
 sub _standalone_shim_text ( $text, $package, $generation ) {
-    $text =~ s/^\Qpackage Test::Mutation::Shim::G$generation;\E(?=\r?$)/package $package;/m
+    $text =~ s{ ^ \Qpackage Test::Mutation::Shim::G$generation;\E (?=\r?$) }{package $package;}mx
       or die Test::Mutation::Message::text_of( 'shim-unprepared', generation => $generation ) . "\n";
     return $text;
 }

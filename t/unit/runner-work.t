@@ -161,7 +161,7 @@ subtest 'the standalone trace keeps its package with CRLF source' => sub {
         Test::Mutation::Runner::_prepare_work($run);
     }
     my $package = Test::Mutation::Witness::trace_package( $run->{work} );
-    like Test::Mutation::Source::read_bytes( "$run->{work}/trace.pl" ), qr/^package \Q$package\E;\r?$/m,
+    like Test::Mutation::Source::read_bytes("$run->{work}/trace.pl"), qr/^package \Q$package\E;\r?$/m,
       'the standalone resolver declares its path-bound package';
     ok $workspace->release(0), 'the workspace is releasable after generating the trace';
 };
