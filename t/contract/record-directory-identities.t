@@ -84,7 +84,7 @@ mkdir "$work/records" or die "create records: $!";
             $^E = 5;    ## no critic (RequireLocalizedPunctuationVars)
             return 0;
         }
-        sysopen $owner, $task, Fcntl::O_RDONLY() or die "open mock handle: $!";
+        sysopen $owner, $file, Fcntl::O_RDONLY() or die "open mock handle: $!";
         $descriptor = fileno $owner;
         return 1;
     };
@@ -103,8 +103,8 @@ mkdir "$work/records" or die "create records: $!";
     local $/ = undef;
     my $published_identity = <$published>;
     close $published or die "close published identity: $!";
-    is $published_identity, join( '-', ( stat $task )[ 0, 1 ] ),
-      'the candidate binds its number to the directory opened by the native handle';
+    is $published_identity, join( '-', ( stat $file )[ 0, 1 ] ),
+      'the candidate binds its number to the resource adopted by the mock';
     undef $owner;
     ok -f $hint, 'another owner keeps the shared candidate number registered';
     ok lives { Test::Mutation::Witness::release_native_handle($list_owner) },
