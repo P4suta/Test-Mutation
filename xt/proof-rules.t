@@ -1138,6 +1138,26 @@ subtest 'Windows observation leases bind source lifetime and handle identity' =>
             'next unless $key eq $expected;',
             '1 if $key eq $expected;', 'resolverValidatesMarkerIdentity'
         ],
+        [
+            BypassedMarkerReadPort => 'Shim',
+            'return sysread $marker, ${$buffer}, $length;',
+            'return 0;', 'resolverValidatesMarkerIdentity'
+        ],
+        [
+            BypassedMarkerClosePort => 'Shim',
+            'return close $marker;',
+            'return 1;', 'resolverValidatesMarkerIdentity'
+        ],
+        [
+            UncheckedZeroByteMarkerRead => 'Shim',
+            '!defined $count || !$count || $count >= 128',
+            '!defined $count || $count >= 128', 'resolverValidatesMarkerIdentity'
+        ],
+        [
+            UnboundedMarkerLookahead => 'Shim',
+            '_native_marker_read( $marker, \$discard, 1 )',
+            '_native_marker_read( $marker, \$discard, 128 )', 'resolverValidatesMarkerIdentity'
+        ],
       )
     {
         my ( $variant, $name, $before, $after, $rule ) = @$case;
