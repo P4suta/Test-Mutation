@@ -1,3 +1,4 @@
+import gzip
 import hashlib
 import json
 from email import policy
@@ -19,6 +20,8 @@ TOKEN = ":".join(["YASUNOBU", "a" * 32, "b" * 64])
 AUTHOR = "/author/YASUNOBU"
 PERMISSION = "/permission/Test::Mutation"
 MODULE = "/module/Test::Mutation"
+PACKAGE_INDEX = "/modules/02packages.details.txt.gz"
+PACKAGE_PATH = "Y/YA/YASUNOBU/" + FILENAME
 INDEXED = {
     "author": "YASUNOBU",
     "authorized": True,
@@ -36,6 +39,17 @@ INDEXED = {
         }
     ],
 }
+
+
+def package_index(version="0.001", path=PACKAGE_PATH):
+    return gzip.compress(
+        (
+            "File: 02packages.details.txt\n"
+            "Columns: package name, version, path\n"
+            "\n"
+            f"Test::Mutation {version} {path}\n"
+        ).encode()
+    )
 
 
 class Request(BaseHTTPRequestHandler):
@@ -91,7 +105,10 @@ class Pause(unittest.TestCase):
         self.archive.write_bytes(CONTENT)
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Request)
         self.server.requests = []
-        self.server.replies = {MODULE: (200, json.dumps(INDEXED).encode())}
+        self.server.replies = {
+            MODULE: (200, json.dumps(INDEXED).encode()),
+            PACKAGE_INDEX: (200, package_index()),
+        }
         thread = threading.Thread(
             target=self.server.serve_forever, kwargs={"poll_interval": 0.01}
         )
@@ -279,6 +296,43 @@ class Pause(unittest.TestCase):
             [(method, path) for method, path, _, _ in self.server.requests],
             [("GET", PUBLISHED), ("GET", MODULE)],
         )
+
+    def test_metacpan_match_requires_the_authoritative_main_package_index(self):
+        self.server.replies[PUBLISHED] = (200, CONTENT)
+        for version, path in [
+            ("0.000", PACKAGE_PATH),
+            ("0.001", "O/OT/OTHER/" + FILENAME),
+        ]:
+            with self.subTest(version=version, path=path):
+                self.server.requests.clear()
+                self.server.replies[PACKAGE_INDEX] = (
+                    200,
+                    package_index(version, path),
+                )
+                result = self.run_adapter("reconcile", self.archive, DIGEST)
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertEqual(
+                    [entry[1] for entry in self.server.requests],
+                    [PUBLISHED, MODULE, PACKAGE_INDEX],
+                )
+
+    def test_main_package_index_distinguishes_lag_from_invalid_data(self):
+        self.server.replies[PUBLISHED] = (200, CONTENT)
+        for response, code in [
+            ((404, b""), 3),
+            ((200, b"not gzip"), 1),
+            ((200, gzip.compress(b"not an index")), 1),
+            ((503, b"unavailable"), 1),
+        ]:
+            with self.subTest(status=response[0], code=code):
+                self.server.requests.clear()
+                self.server.replies[PACKAGE_INDEX] = response
+                result = self.run_adapter("reconcile", self.archive, DIGEST)
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertEqual(
+                    [entry[1] for entry in self.server.requests],
+                    [PUBLISHED, MODULE, PACKAGE_INDEX],
+                )
 
     def test_public_archive_waits_for_the_indexed_main_package(self):
         self.server.replies[PUBLISHED] = (200, CONTENT)
