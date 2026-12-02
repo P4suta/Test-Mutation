@@ -120,6 +120,9 @@ subtest 'the Windows adapter distinguishes launch failure from capture failure' 
         timeout      => 2,
     );
     is $missing->{exit}, 127, 'a launch failure retains the portable command-not-found status';
+    is $missing->{stderr}, substr( "exec missing.exe: start Windows capture: Windows error 2\n", 0, 32 ),
+      'a launch failure retains only the diagnostic prefix within the shared byte budget';
+    is $missing->{overflowed}, 1, 'a launch diagnostic beyond the shared byte budget reports overflow';
 
     local *BoundedWindowsProcessCapture::capture_windows_process = sub {
         die "Windows capture cleanup failed\n";
