@@ -192,6 +192,24 @@ subtest 'tree containment asks the supervisor to stop descendants before releasi
     close $request_writer or die "close cleanup request writer: $!\n" if defined fileno $request_writer;
 };
 
+subtest 'worker completion retains the supervisor control channel for descendant cleanup' => sub {
+    pipe my $control, my $request or die "create supervisor control pipe: $!\n";
+    my $worker = fork;
+    die "fork supervised worker: $!\n" if !defined $worker;
+    if ( !$worker ) {
+        close $control;
+        close $request;
+        POSIX::_exit(0);
+    }
+
+    my ( $status, $stopping ) = BoundedProcessCapture->can('_supervise_worker')->( $worker, $control );
+    is $status,   0, 'the supervisor retains the completed worker status';
+    is $stopping, 0, 'ordinary worker completion is not a stop request';
+    ok defined fileno $control, 'the control reader remains owned through descendant cleanup';
+    close $control or die "close supervisor control reader: $!\n" if defined fileno $control;
+    close $request or die "close supervisor control writer: $!\n";
+};
+
 subtest 'the deadline stops a quiet child' => sub {
     my ( $timed, $error );
     {
