@@ -1,0 +1,24 @@
+use v5.36;
+use Test2::V0;
+use lib 't/lib', 'xt/discovery/lib';
+use Discovery::Faults;
+
+my %state;
+is Discovery::Faults::_repeated_signal( \%state, 'TERM', 1, 0 ), 'TERM',
+  'the first reached moment requests the signal';
+ok !$state{again}, 'the second delivery is not credited with the first request';
+is Discovery::Faults::_repeated_signal( \%state, 'TERM', 1, 1 ), undef,
+  'an undefined observation rearms delivery even when cleanup is already visible';
+ok !$state{again}, 'rearming alone does not credit the cleanup request';
+is Discovery::Faults::_repeated_signal( \%state, 'TERM', 1, 1 ), 'TERM',
+  'the cleanup moment requests the signal after rearming';
+ok $state{again}, 'the delivered cleanup request receives credit';
+is Discovery::Faults::_repeated_signal( \%state, 'TERM', 1, 1 ), undef,
+  'the completed state makes no third request';
+
+my %early;
+is Discovery::Faults::_repeated_signal( \%early, 'TERM', 0, 1 ), undef,
+  'cleanup cannot receive credit before the first request';
+ok !$early{again}, 'an early cleanup observation remains uncredited';
+
+done_testing;
