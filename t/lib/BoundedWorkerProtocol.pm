@@ -1,7 +1,7 @@
 package BoundedWorkerProtocol;
 use v5.36;
 use Carp   ();
-use Config ();
+use Config qw(%Config);
 use Cwd    ();
 use Exporter 'import';
 use Fcntl       qw(O_CREAT O_EXCL O_WRONLY);
@@ -38,7 +38,8 @@ sub _publish ( $path, $bytes ) {
       or die "create worker protocol $pending: $!\n";
     my $written = eval { _write_all( $handle, $bytes ); 1 };
     my $error   = $@;
-    close $handle or $error ||= "close worker protocol $pending: $!\n";
+    my $closed  = close $handle;
+    $error = "close worker protocol $pending: $!\n" if !$closed && !$error;
     if ( !$written || $error ) {
         unlink $pending;
         die $error;
@@ -110,7 +111,7 @@ sub _capture_record (@arguments) {
 sub _controller ( $record, @arguments ) {
     my $encoded = JSON::PP->new->canonical->encode( _capture_record(@arguments) );
     _publish( $record, $encoded );
-    POSIX::_exit(0);
+    return POSIX::_exit(0);
 }
 
 sub _fork_controllers ( $workers, $arguments, $records ) {
@@ -167,16 +168,20 @@ sub _release_gate ( $workers, $ready, $start, $deadline, $input_limit, $before_r
     return;
 }
 
+sub _validate_worker ($worker) {
+    Carp::croak("each worker must be a hash\n") if ref $worker ne 'HASH';
+    Carp::croak("each worker needs a command\n")
+      if ref $worker->{command} ne 'ARRAY' || !@{ $worker->{command} };
+    Carp::croak("worker environment must be a hash\n")
+      if defined $worker->{environment} && ref $worker->{environment} ne 'HASH';
+    Carp::croak("worker input must be a scalar\n") if ref $worker->{input};
+    return;
+}
+
 sub _validated (%arg) {
-    Carp::croak("workers must be a nonempty array\n")
-      if ref $arg{workers} ne 'ARRAY' || !@{ $arg{workers} };
-    for my $worker ( @{ $arg{workers} } ) {
-        Carp::croak("each worker needs a command\n")
-          if ref $worker ne 'HASH' || ref $worker->{command} ne 'ARRAY' || !@{ $worker->{command} };
-        Carp::croak("worker environment must be a hash\n")
-          if defined $worker->{environment} && ref $worker->{environment} ne 'HASH';
-        Carp::croak("worker input must be a scalar\n") if ref $worker->{input};
-    }
+    Carp::croak("workers must be a nonempty array\n") if ref $arg{workers} ne 'ARRAY';
+    Carp::croak("workers must be a nonempty array\n") if !@{ $arg{workers} };
+    _validate_worker($_) for @{ $arg{workers} };
     Carp::croak("a positive output limit is required\n") if !$arg{output_limit} || $arg{output_limit} <= 0;
     Carp::croak("a positive timeout is required\n")      if !$arg{timeout}      || $arg{timeout} <= 0;
     Carp::croak("environment must be a hash\n") if defined $arg{environment} && ref $arg{environment} ne 'HASH';
@@ -200,7 +205,7 @@ sub run_bounded_workers (%given) {
     my $deadline = _now() + $arg->{timeout};
 
     if ( $^O eq 'MSWin32' ) {
-        Carp::croak("bounded worker threads are unavailable\n") if !$Config::Config{useithreads};
+        Carp::croak("bounded worker threads are unavailable\n") if !$Config{useithreads};
         my $threads = _thread_controllers( \@arguments );
         _release_gate( $arg->{workers}, \@ready, \@start, $deadline, $arg->{input_limit}, $arg->{before_release} );
         return _join_controllers($threads);
