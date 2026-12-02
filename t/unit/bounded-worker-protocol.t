@@ -1,6 +1,7 @@
 use v5.36;
 use Test2::V0;
 use Cwd         ();
+use File::Temp  ();
 use Time::HiRes ();
 use lib 't/lib';
 use BoundedWorkerProtocol qw(await_worker_start run_bounded_workers);
@@ -8,6 +9,11 @@ use BoundedWorkerProtocol qw(await_worker_start run_bounded_workers);
 if ( @ARGV && $ARGV[0] eq 'worker' ) {
     my ( undef, $mode, $delay ) = @ARGV;
     Time::HiRes::sleep($delay) if $delay;
+    if ( $mode eq 'record' ) {
+        open my $marker, '>:raw', $ARGV[3] or die "create worker marker: $!";
+        print {$marker} $$ or die "write worker marker: $!";
+        close $marker      or die "close worker marker: $!";
+    }
     my $input = await_worker_start();
     if ( $mode eq 'echo' ) {
         print "$input\n" or die "write worker reply: $!";
@@ -68,6 +74,27 @@ subtest 'one deadline stops a worker that never finishes' => sub {
     ok $results->[0]{timed_out}, 'the unfinished worker reports its deadline';
     cmp_ok Time::HiRes::time() - $started, '<', 5, 'timeout cleanup has a finite wall-clock bound';
     is $results->[0]{cleanup_errors}, [], 'owned cleanup completes without a secondary failure';
+};
+
+subtest 'a failed ready-state inspection still reaps its worker' => sub {
+    skip_all 'the process liveness probe requires POSIX' if $^O eq 'MSWin32';
+    my $directory = File::Temp::tempdir( CLEANUP => 1 );
+    my $marker    = "$directory/worker.pid";
+    my $pending   = worker('record');
+    push @{ $pending->{command} }, $marker;
+    like dies {
+        run_bounded_workers(
+            workers        => [$pending],
+            cwd            => $cwd,
+            output_limit   => 32,
+            timeout        => 1,
+            before_release => sub { die "ready-state inspection failed\n" },
+        );
+    }, qr/ready-state inspection failed/, 'the caller retains the primary inspection failure';
+    open my $recorded, '<:raw', $marker or die "read worker marker: $!";
+    my $pid = readline $recorded;
+    close $recorded or die "close worker marker: $!";
+    ok !CORE::kill( 0, $pid ), 'the failed inspection leaves no live worker';
 };
 
 done_testing;
