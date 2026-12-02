@@ -1,6 +1,7 @@
 use v5.36;
 use Test2::V0;
 use Config            qw(%Config);
+use Encode            ();
 use File::Spec::Win32 ();
 use File::Temp        ();
 use lib 't/lib';
@@ -68,6 +69,17 @@ subtest 'a Windows project keeps its full native name when resolving work paths'
     local @File::Spec::ISA = ('File::Spec::Win32');
     is Test::Mutation::Runner::_inside( "C:/source/$native", 'lib' ), 'lib',
       'a relative work path remains inside the named project';
+};
+
+subtest 'a Windows trace package survives native path decoding' => sub {
+    my $characters = "C:/caf\N{LATIN SMALL LETTER E WITH ACUTE}/work";
+    my $native     = Encode::encode( 'cp1252', $characters );
+    no warnings qw(once redefine);    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+    local $^O              = 'MSWin32';
+    local $INC{'Win32.pm'} = __FILE__;
+    local *Win32::GetACP   = sub { return 1252 };
+    is Test::Mutation::Witness::trace_package($native), Test::Mutation::Witness::trace_package($characters),
+      'the generated resolver keeps one identity before and after a Windows process boundary';
 };
 
 subtest 'generated Windows probes load the same private path module' => sub {
