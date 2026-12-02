@@ -201,6 +201,7 @@ _launch(port, program, search, command, environment, cwd, witness, relay, input)
         tm_process *process;
         HANDLE handle;
         DWORD error;
+        BOOL released;
         STRLEN input_length = 0;
         char *input_bytes = NULL;
         BOOL command_failed = FALSE;
@@ -216,7 +217,7 @@ _launch(port, program, search, command, environment, cwd, witness, relay, input)
                          (WCHAR *)SvPVbyte_nolen(environment), (WCHAR *)SvPVbyte_nolen(cwd),
                          INT2PTR(HANDLE, witness), relay, input_bytes, input_length, &command_failed);
         if (error) {
-            tm_release(process);
+            tm_release(process, &released);
             if (!command_failed)
                 tm_error("Starting test job", error);
             PostQueuedCompletionStatus(handle, 0, 0, NULL);
@@ -307,8 +308,10 @@ end_job(object)
 void
 DESTROY(object)
         SV *object
+    PREINIT:
+        BOOL released;
     CODE:
-        tm_release(tm_pointer(object, TM_PROCESS));
+        tm_release(tm_pointer(object, TM_PROCESS), &released);
         sv_setiv(SvRV(object), 0);
 
 MODULE = Test::Mutation  PACKAGE = Test::Mutation::Pool::Windows::Port

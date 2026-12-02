@@ -270,7 +270,7 @@ main(void)
     error = tm_release(&process, &released);
     if (error != ERROR_GEN_FAILURE || released || freed || unregister_completion != (HANDLE)6 || !callback_event_closed)
         return 70;
-    if (callback_waited || stream_waited || job_closed)
+    if (callback_waited || !stream_waited || job_closed)
         return 71;
     mode = 4;
     error = tm_release(&process, &released);

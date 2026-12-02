@@ -12,6 +12,7 @@ typedef struct {
     HANDLE job;
     HANDLE root;
     HANDLE root_wait;
+    HANDLE unregister_event;
     DWORD pid;
     BOOL stopped;
     tm_stream streams[2];
@@ -116,75 +117,99 @@ tm_remaining(ULONGLONG started)
     return elapsed >= TM_STOP_TIMEOUT_MILLISECONDS ? 0 : TM_STOP_TIMEOUT_MILLISECONDS - (DWORD)elapsed;
 }
 
-static BOOL
+static DWORD
 tm_quiesce(tm_stream *stream, ULONGLONG started)
 {
     DWORD size, error, waited;
     if (!stream->pending)
-        return TRUE;
+        return ERROR_SUCCESS;
     if (!CancelIoEx(stream->pipe, &stream->read)) {
         error = GetLastError();
         if (error != ERROR_NOT_FOUND)
-            return FALSE;
+            return error;
     }
     waited = WaitForSingleObject(stream->read.hEvent, tm_remaining(started));
+    if (waited == WAIT_FAILED)
+        return GetLastError();
+    if (waited == WAIT_TIMEOUT)
+        return ERROR_TIMEOUT;
     if (waited != WAIT_OBJECT_0)
-        return FALSE;
+        return ERROR_GEN_FAILURE;
     if (!GetOverlappedResult(stream->pipe, &stream->read, &size, FALSE)) {
         error = GetLastError();
+        stream->pending = FALSE;
         if (error != ERROR_OPERATION_ABORTED && error != ERROR_BROKEN_PIPE && error != ERROR_PIPE_NOT_CONNECTED)
-            return FALSE;
+            return error;
     }
     stream->pending = FALSE;
-    return TRUE;
+    return ERROR_SUCCESS;
 }
 
-static BOOL
+static DWORD
 tm_unregister(tm_process *process, ULONGLONG started)
 {
-    HANDLE completion;
     DWORD error, waited;
     if (!process->root_wait)
-        return TRUE;
-    completion = CreateEventW(NULL, TRUE, FALSE, NULL);
-    if (!completion)
-        return FALSE;
-    if (!UnregisterWaitEx(process->root_wait, completion)) {
-        error = GetLastError();
-        if (error != ERROR_IO_PENDING) {
-            tm_close(completion);
-            return FALSE;
+        return ERROR_SUCCESS;
+    if (!process->unregister_event) {
+        process->unregister_event = CreateEventW(NULL, TRUE, FALSE, NULL);
+        if (!process->unregister_event)
+            return GetLastError();
+        if (!UnregisterWaitEx(process->root_wait, process->unregister_event)) {
+            error = GetLastError();
+            if (error != ERROR_IO_PENDING) {
+                tm_close(process->unregister_event);
+                process->unregister_event = NULL;
+                return error;
+            }
         }
     }
-    waited = WaitForSingleObject(completion, tm_remaining(started));
+    waited = WaitForSingleObject(process->unregister_event, tm_remaining(started));
+    if (waited == WAIT_FAILED)
+        return GetLastError();
+    if (waited == WAIT_TIMEOUT)
+        return ERROR_TIMEOUT;
     if (waited != WAIT_OBJECT_0)
-        return FALSE;
-    tm_close(completion);
+        return ERROR_GEN_FAILURE;
+    tm_close(process->unregister_event);
+    process->unregister_event = NULL;
     process->root_wait = NULL;
-    return TRUE;
+    return ERROR_SUCCESS;
 }
 
-static void
-tm_release(tm_process *process)
+static DWORD
+tm_release(tm_process *process, BOOL *released)
 {
     ULONGLONG started;
+    DWORD error = ERROR_SUCCESS;
+    DWORD current;
+    BOOL quiescent = TRUE;
     size_t i;
-    if (!process)
-        return;
+    *released = FALSE;
+    if (!process) {
+        *released = TRUE;
+        return ERROR_SUCCESS;
+    }
     started = GetTickCount64();
-    tm_stop(process);
-    if (!tm_unregister(process, started)) {
-        tm_close(process->job);
-        process->job = NULL;
-        return;
+    current = tm_stop(process);
+    if (current)
+        error = current;
+    current = tm_unregister(process, started);
+    if (current) {
+        if (!error)
+            error = current;
+        quiescent = FALSE;
     }
     for (i = 0; i < 2; ++i) {
-        if (!tm_quiesce(&process->streams[i], started)) {
-            tm_close(process->job);
-            process->job = NULL;
-            return;
+        current = tm_quiesce(&process->streams[i], started);
+        if (current) {
+            if (!error)
+                error = current;
+            quiescent = FALSE;
         }
     }
+    if (!quiescent)
+        return error;
     for (i = 0; i < 2; ++i) {
         tm_stream *stream = &process->streams[i];
         tm_close(stream->pipe);
@@ -194,6 +219,8 @@ tm_release(tm_process *process)
     tm_close(process->job);
     tm_close(process->port);
     HeapFree(GetProcessHeap(), 0, process);
+    *released = TRUE;
+    return error;
 }
 
 static DWORD
