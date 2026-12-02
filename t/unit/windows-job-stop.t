@@ -36,6 +36,8 @@ static BOOL callback_waited;
 static BOOL stream_waited;
 static DWORD callback_wait;
 static DWORD stream_wait;
+static DWORD callback_waits;
+static DWORD waited_total;
 
 static BOOL WINAPI
 fake_terminate(HANDLE job, UINT code)
@@ -52,11 +54,14 @@ fake_wait(HANDLE process, DWORD milliseconds)
     if (process == (HANDLE)6) {
         callback_waited = TRUE;
         callback_wait = milliseconds;
+        ++callback_waits;
+        waited_total += milliseconds;
         return mode == 2 ? WAIT_TIMEOUT : WAIT_OBJECT_0;
     }
     if (process == (HANDLE)3) {
         stream_waited = TRUE;
         stream_wait = milliseconds;
+        waited_total += milliseconds;
         return mode == 3 ? WAIT_TIMEOUT : WAIT_OBJECT_0;
     }
     return mode ? WAIT_OBJECT_0 : WAIT_TIMEOUT;
@@ -173,6 +178,7 @@ fake_free(HANDLE heap, DWORD flags, LPVOID memory)
 #define GetOverlappedResult fake_overlapped
 #define CloseHandle fake_close
 #define HeapFree fake_free
+#define TM_DEFERRED_RETRY_LIMIT 2
 #ifndef PROC_THREAD_ATTRIBUTE_JOB_LIST
 #define PROC_THREAD_ATTRIBUTE_JOB_LIST ProcThreadAttributeValue(13, FALSE, TRUE, FALSE)
 #endif
@@ -199,6 +205,8 @@ reset_process(tm_process *process)
     stream_waited = FALSE;
     callback_wait = 0;
     stream_wait = 0;
+    callback_waits = 0;
+    waited_total = 0;
 }
 
 static void
@@ -293,6 +301,39 @@ main(void)
     error = tm_release(&process, &released);
     if (error || !released || !freed || !job_closed)
         return 72;
+
+    mode = 1;
+    prepare_release(&process);
+    error = tm_release(&process, &released);
+    if (error == ERROR_SUCCESS || released || freed)
+        return 80;
+
+    {
+        tm_process pending[3];
+        size_t i;
+        for (i = 0; i < 3; ++i) {
+            prepare_release(&pending[i]);
+            tm_defer_release(&pending[i]);
+        }
+        callback_waits = 0;
+        waited_total = 0;
+        ticks = 0;
+        mode = 2;
+        error = tm_retry_releases();
+        if (error != ERROR_TIMEOUT || callback_waits > TM_DEFERRED_RETRY_LIMIT
+            || waited_total > TM_STOP_TIMEOUT_MILLISECONDS)
+            return 90;
+        if (tm_cleanup_pending != &pending[2])
+            return 91;
+        mode = 4;
+        error = tm_retry_releases();
+        if (error || !freed || tm_cleanup_pending != &pending[1])
+            return 92;
+        freed = FALSE;
+        error = tm_retry_releases();
+        if (error || !freed || tm_cleanup_pending)
+            return 93;
+    }
     return 0;
 }
 C
