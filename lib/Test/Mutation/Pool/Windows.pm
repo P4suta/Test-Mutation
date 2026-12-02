@@ -99,7 +99,8 @@ sub _launch_task ( $self, $task, $relay ) {
     return [ $process, $code ];
 }
 
-signature_for release_observation => ( method => 1, positional => [Ref], returns => Undef );
+signature_for release_observation =>
+  ( method => InstanceOf [__PACKAGE__], positional => [Ref], returns => Undef );
 
 sub release_observation ( $self, $process ) {
     delete $self->{observations}{ Scalar::Util::refaddr($process) };
