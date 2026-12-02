@@ -6,8 +6,8 @@ use Library;
 use Test::Mutation::Source ();
 
 sub sources () {
-    my %required =
-      map { $_ => 1 } qw(Select Merge Runner Store Pool Pool/Posix Pool/Linux Types Workspace/Processes Signals Try);
+    my %required = map { $_ => 1 }
+      qw(Select Merge Runner Store Pool Pool/Posix Pool/Linux Pool/Windows Types Workspace/Processes Signals Shim Try Witness Witness/MarkerLease);
     my %source;
     for my $path ( Library::modules()->@* ) {
         my $name = $path =~ s{\Alib/(?:Test/Mutation/)?}{}r =~ s{[.]pm\z}{}r;
@@ -1231,13 +1231,127 @@ sub windows_native_rules ( $job_source, $xs_source ) {
     );
 }
 
-sub windows_capture_lean ( $capture_source, $job_source, $xs_source ) {
+sub windows_observation_rules ( $witness_source, $lease_source, $windows_source, $pool_source, $shim_source ) {
+    my $witness             = PPI::Document->new( \$witness_source ) || die 'cannot parse Windows observation witness';
+    my $lease               = PPI::Document->new( \$lease_source )   || die 'cannot parse Windows marker lease';
+    my $windows             = PPI::Document->new( \$windows_source ) || die 'cannot parse Windows pool adapter';
+    my $pool                = PPI::Document->new( \$pool_source )    || die 'cannot parse process pool';
+    my $shim                = PPI::Document->new( \$shim_source )    || die 'cannot parse measurement shim';
+    my $build               = body( $lease,   'BUILD' );
+    my $release             = body( $lease,   'release' );
+    my $release_impl        = body( $lease,   '_release' );
+    my $destroy             = body( $lease,   'DESTROY' );
+    my $native              = body( $witness, 'native_handle' );
+    my $release_handle      = body( $witness, 'release_native_handle' );
+    my $launch              = body( $windows, '_launch_task' );
+    my $release_observation = body( $windows, 'release_observation' );
+    my $close               = body( $pool,    '_close_streams' );
+    my $resolve             = body( $shim,    '_write_native_record_directory' );
+    my $marker              = body( $shim,    '_native_marker_identity' );
+    my $failure_at          = index $release_impl, "Test::Mutation::Error::raise('file-unremovable',";
+    my %rule                = (
+        markerReferenceCounted => in_order( $build, '++$self->owners->{$self->path};', 'return;' ),
+        lastOwnerRemovesMarker => in_order(
+            $release_impl,                  'if($owners->{$path}>1){',
+            '--$owners->{$path};',          '$self->_released(1);',
+            'return;',                      '}',
+            'if(unlink($path)||!-e$path){', 'delete$owners->{$path};',
+            '$self->_released(1);',         'return;'
+        ),
+        checkedReleaseReportsFailure => in_order( $release, '$self->_release(1);', 'return;' ),
+        failedReleaseRetainsOwner    => $failure_at >= 0
+          && in_order(
+            $release_impl, 'if(unlink($path)||!-e$path){',
+            'delete$owners->{$path};', '$self->_released(1);', 'return;', '}',
+            "Test::Mutation::Error::raise('file-unremovable',",
+            'if$checked;', 'return;'
+          )
+          && index( $release_impl, 'delete$owners->{$path};', $failure_at ) < 0
+          && index( $release_impl, '$self->_released(1);',    $failure_at ) < 0,
+        destructorRetriesUnreleasedMarker => in_order( $destroy, '$self->_release(0);', 'return;' ),
+        publicationFailureRemovesMarker   => in_order(
+            $native,
+            'my$lease;',
+            'sysopenmy$marker,$hint,',
+            '$lease=Test::Mutation::Witness::MarkerLease->new(',
+            'my$written=syswrite$marker,$published,length$published;',
+            "Test::Mutation::Error::raise('file-unwritable',",
+            'close$markerorTest::Mutation::Error::raise(',
+            '$HANDLE_LEASE{$handle}=$lease;'
+        ),
+        nativeHandleReleasePrecedesLeaseDrop => in_order(
+            $release_handle,                 'my$lease=$HANDLE_LEASE{$handle};',
+            'returnunless$lease;',           '$lease->release;',
+            'delete$HANDLE_LEASE{$handle};', 'return;'
+        ),
+        nativeJobRetainsObservationOwner => in_order(
+            $launch,                       'Test::Mutation::Witness::native_handle(',
+            'my($process,$code)=_launch(', 'if($owner){',
+            'if($process){$self->{observations}{Scalar::Util::refaddr($process)}=$owner}',
+            'return[$process,$code];'
+        ),
+        launchFailureReleasesObservationOwner => in_order(
+            $launch, 'if($owner){', 'if($process){', '}else{Test::Mutation::Witness::release_native_handle($owner)}',
+            '}',     'return[$process,$code];'
+        ),
+        observationReleasePrecedesOwnerDrop => in_order(
+            $release_observation,
+            'my$address=Scalar::Util::refaddr($process);',
+            'my$owner=$self->{observations}{$address};',
+            'Test::Mutation::Witness::release_native_handle($owner)if$owner;',
+            'delete$self->{observations}{$address};',
+            'return;'
+        ),
+        poolCleanupReleasesBeforeStateChange => in_order(
+            $close, 'my$job=$slot->{job};',
+            '$pool->{windows}->release_observation($job)if$job;',
+            '$pool->{windows}{streams}-=$slot->{open};',
+            'delete$slot->{job};', 'return;'
+        ),
+        nativeJobCompletionReleasesObservationOwner =>
+          index( $close, '$pool->{windows}->release_observation($job)if$job;' ) >= 0,
+        markerBindsDirectoryIdentity => in_order(
+            $native,                                  'my@identity=stat$handle;',
+            "my\$published=join'-',\@identity[0,1];", 'my$written=syswrite$marker,$published,length$published;'
+        ),
+        resolverValidatesMarkerIdentity => in_order(
+            $resolve,                      'my$expected=_native_marker_identity("$records/handle-$number");',
+            'nextunlessdefined$expected;', "my\$key=join'-',\@stat[0,1];",
+            'nextunless$keyeq$expected;',  '$directories{$key}=1if-d"$records/$key";'
+          )
+          && in_order(
+            $marker,
+            'my$count=sysread$marker,my$identity,128;',
+            'my$extra=defined$count&&$count<128?sysread$marker,my$discard,1:undef;',
+            'return$identity=~/\\A(\\d+-\\d+)\\z/?$1:undef;'
+          ),
+    );
+    return join "\n",
+      map { _boolean_rule( $_, $rule{$_} ) }
+      qw(markerReferenceCounted lastOwnerRemovesMarker checkedReleaseReportsFailure failedReleaseRetainsOwner destructorRetriesUnreleasedMarker publicationFailureRemovesMarker nativeHandleReleasePrecedesLeaseDrop nativeJobRetainsObservationOwner launchFailureReleasesObservationOwner observationReleasePrecedesOwnerDrop poolCleanupReleasesBeforeStateChange nativeJobCompletionReleasesObservationOwner markerBindsDirectoryIdentity resolverValidatesMarkerIdentity);
+}
+
+sub windows_capture_lean (
+    $capture_source, $job_source, $xs_source,
+    $witness_source = undef,
+    $lease_source   = undef,
+    $windows_source = undef,
+    $pool_source    = undef,
+    $shim_source    = undef
+  )
+{
     my $capture = PPI::Document->new( \$capture_source ) || die 'cannot parse bounded Windows process capture';
     die 'unknown bounded Windows process capture package'
       unless index( compact($capture), 'packageBoundedWindowsProcessCapture;' ) == 0;
+    my @observation;
+    my @sources = ( $witness_source, $lease_source, $windows_source, $pool_source, $shim_source );
+    if ( grep { defined } @sources ) {
+        die 'incomplete Windows observation source rules' if grep { !defined } @sources;
+        @observation = windows_observation_rules(@sources);
+    }
     return join "\n", 'namespace BoundedWindowsProcessCapture', windows_budget_rules($capture),
       windows_end_rules($capture), windows_native_rules( $job_source, $xs_source ),
-      'end BoundedWindowsProcessCapture', q{};
+      @observation, 'end BoundedWindowsProcessCapture', q{};
 }
 
 sub _boolean_rule ( $name, $holds ) {
