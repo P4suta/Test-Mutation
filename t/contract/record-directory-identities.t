@@ -7,6 +7,7 @@ use IO::File   ();
 use POSIX      ();
 
 our $failed_observation_close;    ## no critic (Variables::ProhibitPackageVars)
+our $failed_observation_write;    ## no critic (Variables::ProhibitPackageVars)
 
 BEGIN {
     no warnings 'once';
@@ -15,6 +16,15 @@ BEGIN {
         return $closed unless $failed_observation_close && caller eq 'Test::Mutation::Witness';
         $! = Errno::EIO();    ## no critic (Variables::RequireLocalizedPunctuationVars)
         return 0;
+    };
+    *CORE::GLOBAL::syswrite = sub : prototype(*;$@) (@arguments) {
+        unless ( $failed_observation_write && caller eq 'Test::Mutation::Witness' ) {
+            return CORE::syswrite( $arguments[0], $arguments[1] ) if @arguments == 2;
+            return CORE::syswrite( $arguments[0], $arguments[1], $arguments[2] ) if @arguments == 3;
+            return CORE::syswrite( $arguments[0], $arguments[1], $arguments[2], $arguments[3] );
+        }
+        $! = Errno::EIO();    ## no critic (Variables::RequireLocalizedPunctuationVars)
+        return;
     };
 }
 
@@ -120,6 +130,12 @@ mkdir "$work/records" or die "create records: $!";
     like Raised::error( sub { Test::Mutation::Witness::native_handle($task) } ),
       [ 'environment', 'file-unclosable', qr/handle-42/ ], 'a failed publication close rejects the observation';
     ok !-e $hint, 'a failed publication leaves no candidate number';
+
+    local $failed_observation_close = 0;
+    local $failed_observation_write = 1;
+    like Raised::error( sub { Test::Mutation::Witness::native_handle($task) } ),
+      [ 'environment', 'file-unwritable', qr/handle-42/ ], 'a failed identity write rejects the observation';
+    ok !-e $hint, 'a failed identity write leaves no candidate number';
 }
 my $child = write_file( "$work/reserve.pl", <<'PERL' );
 use strict;
