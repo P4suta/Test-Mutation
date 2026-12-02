@@ -1,12 +1,12 @@
 use v5.36;
 use Test2::V0;
-use File::Copy  ();
-use File::Temp  ();
-use File::Spec  ();
-use Config      qw(%Config);
-use Cwd         ();
-use Digest::SHA ();
-use Time::HiRes ();
+use File::Basename ();
+use File::Temp     ();
+use File::Spec     ();
+use Config         qw(%Config);
+use Cwd            ();
+use Digest::SHA    ();
+use Time::HiRes    ();
 use lib 't/lib';
 use Bounded;
 use Capability;
@@ -256,8 +256,8 @@ subtest 'the interpreter key requires the binary and configuration of the Perl t
       $^O eq 'MSWin32' ? join( $Config{path_sep}, "$scratch/lib", $Config{archlib}, $Config{privlib} ) : $ENV{PERL5LIB};
 
     if ( $^O eq 'MSWin32' ) {
-        $program .= '.exe';
-        File::Copy::copy( $perl, $program ) or die "copy the selected Perl: $!";
+        $program = File::Spec->catfile( File::Basename::dirname($perl), "wperl$Config{exe_ext}" );
+        ok -f $program, 'native Windows Perl supplies its alternate executable' or return;
     }
     else {
         write_file( $program, "#!$perl\nexec {q{$perl}} q{$perl}, \@ARGV or die \$!;\n" );
