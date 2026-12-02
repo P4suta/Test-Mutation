@@ -2,19 +2,19 @@ import Measurement
 
 open Measurement
 
-example [DecidableEq α] (point : α) (runs : List (Finset α)) :
-    point ∈ compactCoverage runs ↔ ∃ run ∈ runs, point ∈ run :=
+example (point : α) (runs : List (CoverageWitness α)) :
+    compactCoverage runs point = true ↔ ∃ run ∈ runs, run point = true :=
   compactCoverageMembership point runs
 
-example [DecidableEq α] (left right : Finset α) :
+example (left right : CoverageWitness α) :
     coverageMerge left right = coverageMerge right left :=
   coverageMergeCommutative left right
 
-example [DecidableEq α] (left middle right : Finset α) :
+example (left middle right : CoverageWitness α) :
     coverageMerge (coverageMerge left middle) right = coverageMerge left (coverageMerge middle right) :=
   coverageMergeAssociative left middle right
 
-example [DecidableEq α] (witness : Finset α) : coverageMerge witness witness = witness :=
+example (witness : CoverageWitness α) : coverageMerge witness witness = witness :=
   coverageMergeIdempotent witness
 
 example (runs : List α) : compactedRunCount runs ≤ 1 :=

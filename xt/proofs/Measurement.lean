@@ -3,6 +3,41 @@ import Rules
 
 namespace Measurement
 
+abbrev CoverageWitness (α : Type u) := α → Bool
+
+def coverageMerge (left right : CoverageWitness α) : CoverageWitness α :=
+  fun point => left point || right point
+
+def compactCoverage : List (CoverageWitness α) → CoverageWitness α
+  | [] => fun _ => false
+  | run :: runs => coverageMerge run (compactCoverage runs)
+
+theorem compactCoverageMembership (point : α) (runs : List (CoverageWitness α)) :
+    compactCoverage runs point = true ↔ ∃ run ∈ runs, run point = true := by
+  induction runs with
+  | nil => simp [compactCoverage]
+  | cons run runs ih => simp [compactCoverage, coverageMerge, ih]
+
+theorem coverageMergeCommutative (left right : CoverageWitness α) :
+    coverageMerge left right = coverageMerge right left := by
+  funext point
+  simp [coverageMerge, Bool.or_comm]
+
+theorem coverageMergeAssociative (left middle right : CoverageWitness α) :
+    coverageMerge (coverageMerge left middle) right = coverageMerge left (coverageMerge middle right) := by
+  funext point
+  simp [coverageMerge, Bool.or_assoc]
+
+theorem coverageMergeIdempotent (witness : CoverageWitness α) : coverageMerge witness witness = witness := by
+  funext point
+  simp [coverageMerge]
+
+def compactedRunCount (runs : List α) : Nat :=
+  if runs.isEmpty then 0 else 1
+
+theorem compactedRunCountBound (runs : List α) : compactedRunCount runs ≤ 1 := by
+  cases runs <;> simp [compactedRunCount]
+
 def shard (xs : List α) (width lane row : Nat) : Option α :=
   let position := lane + width * row
   if lane < width ∧ selected position width (lane + 1) then xs[position]? else none
