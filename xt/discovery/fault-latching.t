@@ -21,4 +21,13 @@ is Discovery::Faults::repeated_signal_request( \%early, 'TERM', 0, 1 ), undef,
   'cleanup cannot receive credit before the first request';
 ok !$early{again}, 'an early cleanup observation remains uncredited';
 
+my %transient;
+is Discovery::Faults::repeated_signal_request( \%transient, 'TERM', 1, 0 ), 'TERM',
+  'a transient sequence starts with the first request';
+is Discovery::Faults::repeated_signal_request( \%transient, 'TERM', 1, 1 ), undef,
+  'a transient cleanup observation still rearms delivery';
+is Discovery::Faults::repeated_signal_request( \%transient, 'TERM', 1, 0 ), 'TERM',
+  'the cleanup moment remains latched until its request is delivered';
+ok $transient{again}, 'the latched cleanup request receives credit';
+
 done_testing;
