@@ -341,6 +341,8 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
     like $capture_rules, qr/def boundedCleanupDrain : Bool := true/, 'post-stop output draining has a finite deadline';
     like $capture_rules, qr/def signalRequestEdgeTriggered : Bool := true/,
       'one stable observation requests one signal and clearing it rearms the request';
+    like $capture_rules, qr/def observerSnapshotDetached : Bool := true/,
+      'observer arguments are detached from captured output state';
     like $capture_rules, qr/def startupHandshakeFinite : Bool := true/, 'the ownership handshake has a finite deadline';
     like $capture_rules, qr/def reapUsesNonblockingWait : Bool := true/,
       'capture cleanup polls the exact supervisor without blocking';
@@ -374,6 +376,16 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
       'descendant cleanup completes only after ECHILD';
     like $capture_rules, qr/def descendantDrainUsesMonotonicDeadline : Bool := true/,
       'descendant cleanup uses one monotonic deadline';
+    like $capture_rules, qr/def descendantReapIterationChecksDeadline : Bool := true/,
+      'every descendant reap iteration checks the cleanup deadline';
+    like $capture_rules, qr/def descendantEintrRetryChecksDeadline : Bool := true/,
+      'an interrupted descendant reap retries through the deadline check';
+    like $capture_rules, qr/def descendantProcReadIterationChecksDeadline : Bool := true/,
+      'every procfs read iteration checks the cleanup deadline';
+    like $capture_rules, qr/def descendantPidValidationChecksDeadline : Bool := true/,
+      'every observed descendant PID checks the cleanup deadline';
+    like $capture_rules, qr/def descendantSignalIterationChecksDeadline : Bool := true/,
+      'every descendant signal iteration checks the cleanup deadline';
     like $capture_rules, qr/def statusPublishedAfterDescendantDrain : Bool := true/,
       'the supervisor publishes status after draining adopted descendants';
     like $capture_rules, qr/def controlReaderCoversDescendantCleanup : Bool := true/,
@@ -527,6 +539,15 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
         like ProofRules::capture_lean( $changed, $tree ), $model, 'a changed capture decision reaches the formal rule';
     }
 
+    my $aliased_observer = $capture;
+    my $snapshot_copy    = 'my ( $stdout, $stderr ) = @{$bytes}{qw(stdout stderr)};';
+    $aliased_observer =~ s/\Q$snapshot_copy\E// or die 'missing observer snapshot copy';
+    my $snapshot_call = '$observe->( $stdout, $stderr )';
+    my $aliased_call  = '$observe->( @{$bytes}{qw(stdout stderr)} )';
+    $aliased_observer =~ s/\Q$snapshot_call\E/$aliased_call/ or die 'missing observer snapshot call';
+    like ProofRules::capture_lean( $aliased_observer, $tree ), qr/observerSnapshotDetached : Bool := false/,
+      'passing captured output aliases to the observer reaches the formal rule';
+
     my $misplaced_rearm = $capture;
     my $rearm           = 'delete $state->{requested_signal};';
     my $request_start   = index( $misplaced_rearm, 'sub _signal_requested {' );
@@ -566,27 +587,68 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
     like ProofRules::capture_lean( $unbounded_cleanup, $tree ), qr/boundedCleanupDrain : Bool := false/,
       'removing one cleanup deadline reaches the formal rule';
 
+    my $alter_tree = sub ( $scope, $before, $after ) {
+        my $changed = $tree;
+        my $start   = defined $scope ? index( $changed, "sub $scope {" ) : 0;
+        my $at      = index $changed, $before, $start;
+        die "missing descendant decision: $before" if $start < 0 || $at < 0;
+        substr $changed, $at, length($before), $after;
+        return $changed;
+    };
     for my $case (
         [
             "CORE::kill 'KILL', \$pid",
             "CORE::kill 'KILL', -\$pid",
-            qr/descendantSignalsUseDirectChildren : Bool := false/
+            qr/descendantSignalsUseDirectChildren : Bool := false/,
+            'reap_descendants_until'
         ],
-        [ '$! == Errno::ECHILD()', '$! == Errno::EINTR()', qr/descendantDrainWaitsForNoChildren : Bool := false/ ],
-        [ 'waitpid -1, POSIX::WNOHANG()', 'waitpid -1, 0', qr/descendantDrainUsesNonblockingWait : Bool := false/ ],
         [
-            'Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() )',
-            'Time::HiRes::time()',
-            qr/descendantDrainUsesMonotonicDeadline : Bool := false/
+            '$! == Errno::ECHILD()',
+            '$! == Errno::EINTR()',
+            qr/descendantDrainWaitsForNoChildren : Bool := false/,
+            '_reap_exited'
+        ],
+        [
+            'waitpid -1, POSIX::WNOHANG()',
+            'waitpid -1, 0',
+            qr/descendantDrainUsesNonblockingWait : Bool := false/,
+            '_reap_exited'
+        ],
+        [
+            'Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() )', 'Time::HiRes::time()',
+            qr/descendantDrainUsesMonotonicDeadline : Bool := false/,       '_remaining'
+        ],
+        [ '_remaining( $deadline );', q{}, qr/descendantReapIterationChecksDeadline : Bool := false/, '_reap_exited' ],
+        [
+            '_remaining( $deadline );',                                    q{},
+            qr/descendantProcReadIterationChecksDeadline : Bool := false/, '_read_proc'
+        ],
+        [ '_remaining( $deadline );', q{}, qr/descendantPidValidationChecksDeadline : Bool := false/, '_children' ],
+        [
+            '_remaining( $deadline );',                                  q{},
+            qr/descendantSignalIterationChecksDeadline : Bool := false/, 'reap_descendants_until'
         ],
       )
     {
-        my ( $before, $after, $model ) = @$case;
-        my $changed = $tree;
-        $changed =~ s/\Q$before\E/$after/ or die "missing descendant decision: $before";
+        my ( $before, $after, $model, $scope ) = @$case;
+        my $changed = $alter_tree->( $scope, $before, $after );
         like ProofRules::capture_lean( $capture, $changed ), $model,
           'a changed descendant decision reaches the formal rule';
     }
+
+    my $unbounded_eintr = $alter_tree->(
+        '_reap_exited',
+        'my $waited = waitpid -1, POSIX::WNOHANG();',
+        'RETRY: my $waited = waitpid -1, POSIX::WNOHANG();'
+    );
+    my $eintr_retry = 'next                                 if $waited < 0 && $! == Errno::EINTR();';
+    my $retry_at    = index $unbounded_eintr, $eintr_retry, index( $unbounded_eintr, 'sub _reap_exited {' );
+    die 'missing descendant EINTR retry' if $retry_at < 0;
+    substr $unbounded_eintr, $retry_at, length($eintr_retry),
+      'goto RETRY                           if $waited < 0 && $! == Errno::EINTR();';
+    like ProofRules::capture_lean( $capture, $unbounded_eintr ),
+      qr/descendantEintrRetryChecksDeadline : Bool := false/,
+      'an EINTR retry that jumps past the deadline check reaches the formal rule';
 
     for my $case (
         [ 'my $session = POSIX::setsid();', 'my $session = $$;', qr/dedicated capture session/ ],
