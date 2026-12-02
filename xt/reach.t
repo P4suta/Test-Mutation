@@ -137,7 +137,8 @@ my ( $data, $error ) = TOML::Tiny::from_toml( slurp('mise.toml') );
 die "mise.toml: $error\n" if !defined $data;
 my $tasks = $data->{tasks};
 
-# The fast gate runs on every change, and the release gate adds the campaigns that take minutes.
+# The complete fast gate runs locally, while hosted jobs divide policy, runtime, shim, and end-to-end checks.
+# The release gate adds the campaigns that take minutes.
 # The runs on real distributions need a container, so a task of their own belongs to the release gate.
 my $HEAVY    = qr{\Axt/(?:install|mutants|release|realworld)/};
 my $fast     = proves( commands( $tasks, 'check' ) );
@@ -150,9 +151,9 @@ is [ sort keys $workflow->{on}->%* ], [qw(merge_group pull_request)],
 my $gate_job = $workflow->{jobs}{gate};
 my @runners  = @{ $gate_job->{strategy}{matrix}{include} || [] };
 my @groups   = map { [ commands( $tasks, $_->{task} ) ] } @runners;
-my @hosted   = map { $_->@* } @groups;
 my @local    = commands( $tasks, 'check' );
-is [ sort @hosted ], [ sort @local ], 'the hosted jobs run every local fast check exactly once';
+is [ map { $_->{task} } @runners ], [qw(check-hosted-policy e2e)],
+  'the hosted gate runs policy and end-to-end checks without repeating the local matrices';
 my $author = $tasks->{'test-release-tools'} || {};
 is $author->{tools}, { node => '26.13.1', rust => '1.100.0' }, 'the author tests select their own toolchains';
 my ($proposals) = grep { /npm ci / } @local;
@@ -174,7 +175,7 @@ for my $runner (@runners) {
     $minutes{ $runner->{task} } = defined $value && $value =~ /\A[0-9]+\z/ ? 0 + $value : 0;
 }
 cmp_ok $minutes{e2e}, '>=', 30, 'the end-to-end job on pinned Perl has at least thirty minutes';
-is $minutes{'check-components'}, 20, 'the fast gate has twenty minutes';
+is $minutes{'check-hosted-policy'}, 20, 'the hosted policy gate has twenty minutes';
 my ($run_group) =
   grep { defined $_->{env}{CHECK_TASK} && $_->{env}{CHECK_TASK} eq '${{ matrix.task }}' } $gate_job->{steps}->@*;
 is $run_group && $run_group->{run}, 'mise run "$CHECK_TASK"', 'each hosted job passes its assigned task as an argument';
