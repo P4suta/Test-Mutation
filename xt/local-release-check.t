@@ -11,6 +11,7 @@ use Test::Mutation::Source ();
 my $scratch = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
 my $project = "$scratch/project";
 my $log     = "$scratch/events";
+my $require_log = "$scratch/required-capabilities";
 my $runner  = Cwd::abs_path('xt/bin') . '/record-release-check';
 
 sub tool ( $name, $source ) {
@@ -30,6 +31,9 @@ tool( 'mise', <<'SH' );
 case "$*" in
     'run check'|'run check-ci-interpreters')
         printf '%s\n' "$*" >> "$CHECK_LOG"
+        if [ "$*" = 'run check' ]; then
+            printf '%s\n' "${TEST_MUTATION_REQUIRE:-}" > "$CHECK_REQUIRE_LOG"
+        fi
         if [ "${EDIT_AFTER:-}" = "$*" ]; then printf 'changed\n' >> source; fi
         if [ "${COMMIT_AFTER:-}" = "$*" ]; then
             git -c core.hooksPath=/dev/null -c commit.gpgsign=false -c user.name=Fixture \
@@ -59,10 +63,12 @@ close $head or die 'resolve the fixture commit';
 
 sub run_in_project (@command) {
     write_file( $log, q{} );
+    write_file( $require_log, q{} );
     my $previous = Cwd::getcwd();
     chdir $project or die "enter $project: $!";
     local $ENV{PATH}      = "$scratch/bin:$ENV{PATH}";
     local $ENV{CHECK_LOG} = $log;
+    local $ENV{CHECK_REQUIRE_LOG} = $require_log;
     my $status = system(@command);
     chdir $previous or die "return to $previous: $!";
     return [ $status >> 8, Test::Mutation::Source::read_bytes($log) ];
@@ -131,10 +137,11 @@ subtest 'the pre-push gate checks the same clean commit on every interpreter' =>
     my $workflow   = Test::Mutation::Source::read_bytes('.github/workflows/check.yml');
     my ($required) = $workflow =~ /^\h*TEST_MUTATION_REQUIRE:\h*([^\r\n]+)$/m;
     ok defined $required, 'the hosted fast gate declares every required capability' or return;
-    like $program, qr/TEST_MUTATION_REQUIRE=\Q$required\E\h+mise run check/,
-      'the pre-push gate requires the same capabilities as hosted CI';
     my $check = sub { return run_in_project( 'sh', '-ec', $program ) };
-    is $check->(), [ 0, "run check\nrun check-ci-interpreters\n" ], 'the clean commit receives both checks';
+    my $clean = $check->();
+    is $clean, [ 0, "run check\nrun check-ci-interpreters\n" ], 'the clean commit receives both checks';
+    is Test::Mutation::Source::read_bytes($require_log), "$required\n",
+      'the local check receives the hosted capability contract';
     my $untracked = write_file( "$project/local-only.t", "uncommitted test\n" );
     my $dirty     = $check->();
     isnt $dirty->[0], 0,   'an uncommitted test fails the pre-push check';
