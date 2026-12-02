@@ -2,6 +2,7 @@ package BoundedOutput;
 use v5.36;
 use Encode     ();
 use File::Spec ();
+use POSIX      ();
 use Symbol     ();
 use utf8       ();
 
@@ -84,8 +85,10 @@ sub FILENO ($self) {
 }
 
 sub CLOSE ($self) {
+    return 1 if $self->{closed};
     $self->{closed} = 1;
-    return 1;
+    my $closed = POSIX::close( delete $self->{descriptor} );
+    return defined $closed ? 1 : 0;
 }
 
 1;
