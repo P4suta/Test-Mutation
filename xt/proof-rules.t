@@ -728,6 +728,14 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
       'a failed deferred retry remains owned';
     like $windows_rules, qr/def deferredRetryRunsAtLifecycleBoundaries : Bool := true/,
       'later native lifecycle boundaries retry deferred cleanup';
+    like $windows_rules, qr/def deferredOwnerIsUnique : Bool := true/,
+      'one incomplete process enters the deferred owner once';
+    like $windows_rules, qr/def cleanupWarningPreservesException : Bool := true/,
+      'native cleanup warnings preserve the active exception';
+    like $windows_rules, qr/def newPortRetriesDeferredCleanup : Bool := true/, 'port creation retries deferred cleanup';
+    like $windows_rules, qr/def launchRetriesDeferredCleanup : Bool := true/, 'process launch retries deferred cleanup';
+    like $windows_rules, qr/def portDestroyRetriesDeferredCleanup : Bool := true/,
+      'port destruction retries deferred cleanup';
 
     for my $case (
         [
@@ -895,6 +903,42 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
     like ProofRules::windows_capture_lean( $capture, $native, $dropped_owner ),
       qr/destructorDefersIncompleteRelease : Bool := false/,
       'destruction without a deferred owner reaches the formal rule';
+
+    my $duplicate_owner = $native;
+    $duplicate_owner =~ s/if \(!process \|\| process->cleanup_deferred\)/if (!process)/
+      or die 'missing deferred ownership guard';
+    like ProofRules::windows_capture_lean( $capture, $duplicate_owner, $xs ),
+      qr/deferredOwnerIsUnique : Bool := false/,
+      'duplicate deferred ownership reaches the formal rule';
+
+    my $clobbered_exception = $xs;
+    $clobbered_exception =~ s/sv_setsv\(ERRSV, exception\);/sv_setsv(ERRSV, &PL_sv_undef);/
+      or die 'missing cleanup exception restoration';
+    like ProofRules::windows_capture_lean( $capture, $native, $clobbered_exception ),
+      qr/cleanupWarningPreservesException : Bool := false/,
+      'cleanup warning exception loss reaches the formal rule';
+
+    for my $case (
+        [ '_new_port()', 'newPortRetriesDeferredCleanup' ],
+        [
+            '_launch(port, program, search, command, environment, cwd, witness, relay, input)',
+            'launchRetriesDeferredCleanup'
+        ],
+        [
+            'MODULE = Test::Mutation  PACKAGE = Test::Mutation::Pool::Windows::Port',
+            'portDestroyRetriesDeferredCleanup'
+        ],
+      )
+    {
+        my ( $boundary, $rule ) = @$case;
+        my $changed = $xs;
+        my $start   = index $changed, $boundary;
+        my $retry   = index $changed, 'cleanup_error = tm_retry_releases();', $start;
+        die "missing deferred retry at $boundary" if $start < 0 || $retry < 0;
+        substr $changed, $retry, length('cleanup_error = tm_retry_releases();'), 'cleanup_error = ERROR_SUCCESS;';
+        like ProofRules::windows_capture_lean( $capture, $native, $changed ), qr/\Q$rule\E : Bool := false/,
+          'a missing lifecycle retry reaches the formal rule';
+    }
 };
 
 subtest 'Windows observation leases bind source lifetime and handle identity' => sub {
@@ -1139,7 +1183,7 @@ subtest 'proofs have independent generated inputs' => sub {
           "$name remains separate from the other proof models";
     }
     for my $name (
-        qw(BoundedProcessCaptureRules AliasedCaptureObserverSnapshot UnboundedDescendantReapIteration UnboundedDescendantEintrRetry UnboundedDescendantProcRead UnboundedDescendantPidValidation UnboundedDescendantSignalIteration OverRetainedCaptureRead GrowingCaptureBudget MissedCaptureOverflow RepeatedCaptureSignal UnrearmedCaptureSignal MisplacedCaptureSignalRearm PositiveCaptureGroup UnconfirmedCaptureGroup ReapedCaptureGroup ObservedExitAsActiveCapture LateCaptureRegistration StartupConfirmedChild StartupUnconfirmedGroup UnreapedStartupFailure PrematureSupervisorObservation MissingWorkerStatusStop MissingWorkerStatusChannel PrematureSupervisorReap UnwaitedWorkerStatus ReleasedSupervisorToken WallClockCaptureDeadline UnboundedCaptureCleanup UnboundedOwnershipHandshake BlockingCaptureReap IndependentStartupReapDeadline IndependentFinishReapDeadline IndependentActiveReapDeadline RegeneratedCapturePhaseDeadline ClosedControlAfterWorkerWait ParentDirectWorkerSignal LatchedFailedStartupStop EarlyEintrReapRetry UnboundedStartupObservation ReleasedWorkerBeforeOwnership MissingCaptureSubreaper BypassedDescendantCleanup StatusBeforeDescendantDrain GroupTargetedDescendantCleanup IncompleteDescendantDrain BlockingDescendantDrain WallClockDescendantDrain UnconfirmedCaptureSubreaper BoundedWindowsProcessCaptureRules OverRetainedWindowsRead GrowingWindowsBudget WallClockWindowsDeadline MissedWindowsOverflowEnd MissedWindowsDeadlineEnd MissedWindowsRootExitEnd UnboundedWindowsStreamCleanup RootOnlyWindowsJobStop MissingExtendedStartupInfo RetrylessWindowsJobStop MissingWindowsCompletionEvent UnboundedWindowsCallbackWait BlockingWindowsOverlappedObservation UnboundedWindowsEventWait PerStreamWindowsReleaseDeadline FreedFailedWindowsUnregister FreedFailedWindowsStreamQuiesce MissingWindowsCaptureSuccessRelease MissingWindowsCaptureFailureRelease ReplacedWindowsCapturePrimaryFailure ClosedPendingWindowsUnregisterEvent UnreportedWindowsNativeRelease ClearedWindowsPointerBeforeRelease DroppedDeferredWindowsOwner DroppedDeferredWindowsRetry MissingDeferredWindowsRetryBoundary BreakawayWindowsJob)
+        qw(BoundedProcessCaptureRules AliasedCaptureObserverSnapshot UnboundedDescendantReapIteration UnboundedDescendantEintrRetry UnboundedDescendantProcRead UnboundedDescendantPidValidation UnboundedDescendantSignalIteration OverRetainedCaptureRead GrowingCaptureBudget MissedCaptureOverflow RepeatedCaptureSignal UnrearmedCaptureSignal MisplacedCaptureSignalRearm PositiveCaptureGroup UnconfirmedCaptureGroup ReapedCaptureGroup ObservedExitAsActiveCapture LateCaptureRegistration StartupConfirmedChild StartupUnconfirmedGroup UnreapedStartupFailure PrematureSupervisorObservation MissingWorkerStatusStop MissingWorkerStatusChannel PrematureSupervisorReap UnwaitedWorkerStatus ReleasedSupervisorToken WallClockCaptureDeadline UnboundedCaptureCleanup UnboundedOwnershipHandshake BlockingCaptureReap IndependentStartupReapDeadline IndependentFinishReapDeadline IndependentActiveReapDeadline RegeneratedCapturePhaseDeadline ClosedControlAfterWorkerWait ParentDirectWorkerSignal LatchedFailedStartupStop EarlyEintrReapRetry UnboundedStartupObservation ReleasedWorkerBeforeOwnership MissingCaptureSubreaper BypassedDescendantCleanup StatusBeforeDescendantDrain GroupTargetedDescendantCleanup IncompleteDescendantDrain BlockingDescendantDrain WallClockDescendantDrain UnconfirmedCaptureSubreaper BoundedWindowsProcessCaptureRules OverRetainedWindowsRead GrowingWindowsBudget WallClockWindowsDeadline MissedWindowsOverflowEnd MissedWindowsDeadlineEnd MissedWindowsRootExitEnd UnboundedWindowsStreamCleanup RootOnlyWindowsJobStop MissingExtendedStartupInfo RetrylessWindowsJobStop MissingWindowsCompletionEvent UnboundedWindowsCallbackWait BlockingWindowsOverlappedObservation UnboundedWindowsEventWait PerStreamWindowsReleaseDeadline FreedFailedWindowsUnregister FreedFailedWindowsStreamQuiesce MissingWindowsCaptureSuccessRelease MissingWindowsCaptureFailureRelease ReplacedWindowsCapturePrimaryFailure ClosedPendingWindowsUnregisterEvent UnreportedWindowsNativeRelease ClearedWindowsPointerBeforeRelease DroppedDeferredWindowsOwner DroppedDeferredWindowsRetry MissingDeferredWindowsRetryBoundary DuplicateDeferredWindowsOwner ClobberedWindowsCleanupWarningException MissingNewPortDeferredRetry MissingLaunchDeferredRetry MissingPortDestroyDeferredRetry BreakawayWindowsJob)
       )
     {
         my $path = "$directory/$name.lean";
@@ -1202,16 +1246,22 @@ subtest 'proofs have independent generated inputs' => sub {
     like $checker, qr/DroppedDeferredWindowsOwner/,          'the checker transfers incomplete destructor ownership';
     like $checker, qr/DroppedDeferredWindowsRetry/,          'the checker retains failed deferred cleanup';
     like $checker, qr/MissingDeferredWindowsRetryBoundary/,  'the checker requires deferred cleanup retry boundaries';
-    like $checker, qr/UncountedObservationMarker/,           'the checker rejects an uncounted marker owner';
-    like $checker, qr/LeakedObservationMarker/,              'the checker rejects a marker left after release';
-    like $checker, qr/UncheckedObservationRelease/,          'the checker requires checked marker release';
-    like $checker, qr/FailedPublicationLeavesMarker/,        'the checker rejects a partially published marker';
-    like $checker, qr/FailedMarkerRemovalDropsLease/,        'the checker preserves a failed marker removal for retry';
-    like $checker, qr/UncheckedFailureLeavesGhostOwner/,     'the checker discards an unretryable destructor owner';
-    like $checker, qr/MissingMarkerDestructorFallback/,      'the checker requires destructor cleanup after an error';
-    like $checker, qr/DroppedHandleLeaseBeforeRelease/,      'the checker releases a handle before dropping its lease';
-    like $checker, qr/DroppedObservationLease/,              'the checker rejects an owner dropped after launch';
-    like $checker, qr/LeakedFailedLaunchObservation/,        'the checker releases an owner after a failed launch';
+    like $checker, qr/DuplicateDeferredWindowsOwner/,        'the checker rejects duplicate deferred ownership';
+    like $checker, qr/ClobberedWindowsCleanupWarningException/,
+      'the checker preserves an active exception across cleanup warnings';
+    like $checker, qr/MissingNewPortDeferredRetry/,      'the checker retries deferred cleanup before port creation';
+    like $checker, qr/MissingLaunchDeferredRetry/,       'the checker retries deferred cleanup before process launch';
+    like $checker, qr/MissingPortDestroyDeferredRetry/,  'the checker retries deferred cleanup during port destruction';
+    like $checker, qr/UncountedObservationMarker/,       'the checker rejects an uncounted marker owner';
+    like $checker, qr/LeakedObservationMarker/,          'the checker rejects a marker left after release';
+    like $checker, qr/UncheckedObservationRelease/,      'the checker requires checked marker release';
+    like $checker, qr/FailedPublicationLeavesMarker/,    'the checker rejects a partially published marker';
+    like $checker, qr/FailedMarkerRemovalDropsLease/,    'the checker preserves a failed marker removal for retry';
+    like $checker, qr/UncheckedFailureLeavesGhostOwner/, 'the checker discards an unretryable destructor owner';
+    like $checker, qr/MissingMarkerDestructorFallback/,  'the checker requires destructor cleanup after an error';
+    like $checker, qr/DroppedHandleLeaseBeforeRelease/,  'the checker releases a handle before dropping its lease';
+    like $checker, qr/DroppedObservationLease/,          'the checker rejects an owner dropped after launch';
+    like $checker, qr/LeakedFailedLaunchObservation/,    'the checker releases an owner after a failed launch';
     like $checker, qr/DroppedObservationOwnerBeforeRelease/, 'the checker releases an owner before deleting its slot';
     like $checker, qr/ObservationStateChangedBeforeRelease/, 'the checker releases an owner before changing pool state';
     like $checker, qr/MissingObservationRelease/,            'the checker rejects an owner retained after completion';
@@ -1273,6 +1323,10 @@ subtest 'proofs have independent generated inputs' => sub {
       'a completed deferred retry releases ownership';
     like $windows_model, qr/theorem lifecycleBoundariesRetryDeferredCleanup/,
       'native lifecycle boundaries retry deferred cleanup';
+    like $windows_model, qr/theorem deferredCleanupPreservesExclusiveOwnership/,
+      'deferred cleanup preserves exactly one native allocation owner';
+    like $windows_model, qr/theorem cleanupWarningPreservesPrimaryException/,
+      'native cleanup warnings preserve the active exception';
     like $windows_model, qr/structure ObservationLeaseState/, 'the Windows proof models marker ownership';
     like $windows_model, qr/theorem acquirePreservesMarkerInvariant/,
       'acquiring a marker lease preserves its ownership invariant';
