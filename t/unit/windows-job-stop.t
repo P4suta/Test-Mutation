@@ -2,6 +2,7 @@ use v5.36;
 use Test2::V0;
 use Cwd                ();
 use ExtUtils::CBuilder ();
+use File::Copy         ();
 use File::Temp         ();
 use lib 't/lib';
 use Capability;
@@ -40,6 +41,9 @@ static DWORD callback_waits;
 static DWORD waited_total;
 static BOOL close_failed;
 static BOOL free_failed;
+static DWORD (WINAPI *real_wait)(HANDLE, DWORD) = WaitForSingleObject;
+static HANDLE (WINAPI *real_event)(LPSECURITY_ATTRIBUTES, BOOL, BOOL, LPCWSTR) = CreateEventW;
+static BOOL (WINAPI *real_close)(HANDLE) = CloseHandle;
 
 static BOOL WINAPI
 fake_terminate(HANDLE job, UINT code)
@@ -191,10 +195,28 @@ fake_free(HANDLE heap, DWORD flags, LPVOID memory)
 #define CloseHandle fake_close
 #define HeapFree fake_free
 #define TM_DEFERRED_RETRY_LIMIT 2
+#ifdef TM_DISABLE_CLEANUP_LOCK
+#define AcquireSRWLockExclusive(lock) ((void)(lock))
+#define ReleaseSRWLockExclusive(lock) ((void)(lock))
+#endif
 #ifndef PROC_THREAD_ATTRIBUTE_JOB_LIST
 #define PROC_THREAD_ATTRIBUTE_JOB_LIST ProcThreadAttributeValue(13, FALSE, TRUE, FALSE)
 #endif
 #include "native/job.h"
+
+typedef struct {
+    tm_process *process;
+    HANDLE started;
+} defer_context;
+
+static DWORD WINAPI
+defer_worker(LPVOID value)
+{
+    defer_context *context = value;
+    SetEvent(context->started);
+    tm_defer_release(context->process);
+    return 0;
+}
 
 static void
 reset_process(tm_process *process)
@@ -368,6 +390,56 @@ main(void)
     error = tm_release(&process, &released);
     if (error || !released || !freed)
         return 111;
+
+    {
+        tm_process pending[2];
+        defer_context context[2];
+        HANDLE thread[2];
+        tm_process *current;
+        tm_process *last = NULL;
+        BOOL seen[2] = {FALSE, FALSE};
+        size_t count = 0;
+        size_t i;
+
+        ZeroMemory(pending, sizeof(pending));
+        AcquireSRWLockExclusive(&tm_cleanup_lock);
+        for (i = 0; i < 2; ++i) {
+            context[i].process = &pending[i];
+            context[i].started = real_event(NULL, TRUE, FALSE, NULL);
+            if (!context[i].started)
+                return 120;
+            thread[i] = CreateThread(NULL, 0, defer_worker, &context[i], 0, NULL);
+            if (!thread[i])
+                return 121;
+        }
+        for (i = 0; i < 2; ++i) {
+            if (real_wait(context[i].started, INFINITE) != WAIT_OBJECT_0)
+                return 122;
+        }
+        for (i = 0; i < 2; ++i) {
+            if (real_wait(thread[i], 100) != WAIT_TIMEOUT)
+                return 123;
+        }
+        ReleaseSRWLockExclusive(&tm_cleanup_lock);
+        for (i = 0; i < 2; ++i) {
+            if (real_wait(thread[i], INFINITE) != WAIT_OBJECT_0)
+                return 124;
+            real_close(thread[i]);
+            real_close(context[i].started);
+        }
+        for (current = tm_cleanup_pending; current && count < 3; current = current->cleanup_next) {
+            last = current;
+            if (current == &pending[0] && !seen[0])
+                seen[0] = TRUE;
+            else if (current == &pending[1] && !seen[1])
+                seen[1] = TRUE;
+            else
+                return 125;
+            ++count;
+        }
+        if (count != 2 || !seen[0] || !seen[1] || current || tm_cleanup_pending_tail != last)
+            return 126;
+    }
     return 0;
 }
 C
@@ -379,4 +451,17 @@ my $program = $builder->link_executable( objects => $object );
 my $status  = system $program;
 
 is $status, 0, 'native Job cleanup bounds root waits and active-process polling';
+
+my $unlocked_source = "$directory/job-stop-unlocked.c";
+File::Copy::copy( $source, $unlocked_source ) or die "copy unlocked cleanup mutant: $!";
+open my $unlocked, '<', $unlocked_source or die "read unlocked cleanup mutant: $!";
+my $mutant = do { local $/ = undef; readline $unlocked };
+close $unlocked or die "close unlocked cleanup mutant: $!";
+open $unlocked, '>', $unlocked_source or die "rewrite unlocked cleanup mutant: $!";
+print {$unlocked} "#define TM_DISABLE_CLEANUP_LOCK\n", $mutant or die "write unlocked cleanup mutant: $!";
+close $unlocked or die "close unlocked cleanup mutant: $!";
+my $unlocked_object  = $builder->compile( source => $unlocked_source, include_dirs => [ Cwd::getcwd() ] );
+my $unlocked_program = $builder->link_executable( objects => $unlocked_object );
+my $unlocked_status  = system $unlocked_program;
+isnt $unlocked_status, 0, 'the test rejects an unlocked deferred cleanup queue';
 done_testing;
