@@ -163,6 +163,19 @@ subtest 'output and TAP stop a running task' => sub {
     is [ $failed->@{qw(stopped early timed_out)} ], [ 1, 1, 0 ], 'a failed TAP assertion ends the job';
 };
 
+subtest 'a live process retains its completion port cleanup boundary' => sub {
+    require Scalar::Util;
+    my $selector  = Test::Mutation::Pool::Windows::selector();
+    my $weak_port = $selector->{port};
+    Scalar::Util::weaken($weak_port);
+    my ($process) = $selector->spawn( { command => [ $^X, '-e', 'sleep 5' ], cwd => $dir, env => {} } )->@*;
+    undef $selector;
+    ok defined $weak_port, 'the live process retains the completion port';
+    $process->end_job;
+    undef $process;
+    ok !defined $weak_port, 'process destruction releases the completion port after native cleanup';
+};
+
 subtest 'Perl interpreter threads do not share native process ownership' => sub {
     return unless Capability::has( 'perl-threads', $Config{useithreads}, 'Perl interpreter threads are unavailable' );
     require threads;
