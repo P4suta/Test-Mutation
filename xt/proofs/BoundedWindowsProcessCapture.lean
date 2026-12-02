@@ -201,6 +201,179 @@ theorem failedStreamQuiescenceRetainsStorage :
   simp [nativeReleaseStep, releaseStreamsWaitIsBounded, releaseObservationIsNonblocking,
     quiesceFailureRetainsStorage]
 
+inductive ProcessOwner where
+  | perl
+  | deferred
+  | released
+  | orphaned
+  deriving DecidableEq
+
+structure ProcessReleaseState where
+  phase : NativeReleasePhase
+  owner : ProcessOwner
+  primaryPreserved : Bool
+  deriving DecidableEq
+
+def incompleteUnregisterPhase : NativeReleasePhase :=
+  nativeReleaseStep .unregisteringCallback false
+
+def successfulNativeReleaseState : ProcessReleaseState :=
+  ⟨.released, .perl, true⟩
+
+def incompleteNativeReleaseState : ProcessReleaseState :=
+  ⟨.retained, .perl, true⟩
+
+def orphanProcess (state : ProcessReleaseState) : ProcessReleaseState :=
+  { state with owner := .orphaned }
+
+def nativeReleaseReport (state : ProcessReleaseState) : ProcessReleaseState :=
+  if nativeReleaseReportsOwnership then
+    match state.phase with
+    | .released => { state with owner := .released }
+    | .retained => state
+    | _ => orphanProcess state
+  else
+    orphanProcess state
+
+def explicitReleaseTransition (state : ProcessReleaseState) : ProcessReleaseState :=
+  if explicitReleaseKeepsPointerUntilReleased then
+    nativeReleaseReport state
+  else
+    orphanProcess state
+
+def cleanupWarningTransition (state : ProcessReleaseState) : ProcessReleaseState :=
+  if cleanupWarningPreservesException then
+    state
+  else
+    { state with primaryPreserved := false }
+
+def captureSuccessTransition (state : ProcessReleaseState) : ProcessReleaseState :=
+  if captureSuccessReleasesOwner then
+    explicitReleaseTransition state
+  else
+    orphanProcess state
+
+def captureFailureTransition (state : ProcessReleaseState) : ProcessReleaseState :=
+  let failed := { state with primaryPreserved := captureFailurePreservesPrimary }
+  let released :=
+    if captureFailureReleasesOwner then
+      explicitReleaseTransition failed
+    else
+      orphanProcess failed
+  cleanupWarningTransition released
+
+def destructorReleaseTransition (state : ProcessReleaseState) : ProcessReleaseState :=
+  let reported := nativeReleaseReport state
+  match reported.owner with
+  | .perl =>
+      if destructorDefersIncompleteRelease then
+        { reported with owner := .deferred }
+      else
+        orphanProcess reported
+  | _ => reported
+
+def deferredRetryTransition
+    (state : ProcessReleaseState) (completed : Bool) : ProcessReleaseState :=
+  match state.owner with
+  | .deferred =>
+      if completed then
+        nativeReleaseReport { state with phase := .released }
+      else if deferredRetryKeepsIncompleteOwner && deferredOwnerIsUnique then
+        { state with phase := .retained }
+      else
+        orphanProcess state
+  | _ => orphanProcess state
+
+def nativeOwnerCount : ProcessOwner → Nat
+  | .perl => 1
+  | .deferred => 1
+  | .released => 0
+  | .orphaned => 0
+
+inductive LifecycleBoundary where
+  | newPort
+  | launch
+  | portDestroy
+
+def lifecycleRetriesDeferredCleanup : LifecycleBoundary → Bool
+  | .newPort => newPortRetriesDeferredCleanup
+  | .launch => launchRetriesDeferredCleanup
+  | .portDestroy => portDestroyRetriesDeferredCleanup
+
+theorem captureSuccessReleasesNativeOwner :
+    captureSuccessTransition successfulNativeReleaseState =
+      { phase := .released, owner := .released, primaryPreserved := true } := by
+  simp [captureSuccessTransition, successfulNativeReleaseState,
+    explicitReleaseTransition, nativeReleaseReport,
+    captureSuccessReleasesOwner, explicitReleaseKeepsPointerUntilReleased,
+    nativeReleaseReportsOwnership]
+
+theorem captureFailureReleasesNativeOwner :
+    captureFailureTransition successfulNativeReleaseState =
+      { phase := .released, owner := .released, primaryPreserved := true } := by
+  decide
+
+theorem captureFailurePreservesPrimaryError :
+    (captureFailureTransition incompleteNativeReleaseState).primaryPreserved = true := by
+  decide
+
+theorem incompleteUnregisterRetainsEvent :
+    incompleteUnregisterPhase = .retained ∧
+      unregisterEventSurvivesIncompleteWait = true := by
+  simp [incompleteUnregisterPhase, nativeReleaseStep, unregisterEventSurvivesIncompleteWait]
+
+theorem successfulNativeReleaseReportsCompletion :
+    nativeReleaseReport successfulNativeReleaseState =
+      { phase := .released, owner := .released, primaryPreserved := true } := by
+  simp [nativeReleaseReport, successfulNativeReleaseState, nativeReleaseReportsOwnership]
+
+theorem explicitReleaseRetainsPointerOnFailure :
+    explicitReleaseTransition incompleteNativeReleaseState = incompleteNativeReleaseState := by
+  simp [explicitReleaseTransition, incompleteNativeReleaseState, nativeReleaseReport,
+    explicitReleaseKeepsPointerUntilReleased, nativeReleaseReportsOwnership]
+
+theorem destructorTransfersIncompleteOwner :
+    destructorReleaseTransition incompleteNativeReleaseState =
+      { phase := .retained, owner := .deferred, primaryPreserved := true } := by
+  simp [destructorReleaseTransition, incompleteNativeReleaseState,
+    nativeReleaseReport, destructorDefersIncompleteRelease, nativeReleaseReportsOwnership]
+
+theorem incompleteDeferredRetryRetainsOwner :
+    deferredRetryTransition
+        (destructorReleaseTransition incompleteNativeReleaseState) false =
+      destructorReleaseTransition incompleteNativeReleaseState := by
+  decide
+
+theorem completedDeferredRetryReleasesOwner :
+    deferredRetryTransition
+        (destructorReleaseTransition incompleteNativeReleaseState) true =
+      { phase := .released, owner := .released, primaryPreserved := true } := by
+  simp [deferredRetryTransition, destructorReleaseTransition, incompleteNativeReleaseState,
+    nativeReleaseReport, destructorDefersIncompleteRelease, nativeReleaseReportsOwnership]
+
+theorem lifecycleBoundariesRetryDeferredCleanup (boundary : LifecycleBoundary) :
+    lifecycleRetriesDeferredCleanup boundary = true ∧
+      deferredRetryRunsAtLifecycleBoundaries = true := by
+  cases boundary <;>
+    simp [lifecycleRetriesDeferredCleanup, newPortRetriesDeferredCleanup,
+      launchRetriesDeferredCleanup, portDestroyRetriesDeferredCleanup,
+      deferredRetryRunsAtLifecycleBoundaries]
+
+theorem deferredCleanupPreservesExclusiveOwnership :
+    nativeOwnerCount
+          (destructorReleaseTransition incompleteNativeReleaseState).owner = 1 ∧
+      (destructorReleaseTransition incompleteNativeReleaseState).owner = .deferred ∧
+      deferredOwnerIsUnique = true := by
+  simp [nativeOwnerCount, destructorReleaseTransition, incompleteNativeReleaseState,
+    nativeReleaseReport, destructorDefersIncompleteRelease, deferredOwnerIsUnique,
+    nativeReleaseReportsOwnership]
+
+theorem cleanupWarningPreservesPrimaryException :
+    (cleanupWarningTransition
+          (captureFailureTransition incompleteNativeReleaseState)).primaryPreserved = true ∧
+      cleanupWarningPreservesException = true := by
+  decide
+
 inductive MarkerRemoval where
   | succeeded
   | failed

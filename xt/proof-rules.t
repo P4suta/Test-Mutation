@@ -861,9 +861,9 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
       'the Perl end_job method remains linked to whole-Job cleanup';
 
     my $unreported_release = $native;
-    my $release_start      = index( $unreported_release, "static DWORD\ntm_release" );
-    my $free_at            = index $unreported_release, 'HeapFree(GetProcessHeap(), 0, process);', $release_start;
-    my $released_at        = index $unreported_release, '*released = TRUE;',                       $free_at;
+    my $release_start      = index( $unreported_release, "static DWORD\ntm_release_started" );
+    my $free_at            = index $unreported_release, 'HeapFree(GetProcessHeap(), 0, process)', $release_start;
+    my $released_at        = index $unreported_release, '*released = TRUE;',                      $free_at;
     die 'missing native release ownership result' if $release_start < 0 || $free_at < 0 || $released_at < 0;
     substr $unreported_release, $released_at, length('*released = TRUE;'), '*released = FALSE;';
     like ProofRules::windows_capture_lean( $capture, $unreported_release, $xs ),
@@ -882,7 +882,7 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
       'closing an unsignaled unregister event reaches the formal rule';
 
     my $dropped_retry = $native;
-    $dropped_retry =~ s/else\n            link = &process->cleanup_next;/else\n            *link = next;/
+    $dropped_retry =~ s/retry_tail = process;/retry_tail = NULL;/
       or die 'missing deferred cleanup retention';
     like ProofRules::windows_capture_lean( $capture, $dropped_retry, $xs ),
       qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
@@ -905,15 +905,15 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
       'destruction without a deferred owner reaches the formal rule';
 
     my $duplicate_owner = $native;
-    $duplicate_owner =~ s/if \(!process \|\| process->cleanup_deferred\)/if (!process)/
+    $duplicate_owner =~ s/if \(process->cleanup_deferred\)/if (FALSE)/
       or die 'missing deferred ownership guard';
     like ProofRules::windows_capture_lean( $capture, $duplicate_owner, $xs ),
       qr/deferredOwnerIsUnique : Bool := false/,
       'duplicate deferred ownership reaches the formal rule';
 
     my $clobbered_exception = $xs;
-    $clobbered_exception =~ s/sv_setsv\(ERRSV, exception\);/sv_setsv(ERRSV, &PL_sv_undef);/
-      or die 'missing cleanup exception restoration';
+    $clobbered_exception =~ s/PerlIO_printf\(Perl_error_log,/warn(/
+      or die 'missing nonthrowing cleanup diagnostic';
     like ProofRules::windows_capture_lean( $capture, $native, $clobbered_exception ),
       qr/cleanupWarningPreservesException : Bool := false/,
       'cleanup warning exception loss reaches the formal rule';

@@ -74,6 +74,68 @@ example :
       quiesceFailureRetainsStorage = true :=
   failedStreamQuiescenceRetainsStorage
 
+example :
+    captureSuccessTransition successfulNativeReleaseState =
+      { phase := .released, owner := .released, primaryPreserved := true } :=
+  captureSuccessReleasesNativeOwner
+
+example :
+    captureFailureTransition successfulNativeReleaseState =
+      { phase := .released, owner := .released, primaryPreserved := true } :=
+  captureFailureReleasesNativeOwner
+
+example :
+    (captureFailureTransition incompleteNativeReleaseState).primaryPreserved = true :=
+  captureFailurePreservesPrimaryError
+
+example :
+    incompleteUnregisterPhase = .retained ∧
+      unregisterEventSurvivesIncompleteWait = true :=
+  incompleteUnregisterRetainsEvent
+
+example :
+    nativeReleaseReport successfulNativeReleaseState =
+      { phase := .released, owner := .released, primaryPreserved := true } :=
+  successfulNativeReleaseReportsCompletion
+
+example : explicitReleaseTransition incompleteNativeReleaseState = incompleteNativeReleaseState :=
+  explicitReleaseRetainsPointerOnFailure
+
+example :
+    destructorReleaseTransition incompleteNativeReleaseState =
+      { phase := .retained, owner := .deferred, primaryPreserved := true } :=
+  destructorTransfersIncompleteOwner
+
+example :
+    deferredRetryTransition
+        (destructorReleaseTransition incompleteNativeReleaseState) false =
+      destructorReleaseTransition incompleteNativeReleaseState :=
+  incompleteDeferredRetryRetainsOwner
+
+example :
+    deferredRetryTransition
+        (destructorReleaseTransition incompleteNativeReleaseState) true =
+      { phase := .released, owner := .released, primaryPreserved := true } :=
+  completedDeferredRetryReleasesOwner
+
+example (boundary : LifecycleBoundary) :
+    lifecycleRetriesDeferredCleanup boundary = true ∧
+      deferredRetryRunsAtLifecycleBoundaries = true :=
+  lifecycleBoundariesRetryDeferredCleanup boundary
+
+example :
+    nativeOwnerCount
+          (destructorReleaseTransition incompleteNativeReleaseState).owner = 1 ∧
+      (destructorReleaseTransition incompleteNativeReleaseState).owner = .deferred ∧
+      deferredOwnerIsUnique = true :=
+  deferredCleanupPreservesExclusiveOwnership
+
+example :
+    (cleanupWarningTransition
+          (captureFailureTransition incompleteNativeReleaseState)).primaryPreserved = true ∧
+      cleanupWarningPreservesException = true :=
+  cleanupWarningPreservesPrimaryException
+
 example (state : ObservationLeaseState) :
     markerInvariant (acquireObservationLease state) :=
   acquirePreservesMarkerInvariant state
@@ -143,6 +205,18 @@ example (candidate : ObservationCandidate) :
 #print axioms BoundedWindowsProcessCapture.streamCompletionAdvancesRelease
 #print axioms BoundedWindowsProcessCapture.failedCallbackQuiescenceRetainsStorage
 #print axioms BoundedWindowsProcessCapture.failedStreamQuiescenceRetainsStorage
+#print axioms BoundedWindowsProcessCapture.captureSuccessReleasesNativeOwner
+#print axioms BoundedWindowsProcessCapture.captureFailureReleasesNativeOwner
+#print axioms BoundedWindowsProcessCapture.captureFailurePreservesPrimaryError
+#print axioms BoundedWindowsProcessCapture.incompleteUnregisterRetainsEvent
+#print axioms BoundedWindowsProcessCapture.successfulNativeReleaseReportsCompletion
+#print axioms BoundedWindowsProcessCapture.explicitReleaseRetainsPointerOnFailure
+#print axioms BoundedWindowsProcessCapture.destructorTransfersIncompleteOwner
+#print axioms BoundedWindowsProcessCapture.incompleteDeferredRetryRetainsOwner
+#print axioms BoundedWindowsProcessCapture.completedDeferredRetryReleasesOwner
+#print axioms BoundedWindowsProcessCapture.lifecycleBoundariesRetryDeferredCleanup
+#print axioms BoundedWindowsProcessCapture.deferredCleanupPreservesExclusiveOwnership
+#print axioms BoundedWindowsProcessCapture.cleanupWarningPreservesPrimaryException
 #print axioms BoundedWindowsProcessCapture.acquirePreservesMarkerInvariant
 #print axioms BoundedWindowsProcessCapture.releasePreservesMarkerInvariant
 #print axioms BoundedWindowsProcessCapture.failedCheckedReleasePreservesLease
