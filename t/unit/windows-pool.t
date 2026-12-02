@@ -176,6 +176,25 @@ subtest 'a live process retains its completion port cleanup boundary' => sub {
     ok !defined $weak_port, 'process destruction releases the completion port after native cleanup';
 };
 
+subtest 'Perl interpreter threads own independent selectors' => sub {
+    return unless Capability::has( 'perl-threads', $Config{useithreads}, 'Perl interpreter threads are unavailable' );
+    require threads;
+    my @threads;
+    for my $name (qw(alpha beta)) {
+        push @threads, threads->create(
+            sub {
+                my $result = run_one( task( qq{print "1..1\\nok 1 - $name\\n"}, [] ) );
+                return [ $name, $result->@{qw(output errors exit passed)} ];
+            }
+        );
+    }
+    my @results;
+    push @results, $_->join for @threads;
+    is [ sort { $a->[0] cmp $b->[0] } @results ],
+      [ [ 'alpha', "1..1\r\nok 1 - alpha\r\n", q{}, 0, 1 ], [ 'beta', "1..1\r\nok 1 - beta\r\n", q{}, 0, 1 ], ],
+      'each interpreter completes its own process and TAP stream';
+};
+
 subtest 'Perl interpreter threads do not share native process ownership' => sub {
     return unless Capability::has( 'perl-threads', $Config{useithreads}, 'Perl interpreter threads are unavailable' );
     require threads;
