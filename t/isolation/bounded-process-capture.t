@@ -13,10 +13,18 @@ die "capture isolation requires a private PID namespace\n" if !$ENV{TEST_MUTATIO
 my $test_process = $$;
 my %direct_children;
 
+sub positive_pid {
+    my ( $pid, $source ) = @_;
+    die "$source did not contain a process identifier\n" if !defined $pid;
+    chomp $pid;
+    die "$source did not contain a positive process identifier\n"
+      if $pid !~ /\A[1-9][0-9]*\z/ || $pid > POSIX::INT_MAX();
+    return 0 + $pid;
+}
+
 sub remember_direct_child {
     my ($pid) = @_;
-    die "remember a positive direct-child identifier\n"
-      if !defined $pid || $pid !~ /\A[1-9][0-9]*\z/ || $pid > POSIX::INT_MAX();
+    $pid = positive_pid( $pid, 'direct child' );
     $direct_children{$pid} = 1;
     return $pid;
 }
@@ -75,6 +83,7 @@ is $result->{signal},           9,    'the captured root receives SIGKILL';
 open my $record, '<', $marker->filename or die "read descendant marker: $!\n";
 my $descendant = readline $record;
 close $record or die "close descendant marker: $!\n";
+$descendant = positive_pid( $descendant, 'descendant marker' );
 
 for ( 1 .. 100 ) {
     last if !kill 0, $descendant;
@@ -118,6 +127,7 @@ subtest 'output overflow stops a descendant that created another session' => sub
     open my $record, '<', $detached->filename or die "read detached session marker: $!\n";
     my $pid = readline $record;
     close $record or die "close detached session marker: $!\n";
+    $pid = positive_pid( $pid, 'detached session marker' );
     for ( 1 .. 100 ) {
         last if !kill 0, $pid;
         Time::HiRes::sleep(0.01);
@@ -162,6 +172,12 @@ for ( 1 .. 200 ) {
     Time::HiRes::sleep(0.01);
 }
 is scalar @interrupted, 2, 'the interrupted capture records its root and descendant';
+if ( @interrupted == 2 ) {
+    @interrupted = map { positive_pid( $_, 'interrupted capture marker' ) } @interrupted;
+}
+else {
+    @interrupted = ();
+}
 kill 'TERM', $supervisor;
 reap_direct_child($supervisor);
 
@@ -206,6 +222,12 @@ if ( open my $record, '<', $orphaned->filename ) {
     chomp @detached_processes;
 }
 is scalar @detached_processes, 2, 'the completed root records its descendant';
+if ( @detached_processes == 2 ) {
+    @detached_processes = map { positive_pid( $_, 'completed capture marker' ) } @detached_processes;
+}
+else {
+    @detached_processes = ();
+}
 if ($detached) {
     is_deeply [ $detached->@{qw(exit signal timed_out)} ], [ 23, 0, 0 ],
       'descendant cleanup preserves the completed root status';
@@ -241,6 +263,7 @@ is_deeply [ $completed->@{qw(exit signal timed_out)} ], [ 24, 0, 0 ],
 open my $silent_record, '<', $silent->filename or die "read silent marker: $!\n";
 my $silent_descendant = readline $silent_record;
 close $silent_record or die "close silent record: $!\n";
+$silent_descendant = positive_pid( $silent_descendant, 'silent descendant marker' );
 for ( 1 .. 100 ) {
     last if !kill 0, $silent_descendant;
     Time::HiRes::sleep(0.01);
@@ -288,6 +311,7 @@ for my $after_handshake ( 0, 1 ) {
         Time::HiRes::sleep(0.01);
     }
     ok defined $starting_pid, 'the startup interrupt observes the forked child';
+    $starting_pid = positive_pid( $starting_pid, 'startup interrupt marker' ) if defined $starting_pid;
     kill 'TERM', $startup_supervisor;
     reap_direct_child($startup_supervisor);
     for ( 1 .. 100 ) {
