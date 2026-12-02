@@ -736,6 +736,8 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
     like $windows_rules, qr/def launchRetriesDeferredCleanup : Bool := true/, 'process launch retries deferred cleanup';
     like $windows_rules, qr/def portDestroyRetriesDeferredCleanup : Bool := true/,
       'port destruction retries deferred cleanup';
+    like $windows_rules, qr/def processRetainsPortCleanupBoundary : Bool := true/,
+      'a live process keeps the port destruction retry boundary';
 
     for my $case (
         [
@@ -890,7 +892,7 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
 
     my $early_pointer_clear = $xs;
     $early_pointer_clear =~
-      s/if \(released\)\n            sv_setiv\(SvRV\(object\), 0\);/if (!released)\n            sv_setiv(SvRV(object), 0);/
+      s/if \(released\)\n            tm_clear_pointer\(object, TM_PROCESS\);/if (!released)\n            tm_clear_pointer(object, TM_PROCESS);/
       or die 'missing explicit release pointer guard';
     like ProofRules::windows_capture_lean( $capture, $native, $early_pointer_clear ),
       qr/explicitReleaseKeepsPointerUntilReleased : Bool := false/,
@@ -917,6 +919,13 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
     like ProofRules::windows_capture_lean( $capture, $native, $clobbered_exception ),
       qr/cleanupWarningPreservesException : Bool := false/,
       'cleanup warning exception loss reaches the formal rule';
+
+    my $dropped_port_owner = $xs;
+    $dropped_port_owner =~ s/av_push\(owner, newSVsv\(port\)\);/av_push(owner, newSV(0));/
+      or die 'missing process port owner';
+    like ProofRules::windows_capture_lean( $capture, $native, $dropped_port_owner ),
+      qr/processRetainsPortCleanupBoundary : Bool := false/,
+      'dropping the process port owner reaches the formal rule';
 
     for my $case (
         [ '_new_port()', 'newPortRetriesDeferredCleanup' ],
@@ -1183,7 +1192,7 @@ subtest 'proofs have independent generated inputs' => sub {
           "$name remains separate from the other proof models";
     }
     for my $name (
-        qw(BoundedProcessCaptureRules AliasedCaptureObserverSnapshot UnboundedDescendantReapIteration UnboundedDescendantEintrRetry UnboundedDescendantProcRead UnboundedDescendantPidValidation UnboundedDescendantSignalIteration OverRetainedCaptureRead GrowingCaptureBudget MissedCaptureOverflow RepeatedCaptureSignal UnrearmedCaptureSignal MisplacedCaptureSignalRearm PositiveCaptureGroup UnconfirmedCaptureGroup ReapedCaptureGroup ObservedExitAsActiveCapture LateCaptureRegistration StartupConfirmedChild StartupUnconfirmedGroup UnreapedStartupFailure PrematureSupervisorObservation MissingWorkerStatusStop MissingWorkerStatusChannel PrematureSupervisorReap UnwaitedWorkerStatus ReleasedSupervisorToken WallClockCaptureDeadline UnboundedCaptureCleanup UnboundedOwnershipHandshake BlockingCaptureReap IndependentStartupReapDeadline IndependentFinishReapDeadline IndependentActiveReapDeadline RegeneratedCapturePhaseDeadline ClosedControlAfterWorkerWait ParentDirectWorkerSignal LatchedFailedStartupStop EarlyEintrReapRetry UnboundedStartupObservation ReleasedWorkerBeforeOwnership MissingCaptureSubreaper BypassedDescendantCleanup StatusBeforeDescendantDrain GroupTargetedDescendantCleanup IncompleteDescendantDrain BlockingDescendantDrain WallClockDescendantDrain UnconfirmedCaptureSubreaper BoundedWindowsProcessCaptureRules OverRetainedWindowsRead GrowingWindowsBudget WallClockWindowsDeadline MissedWindowsOverflowEnd MissedWindowsDeadlineEnd MissedWindowsRootExitEnd UnboundedWindowsStreamCleanup RootOnlyWindowsJobStop MissingExtendedStartupInfo RetrylessWindowsJobStop MissingWindowsCompletionEvent UnboundedWindowsCallbackWait BlockingWindowsOverlappedObservation UnboundedWindowsEventWait PerStreamWindowsReleaseDeadline FreedFailedWindowsUnregister FreedFailedWindowsStreamQuiesce MissingWindowsCaptureSuccessRelease MissingWindowsCaptureFailureRelease ReplacedWindowsCapturePrimaryFailure ClosedPendingWindowsUnregisterEvent UnreportedWindowsNativeRelease ClearedWindowsPointerBeforeRelease DroppedDeferredWindowsOwner DroppedDeferredWindowsRetry MissingDeferredWindowsRetryBoundary DuplicateDeferredWindowsOwner ClobberedWindowsCleanupWarningException MissingNewPortDeferredRetry MissingLaunchDeferredRetry MissingPortDestroyDeferredRetry BreakawayWindowsJob)
+        qw(BoundedProcessCaptureRules AliasedCaptureObserverSnapshot UnboundedDescendantReapIteration UnboundedDescendantEintrRetry UnboundedDescendantProcRead UnboundedDescendantPidValidation UnboundedDescendantSignalIteration OverRetainedCaptureRead GrowingCaptureBudget MissedCaptureOverflow RepeatedCaptureSignal UnrearmedCaptureSignal MisplacedCaptureSignalRearm PositiveCaptureGroup UnconfirmedCaptureGroup ReapedCaptureGroup ObservedExitAsActiveCapture LateCaptureRegistration StartupConfirmedChild StartupUnconfirmedGroup UnreapedStartupFailure PrematureSupervisorObservation MissingWorkerStatusStop MissingWorkerStatusChannel PrematureSupervisorReap UnwaitedWorkerStatus ReleasedSupervisorToken WallClockCaptureDeadline UnboundedCaptureCleanup UnboundedOwnershipHandshake BlockingCaptureReap IndependentStartupReapDeadline IndependentFinishReapDeadline IndependentActiveReapDeadline RegeneratedCapturePhaseDeadline ClosedControlAfterWorkerWait ParentDirectWorkerSignal LatchedFailedStartupStop EarlyEintrReapRetry UnboundedStartupObservation ReleasedWorkerBeforeOwnership MissingCaptureSubreaper BypassedDescendantCleanup StatusBeforeDescendantDrain GroupTargetedDescendantCleanup IncompleteDescendantDrain BlockingDescendantDrain WallClockDescendantDrain UnconfirmedCaptureSubreaper BoundedWindowsProcessCaptureRules OverRetainedWindowsRead GrowingWindowsBudget WallClockWindowsDeadline MissedWindowsOverflowEnd MissedWindowsDeadlineEnd MissedWindowsRootExitEnd UnboundedWindowsStreamCleanup RootOnlyWindowsJobStop MissingExtendedStartupInfo RetrylessWindowsJobStop MissingWindowsCompletionEvent UnboundedWindowsCallbackWait BlockingWindowsOverlappedObservation UnboundedWindowsEventWait PerStreamWindowsReleaseDeadline FreedFailedWindowsUnregister FreedFailedWindowsStreamQuiesce MissingWindowsCaptureSuccessRelease MissingWindowsCaptureFailureRelease ReplacedWindowsCapturePrimaryFailure ClosedPendingWindowsUnregisterEvent UnreportedWindowsNativeRelease ClearedWindowsPointerBeforeRelease DroppedDeferredWindowsOwner DroppedDeferredWindowsRetry MissingDeferredWindowsRetryBoundary DuplicateDeferredWindowsOwner ClobberedWindowsCleanupWarningException MissingNewPortDeferredRetry MissingLaunchDeferredRetry MissingPortDestroyDeferredRetry DroppedWindowsProcessPortOwner BreakawayWindowsJob)
       )
     {
         my $path = "$directory/$name.lean";
@@ -1252,6 +1261,7 @@ subtest 'proofs have independent generated inputs' => sub {
     like $checker, qr/MissingNewPortDeferredRetry/,      'the checker retries deferred cleanup before port creation';
     like $checker, qr/MissingLaunchDeferredRetry/,       'the checker retries deferred cleanup before process launch';
     like $checker, qr/MissingPortDestroyDeferredRetry/,  'the checker retries deferred cleanup during port destruction';
+    like $checker, qr/DroppedWindowsProcessPortOwner/,   'the checker keeps a port retry boundary for each process';
     like $checker, qr/UncountedObservationMarker/,       'the checker rejects an uncounted marker owner';
     like $checker, qr/LeakedObservationMarker/,          'the checker rejects a marker left after release';
     like $checker, qr/UncheckedObservationRelease/,      'the checker requires checked marker release';
@@ -1327,6 +1337,8 @@ subtest 'proofs have independent generated inputs' => sub {
       'deferred cleanup preserves exactly one native allocation owner';
     like $windows_model, qr/theorem cleanupWarningPreservesPrimaryException/,
       'native cleanup warnings preserve the active exception';
+    like $windows_model, qr/theorem processKeepsPortRetryBoundary/,
+      'a live process formally keeps its final retry boundary';
     like $windows_model, qr/structure ObservationLeaseState/, 'the Windows proof models marker ownership';
     like $windows_model, qr/theorem acquirePreservesMarkerInvariant/,
       'acquiring a marker lease preserves its ownership invariant';
