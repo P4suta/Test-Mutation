@@ -25,6 +25,12 @@ sub direct_skips ($code) {
     return [ map { sprintf 'line %d calls %s', $_->line_number, $_->content } @calls ];
 }
 
+sub ungated_signal_callbacks ($code) {
+    return [] if $code !~ /(?:\b(?:signal_when|during)\s*=>\s*sub\b|Discovery::Faults::signalled)/;
+    return [] if $code =~ /Capability::(?:need|has)\s*\(\s*'posix-processes'/;
+    return ['ungated signal callback'];
+}
+
 subtest 'the gate rejects a test that skips on its own' => sub {
     is direct_skips("use Test2::V0;\nskip_all 'no git' if !\$git;\nok 1;\n"), ['line 2 calls skip_all'],
       'a file that skips itself';
@@ -37,6 +43,26 @@ subtest 'the gate rejects a test that skips on its own' => sub {
     is direct_skips("snapshot( root => \$root, skip => ['.git'] );\n"), [], 'a key of a list';
 };
 
+subtest 'signal callbacks require a capability gate on their execution path' => sub {
+    my $callback = "capture( signal_when => sub { return 'TERM' } );\n";
+    is ungated_signal_callbacks($callback), ['ungated signal callback'], 'an unconditional callback is rejected';
+    is ungated_signal_callbacks("# Capability::need( 'posix-processes', 1, 'x' );\n$callback"),
+      ['ungated signal callback'], 'a comment cannot gate a callback';
+    is ungated_signal_callbacks("my \$text = q{signal_when => sub};\n"), [], 'a string cannot introduce a callback';
+    is ungated_signal_callbacks("Capability::has( 'posix-processes', 1, 'x' );\n$callback"),
+      ['ungated signal callback'], 'an unused capability observation cannot gate a callback';
+    is ungated_signal_callbacks("Capability::need( 'posix-processes', 1, 'x' );\n$callback"), [],
+      'a required file capability gates the later callback';
+    is ungated_signal_callbacks(
+        "subtest 'signals' => sub { Capability::has( 'posix-processes', 1, 'x' ) or return; $callback};\n"
+      ),
+      [], 'a guarded return gates the rest of its lexical callback path';
+    is ungated_signal_callbacks(
+        "my \$posix = Capability::has( 'posix-processes', 1, 'x' );\nif (\$posix) { Discovery::Faults::signalled(); }\n"
+      ),
+      [], 'a capability result gates the conditional callback path';
+};
+
 my @files = map { Library::tests($_)->@* } 't', 'xt';
 my @found;
 my @ungated_signal_callbacks;
@@ -45,10 +71,7 @@ for my $file ( grep { !m{\At/(?:fixtures|corpus)/} } @files ) {
     my $code = do { local $/ = undef; readline $handle };
     close $handle or die "close $file: $!";
     push @found, map { "$file: $_" } direct_skips($code)->@*;
-    push @ungated_signal_callbacks, $file
-      if $file ne __FILE__
-      && $code =~ /(?:\b(?:signal_when|during)\s*=>\s*sub\b|Discovery::Faults::signalled)/
-      && $code !~ /Capability::(?:need|has)\s*\(\s*'posix-processes'/;
+    push @ungated_signal_callbacks, map { "$file: $_" } ungated_signal_callbacks($code)->@* if $file ne __FILE__;
 }
 is \@found,                    [], 'no test skips without naming a capability';
 is \@ungated_signal_callbacks, [], 'every test with a signal callback names its POSIX capability';
