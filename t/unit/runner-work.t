@@ -166,6 +166,20 @@ subtest 'the standalone trace keeps its package with CRLF source' => sub {
     ok $workspace->release(0), 'the workspace is releasable after generating the trace';
 };
 
+subtest 'work preparation rejects a shim without its generated package' => sub {
+    my $workspace = Test::Mutation::Workspace::acquire($root);
+    my $run       = { workspace => $workspace };
+    my $lived     = eval {
+        no warnings 'redefine';
+        local *Test::Mutation::Runner::shim_text = sub ($generation) { return "package Other;\n1;\n" };
+        Test::Mutation::Runner::_prepare_work($run);
+        1;
+    };
+    ok !$lived, 'a malformed generated shim stops work preparation';
+    like $@, qr/cannot prepare the shim for generation 1/, 'the failure identifies the unprepared generation';
+    ok $workspace->release(0), 'the rejected workspace remains releasable';
+};
+
 subtest 'compilation retains the selected interpreter, file and working tree' => sub {
     my $workspace = Test::Mutation::Workspace::acquire($root);
     my $run       = { root => $root, project => $root, config => $config, workspace => $workspace, perl => $^X };
