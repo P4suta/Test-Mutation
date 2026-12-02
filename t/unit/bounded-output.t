@@ -2,6 +2,7 @@ use v5.36;
 use Test2::V0;
 use Encode     ();
 use IO::Handle ();
+use POSIX      ();
 use lib 't/lib';
 use BoundedOutput;
 
@@ -68,7 +69,10 @@ is $controlled->stdout, 'ready', 'the controlled write is retained';
 
 my $closing = BoundedOutput->new( limit => 8 );
 my ( $closed_handle, $open_handle ) = $closing->handles;
+my $closed_descriptor = fileno $closed_handle;
 ok close($closed_handle), 'one captured stream can be closed';
+is fileno($closed_handle), undef, 'a closed captured stream no longer exposes its descriptor';
+is POSIX::close($closed_descriptor), -1, 'closing a captured stream closes its backing descriptor';
 like dies { print {$closed_handle} 'lost' }, qr/\Acaptured stdout is closed\n\z/,
   'a closed captured stream rejects later writes';
 like dies { syswrite $closed_handle, 'lost' }, qr/\Acaptured stdout is closed\n\z/,
