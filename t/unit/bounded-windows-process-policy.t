@@ -50,6 +50,7 @@ my $completed = BoundedWindowsCaptureProcess->new(
 my $normal = observe($completed);
 is [ $normal->@{qw(exit stdout stderr timed_out overflowed)}, $completed->ended ],
   [ 7, 'out', 'err', 0, 0, 1 ], 'root exit ends the whole Windows job once';
+is $completed->released, 1, 'normal completion releases native ownership once';
 
 my $failed = BoundedWindowsCaptureProcess->new(
     read_error    => "observation failed\n",
