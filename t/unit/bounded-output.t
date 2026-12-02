@@ -27,6 +27,14 @@ my ($format_handle) = $formatted->handles;
 ok printf( {$format_handle} '%s:%02d', 'item', 7 ), 'the output handle accepts formatted text';
 is $formatted->stdout, 'item:07', 'formatted text is retained';
 
+my $formatted_separator = BoundedOutput->new( limit => 8 );
+my ($formatted_separator_handle) = $formatted_separator->handles;
+{
+    local $\ = "\n";
+    printf {$formatted_separator_handle} '%s:%02d', 'item', 7;
+}
+is $formatted_separator->stdout, 'item:07', 'PRINTF does not append the output record separator';
+
 my $sliced = BoundedOutput->new( limit => 5 );
 my ( undef, $write_handle ) = $sliced->handles;
 is syswrite( $write_handle, 'xxERRyy', 3, 2 ), 3,     'the error handle accepts a byte slice';
