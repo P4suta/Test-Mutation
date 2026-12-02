@@ -195,7 +195,7 @@ for my $case (
     [ BypassedDescendantCleanup       => 'treeStopDrainsDescendants' ],
     [
         StatusBeforeDescendantDrain => 'treeStopDrainsDescendants',
-        'descendantDrainPublishesStatus'
+        'descendantDrainPublishesStatus', 'descendantCleanupRetainsControlReader'
     ],
     [ GroupTargetedDescendantCleanup => 'treeStopDrainsDescendants' ],
     [ IncompleteDescendantDrain      => 'treeStopDrainsDescendants' ],
