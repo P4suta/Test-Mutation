@@ -25,12 +25,6 @@ sub direct_skips ($code) {
     return [ map { sprintf 'line %d calls %s', $_->line_number, $_->content } @calls ];
 }
 
-sub nearest_statement ($element) {
-    my $statement = $element->parent;
-    $statement = $statement->parent while $statement && !$statement->isa('PPI::Statement');
-    return $statement;
-}
-
 sub lexical_scope ($element) {
     my $scope = $element->parent;
     $scope = $scope->parent
@@ -63,8 +57,7 @@ sub capability_call ( $statement, $operation ) {
         next if !$tokens[$index]->isa('PPI::Token::Word');
         next if $tokens[$index]->content ne "Capability::$operation";
         return 1
-          if grep { $_->isa('PPI::Token::Quote') && $_->string eq 'posix-processes' }
-          @tokens[ $index + 1 .. $#tokens ];
+          if grep { $_->isa('PPI::Token::Quote') && $_->string eq 'posix-processes' } @tokens[ $index + 1 .. $#tokens ];
     }
     return 0;
 }
@@ -97,8 +90,8 @@ sub guarded_by_condition ( $callback, $statements ) {
                 for my $statement (@$statements) {
                     next if !capability_call( $statement, 'has' );
                     my @tokens = statement_tokens($statement);
-                    next if !grep { $_->isa('PPI::Token::Symbol') && $condition_symbol{ $_->content } } @tokens;
-                    next if !before( $tokens[0], $callback );
+                    next     if !grep { $_->isa('PPI::Token::Symbol') && $condition_symbol{ $_->content } } @tokens;
+                    next     if !before( $tokens[0], $callback );
                     return 1 if visible_from( lexical_scope($statement), lexical_scope($callback) );
                 }
             }
@@ -108,38 +101,43 @@ sub guarded_by_condition ( $callback, $statements ) {
     return 0;
 }
 
+sub preceding_tokens_in_scope ( $statement, $callback ) {
+    my @tokens = statement_tokens($statement);
+    return if !@tokens || !before( $tokens[0], $callback );
+    return if !visible_from( lexical_scope($statement), lexical_scope($callback) );
+    return \@tokens;
+}
+
+sub guarded_by_prior_capability ( $callback, $statements ) {
+    for my $statement (@$statements) {
+        my $tokens = preceding_tokens_in_scope( $statement, $callback ) or next;
+        return 1 if capability_call( $statement,  'need' );
+        next     if !capability_call( $statement, 'has' );
+        my %content = map { $_->content => 1 } @$tokens;
+        return 1 if $content{or} && $content{return};
+    }
+    return 0;
+}
+
+sub forced_windows_adapter ( $callback, $statements ) {
+    for my $statement (@$statements) {
+        my $tokens  = preceding_tokens_in_scope( $statement, $callback ) or next;
+        my %content = map { $_->content => 1 } @$tokens;
+        return 1
+          if $content{local} && $content{'$BoundedCommandCapture::WINDOWS'} && $content{'='} && $content{1};
+    }
+    return 0;
+}
+
 sub ungated_signal_callbacks ($code) {
-    my $document = PPI::Document->new( \$code ) or die "the test file does not parse\n";
+    my $document   = PPI::Document->new( \$code ) or die "the test file does not parse\n";
     my @statements = @{ $document->find('PPI::Statement') || [] };
     my @ungated;
     for my $callback ( signal_callback_tokens($document) ) {
-        my $scope = lexical_scope($callback);
-        my $gated = guarded_by_condition( $callback, \@statements );
-        for my $statement (@statements) {
-            last if $gated;
-            my @tokens = statement_tokens($statement);
-            next if !@tokens || !before( $tokens[0], $callback );
-            next if !visible_from( lexical_scope($statement), $scope );
-            if ( capability_call( $statement, 'need' ) ) {
-                $gated = 1;
-                last;
-            }
-            next if !capability_call( $statement, 'has' );
-            my %content = map { $_->content => 1 } @tokens;
-            $gated = 1 if $content{or} && $content{return};
-        }
-        if ( !$gated ) {
-            for my $statement (@statements) {
-                my @tokens = statement_tokens($statement);
-                next if !@tokens || !before( $tokens[0], $callback );
-                next if !visible_from( lexical_scope($statement), $scope );
-                my %content = map { $_->content => 1 } @tokens;
-                if ( $content{local} && $content{'$BoundedCommandCapture::WINDOWS'} && $content{'='} && $content{1} ) {
-                    $gated = 1;
-                    last;
-                }
-            }
-        }
+        my $gated =
+             guarded_by_condition( $callback, \@statements )
+          || guarded_by_prior_capability( $callback, \@statements )
+          || forced_windows_adapter( $callback, \@statements );
         push @ungated, 'ungated signal callback' if !$gated;
     }
     return \@ungated;
@@ -168,16 +166,14 @@ subtest 'signal callbacks require a capability gate on their execution path' => 
     is ungated_signal_callbacks("Capability::need( 'posix-processes', 1, 'x' );\n$callback"), [],
       'a required file capability gates the later callback';
     is ungated_signal_callbacks(
-        "subtest 'signals' => sub { Capability::has( 'posix-processes', 1, 'x' ) or return; $callback};\n"
-      ),
+        "subtest 'signals' => sub { Capability::has( 'posix-processes', 1, 'x' ) or return; $callback};\n"),
       [], 'a guarded return gates the rest of its lexical callback path';
     is ungated_signal_callbacks(
         "my \$posix = Capability::has( 'posix-processes', 1, 'x' );\nif (\$posix) { Discovery::Faults::signalled(); }\n"
       ),
       [], 'a capability result gates the conditional callback path';
     is ungated_signal_callbacks(
-        "local \$BoundedCommandCapture::WINDOWS = 1;\ncapture( signal_when => sub { return 'TERM' } );\n"
-      ),
+        "local \$BoundedCommandCapture::WINDOWS = 1;\ncapture( signal_when => sub { return 'TERM' } );\n"),
       [], 'a forced Windows adapter path cannot deliver a POSIX signal';
 };
 
@@ -188,7 +184,7 @@ for my $file ( grep { !m{\At/(?:fixtures|corpus)/} } @files ) {
     open my $handle, '<:encoding(UTF-8)', $file or die "read $file: $!";
     my $code = do { local $/ = undef; readline $handle };
     close $handle or die "close $file: $!";
-    push @found, map { "$file: $_" } direct_skips($code)->@*;
+    push @found,                    map { "$file: $_" } direct_skips($code)->@*;
     push @ungated_signal_callbacks, map { "$file: $_" } ungated_signal_callbacks($code)->@* if $file ne __FILE__;
 }
 is \@found,                    [], 'no test skips without naming a capability';
