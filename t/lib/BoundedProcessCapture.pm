@@ -295,7 +295,6 @@ sub _supervise_worker {
     while (1) {
         my $waited = waitpid $pid, POSIX::WNOHANG();
         if ( $waited == $pid ) {
-            close $stop or die "close capture stop request: $!\n";
             return ( $?, $stopping );
         }
         next                               if $waited < 0 && $! == Errno::EINTR();
