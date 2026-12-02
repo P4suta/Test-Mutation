@@ -83,7 +83,7 @@ verify_axioms( 'BoundedProcessCaptureContracts', 'BoundedProcessCapture',
 windows_capture_rules('BoundedWindowsProcessCaptureRules');
 checked('BoundedWindowsProcessCapture');
 verify_axioms( 'BoundedWindowsProcessCaptureContracts', 'BoundedWindowsProcessCapture',
-    qw(sharedStreamBudgetConserved retainedBytesWithinSharedBudget outputLimitRequestsJobEnd deadlineRequestsJobEnd deadlineUsesMonotonicTime rootExitRequestsJobEnd jobEndBoundsStreamDrain creationContainsRoot activeDescendantsRetry zeroActiveCompletesDrain rootExitUsesWholeJobDrain nativeReleaseWaitsAreBounded jobStopAdvancesNativeRelease callbackCompletionAdvancesRelease streamCompletionAdvancesRelease failedCallbackQuiescenceRetainsStorage failedStreamQuiescenceRetainsStorage)
+    qw(sharedStreamBudgetConserved retainedBytesWithinSharedBudget outputLimitRequestsJobEnd deadlineRequestsJobEnd deadlineUsesMonotonicTime rootExitRequestsJobEnd jobEndBoundsStreamDrain creationContainsRoot activeDescendantsRetry zeroActiveCompletesDrain rootExitUsesWholeJobDrain nativeReleaseWaitsAreBounded jobStopAdvancesNativeRelease callbackCompletionAdvancesRelease streamCompletionAdvancesRelease failedCallbackQuiescenceRetainsStorage failedStreamQuiescenceRetainsStorage acquirePreservesMarkerInvariant releasePreservesMarkerInvariant failedCheckedReleasePreservesLease retryAfterRemovalFailureReleasesLease sharedCandidateSurvivesOneRelease lastOwnerRemovesCandidate releasedCandidateCannotAuthorizeReuse identityBoundMarkerRejectsStaleCandidate numberOnlyMarkerAuthorizesStaleCandidate markerReferenceCountIsSourceBound lastOwnerRemovalIsSourceBound checkedReleaseIsSourceBound failedReleaseRetryIsSourceBound destructorFallbackIsSourceBound publicationCleanupIsSourceBound nativeHandleReleaseOrderIsSourceBound nativeOwnerRetentionIsSourceBound launchFailureCleanupIsSourceBound observationReleaseOrderIsSourceBound poolCleanupOrderIsSourceBound completionReleaseIsSourceBound markerIdentityIsSourceBound resolverIdentityIsSourceBound productionObservationLeaseLifecycle)
 );
 cache_rules('CacheVerificationRules');
 checked('CacheVerification');
@@ -228,7 +228,36 @@ for my $case (
         FreedFailedWindowsStreamQuiesce => 'failedCallbackQuiescenceRetainsStorage',
         'failedStreamQuiescenceRetainsStorage'
     ],
-    [ BreakawayWindowsJob => 'creationContainsRoot', 'rootExitUsesWholeJobDrain' ],
+    [ BreakawayWindowsJob        => 'creationContainsRoot',              'rootExitUsesWholeJobDrain' ],
+    [ UncountedObservationMarker => 'markerReferenceCountIsSourceBound', 'productionObservationLeaseLifecycle' ],
+    [
+        LeakedObservationMarker => 'lastOwnerRemovalIsSourceBound',
+        'failedReleaseRetryIsSourceBound', 'productionObservationLeaseLifecycle'
+    ],
+    [ UncheckedObservationRelease     => 'checkedReleaseIsSourceBound',     'productionObservationLeaseLifecycle' ],
+    [ FailedMarkerRemovalDropsLease   => 'failedReleaseRetryIsSourceBound', 'productionObservationLeaseLifecycle' ],
+    [ MissingMarkerDestructorFallback => 'destructorFallbackIsSourceBound', 'productionObservationLeaseLifecycle' ],
+    [ FailedPublicationLeavesMarker   => 'publicationCleanupIsSourceBound', 'productionObservationLeaseLifecycle' ],
+    [
+        DroppedHandleLeaseBeforeRelease => 'nativeHandleReleaseOrderIsSourceBound',
+        'productionObservationLeaseLifecycle'
+    ],
+    [ DroppedObservationLease       => 'nativeOwnerRetentionIsSourceBound', 'productionObservationLeaseLifecycle' ],
+    [ LeakedFailedLaunchObservation => 'launchFailureCleanupIsSourceBound', 'productionObservationLeaseLifecycle' ],
+    [
+        DroppedObservationOwnerBeforeRelease => 'observationReleaseOrderIsSourceBound',
+        'productionObservationLeaseLifecycle'
+    ],
+    [
+        ObservationStateChangedBeforeRelease => 'poolCleanupOrderIsSourceBound',
+        'productionObservationLeaseLifecycle'
+    ],
+    [
+        MissingObservationRelease => 'poolCleanupOrderIsSourceBound',
+        'completionReleaseIsSourceBound', 'productionObservationLeaseLifecycle'
+    ],
+    [ UnboundMarkerIdentity     => 'markerIdentityIsSourceBound',   'productionObservationLeaseLifecycle' ],
+    [ UnvalidatedMarkerIdentity => 'resolverIdentityIsSourceBound', 'productionObservationLeaseLifecycle' ],
   )
 {
     my ( $variant, @obligations ) = @$case;
