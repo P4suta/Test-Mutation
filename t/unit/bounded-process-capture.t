@@ -537,6 +537,35 @@ subtest 'the ownership handshake shares the capture deadline' => sub {
     cmp_ok $elapsed, '<', 1, 'startup returns before the unconfirmed supervisor exits';
 };
 
+subtest 'startup and output share one capture deadline' => sub {
+    my $confirm = BoundedProcessCapture->can('_confirm_owned');
+    my ( $timed, $error );
+    {
+        no warnings 'redefine';
+        local *BoundedProcessCapture::_confirm_owned = sub (@arguments) {    ## no critic (Variables::ProtectPrivateVars)
+            Time::HiRes::sleep(0.12);
+            return $confirm->(@arguments);
+        };
+        local $SIG{ALRM} = sub { die "shared capture deadline stalled\n" };
+        alarm 2;
+        $timed = eval {
+            capture_owned_process(
+                output_limit => 64,
+                timeout      => 0.2,
+                code         => sub {
+                    Time::HiRes::sleep(0.12);
+                    return 0;
+                },
+            );
+        };
+        $error = $@;
+        alarm 0;
+    }
+    is $error, q{}, 'the shared deadline returns a result';
+    return if !$timed;
+    is $timed->{timed_out}, 1, 'startup time reduces the output-capture budget';
+};
+
 subtest 'captured code cannot run before ownership confirmation returns' => sub {
     my $marker = File::Temp->new;
     my $lived  = eval {
