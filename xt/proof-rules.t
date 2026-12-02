@@ -1139,7 +1139,7 @@ subtest 'proofs have independent generated inputs' => sub {
           "$name remains separate from the other proof models";
     }
     for my $name (
-        qw(BoundedProcessCaptureRules AliasedCaptureObserverSnapshot UnboundedDescendantReapIteration UnboundedDescendantEintrRetry UnboundedDescendantProcRead UnboundedDescendantPidValidation UnboundedDescendantSignalIteration OverRetainedCaptureRead GrowingCaptureBudget MissedCaptureOverflow RepeatedCaptureSignal UnrearmedCaptureSignal MisplacedCaptureSignalRearm PositiveCaptureGroup UnconfirmedCaptureGroup ReapedCaptureGroup ObservedExitAsActiveCapture LateCaptureRegistration StartupConfirmedChild StartupUnconfirmedGroup UnreapedStartupFailure PrematureSupervisorObservation MissingWorkerStatusStop MissingWorkerStatusChannel PrematureSupervisorReap UnwaitedWorkerStatus ReleasedSupervisorToken WallClockCaptureDeadline UnboundedCaptureCleanup UnboundedOwnershipHandshake BlockingCaptureReap IndependentStartupReapDeadline IndependentFinishReapDeadline IndependentActiveReapDeadline RegeneratedCapturePhaseDeadline ClosedControlAfterWorkerWait ParentDirectWorkerSignal LatchedFailedStartupStop EarlyEintrReapRetry UnboundedStartupObservation ReleasedWorkerBeforeOwnership MissingCaptureSubreaper BypassedDescendantCleanup StatusBeforeDescendantDrain GroupTargetedDescendantCleanup IncompleteDescendantDrain BlockingDescendantDrain WallClockDescendantDrain UnconfirmedCaptureSubreaper BoundedWindowsProcessCaptureRules OverRetainedWindowsRead GrowingWindowsBudget WallClockWindowsDeadline MissedWindowsOverflowEnd MissedWindowsDeadlineEnd MissedWindowsRootExitEnd UnboundedWindowsStreamCleanup RootOnlyWindowsJobStop MissingExtendedStartupInfo RetrylessWindowsJobStop MissingWindowsCompletionEvent UnboundedWindowsCallbackWait BlockingWindowsOverlappedObservation UnboundedWindowsEventWait PerStreamWindowsReleaseDeadline FreedFailedWindowsUnregister FreedFailedWindowsStreamQuiesce BreakawayWindowsJob)
+        qw(BoundedProcessCaptureRules AliasedCaptureObserverSnapshot UnboundedDescendantReapIteration UnboundedDescendantEintrRetry UnboundedDescendantProcRead UnboundedDescendantPidValidation UnboundedDescendantSignalIteration OverRetainedCaptureRead GrowingCaptureBudget MissedCaptureOverflow RepeatedCaptureSignal UnrearmedCaptureSignal MisplacedCaptureSignalRearm PositiveCaptureGroup UnconfirmedCaptureGroup ReapedCaptureGroup ObservedExitAsActiveCapture LateCaptureRegistration StartupConfirmedChild StartupUnconfirmedGroup UnreapedStartupFailure PrematureSupervisorObservation MissingWorkerStatusStop MissingWorkerStatusChannel PrematureSupervisorReap UnwaitedWorkerStatus ReleasedSupervisorToken WallClockCaptureDeadline UnboundedCaptureCleanup UnboundedOwnershipHandshake BlockingCaptureReap IndependentStartupReapDeadline IndependentFinishReapDeadline IndependentActiveReapDeadline RegeneratedCapturePhaseDeadline ClosedControlAfterWorkerWait ParentDirectWorkerSignal LatchedFailedStartupStop EarlyEintrReapRetry UnboundedStartupObservation ReleasedWorkerBeforeOwnership MissingCaptureSubreaper BypassedDescendantCleanup StatusBeforeDescendantDrain GroupTargetedDescendantCleanup IncompleteDescendantDrain BlockingDescendantDrain WallClockDescendantDrain UnconfirmedCaptureSubreaper BoundedWindowsProcessCaptureRules OverRetainedWindowsRead GrowingWindowsBudget WallClockWindowsDeadline MissedWindowsOverflowEnd MissedWindowsDeadlineEnd MissedWindowsRootExitEnd UnboundedWindowsStreamCleanup RootOnlyWindowsJobStop MissingExtendedStartupInfo RetrylessWindowsJobStop MissingWindowsCompletionEvent UnboundedWindowsCallbackWait BlockingWindowsOverlappedObservation UnboundedWindowsEventWait PerStreamWindowsReleaseDeadline FreedFailedWindowsUnregister FreedFailedWindowsStreamQuiesce MissingWindowsCaptureSuccessRelease MissingWindowsCaptureFailureRelease ReplacedWindowsCapturePrimaryFailure ClosedPendingWindowsUnregisterEvent UnreportedWindowsNativeRelease ClearedWindowsPointerBeforeRelease DroppedDeferredWindowsOwner DroppedDeferredWindowsRetry MissingDeferredWindowsRetryBoundary BreakawayWindowsJob)
       )
     {
         my $path = "$directory/$name.lean";
@@ -1193,6 +1193,15 @@ subtest 'proofs have independent generated inputs' => sub {
     like $checker, qr/UnboundedDescendantSignalIteration/,   'the checker bounds each descendant signal iteration';
     like $checker, qr/RetrylessWindowsJobStop/,              'the checker rejects an active-process polling exit';
     like $checker, qr/BreakawayWindowsJob/,                  'the checker rejects a Job breakaway flag';
+    like $checker, qr/MissingWindowsCaptureSuccessRelease/,  'the checker rejects a successful capture leak';
+    like $checker, qr/MissingWindowsCaptureFailureRelease/,  'the checker rejects a failed capture leak';
+    like $checker, qr/ReplacedWindowsCapturePrimaryFailure/, 'the checker preserves the primary capture failure';
+    like $checker, qr/ClosedPendingWindowsUnregisterEvent/,  'the checker retains an incomplete unregister event';
+    like $checker, qr/UnreportedWindowsNativeRelease/,       'the checker requires native ownership reporting';
+    like $checker, qr/ClearedWindowsPointerBeforeRelease/,   'the checker retains an unreleased Perl pointer';
+    like $checker, qr/DroppedDeferredWindowsOwner/,          'the checker transfers incomplete destructor ownership';
+    like $checker, qr/DroppedDeferredWindowsRetry/,          'the checker retains failed deferred cleanup';
+    like $checker, qr/MissingDeferredWindowsRetryBoundary/,  'the checker requires deferred cleanup retry boundaries';
     like $checker, qr/UncountedObservationMarker/,           'the checker rejects an uncounted marker owner';
     like $checker, qr/LeakedObservationMarker/,              'the checker rejects a marker left after release';
     like $checker, qr/UncheckedObservationRelease/,          'the checker requires checked marker release';
@@ -1243,9 +1252,27 @@ subtest 'proofs have independent generated inputs' => sub {
       'the cleanup model reaches descendant exhaustion before status publication';
 
     my $windows_model = Test::Mutation::Source::read_bytes('xt/proofs/BoundedWindowsProcessCapture.lean');
-    like $windows_model, qr/inductive JobDrainPhase/,         'the Windows proof models Job cleanup states';
-    like $windows_model, qr/theorem activeDescendantsRetry/,  'a positive active count stays in polling';
-    like $windows_model, qr/theorem creationContainsRoot/,    'extended non-breakaway creation is contained';
+    like $windows_model, qr/inductive JobDrainPhase/,        'the Windows proof models Job cleanup states';
+    like $windows_model, qr/theorem activeDescendantsRetry/, 'a positive active count stays in polling';
+    like $windows_model, qr/theorem creationContainsRoot/,   'extended non-breakaway creation is contained';
+    like $windows_model, qr/inductive ProcessOwner/,         'the Windows proof models native allocation ownership';
+    like $windows_model, qr/theorem captureSuccessReleasesNativeOwner/, 'successful capture releases native ownership';
+    like $windows_model, qr/theorem captureFailureReleasesNativeOwner/, 'failed capture releases native ownership';
+    like $windows_model, qr/theorem captureFailurePreservesPrimaryError/, 'capture cleanup preserves the primary error';
+    like $windows_model, qr/theorem incompleteUnregisterRetainsEvent/,
+      'an incomplete unregister wait retains its completion event';
+    like $windows_model, qr/theorem successfulNativeReleaseReportsCompletion/,
+      'a successful native release reports released storage';
+    like $windows_model, qr/theorem explicitReleaseRetainsPointerOnFailure/,
+      'explicit release retains the Perl pointer after incomplete cleanup';
+    like $windows_model, qr/theorem destructorTransfersIncompleteOwner/,
+      'destruction transfers incomplete cleanup to the deferred owner';
+    like $windows_model, qr/theorem incompleteDeferredRetryRetainsOwner/,
+      'an incomplete deferred retry retains ownership';
+    like $windows_model, qr/theorem completedDeferredRetryReleasesOwner/,
+      'a completed deferred retry releases ownership';
+    like $windows_model, qr/theorem lifecycleBoundariesRetryDeferredCleanup/,
+      'native lifecycle boundaries retry deferred cleanup';
     like $windows_model, qr/structure ObservationLeaseState/, 'the Windows proof models marker ownership';
     like $windows_model, qr/theorem acquirePreservesMarkerInvariant/,
       'acquiring a marker lease preserves its ownership invariant';
