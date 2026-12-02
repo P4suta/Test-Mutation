@@ -37,6 +37,14 @@ sub _path_bytes ($path) {
     return utf8::is_utf8($path) ? Encode::encode_utf8($path) : $path;
 }
 
+sub _identity_bytes ($path) {
+    if ( $^O eq 'MSWin32' ) {
+        require Test::Mutation::Windows::Path;
+        $path = Test::Mutation::Windows::Path::characters($path);
+    }
+    return _path_bytes($path);
+}
+
 sub _literal ($path) {
     my $hex = unpack 'H*', _path_bytes($path);
     return 'CORE::pack(q{H*},q{' . $hex . '})';
@@ -156,7 +164,7 @@ sub trace ($arg) {
 signature_for trace_package => ( positional => [Str], returns => Str );
 
 sub trace_package ($work) {
-    return 'Test::Mutation::Shim::Trace_' . Digest::SHA::sha256_hex( _path_bytes($work) );
+    return 'Test::Mutation::Shim::Trace_' . Digest::SHA::sha256_hex( _identity_bytes($work) );
 }
 
 signature_for reserve => ( positional => [Str], returns => FileHandle );
