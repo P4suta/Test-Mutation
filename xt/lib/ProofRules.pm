@@ -950,7 +950,7 @@ sub capture_tree_rules ($tree) {
 
 sub capture_process_rules ( $capture, $tree ) {
     my ( $ready, $reaped, $target )           = capture_group_decision($capture);
-    my ( undef, $observation_deadline )       = capture_observation_rule($capture);
+    my ( $observation, $observation_deadline ) = capture_observation_rule($capture);
     my ( $startup, $startup_target_deadline ) = capture_startup_target_rule($capture);
     my @lifecycle = capture_startup_lifecycle_rules($capture);
     my ( $reap_nonblocking, $reap_monotonic, $reap_interrupt_deadline ) = check_capture_identity_operations($capture);
@@ -973,6 +973,7 @@ sub capture_process_rules ( $capture, $tree ) {
         "def ownedGroup (pid limit : Int) (ready reaped : Bool) : Option Int := if captureChild pid limit ∧ ready = $ready ∧ reaped = $reaped then some $target else none",
         'def ownedRoot (pid limit : Int) (ready reaped : Bool) : Option Int := '
           . 'if captureChild pid limit ∧ ready = true ∧ reaped = false then some pid else none',
+        $observation,
         $startup,
         @lifecycle,
         @supervisor,
