@@ -76,6 +76,17 @@ sub slurp ($path) {
     return $text;
 }
 
+sub installs_selected_distribution ($step) {
+    my $run = $step->{run} || q{};
+    return 1
+      if defined( ( $step->{env} || {} )->{TEST_MUTATION_DISTRIBUTION} )
+      && $run =~ /^\h*mise run verify-install\h*$/m;
+    return 1
+      if $run =~
+      /^\h*TEST_MUTATION_DISTRIBUTION=(?:"[^"]+"|'[^']+'|\S+)\h+mise run verify-install\h*$/m;
+    return 0;
+}
+
 subtest 'the gate rejects a test file that no command reaches' => sub {
     my $proves =
       proves( 'prove -lr t/unit t/assumptions', 'prove -l xt', 'perl -Ilib bin/mutation', 'prove -l xt/corpus/a.t' );
@@ -137,6 +148,21 @@ subtest 'the gate rejects a test file that no command reaches' => sub {
     like dies { commands( \%tasks, 'chek' ) }, qr/\Ano task is named chek/, 'an unknown task is refused';
 };
 
+subtest 'distribution selection belongs to the install invocation' => sub {
+    ok installs_selected_distribution(
+        { run => 'mise run verify-install', env => { TEST_MUTATION_DISTRIBUTION => 'candidate.tar.gz' } }
+      ),
+      'a step environment applies to its install command';
+    ok installs_selected_distribution(
+        { run => 'TEST_MUTATION_DISTRIBUTION="$archive" mise run verify-install' }
+      ),
+      'an inline assignment applies to its install command';
+    ok !installs_selected_distribution(
+        { run => "TEST_MUTATION_DISTRIBUTION=other.tar.gz\nmise run verify-install" }
+      ),
+      'a non-exported assignment on an earlier line cannot select the archive';
+};
+
 my ( $data, $error ) = TOML::Tiny::from_toml( slurp('mise.toml') );
 die "mise.toml: $error\n" if !defined $data;
 my $tasks = $data->{tasks};
@@ -188,8 +214,7 @@ is [ sort keys $distribution->{on}->%* ], [qw(workflow_call workflow_dispatch)],
   'controllers and manual rehearsals run the release checks';
 my @mac     = grep { $_->{'runs-on'} =~ /\Amacos-/ } values $distribution->{jobs}->%*;
 my @install = grep {
-    my $commands = join "\n", map { $_->{run} } grep { defined $_->{run} } $_->{steps}->@*;
-    $commands =~ /TEST_MUTATION_DISTRIBUTION=.*\bmise run verify-install\b/s
+    scalar grep { installs_selected_distribution($_) } $_->{steps}->@*
 } @mac;
 ok scalar @install, 'a macOS job installs the shared distribution';
 
