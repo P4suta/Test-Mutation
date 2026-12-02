@@ -740,7 +740,7 @@ subtest 'Windows observation leases bind source lifetime and handle identity' =>
       )
       : q{};
     for my $rule (
-        qw(markerReferenceCounted lastOwnerRemovesMarker checkedReleaseReportsFailure failedReleaseRetainsOwner destructorRetriesUnreleasedMarker publicationFailureRemovesMarker nativeHandleReleasePrecedesLeaseDrop nativeJobRetainsObservationOwner launchFailureReleasesObservationOwner observationReleasePrecedesOwnerDrop poolCleanupReleasesBeforeStateChange nativeJobCompletionReleasesObservationOwner markerBindsDirectoryIdentity resolverValidatesMarkerIdentity)
+        qw(markerReferenceCounted lastOwnerRemovesMarker checkedReleaseReportsFailure failedReleaseRetainsOwner uncheckedFailureDiscardsOwner destructorRetriesUnreleasedMarker publicationFailureRemovesMarker nativeHandleReleasePrecedesLeaseDrop nativeJobRetainsObservationOwner launchFailureReleasesObservationOwner observationReleasePrecedesOwnerDrop poolCleanupReleasesBeforeStateChange nativeJobCompletionReleasesObservationOwner markerBindsDirectoryIdentity resolverValidatesMarkerIdentity)
       )
     {
         like $rules, qr/def \Q$rule\E : Bool := true/, "$rule is bound to the production source";
@@ -754,7 +754,7 @@ subtest 'Windows observation leases bind source lifetime and handle identity' =>
         ],
         [
             LeakedObservationMarker => 'Witness/MarkerLease',
-            'if ( unlink($path) || !-e $path ) {', 'if (0) {', 'lastOwnerRemovesMarker'
+            'my $removed = unlink $path;', 'my $removed = 0;', 'lastOwnerRemovesMarker'
         ],
         [
             UncheckedObservationRelease => 'Witness/MarkerLease',
@@ -762,8 +762,14 @@ subtest 'Windows observation leases bind source lifetime and handle identity' =>
         ],
         [
             FailedMarkerRemovalDropsLease => 'Witness/MarkerLease',
-            "Test::Mutation::Error::raise( 'file-unremovable', path => \$path, reason => \"\$!\" ) if \$checked;",
+            "Test::Mutation::Error::raise( 'file-unremovable', path => \$path, reason => \$reason ) if \$checked;",
             '$self->_released(1) if $checked;', 'failedReleaseRetainsOwner'
+        ],
+        [
+            UncheckedFailureLeavesGhostOwner => 'Witness/MarkerLease',
+            "    Test::Mutation::Error::raise( 'file-unremovable', path => \$path, reason => \$reason ) if \$checked;\n    delete \$owners->{\$path};\n    \$self->_released(1);",
+            "    Test::Mutation::Error::raise( 'file-unremovable', path => \$path, reason => \$reason ) if \$checked;\n    return;",
+            'uncheckedFailureDiscardsOwner'
         ],
         [
             MissingMarkerDestructorFallback => 'Witness/MarkerLease',
@@ -954,7 +960,7 @@ subtest 'proofs have independent generated inputs' => sub {
           "$name remains separate from the production Pool model";
     }
     for my $name (
-        qw(UncountedObservationMarker LeakedObservationMarker UncheckedObservationRelease FailedMarkerRemovalDropsLease MissingMarkerDestructorFallback FailedPublicationLeavesMarker DroppedHandleLeaseBeforeRelease DroppedObservationLease LeakedFailedLaunchObservation DroppedObservationOwnerBeforeRelease ObservationStateChangedBeforeRelease MissingObservationRelease UnboundMarkerIdentity UnvalidatedMarkerIdentity)
+        qw(UncountedObservationMarker LeakedObservationMarker UncheckedObservationRelease FailedMarkerRemovalDropsLease UncheckedFailureLeavesGhostOwner MissingMarkerDestructorFallback FailedPublicationLeavesMarker DroppedHandleLeaseBeforeRelease DroppedObservationLease LeakedFailedLaunchObservation DroppedObservationOwnerBeforeRelease ObservationStateChangedBeforeRelease MissingObservationRelease UnboundMarkerIdentity UnvalidatedMarkerIdentity)
       )
     {
         my $path = "$directory/$name.lean";
@@ -990,6 +996,7 @@ subtest 'proofs have independent generated inputs' => sub {
     like $checker, qr/UncheckedObservationRelease/,           'the checker requires checked marker release';
     like $checker, qr/FailedPublicationLeavesMarker/,         'the checker rejects a partially published marker';
     like $checker, qr/FailedMarkerRemovalDropsLease/,         'the checker preserves a failed marker removal for retry';
+    like $checker, qr/UncheckedFailureLeavesGhostOwner/,      'the checker discards an unretryable destructor owner';
     like $checker, qr/MissingMarkerDestructorFallback/,       'the checker requires destructor cleanup after an error';
     like $checker, qr/DroppedHandleLeaseBeforeRelease/,       'the checker releases a handle before dropping its lease';
     like $checker, qr/DroppedObservationLease/,               'the checker rejects an owner dropped after launch';
@@ -1044,6 +1051,10 @@ subtest 'proofs have independent generated inputs' => sub {
       'a failed checked release preserves the lease for retry';
     like $windows_model, qr/theorem retryAfterRemovalFailureReleasesLease/,
       'a retry removes the marker after a transient removal failure';
+    like $windows_model, qr/theorem uncheckedFailureDiscardsGhostOwner/,
+      'a failed destructor fallback discards its unretryable owner';
+    like $windows_model, qr/theorem reacquireAfterUncheckedFailureRemovesMarker/,
+      'a later lease removes an identity-checked stale marker';
     like $windows_model, qr/theorem sharedCandidateSurvivesOneRelease/, 'one shared owner keeps the candidate marker';
     like $windows_model, qr/theorem lastOwnerRemovesCandidate/,         'the last owner removes the candidate marker';
     like $windows_model, qr/theorem releasedCandidateCannotAuthorizeReuse/,
