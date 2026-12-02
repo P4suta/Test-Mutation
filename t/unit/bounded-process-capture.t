@@ -726,9 +726,9 @@ subtest 'a startup error stops and reaps the forked child' => sub {
         my $error = $@;
         ok !$lived, 'the startup error leaves the capture';
         like $error, qr/startup probe failed/, 'the startup error remains visible';
-        ok !-s $marker->filename,                 'the startup error never releases captured code';
-        ok !CORE::kill( 0, $supervisor ),         'the startup error reaps the supervisor lifetime token';
-        ok !$worker || !CORE::kill( 0, $worker ), 'the startup error also ends the blocked worker';
+        ok !-s $marker->filename,                     'the startup error never releases captured code';
+        ok process_exits_within($supervisor),         'the startup error reaps the supervisor lifetime token';
+        ok !$worker || process_exits_within($worker), 'the startup error also ends the blocked worker';
     }
 };
 
