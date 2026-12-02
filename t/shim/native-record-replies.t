@@ -164,7 +164,10 @@ BEGIN {
         return $closed;
     };
     *CORE::GLOBAL::readdir = sub (*) {
-        return sort CORE::readdir( $_[0] ) if wantarray && caller eq 'Test::Mutation::Shim';
+        if ( wantarray && caller eq 'Test::Mutation::Shim' ) {
+            my @entries = CORE::readdir( $_[0] );
+            return sort @entries;
+        }
         return CORE::readdir( $_[0] );
     };
     *CORE::GLOBAL::stat = sub (;$) {
