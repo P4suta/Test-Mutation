@@ -51,9 +51,20 @@ my $normal = observe($completed);
 is [ $normal->@{qw(exit stdout stderr timed_out overflowed)}, $completed->ended ],
   [ 7, 'out', 'err', 0, 0, 1 ], 'root exit ends the whole Windows job once';
 
-my $failed = BoundedWindowsCaptureProcess->new( read_error => "observation failed\n" );
-like dies { observe($failed) }, qr/\Aobservation failed\n/, 'the observation exception remains primary';
-is $failed->ended, 1, 'an observation exception ends the whole Windows job once';
+my $failed = BoundedWindowsCaptureProcess->new(
+    read_error    => "observation failed\n",
+    release_error => "release failed\n",
+);
+my ( $failure, @cleanup_warnings );
+{
+    local $SIG{__WARN__} = sub { push @cleanup_warnings, @_ };
+    $failure = dies { observe($failed) };
+}
+like $failure, qr/\Aobservation failed\n/, 'the observation exception remains primary';
+is $failed->ended,    1, 'an observation exception ends the whole Windows job once';
+is $failed->released, 1, 'an observation exception still releases native ownership once';
+like join( q{}, @cleanup_warnings ), qr/Windows capture cleanup: release failed/,
+  'a release failure is reported without replacing the observation exception';
 
 my $stuck = BoundedWindowsCaptureProcess->new( exit => 0 );
 my $tick  = 0;

@@ -3,12 +3,14 @@ use v5.36;
 
 sub new ( $class, %arg ) {
     return bless {
-        streams    => $arg{streams} || [ [], [] ],
-        pending    => $arg{pending} || [],
-        exit       => $arg{exit},
-        read_error => $arg{read_error},
-        end_error  => $arg{end_error},
-        ended      => 0,
+        streams       => $arg{streams} || [ [], [] ],
+        pending       => $arg{pending} || [],
+        exit          => $arg{exit},
+        read_error    => $arg{read_error},
+        end_error     => $arg{end_error},
+        release_error => $arg{release_error},
+        ended         => 0,
+        released      => 0,
     }, $class;
 }
 
@@ -34,6 +36,16 @@ sub end_job ($self) {
 
 sub ended ($self) {
     return $self->{ended};
+}
+
+sub release ($self) {
+    ++$self->{released};
+    die $self->{release_error} if defined $self->{release_error};
+    return;
+}
+
+sub released ($self) {
+    return $self->{released};
 }
 
 1;
