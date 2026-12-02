@@ -221,6 +221,11 @@ tm_input(HANDLE *handle, SECURITY_ATTRIBUTES *inherit, const char *bytes, size_t
     LARGE_INTEGER start = {0};
     DWORD size, error;
 
+    if (!bytes) {
+        *handle = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                              inherit, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        return *handle == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
+    }
     size = GetTempPathW(sizeof(directory) / sizeof(*directory), directory);
     if (!size)
         return GetLastError();
