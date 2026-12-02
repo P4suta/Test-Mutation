@@ -321,10 +321,9 @@ subtest 'the private campaign launcher denies host authority' => sub {
     like $launcher,   qr/target=\/repo,readonly/,           'the source checkout is mounted read only';
     like $launcher, qr/git config --global --add safe[.]directory \/repo; exec/,
       'the container trusts the exact read-only checkout before running a command';
-    unlike $launcher, qr/safe[.]directory\s+(?:["'])?[*]/,
-      'the container never trusts every Git checkout';
-    unlike $launcher, qr/--privileged\b/,                   'privileged containers are forbidden';
-    unlike $launcher, qr{docker\.sock},                     'the Docker control socket is forbidden';
+    unlike $launcher, qr/safe[.]directory\s+(?:["'])?[*]/, 'the container never trusts every Git checkout';
+    unlike $launcher, qr/--privileged\b/,                  'privileged containers are forbidden';
+    unlike $launcher, qr{docker\.sock},                    'the Docker control socket is forbidden';
 };
 subtest 'the isolated Linux install uses bundled dependencies' => sub {
     my $image     = Test::Mutation::Source::read_bytes('xt/realworld/Dockerfile');
