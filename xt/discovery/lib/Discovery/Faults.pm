@@ -112,29 +112,37 @@ sub digest_bench () {
     return $bench;
 }
 
+sub _repeated_signal ( $state, $signal, $mutants, $removal ) {
+    if ( !$state->{first} ) {
+        return if !$mutants;
+        $state->{first} = 1;
+        return $signal;
+    }
+    if ( !$state->{rearmed} ) {
+        $state->{rearmed} = 1;
+        return;
+    }
+    return if $state->{again} || !$removal;
+    $state->{again} = 1;
+    return $signal;
+}
+
 # A signal during the mutants, and another one when the tool removes its copies after the first.
 sub signalled_twice ( $engine, $bench, $signal ) {
-    my ( $first, $again ) = ( 0, 0 );
+    my %state;
     my $run = _observed( $engine, $bench )->run(
         $bench->{project},
         poll   => 0.001,
         during => sub ($at) {
-            if ( !$first ) {
-                if ( $MOMENT{'the mutants'}{reached}->($at) ) {
-                    $first = 1;
-                    return $signal;
-                }
-            }
-            elsif ( !$again ) {
-                if ( $MOMENT{'the removal of the copies'}{reached}->($at) ) {
-                    $again = 1;
-                    return $signal;
-                }
-            }
-            return;
+            return _repeated_signal(
+                \%state,
+                $signal,
+                $MOMENT{'the mutants'}{reached}->($at),
+                $MOMENT{'the removal of the copies'}{reached}->($at),
+            );
         },
     );
-    return ( "the signal $signal never met the removal of the copies",                            0 ) if !$again;
+    return ( "the signal $signal never met the removal of the copies",                            0 ) if !$state{again};
     return ( _found( "$signal again during the removal of the copies", $run, signal => $signal ), 1 );
 }
 
