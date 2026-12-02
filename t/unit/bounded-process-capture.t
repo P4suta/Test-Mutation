@@ -192,6 +192,32 @@ subtest 'tree containment asks the supervisor to stop descendants before releasi
     close $request_writer or die "close cleanup request writer: $!\n" if defined fileno $request_writer;
 };
 
+subtest 'tree containment falls back after a failed supervisor stop request' => sub {
+    pipe my $request, my $request_writer or die "create failed cleanup request pipe: $!\n";
+    close $request or die "close failed cleanup request reader: $!\n";
+    my @signals;
+    local $BoundedProcessCapture::DELIVER = sub {
+        push @signals, [@_];
+        $! = Errno::EPERM();    ## no critic (Variables::RequireLocalizedPunctuationVars)
+        return 0;
+    };
+    my $capture = {
+        pid            => 42,
+        owned          => 1,
+        tree_owned     => 1,
+        reaped         => 0,
+        stopped        => 0,
+        worker_done    => 0,
+        stop_writer    => $request_writer,
+        cleanup_errors => [],
+    };
+    BoundedProcessCapture->can('_stop')->($capture);
+    is \@signals, [ [ 'KILL', -42 ] ], 'the failed tree request reaches the group stop hook';
+    like $capture->{cleanup_errors}[0], qr/request capture tree stop/, 'the control-channel failure remains visible';
+    like $capture->{cleanup_errors}[1], qr/stop capture group -42/, 'the group-stop failure remains visible';
+    close $request_writer or die "close failed cleanup request writer: $!\n";
+};
+
 subtest 'worker completion retains the supervisor control channel for descendant cleanup' => sub {
     pipe my $control, my $request or die "create supervisor control pipe: $!\n";
     my $worker = fork;
