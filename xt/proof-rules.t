@@ -730,7 +730,7 @@ subtest 'Windows observation leases bind source lifetime and handle identity' =>
     }
     my $generate = ProofRules->can('windows_observation_rules');
     ok $generate, 'the proof generator exposes the Windows observation source rules';
-    my $rules =
+    my $observation_rules =
       $generate
       ? $generate->(
         $production{Witness},
@@ -743,7 +743,7 @@ subtest 'Windows observation leases bind source lifetime and handle identity' =>
         qw(markerReferenceCounted lastOwnerRemovesMarker checkedReleaseReportsFailure failedReleaseRetainsOwner uncheckedFailureDiscardsOwner destructorRetriesUnreleasedMarker publicationFailureRemovesMarker nativeHandleReleasePrecedesLeaseDrop nativeJobRetainsObservationOwner launchFailureReleasesObservationOwner observationReleasePrecedesOwnerDrop poolCleanupReleasesBeforeStateChange nativeJobCompletionReleasesObservationOwner markerBindsDirectoryIdentity resolverValidatesMarkerIdentity)
       )
     {
-        like $rules, qr/def \Q$rule\E : Bool := true/, "$rule is bound to the production source";
+        like $observation_rules, qr/def \Q$rule\E : Bool := true/, "$rule is bound to the production source";
     }
 
     for my $case (
