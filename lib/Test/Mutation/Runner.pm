@@ -1604,18 +1604,25 @@ sub _check_reused ( $run, $cache, $baseline, $entries ) {
     return;
 }
 
+sub _refresh_invalidated_baseline ( $run, $mutants, $baseline, $cache ) {
+    return ( $baseline, $cache, 0 )
+      unless ( $run->{cache_mismatch} || $run->{cache_retry} ) && keys $run->{reused_originals}->%*;
+    $baseline = _complete_baseline( $run, { tests => {}, missing => $run->{test_paths} } );
+    $run->{rechecked_baseline} = $baseline;
+    return ( $baseline, $cache, 1 )                   if $baseline->{failures}->@*;
+    $cache = _open_cache( $run, $baseline, $mutants ) if $run->{cache_mismatch};
+    return ( $baseline, $cache, 0 );
+}
+
 sub _mutants ( $run, $mutants, $baseline, $sample_only = 0 ) {
     my $cache = !$sample_only && $run->{config}->cache ? _open_cache( $run, $baseline, $mutants ) : undef;
     my %entry_of;
     my $next_job = _measurement_jobs( $run, $mutants, $baseline, $cache, \%entry_of );
     if ( $cache && $run->{reused} ) {
         my $interrupted = _check_reused( $run, $cache, $baseline, \%entry_of );
-        if ( ( $run->{cache_mismatch} || $run->{cache_retry} ) && keys $run->{reused_originals}->%* ) {
-            $baseline = _complete_baseline( $run, { tests => {}, missing => $run->{test_paths} } );
-            $run->{rechecked_baseline} = $baseline;
-            return [] if $baseline->{failures}->@*;
-            $cache = _open_cache( $run, $baseline, $mutants ) if $run->{cache_mismatch};
-        }
+        my $failed;
+        ( $baseline, $cache, $failed ) = _refresh_invalidated_baseline( $run, $mutants, $baseline, $cache );
+        return [] if $failed;
         if ( $run->{cache_mismatch} || $run->{cache_retry} || $interrupted ) {
             %entry_of = ();
             $next_job = _measurement_jobs( $run, $mutants, $baseline, undef, \%entry_of );
