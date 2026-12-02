@@ -48,6 +48,19 @@ tm_close(HANDLE handle)
 }
 
 static DWORD
+tm_release_handle(HANDLE *handle)
+{
+    if (!*handle || *handle == INVALID_HANDLE_VALUE) {
+        *handle = NULL;
+        return ERROR_SUCCESS;
+    }
+    if (!CloseHandle(*handle))
+        return GetLastError();
+    *handle = NULL;
+    return ERROR_SUCCESS;
+}
+
+static DWORD
 tm_arm(tm_process *process, tm_stream *stream)
 {
     DWORD size, error;
@@ -227,13 +240,26 @@ tm_release_started(tm_process *process, BOOL *released, ULONGLONG started)
         return error;
     for (i = 0; i < 2; ++i) {
         tm_stream *stream = &process->streams[i];
-        tm_close(stream->pipe);
-        tm_close(stream->read.hEvent);
+        current = tm_release_handle(&stream->pipe);
+        if (current && !error)
+            error = current;
+        current = tm_release_handle(&stream->read.hEvent);
+        if (current && !error)
+            error = current;
     }
-    tm_close(process->root);
-    tm_close(process->job);
-    tm_close(process->port);
-    HeapFree(GetProcessHeap(), 0, process);
+    current = tm_release_handle(&process->root);
+    if (current && !error)
+        error = current;
+    current = tm_release_handle(&process->job);
+    if (current && !error)
+        error = current;
+    current = tm_release_handle(&process->port);
+    if (current && !error)
+        error = current;
+    if (error)
+        return error;
+    if (!HeapFree(GetProcessHeap(), 0, process))
+        return GetLastError();
     *released = TRUE;
     return error;
 }
