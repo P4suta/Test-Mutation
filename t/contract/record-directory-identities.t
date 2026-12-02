@@ -92,7 +92,7 @@ mkdir "$work/records" or die "create records: $!";
     my ( $list_owner, $value ) = Test::Mutation::Witness::native_handle($task);
     is $value, 42, 'the pool receives the native handle in list context';
     ok defined fileno($list_owner), 'the pool can retain the handle for the duration of process creation';
-    ok -f $list_owner, 'the portable adoption mock owns a regular file';
+    ok -f $list_owner,              'the portable adoption mock owns a regular file';
     my $owner = Test::Mutation::Witness::native_handle($task);
     ok ref($owner) && defined fileno($owner), 'a scalar caller retains ownership of an open handle';
     is [ $create[0]->@[ 1, 2, 4, 5 ] ], [ 1, 14, 3, 16 ], 'the file API opens the directory with cooperative sharing';

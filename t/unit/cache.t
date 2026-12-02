@@ -652,7 +652,7 @@ PERL
             listener         => sub { return },
         };
         my $refreshed = { $baseline->%*, failures => [], refreshed => 1 };
-        my $fresh = {
+        my $fresh     = {
             mutant     => $detected,
             status     => 'Killed',
             reason     => undef,
@@ -685,8 +685,8 @@ PERL
             return $refreshed;
         };
         local *Test::Mutation::Runner::_execute_jobs = sub ( $context, $base, $next, $entries, $cache ) {
-            is [ keys %$entries ], [], 'a stale completion removes every cached result before execution';
-            is $base, $refreshed, 'fresh measurement uses the refreshed baseline';
+            is [ keys %$entries ], [],         'a stale completion removes every cached result before execution';
+            is $base,              $refreshed, 'fresh measurement uses the refreshed baseline';
             $entries->{$detected_id} = $fresh;
             return;
         };
@@ -698,7 +698,7 @@ PERL
         is $run->{rechecked_baseline}, $refreshed, 'the retry retains the refreshed baseline for later reporting';
         is \@queue_sources, [ [ 'cache', 'reused' ], [ 'fresh', 'refreshed' ] ],
           'a stale completion constructs a cache-free queue from fresh observations';
-        is $result->[0]{status}, 'Killed',             'the fresh verdict replaces the stale cached verdict';
+        is $result->[0]{status}, 'Killed', 'the fresh verdict replaces the stale cached verdict';
     }
 };
 
