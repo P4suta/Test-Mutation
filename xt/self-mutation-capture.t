@@ -25,6 +25,8 @@ subtest 'the gate rejects unbounded capture around mutant-loaded subprocesses' =
       ['t/example.t:1 redirects STDOUT to an unbounded regular file'], 'a regular file';
     is violations("open STDERR, '>', \\my \$errors or die \$!;\n"),
       ['t/example.t:1 redirects STDERR to an unbounded scalar'], 'an in-memory scalar';
+    is violations("open STDOUT, '>>', 'stdout.log' or die \$!;\n"),
+      ['t/example.t:1 redirects STDOUT to an unbounded regular file'], 'an appended regular file';
     is violations("open my \$output, '-|', \$^X, 'child.pl' or die \$!; local \$/; readline \$output;\n"),
       ['t/example.t:1 captures a child through an unbounded single pipe'], 'a single-pipe slurp';
     is violations("open my \$output, q{-|}, \$^X, 'child.pl' or die \$!; local \$/; readline \$output;\n"),
@@ -58,6 +60,19 @@ PERL
     is violations($split_limits),
       [ 't/example.t:5 binds STDOUT to an unbounded handle', 't/example.t:6 binds STDERR to an unbounded handle' ],
       'separate per-stream limits are not a shared limit';
+    my $nested_split_limits = <<'PERL';
+my $one = BoundedOutput->new(limit => 1024);
+my ($stdout, $unused_error) = $one->handles;
+local *STDOUT = $stdout;
+{
+    my $two = BoundedOutput->new(limit => 1024);
+    my ($unused_output, $stderr) = $two->handles;
+    local *STDERR = $stderr;
+}
+PERL
+    is violations($nested_split_limits),
+      [ 't/example.t:3 binds STDOUT to an unbounded handle', 't/example.t:7 binds STDERR to an unbounded handle' ],
+      'overlapping nested stream bindings must share one limit';
     is violations("my \$output = qx{perl child.pl 2>&1};\n"),
       ['t/example.t:1 captures a command through an unbounded command substitution'], 'command substitution';
     is violations("my \$output = readpipe \$command;\n"),
@@ -138,6 +153,14 @@ subtest 'the gate rejects capture in reachable support without scanning unrelate
         push @found, SelfMutationCaptureGate::violations( $file, $code )->@*;
     }
     is \@found, ['t/lib/Used.pm:1 redirects STDERR to an unbounded scalar'], 'reachable capture is rejected';
+};
+
+subtest 'literal require statements reach support files through declared library roots' => sub {
+    my $root = File::Temp::tempdir( CLEANUP => 1 );
+    write_source( $root, 't/a.t',         "use lib 't/lib'; require 'Used.pm';\n" );
+    write_source( $root, 't/lib/Used.pm', "package Used; open STDERR, '>', \\my \$errors; 1;\n" );
+    my $files = SelfMutationCaptureGate::reachable_files( $root, ['t/**/*.t'], [] );
+    is $files, [ 't/a.t', 't/lib/Used.pm' ], 'the literal filename resolves through the declared support root';
 };
 
 subtest 'the gate rejects stale and nonexact capture exceptions' => sub {
