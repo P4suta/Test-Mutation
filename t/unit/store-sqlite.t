@@ -4,10 +4,10 @@ use DBI;
 use Cwd        ();
 use Errno      qw(EACCES EBUSY EPERM);
 use File::Temp ();
-use IPC::Open2 ();
 use JSON::PP   ();
 use POSIX      ();
 use lib 't/lib';
+use BoundedWorkerProtocol qw(await_worker_start run_bounded_workers);
 use Capability;
 use ManualClock;
 use Test::Mutation::Settings;
@@ -16,25 +16,18 @@ use Test::Mutation::Store;
 
 if ( @ARGV && $ARGV[0] eq 'writer' ) {
     my ( undef, $path, $number ) = @ARGV;
-    binmode STDOUT, ':raw' or die "set the ready signal to raw bytes: $!";
-    STDOUT->autoflush(1);
-    print "ready\n" or die "announce the cache writer: $!";
-    my $input = readline *STDIN;
-    die "the parent closed the start gate" unless defined $input;
+    my $input = await_worker_start();
     Test::Mutation::Store::save( $path, { $number => JSON::PP->new->decode($input) } );
     POSIX::_exit(0);
 }
 
 if ( @ARGV && $ARGV[0] eq 'verification' ) {
     my ( undef, $path, $consistent ) = @ARGV;
-    binmode STDOUT, ':raw' or die "set the verification signal to raw bytes: $!";
-    STDOUT->autoflush(1);
-    print "ready\n" or die "announce the cache verification: $!";
-    my $input = readline *STDIN;
-    die "the parent closed the verification gate" unless defined $input;
+    my $input    = await_worker_start();
     my $evidence = JSON::PP->new->decode($input);
     my $finished = Test::Mutation::Store::finish_verification( $path, $evidence, $consistent );
-    print "finished:$finished\n" or die "publish the verification result: $!";
+    my $reply    = "finished:$finished\n";
+    die "publish the verification result: $!" if syswrite( STDOUT, $reply ) != length($reply);
     POSIX::_exit(0);
 }
 
@@ -284,27 +277,24 @@ subtest 'each request reads the file acquired by its first connection' => sub {
 };
 
 subtest 'concurrent writers publish only committed observations' => sub {
-    my $path = "$directory/concurrent/measurement.sqlite";
-    my @writers;
-    for my $number ( 1 .. 2 ) {
-        my $pid =
-          IPC::Open2::open2( my $ready, my $start, $^X, '-Ilib', '-Iblib/arch', __FILE__, 'writer', $path, $number );
-        push @writers, [ $pid, $ready, $start ];
-    }
-    for my $writer (@writers) {
-        my $ready = $writer->[1];
-        is scalar <$ready>, "ready\n", 'an independent database writer reached the common start gate';
-    }
-    my $input = JSON::PP->new->encode($record);
-    for my $writer (@writers) {
-        my $start = $writer->[2];
-        print {$start} "$input\n" or die "release the cache writer: $!";
-        close $start              or die "close the start gate: $!";
-    }
-    for my $writer (@writers) {
-        is waitpid( $writer->[0], 0 ), $writer->[0], 'the parent waits for its own cache writer';
-        is $?,                         0,            'a writer commits successfully';
-        close $writer->[1] or die "close the child reply: $!";
+    my $path    = "$directory/concurrent/measurement.sqlite";
+    my $input   = JSON::PP->new->encode($record);
+    my $writers = run_bounded_workers(
+        workers => [
+            map {
+                {
+                    command => [ $^X, '-It/lib', '-Ilib', '-Iblib/arch', __FILE__, 'writer', $path, $_ ],
+                    input   => $input,
+                }
+            } 1 .. 2
+        ],
+        output_limit => 64 * 1_024,
+        timeout      => 30,
+    );
+    for my $writer (@$writers) {
+        is [ $writer->@{qw(exit signal overflowed timed_out cleanup_errors)} ], [ 0, 0, 0, 0, [] ],
+          'a bounded writer commits successfully';
+        is [ $writer->@{qw(stdout stderr)} ], [ q{}, q{} ], 'a writer emits no captured bytes';
     }
     my $both = { 1 => $record, 2 => $record };
     is Test::Mutation::Store::load($path), $both, 'both writers survive concurrent database creation';
@@ -344,29 +334,29 @@ subtest 'concurrent verification outcomes serialize by cache generation' => sub 
         }
     };
     Test::Mutation::Store::save( $path, { observed => $record }, undef, {}, $originals );
-    my $evidence = begin_verification( $path, ['observed'] );
-    my @finishers;
-    for my $consistent ( 1, 0 ) {
-        my $pid = IPC::Open2::open2( my $ready, my $start, $^X, '-Ilib', '-Iblib/arch', __FILE__,
-            'verification', $path, $consistent );
-        push @finishers, [ $pid, $ready, $start, $consistent ];
-    }
-    for my $finisher (@finishers) {
-        is scalar readline( $finisher->[1] ), "ready\n",
-          'an independent verification process reached the common start gate';
-    }
-    my $input = JSON::PP->new->encode($evidence);
-    for my $finisher (@finishers) {
-        my $start = $finisher->[2];
-        print {$start} "$input\n" or die "release the verification process: $!";
-        close $start              or die "close the verification gate: $!";
-    }
+    my $evidence  = begin_verification( $path, ['observed'] );
+    my $input     = JSON::PP->new->encode($evidence);
+    my $finishers = run_bounded_workers(
+        workers => [
+            map {
+                {
+                    command => [ $^X, '-It/lib', '-Ilib', '-Iblib/arch', __FILE__, 'verification', $path, $_ ],
+                    input   => $input,
+                }
+            } 1,
+            0
+        ],
+        output_limit => 64 * 1_024,
+        timeout      => 30,
+    );
     my %finished;
-    for my $finisher (@finishers) {
-        $finished{ $finisher->[3] } = readline $finisher->[1];
-        is waitpid( $finisher->[0], 0 ), $finisher->[0], 'the parent waits for its own verification process';
-        is $?,                           0,              'a verification process commits successfully';
-        close $finisher->[1] or die "close the verification reply: $!";
+    for my $index ( 0 .. $#$finishers ) {
+        my $finisher   = $finishers->[$index];
+        my $consistent = ( 1, 0 )[$index];
+        $finished{$consistent} = $finisher->{stdout};
+        is [ $finisher->@{qw(exit signal overflowed timed_out cleanup_errors)} ], [ 0, 0, 0, 0, [] ],
+          'a bounded verification process commits successfully';
+        is $finisher->{stderr}, q{}, 'a verification process emits no diagnostics';
     }
     like $finished{1}, qr/\Afinished:[01]\n\z/, 'agreement either commits first or becomes stale';
     is $finished{0}, "finished:1\n", 'mismatch invalidation commits for the observed generation';
