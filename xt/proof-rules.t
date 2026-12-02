@@ -714,6 +714,88 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
       'the Perl end_job method remains linked to whole-Job cleanup';
 };
 
+subtest 'Windows observation leases bind source lifetime and handle identity' => sub {
+    my %path = (
+        Witness               => 'lib/Test/Mutation/Witness.pm',
+        'Witness/MarkerLease' => 'lib/Test/Mutation/Witness/MarkerLease.pm',
+        'Pool/Windows'        => 'lib/Test/Mutation/Pool/Windows.pm',
+        Pool                  => 'lib/Test/Mutation/Pool.pm',
+        Shim                  => 'lib/Test/Mutation/Shim.pm',
+    );
+    my %production;
+    for my $name ( sort keys %path ) {
+        ok exists $source{$name}, "$name is included in the source-bound proof input";
+        $production{$name} =
+          exists $source{$name} ? $source{$name} : Test::Mutation::Source::read_bytes( $path{$name} );
+    }
+    my $generate = ProofRules->can('windows_observation_rules');
+    ok $generate, 'the proof generator exposes the Windows observation source rules';
+    my $rules =
+      $generate
+      ? $generate->(
+        $production{Witness},
+        $production{'Witness/MarkerLease'},
+        $production{'Pool/Windows'},
+        $production{Pool}, $production{Shim}
+      )
+      : q{};
+    for my $rule (
+        qw(markerReferenceCounted lastOwnerRemovesMarker publicationFailureRemovesMarker nativeJobRetainsObservationOwner nativeJobCompletionReleasesObservationOwner markerBindsDirectoryIdentity resolverValidatesMarkerIdentity)
+      )
+    {
+        like $rules, qr/def \Q$rule\E : Bool := true/, "$rule is bound to the production source";
+    }
+
+    for my $case (
+        [
+            UncountedObservationMarker => 'Witness/MarkerLease',
+            '++$self->owners->{ $self->path };', '$self->owners->{ $self->path } = 1;',
+            'markerReferenceCounted'
+        ],
+        [ LeakedObservationMarker => 'Witness/MarkerLease', 'unlink $path;', '1;', 'lastOwnerRemovesMarker' ],
+        [
+            FailedPublicationLeavesMarker => 'Witness',
+            'close $marker or Test::Mutation::Error::raise',
+            '1 or Test::Mutation::Error::raise', 'publicationFailureRemovesMarker'
+        ],
+        [
+            DroppedObservationLease => 'Pool/Windows',
+            '$self->{observations}{ Scalar::Util::refaddr($process) } = $owner if $process && $owner;',
+            '1 if $process && $owner;', 'nativeJobRetainsObservationOwner'
+        ],
+        [
+            MissingObservationRelease => 'Pool',
+            '$pool->{windows}->release_observation($job) if $job;',
+            '1 if $job;', 'nativeJobCompletionReleasesObservationOwner'
+        ],
+        [
+            UnboundMarkerIdentity => 'Witness',
+            'my @identity = stat $handle;',
+            'my @identity = stat $directory;', 'markerBindsDirectoryIdentity'
+        ],
+        [
+            UnvalidatedMarkerIdentity => 'Shim',
+            'next unless $key eq $expected;',
+            '1 if $key eq $expected;', 'resolverValidatesMarkerIdentity'
+        ],
+      )
+    {
+        my ( $variant, $name, $before, $after, $rule ) = @$case;
+        my %changed = %production;
+        $changed{$name} =~ s/\Q$before\E/$after/ or die "missing $variant source decision";
+        my $altered =
+          $generate
+          ? $generate->(
+            $changed{Witness},
+            $changed{'Witness/MarkerLease'},
+            $changed{'Pool/Windows'},
+            $changed{Pool}, $changed{Shim}
+          )
+          : q{};
+        like $altered, qr/def \Q$rule\E : Bool := false/, "$variant changes its formal source rule";
+    }
+};
+
 subtest 'cache verification supplies source-bound proof rules' => sub {
     ok exists $source{Store}, 'the reusable cache store is included';
     my $store =
