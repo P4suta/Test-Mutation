@@ -752,7 +752,7 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
             'perl',       '_cleanup_wait( $remaining, $cleanup_deadline )',
             '$remaining', qr/boundedStreamCleanup : Bool := false/
         ],
-        [ 'perl', '$process->release;\n    return {', 'return {', qr/captureSuccessReleasesOwner : Bool := false/ ],
+        [ 'perl', "\$process->release;\n    return {", 'return {', qr/captureSuccessReleasesOwner : Bool := false/ ],
         [
             'perl',
             'my $released = eval { $process->release; 1 };',
@@ -784,14 +784,14 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
         [ 'native', 'Sleep(1);', 'return ERROR_BUSY;', qr/activeProcessesRetry : Bool := false/ ],
         [
             'native',
-            'UnregisterWaitEx(process->root_wait, completion)',
+            'UnregisterWaitEx(process->root_wait, process->unregister_event)',
             'UnregisterWaitEx(process->root_wait, INVALID_HANDLE_VALUE)',
             qr/releaseUnregisterUsesCompletionEvent : Bool := false/
         ],
         [
             'native',
-            'WaitForSingleObject(completion, tm_remaining(started))',
-            'WaitForSingleObject(completion, INFINITE)',
+            'WaitForSingleObject(process->unregister_event, tm_remaining(started))',
+            'WaitForSingleObject(process->unregister_event, INFINITE)',
             qr/releaseCallbackWaitIsBounded : Bool := false/
         ],
         [
@@ -814,14 +814,14 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
         ],
         [
             'native',
-            "if (!tm_unregister(process, started)) {\n        tm_close(process->job);\n        process->job = NULL;\n        return;\n    }",
-            "if (!tm_unregister(process, started)) {\n        tm_close(process->job);\n        process->job = NULL;\n        HeapFree(GetProcessHeap(), 0, process);\n        return;\n    }",
+            "current = tm_unregister(process, started);\n    if (current) {\n        if (!error)\n            error = current;",
+            "current = tm_unregister(process, started);\n    if (current) {\n        HeapFree(GetProcessHeap(), 0, process);\n        if (!error)\n            error = current;",
             qr/quiesceFailureRetainsStorage : Bool := false/
         ],
         [
             'native',
-            "if (!tm_quiesce(&process->streams[i], started)) {\n            tm_close(process->job);\n            process->job = NULL;\n            return;\n        }",
-            "if (!tm_quiesce(&process->streams[i], started)) {\n            tm_close(process->job);\n            process->job = NULL;\n            HeapFree(GetProcessHeap(), 0, process);\n            return;\n        }",
+            "current = tm_quiesce(&process->streams[i], started);\n        if (current) {\n            if (!error)\n                error = current;",
+            "current = tm_quiesce(&process->streams[i], started);\n        if (current) {\n            HeapFree(GetProcessHeap(), 0, process);\n            if (!error)\n                error = current;",
             qr/quiesceFailureRetainsStorage : Bool := false/
         ],
         [
@@ -853,16 +853,17 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
       'the Perl end_job method remains linked to whole-Job cleanup';
 
     my $unreported_release = $native;
-    my $release_start      = index( $unreported_release, 'static DWORD\ntm_release' );
-    my $released_at        = index $unreported_release, '*released = TRUE;', $release_start;
-    die 'missing native release ownership result' if $release_start < 0 || $released_at < 0;
+    my $release_start      = index( $unreported_release, "static DWORD\ntm_release" );
+    my $free_at            = index $unreported_release, 'HeapFree(GetProcessHeap(), 0, process);', $release_start;
+    my $released_at        = index $unreported_release, '*released = TRUE;',                       $free_at;
+    die 'missing native release ownership result' if $release_start < 0 || $free_at < 0 || $released_at < 0;
     substr $unreported_release, $released_at, length('*released = TRUE;'), '*released = FALSE;';
     like ProofRules::windows_capture_lean( $capture, $unreported_release, $xs ),
       qr/nativeReleaseReportsOwnership : Bool := false/,
       'release that frees storage without reporting completion reaches the formal rule';
 
     my $closed_event = $native;
-    my $unregister   = index( $closed_event, 'static DWORD\ntm_unregister' );
+    my $unregister   = index( $closed_event, "static DWORD\ntm_unregister" );
     my $timeout      = "if (waited == WAIT_TIMEOUT)\n        return ERROR_TIMEOUT;";
     my $timeout_at   = index $closed_event, $timeout, $unregister;
     die 'missing callback timeout' if $unregister < 0 || $timeout_at < 0;

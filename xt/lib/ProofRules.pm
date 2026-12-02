@@ -1143,10 +1143,22 @@ sub windows_end_rules ($capture) {
         '$ended_job=1;}',                                'my$wait=',
         '_drain_streams($process,$state);',              '$exit=$process->exit_codeif!defined$exit;',
         "if($root\$exit&&!\$ended_job){",                '$cleanup_deadline=_end_job($process);',
-        '$ended_job=1;}',                                'if(!$completed&&!$ended_job){eval{$process->end_job;1}'
+        '$ended_job=1;}',                                'if(!$completed){',
+        'if(!$ended_job){',                              'Carp::croak('
       )
       && count_fragment( $body, '_end_job($process)' ) == 2
       && count_fragment( $body, '$process->end_job;' ) == 1;
+    my $failure_release = in_order(
+        $body, 'if(!$completed){',
+        'my$released=eval{$process->release;1};',
+        'push@cleanup_errors,$@if!$released;',
+        'Carp::carp("Windows capture cleanup: $_")for@cleanup_errors;',
+        'Carp::croak($primary);}'
+    );
+    my $success_release = in_order( $body, 'Carp::croak(', '$process->release;', 'return{' );
+    my $primary_failure =
+      in_order( $body, '$primary=$@if!$completed;', 'Carp::carp("Windows capture cleanup: $_")for@cleanup_errors;',
+        'Carp::croak($primary);}' );
     my $end_job = body( $capture, '_end_job' );
     die 'unknown Windows Job deadline boundary'
       unless $end_job eq '{$process->end_job;return$NOW->()+$CLEANUP_TIMEOUT;}';
@@ -1169,11 +1181,14 @@ sub windows_end_rules ($capture) {
     die 'unknown Windows capture deadline clock' unless defined $clock;
     my $monotonic = $clock =~ /CLOCK_MONOTONIC/ ? 1 : 0;
     return (
-        'def monotonicDeadline : Bool := ' .    ( $monotonic                          ? 'true' : 'false' ),
-        'def overflowRequestsEnd : Bool := ' .  ( $overflow eq '$state->{overflowed}' ? 'true' : 'false' ),
-        'def deadlineRequestsEnd : Bool := ' .  ( $deadline eq '<='                   ? 'true' : 'false' ),
-        'def rootExitRequestsEnd : Bool := ' .  ( $root eq 'defined'                  ? 'true' : 'false' ),
-        'def boundedStreamCleanup : Bool := ' . ( $bounded_stream                     ? 'true' : 'false' ),
+        'def monotonicDeadline : Bool := ' .              ( $monotonic                          ? 'true' : 'false' ),
+        'def overflowRequestsEnd : Bool := ' .            ( $overflow eq '$state->{overflowed}' ? 'true' : 'false' ),
+        'def deadlineRequestsEnd : Bool := ' .            ( $deadline eq '<='                   ? 'true' : 'false' ),
+        'def rootExitRequestsEnd : Bool := ' .            ( $root eq 'defined'                  ? 'true' : 'false' ),
+        'def boundedStreamCleanup : Bool := ' .           ( $bounded_stream                     ? 'true' : 'false' ),
+        'def captureSuccessReleasesOwner : Bool := ' .    ( $success_release                    ? 'true' : 'false' ),
+        'def captureFailureReleasesOwner : Bool := ' .    ( $failure_release                    ? 'true' : 'false' ),
+        'def captureFailurePreservesPrimary : Bool := ' . ( $primary_failure                    ? 'true' : 'false' ),
     );
 }
 
@@ -1185,7 +1200,7 @@ sub native_compact ($source) {
 }
 
 sub windows_quiesce_rules ($job) {
-    my ($remaining) = $job =~ /staticDWORDtm_remaining\(ULONGLONGstarted\)\{(.*)\}staticBOOLtm_quiesce/s;
+    my ($remaining) = $job =~ /staticDWORDtm_remaining\(ULONGLONGstarted\)\{(.*)\}staticDWORDtm_quiesce/s;
     die 'unknown Windows release deadline'
       unless defined $remaining
       && in_order(
@@ -1194,7 +1209,7 @@ sub windows_quiesce_rules ($job) {
         'returnelapsed>=TM_STOP_TIMEOUT_MILLISECONDS?0:TM_STOP_TIMEOUT_MILLISECONDS-(DWORD)elapsed;'
       );
     my ($quiesce) =
-      $job =~ /staticBOOLtm_quiesce\(tm_stream\*stream,ULONGLONGstarted\)\{(.*)\}staticBOOLtm_unregister/s;
+      $job =~ /staticDWORDtm_quiesce\(tm_stream\*stream,ULONGLONGstarted\)\{(.*)\}staticDWORDtm_unregister/s;
     die 'unknown Windows stream quiescence' unless defined $quiesce;
     my ($stream_wait) = $quiesce =~ /WaitForSingleObject\(stream->read\.hEvent,(tm_remaining\(started\)|INFINITE)\)/;
     my ($overlapped_wait) = $quiesce =~ /GetOverlappedResult\(stream->pipe,&stream->read,&size,(FALSE|TRUE)\)/;
@@ -1202,11 +1217,10 @@ sub windows_quiesce_rules ($job) {
       unless defined $stream_wait
       && defined $overlapped_wait
       && in_order(
-        $quiesce,
-        'if(!stream->pending)returnTRUE;',
-        'CancelIoEx(stream->pipe,&stream->read)',
-        'if(waited!=WAIT_OBJECT_0)returnFALSE;',
-        'stream->pending=FALSE;', 'returnTRUE;'
+        $quiesce,                                                'if(!stream->pending)returnERROR_SUCCESS;',
+        'CancelIoEx(stream->pipe,&stream->read)',                'waited=WaitForSingleObject(',
+        'GetOverlappedResult(stream->pipe,&stream->read,&size,', 'stream->pending=FALSE;',
+        'returnERROR_SUCCESS;'
       );
     return (
         'def releaseObservationIsNonblocking : Bool := ' . ( $overlapped_wait eq 'FALSE' ? 'true' : 'false' ),
@@ -1216,52 +1230,95 @@ sub windows_quiesce_rules ($job) {
 
 sub windows_unregister_rules ($job) {
     my ($unregister) =
-      $job =~ /staticBOOLtm_unregister\(tm_process\*process,ULONGLONGstarted\)\{(.*)\}staticvoidtm_release/s;
+      $job =~ /staticDWORDtm_unregister\(tm_process\*process,ULONGLONGstarted\)\{(.*)\}staticDWORDtm_release/s;
     die 'unknown Windows callback quiescence' unless defined $unregister;
-    my ($unregister_target) = $unregister =~ /UnregisterWaitEx\(process->root_wait,(completion|INVALID_HANDLE_VALUE)\)/;
-    my ($callback_wait)     = $unregister =~ /WaitForSingleObject\(completion,(tm_remaining\(started\)|INFINITE)\)/;
+    my ($unregister_target) =
+      $unregister =~ /UnregisterWaitEx\(process->root_wait,(process->unregister_event|INVALID_HANDLE_VALUE)\)/;
+    my ($callback_wait) =
+      $unregister =~ /WaitForSingleObject\(process->unregister_event,(tm_remaining\(started\)|INFINITE)\)/;
     die 'unknown Windows callback completion observation'
       unless defined $unregister_target
       && defined $callback_wait
       && in_order(
-        $unregister,                             'completion=CreateEventW(NULL,TRUE,FALSE,NULL);',
-        'if(!completion)returnFALSE;',           'if(!UnregisterWaitEx(',
-        'if(error!=ERROR_IO_PENDING){',          'waited=WaitForSingleObject(',
-        'if(waited!=WAIT_OBJECT_0)returnFALSE;', 'tm_close(completion);',
-        'process->root_wait=NULL;',              'returnTRUE;'
+        $unregister,
+        'if(!process->unregister_event){',
+        'process->unregister_event=CreateEventW(NULL,TRUE,FALSE,NULL);',
+        'if(!process->unregister_event)returnGetLastError();',
+        'if(!UnregisterWaitEx(',
+        'if(error!=ERROR_IO_PENDING){',
+        'waited=WaitForSingleObject(',
+        'tm_close(process->unregister_event);',
+        'process->unregister_event=NULL;',
+        'process->root_wait=NULL;',
+        'returnERROR_SUCCESS;'
       );
+    my $event_survives = in_order(
+        $unregister,
+        'if(waited==WAIT_TIMEOUT)returnERROR_TIMEOUT;',
+        'if(waited!=WAIT_OBJECT_0)returnERROR_GEN_FAILURE;',
+        'tm_close(process->unregister_event);'
+    );
     return (
         'def releaseUnregisterUsesCompletionEvent : Bool := '
-          . ( $unregister_target eq 'completion' ? 'true' : 'false' ),
+          . ( $unregister_target eq 'process->unregister_event' ? 'true' : 'false' ),
         'def releaseCallbackWaitIsBounded : Bool := '
           . ( $callback_wait eq 'tm_remaining(started)' ? 'true' : 'false' ),
+        'def unregisterEventSurvivesIncompleteWait : Bool := ' . ( $event_survives ? 'true' : 'false' ),
     );
 }
 
 sub windows_release_rules ($job) {
-    my ($release) = $job =~ /staticvoidtm_release\(tm_process\*process\)\{(.*)\}staticDWORDtm_standard/s;
+    my ($release) =
+      $job =~ /staticDWORDtm_release\(tm_process\*process,BOOL\*released\)\{(.*)\}staticvoidtm_defer_release/s;
+    die 'unknown Windows Job release' unless defined $release;
+    my ($stream_deadline) = $release =~ /current=tm_quiesce\(&process->streams\[i\],(started|GetTickCount64\(\))\);/;
     die 'unknown Windows Job release'
-      unless defined $release && in_order( $release, 'tm_stop(process);', 'tm_close(process->job);' );
+      unless defined $stream_deadline
+      && in_order(
+        $release, 'current=tm_stop(process);',
+        'current=tm_unregister(process,started);',
+        'current=tm_quiesce(&process->streams[i],',
+        'tm_close(process->job);'
+      );
     my $shares_deadline = in_order(
-        $release, 'started=GetTickCount64();', 'tm_stop(process);',
-        'if(!tm_unregister(process,started)){',
-        'if(!tm_quiesce(&process->streams[i],started)){'
-    ) && count_fragment( $release, 'GetTickCount64()' ) == 1;
-    my $unregister_retains =
-      index( $release, 'if(!tm_unregister(process,started)){tm_close(process->job);process->job=NULL;return;}' ) >= 0;
-    my $stream_retains =
-      $release =~
-      /if\(!tm_quiesce\(&process->streams\[i\],.*?\)\)\{tm_close\(process->job\);process->job=NULL;return;\}/;
-    my $retains_storage =
-         $unregister_retains
-      && $stream_retains
-      && in_order( $release, 'if(!tm_unregister(process,started)){',
-        'for(i=0;i<2;++i){', 'tm_close(process->root);', 'HeapFree(GetProcessHeap(),0,process);' )
+        $release, 'started=GetTickCount64();', 'current=tm_stop(process);',
+        'current=tm_unregister(process,started);',
+        'current=tm_quiesce(&process->streams[i],'
+      )
+      && $stream_deadline eq 'started'
+      && count_fragment( $release, 'GetTickCount64()' ) == 1;
+    my $retains_storage = in_order( $release, 'if(current){if(!error)error=current;quiescent=FALSE;}',
+        'if(!quiescent)returnerror;', 'tm_close(process->root);', 'HeapFree(GetProcessHeap(),0,process);' )
       && count_fragment( $release, 'HeapFree(GetProcessHeap(),0,process);' ) == 1;
+    my $reports_ownership = in_order(
+        $release, '*released=FALSE;',
+        'if(!process){*released=TRUE;returnERROR_SUCCESS;}',
+        'HeapFree(GetProcessHeap(),0,process);',
+        '*released=TRUE;', 'returnerror;'
+    ) && count_fragment( $release, '*released=TRUE;' ) == 2;
     return (
-        'def releaseSharesDeadline : Bool := ' .        ( $shares_deadline ? 'true' : 'false' ),
-        'def quiesceFailureRetainsStorage : Bool := ' . ( $retains_storage ? 'true' : 'false' ),
+        'def releaseSharesDeadline : Bool := ' .         ( $shares_deadline   ? 'true' : 'false' ),
+        'def quiesceFailureRetainsStorage : Bool := ' .  ( $retains_storage   ? 'true' : 'false' ),
+        'def nativeReleaseReportsOwnership : Bool := ' . ( $reports_ownership ? 'true' : 'false' ),
     );
+}
+
+sub windows_deferred_release_rules ($job) {
+    my ($defer) = $job =~ /staticvoidtm_defer_release\(tm_process\*process\)\{(.*)\}staticDWORDtm_retry_releases/s;
+    my ($retry) = $job =~ /staticDWORDtm_retry_releases\(void\)\{(.*)\}staticDWORDtm_standard/s;
+    die 'unknown Windows deferred release owner'
+      unless defined $defer
+      && defined $retry
+      && in_order(
+        $defer,
+        'if(!process||process->cleanup_deferred)return;',
+        'process->cleanup_deferred=TRUE;',
+        'process->cleanup_next=tm_cleanup_pending;',
+        'tm_cleanup_pending=process;'
+      )
+      && in_order( $retry, 'while(*link){', 'current=tm_release(process,&released);', 'if(released)*link=next;' );
+    my $keeps_incomplete = in_order( $retry, 'if(released)*link=next;', 'elselink=&process->cleanup_next;' );
+    return 'def deferredRetryKeepsIncompleteOwner : Bool := ' . ( $keeps_incomplete ? 'true' : 'false' );
 }
 
 sub windows_native_rules ( $job_source, $xs_source ) {
@@ -1280,7 +1337,7 @@ sub windows_native_rules ( $job_source, $xs_source ) {
     my $extended           = index( $create_flags, 'EXTENDED_STARTUPINFO_PRESENT' ) >= 0;
     my $breakaway_disabled = index( $create_flags, 'CREATE_BREAKAWAY_FROM_JOB' ) < 0;
 
-    my ($stop) = $job =~ /staticDWORDtm_stop\(tm_process\*process\)\{(.*)\}staticvoidtm_release/s;
+    my ($stop) = $job =~ /staticDWORDtm_stop\(tm_process\*process\)\{(.*)\}staticDWORDtm_remaining/s;
     die 'missing Windows whole-Job stop' unless defined $stop;
     my ($active) = $stop =~ /if\((!?accounting\.ActiveProcesses)\)\{process->stopped=TRUE;returnERROR_SUCCESS;\}/;
     my $waits_for_root = in_order(
@@ -1307,15 +1364,31 @@ sub windows_native_rules ( $job_source, $xs_source ) {
         "if($active){process->stopped=TRUE;returnERROR_SUCCESS;}",
         'Sleep(1);'
     );
-    my @release_rules = ( windows_quiesce_rules($job), windows_unregister_rules($job), windows_release_rules($job), );
+    my @release_rules = (
+        windows_quiesce_rules($job), windows_unregister_rules($job),
+        windows_release_rules($job), windows_deferred_release_rules($job),
+    );
 
     my $xs = native_compact($xs_source);
-    my ($end_job) = $xs =~ /voidend_job\(object\)(.*)voidDESTROY\(object\)/s;
+    my ($end_job) = $xs =~ /voidend_job\(object\)(.*)voidrelease\(object\)/s;
     die 'unknown end_job native boundary'
       unless defined $end_job && count_fragment( $end_job, 'tm_stop(tm_pointer(object,TM_PROCESS))' ) == 1;
+    my ($release) = $xs =~ /voidrelease\(object\)(.*?)voidDESTROY\(object\)/s;
     my ($destroy) = $xs =~ /voidDESTROY\(object\)(.*)MODULE=Test::MutationPACKAGE=Test::Mutation::Pool::Windows::Port/s;
     die 'unknown Windows Process release boundary'
-      unless defined $destroy && count_fragment( $destroy, 'tm_release(tm_pointer(object,TM_PROCESS))' ) == 1;
+      unless defined $release
+      && defined $destroy
+      && count_fragment( $release, 'tm_release(process,&released)' ) == 1
+      && count_fragment( $destroy, 'tm_release(process,&released)' ) == 1;
+    my $explicit_keeps_pointer =
+      in_order( $release, 'error=tm_release(process,&released);', 'if(released)sv_setiv(SvRV(object),0);' );
+    my $destructor_defers = in_order(
+        $destroy,
+        'error=tm_release(process,&released);',
+        'if(!released)tm_defer_release(process);',
+        'sv_setiv(SvRV(object),0);'
+    );
+    my $retry_boundaries = count_fragment( $xs, 'tm_retry_releases()' ) == 3;
 
     return (
         'def jobAssignedAtCreation : Bool := true',
@@ -1326,7 +1399,10 @@ sub windows_native_rules ( $job_source, $xs_source ) {
         'def stopWaitsForRoot : Bool := ' . ( $waits_for_root ? 'true' : 'false' ),
         'def stopWaitsForNoActiveProcesses : Bool := '
           . ( $active eq '!accounting.ActiveProcesses' ? 'true' : 'false' ),
-        'def activeProcessesRetry : Bool := ' . ( $active_retry ? 'true' : 'false' ),
+        'def activeProcessesRetry : Bool := ' .                     ( $active_retry           ? 'true' : 'false' ),
+        'def explicitReleaseKeepsPointerUntilReleased : Bool := ' . ( $explicit_keeps_pointer ? 'true' : 'false' ),
+        'def destructorDefersIncompleteRelease : Bool := ' .        ( $destructor_defers      ? 'true' : 'false' ),
+        'def deferredRetryRunsAtLifecycleBoundaries : Bool := ' .   ( $retry_boundaries       ? 'true' : 'false' ),
         @release_rules,
     );
 }

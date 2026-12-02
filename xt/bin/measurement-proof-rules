@@ -501,12 +501,12 @@ for my $case (
     ],
     [ RetrylessWindowsJobStop => 'Sleep(1);', 'return ERROR_BUSY;' ],
     [
-        MissingWindowsCompletionEvent => 'UnregisterWaitEx(process->root_wait, completion)',
+        MissingWindowsCompletionEvent => 'UnregisterWaitEx(process->root_wait, process->unregister_event)',
         'UnregisterWaitEx(process->root_wait, INVALID_HANDLE_VALUE)'
     ],
     [
-        UnboundedWindowsCallbackWait => 'WaitForSingleObject(completion, tm_remaining(started))',
-        'WaitForSingleObject(completion, INFINITE)'
+        UnboundedWindowsCallbackWait => 'WaitForSingleObject(process->unregister_event, tm_remaining(started))',
+        'WaitForSingleObject(process->unregister_event, INFINITE)'
     ],
     [
         BlockingWindowsOverlappedObservation => 'GetOverlappedResult(stream->pipe, &stream->read, &size, FALSE)',
@@ -522,13 +522,13 @@ for my $case (
     ],
     [
         FreedFailedWindowsUnregister =>
-          "if (!tm_unregister(process, started)) {\n        tm_close(process->job);\n        process->job = NULL;\n        return;\n    }",
-        "if (!tm_unregister(process, started)) {\n        tm_close(process->job);\n        process->job = NULL;\n        HeapFree(GetProcessHeap(), 0, process);\n        return;\n    }"
+          "current = tm_unregister(process, started);\n    if (current) {\n        if (!error)\n            error = current;",
+        "current = tm_unregister(process, started);\n    if (current) {\n        HeapFree(GetProcessHeap(), 0, process);\n        if (!error)\n            error = current;"
     ],
     [
         FreedFailedWindowsStreamQuiesce =>
-          "if (!tm_quiesce(&process->streams[i], started)) {\n            tm_close(process->job);\n            process->job = NULL;\n            return;\n        }",
-        "if (!tm_quiesce(&process->streams[i], started)) {\n            tm_close(process->job);\n            process->job = NULL;\n            HeapFree(GetProcessHeap(), 0, process);\n            return;\n        }"
+          "current = tm_quiesce(&process->streams[i], started);\n        if (current) {\n            if (!error)\n                error = current;",
+        "current = tm_quiesce(&process->streams[i], started);\n        if (current) {\n            HeapFree(GetProcessHeap(), 0, process);\n            if (!error)\n                error = current;"
     ],
     [
         BreakawayWindowsJob => 'EXTENDED_STARTUPINFO_PRESENT |',
