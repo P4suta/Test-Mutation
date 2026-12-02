@@ -67,6 +67,19 @@ is $failed->released, 1, 'an observation exception still releases native ownersh
 like join( q{}, @cleanup_warnings ), qr/Windows capture cleanup: release failed/,
   'a release failure is reported without replacing the observation exception';
 
+my $throwing_warning = BoundedWindowsCaptureProcess->new(
+    read_error    => "primary observation failed\n",
+    release_error => "secondary release failed\n",
+);
+my $preserved_failure;
+{
+    local $SIG{__WARN__} = sub { die "warning hook failed\n" };
+    $preserved_failure = dies { observe($throwing_warning) };
+}
+like $preserved_failure, qr/\Aprimary observation failed\n/,
+  'a throwing warning hook cannot replace the primary observation exception';
+is $throwing_warning->released, 1, 'a throwing warning hook runs after native ownership release';
+
 my $stuck = BoundedWindowsCaptureProcess->new( exit => 0 );
 my $tick  = 0;
 my ( $error, $elapsed );
