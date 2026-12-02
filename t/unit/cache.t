@@ -647,9 +647,11 @@ PERL
             stats            => {},
             reused           => 1,
             code_of_mutant   => { $detected_id => 'cached code' },
-            reused_originals => {},
+            reused_originals => { 't/detect.t' => $covered },
+            test_paths       => ['t/detect.t'],
             listener         => sub { return },
         };
+        my $refreshed = { $baseline->%*, failures => [], refreshed => 1 };
         my $fresh = {
             mutant     => $detected,
             status     => 'Killed',
@@ -661,13 +663,14 @@ PERL
             detail     => 't/detect.t failed',
         };
         my @queue_sources;
+        my @baseline_plans;
         no warnings 'redefine';
         ## no critic (Variables::ProtectPrivateVars, Subroutines::ProtectPrivateSubs)
         local *Test::Mutation::Runner::_open_cache = sub {
             return { path => $cache_path, targets => {}, records => {} };
         };
         local *Test::Mutation::Runner::_measurement_jobs = sub ( $context, $mutants, $base, $cache, $entries ) {
-            push @queue_sources, defined $cache ? 'cache' : 'fresh';
+            push @queue_sources, [ defined $cache ? 'cache' : 'fresh', $base->{refreshed} ? 'refreshed' : 'reused' ];
             $entries->{$detected_id} = { %$fresh, status => 'Survived', by => undef } if $cache;
             return sub { return };
         };
@@ -677,15 +680,24 @@ PERL
             $context->{code_of_mutant} = {};
             return;
         };
+        local *Test::Mutation::Runner::_complete_baseline = sub ( $context, $plan ) {
+            push @baseline_plans, $plan;
+            return $refreshed;
+        };
         local *Test::Mutation::Runner::_execute_jobs = sub ( $context, $base, $next, $entries, $cache ) {
             is [ keys %$entries ], [], 'a stale completion removes every cached result before execution';
+            is $base, $refreshed, 'fresh measurement uses the refreshed baseline';
             $entries->{$detected_id} = $fresh;
             return;
         };
         local *Test::Mutation::Store::save = sub { return 1 };
         my $result = Test::Mutation::Runner::_mutants( $run, [$detected], $baseline );
         ## use critic
-        is \@queue_sources,      [ 'cache', 'fresh' ], 'a stale completion constructs a cache-free measurement queue';
+        is \@baseline_plans, [ { tests => {}, missing => ['t/detect.t'] } ],
+          'a stale completion remeasures every reused original';
+        is $run->{rechecked_baseline}, $refreshed, 'the retry retains the refreshed baseline for later reporting';
+        is \@queue_sources, [ [ 'cache', 'reused' ], [ 'fresh', 'refreshed' ] ],
+          'a stale completion constructs a cache-free queue from fresh observations';
         is $result->[0]{status}, 'Killed',             'the fresh verdict replaces the stale cached verdict';
     }
 };
