@@ -308,6 +308,7 @@ sub _supervise_worker {
         die "read capture stop request: $!\n" if !defined $read;
         my $signal = !$read || $record eq "K\n" ? 'KILL' : $RECORD_SIGNAL{$record};
         die "invalid capture control request\n" if !defined $signal;
+
         if ( $signal eq 'KILL' ) {
             $stopping = 1;
             next if $kill_requested++;

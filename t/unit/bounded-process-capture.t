@@ -227,7 +227,7 @@ subtest 'root signals cross the supervisor control channel' => sub {
     my $record   = q{};
     sysread $control, $record, 2 if @readable;
     is $record,  "T\n", 'the signal request is addressed to the owning supervisor';
-    is \@direct, [],     'the parent never signals the numeric worker PID';
+    is \@direct, [],    'the parent never signals the numeric worker PID';
     close $control or die "close signal control reader: $!\n";
     close $request or die "close signal control writer: $!\n";
 };

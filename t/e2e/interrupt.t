@@ -41,10 +41,10 @@ my %status_of = ( HUP => 129, INT => 130, QUIT => 131, PIPE => 141, TERM => 143 
 
 for my $signal ( sort keys %status_of ) {
     subtest "SIG$signal ends the tests and removes the work directory" => sub {
-        my $root  = copy_of('calc');
-        my $ready = File::Temp->new;
+        my $root    = copy_of('calc');
+        my $ready   = File::Temp->new;
         my $cleaned = File::Temp->new;
-        local $ENV{MUTATION_INTERRUPT_READY} = $ready->filename;
+        local $ENV{MUTATION_INTERRUPT_READY}   = $ready->filename;
         local $ENV{MUTATION_INTERRUPT_CLEANED} = $cleaned->filename;
         write_file( "$root/t/slow.t", <<'TEST' );
 use Test::More tests => 1;
