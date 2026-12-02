@@ -740,7 +740,7 @@ subtest 'Windows observation leases bind source lifetime and handle identity' =>
       )
       : q{};
     for my $rule (
-        qw(markerReferenceCounted lastOwnerRemovesMarker publicationFailureRemovesMarker nativeJobRetainsObservationOwner nativeJobCompletionReleasesObservationOwner markerBindsDirectoryIdentity resolverValidatesMarkerIdentity)
+        qw(markerReferenceCounted lastOwnerRemovesMarker checkedReleaseReportsFailure failedReleaseRetainsOwner destructorRetriesUnreleasedMarker publicationFailureRemovesMarker nativeHandleReleasePrecedesLeaseDrop nativeJobRetainsObservationOwner launchFailureReleasesObservationOwner observationReleasePrecedesOwnerDrop poolCleanupReleasesBeforeStateChange nativeJobCompletionReleasesObservationOwner markerBindsDirectoryIdentity resolverValidatesMarkerIdentity)
       )
     {
         like $rules, qr/def \Q$rule\E : Bool := true/, "$rule is bound to the production source";
@@ -752,7 +752,23 @@ subtest 'Windows observation leases bind source lifetime and handle identity' =>
             '++$self->owners->{ $self->path };', '$self->owners->{ $self->path } = 1;',
             'markerReferenceCounted'
         ],
-        [ LeakedObservationMarker => 'Witness/MarkerLease', 'unlink $path;', '1;', 'lastOwnerRemovesMarker' ],
+        [
+            LeakedObservationMarker => 'Witness/MarkerLease',
+            'if ( unlink($path) || !-e $path ) {', 'if (0) {', 'lastOwnerRemovesMarker'
+        ],
+        [
+            UncheckedObservationRelease => 'Witness/MarkerLease',
+            '$self->_release(1);', '$self->_release(0);', 'checkedReleaseReportsFailure'
+        ],
+        [
+            FailedMarkerRemovalDropsLease => 'Witness/MarkerLease',
+            "Test::Mutation::Error::raise( 'file-unremovable', path => \$path, reason => \"\$!\" ) if \$checked;",
+            '$self->_released(1) if $checked;', 'failedReleaseRetainsOwner'
+        ],
+        [
+            MissingMarkerDestructorFallback => 'Witness/MarkerLease',
+            '$self->_release(0);', 'return;', 'destructorRetriesUnreleasedMarker'
+        ],
         [
             FailedPublicationLeavesMarker => 'Witness',
             'close $marker or Test::Mutation::Error::raise',
@@ -760,8 +776,31 @@ subtest 'Windows observation leases bind source lifetime and handle identity' =>
         ],
         [
             DroppedObservationLease => 'Pool/Windows',
-            '$self->{observations}{ Scalar::Util::refaddr($process) } = $owner if $process && $owner;',
-            '1 if $process && $owner;', 'nativeJobRetainsObservationOwner'
+            'if ($process) { $self->{observations}{ Scalar::Util::refaddr($process) } = $owner }',
+            'if ($process) { return [ $process, $code ] }', 'nativeJobRetainsObservationOwner'
+        ],
+        [
+            LeakedFailedLaunchObservation => 'Pool/Windows',
+            'else          { Test::Mutation::Witness::release_native_handle($owner) }',
+            'else          { return [ $process, $code ] }', 'launchFailureReleasesObservationOwner'
+        ],
+        [
+            DroppedHandleLeaseBeforeRelease => 'Witness',
+            "    \$lease->release;\n    delete \$HANDLE_LEASE{\$handle};",
+            "    delete \$HANDLE_LEASE{\$handle};\n    \$lease->release;",
+            'nativeHandleReleasePrecedesLeaseDrop'
+        ],
+        [
+            DroppedObservationOwnerBeforeRelease => 'Pool/Windows',
+            "    Test::Mutation::Witness::release_native_handle(\$owner) if \$owner;\n    delete \$self->{observations}{\$address};",
+            "    delete \$self->{observations}{\$address};\n    Test::Mutation::Witness::release_native_handle(\$owner) if \$owner;",
+            'observationReleasePrecedesOwnerDrop'
+        ],
+        [
+            ObservationStateChangedBeforeRelease => 'Pool',
+            "        \$pool->{windows}->release_observation(\$job) if \$job;\n        \$pool->{windows}{streams} -= \$slot->{open};",
+            "        \$pool->{windows}{streams} -= \$slot->{open};\n        \$pool->{windows}->release_observation(\$job) if \$job;",
+            'poolCleanupReleasesBeforeStateChange'
         ],
         [
             MissingObservationRelease => 'Pool',
@@ -915,7 +954,7 @@ subtest 'proofs have independent generated inputs' => sub {
           "$name remains separate from the production Pool model";
     }
     for my $name (
-        qw(UncountedObservationMarker LeakedObservationMarker FailedPublicationLeavesMarker DroppedObservationLease MissingObservationRelease UnboundMarkerIdentity UnvalidatedMarkerIdentity)
+        qw(UncountedObservationMarker LeakedObservationMarker UncheckedObservationRelease FailedMarkerRemovalDropsLease MissingMarkerDestructorFallback FailedPublicationLeavesMarker DroppedHandleLeaseBeforeRelease DroppedObservationLease LeakedFailedLaunchObservation DroppedObservationOwnerBeforeRelease ObservationStateChangedBeforeRelease MissingObservationRelease UnboundMarkerIdentity UnvalidatedMarkerIdentity)
       )
     {
         my $path = "$directory/$name.lean";
@@ -948,9 +987,16 @@ subtest 'proofs have independent generated inputs' => sub {
     like $checker, qr/BreakawayWindowsJob/,                   'the checker rejects a Job breakaway flag';
     like $checker, qr/UncountedObservationMarker/,            'the checker rejects an uncounted marker owner';
     like $checker, qr/LeakedObservationMarker/,               'the checker rejects a marker left after release';
+    like $checker, qr/UncheckedObservationRelease/,           'the checker requires checked marker release';
     like $checker, qr/FailedPublicationLeavesMarker/,         'the checker rejects a partially published marker';
+    like $checker, qr/FailedMarkerRemovalDropsLease/,         'the checker preserves a failed marker removal for retry';
+    like $checker, qr/MissingMarkerDestructorFallback/,       'the checker requires destructor cleanup after an error';
+    like $checker, qr/DroppedHandleLeaseBeforeRelease/,       'the checker releases a handle before dropping its lease';
     like $checker, qr/DroppedObservationLease/,               'the checker rejects an owner dropped after launch';
-    like $checker, qr/MissingObservationRelease/,             'the checker rejects an owner retained after completion';
+    like $checker, qr/LeakedFailedLaunchObservation/,         'the checker releases an owner after a failed launch';
+    like $checker, qr/DroppedObservationOwnerBeforeRelease/,  'the checker releases an owner before deleting its slot';
+    like $checker, qr/ObservationStateChangedBeforeRelease/, 'the checker releases an owner before changing pool state';
+    like $checker, qr/MissingObservationRelease/,            'the checker rejects an owner retained after completion';
     like $checker, qr/UnboundMarkerIdentity/,          'the checker rejects a path identity substituted for the handle';
     like $checker, qr/UnvalidatedMarkerIdentity/,      'the checker rejects an unchecked marker identity';
     like $checker, qr/ReleasedWorkerBeforeOwnership/,  'the checker rejects releasing code before ownership';
@@ -994,6 +1040,10 @@ subtest 'proofs have independent generated inputs' => sub {
       'acquiring a marker lease preserves its ownership invariant';
     like $windows_model, qr/theorem releasePreservesMarkerInvariant/,
       'releasing a marker lease preserves its ownership invariant';
+    like $windows_model, qr/theorem failedCheckedReleasePreservesLease/,
+      'a failed checked release preserves the lease for retry';
+    like $windows_model, qr/theorem retryAfterRemovalFailureReleasesLease/,
+      'a retry removes the marker after a transient removal failure';
     like $windows_model, qr/theorem sharedCandidateSurvivesOneRelease/, 'one shared owner keeps the candidate marker';
     like $windows_model, qr/theorem lastOwnerRemovesCandidate/,         'the last owner removes the candidate marker';
     like $windows_model, qr/theorem releasedCandidateCannotAuthorizeReuse/,
