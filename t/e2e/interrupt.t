@@ -43,7 +43,9 @@ for my $signal ( sort keys %status_of ) {
     subtest "SIG$signal ends the tests and removes the work directory" => sub {
         my $root  = copy_of('calc');
         my $ready = File::Temp->new;
+        my $cleaned = File::Temp->new;
         local $ENV{MUTATION_INTERRUPT_READY} = $ready->filename;
+        local $ENV{MUTATION_INTERRUPT_CLEANED} = $cleaned->filename;
         write_file( "$root/t/slow.t", <<'TEST' );
 use Test::More tests => 1;
 use Calc;
@@ -76,6 +78,7 @@ TEST
         is [ $run->@{qw(exit signal overflowed timed_out cleanup_errors)} ],
           [ $status_of{$signal}, 0, 0, 0, [] ], 'the contained driver exits cleanly with the signal status';
         like $run->{stderr}, qr/^mutation: interrupted by SIG$signal$/m, 'and standard error names the signal';
+        is text_of( $cleaned->filename ), $child, 'the driver asks the slow test to stop before outer containment';
 
         ok wait_for( sub { !( $child && kill 0, $child ) && !processes_under($scratch)->@* } ),
           'no process of the run is left'
