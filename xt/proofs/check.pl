@@ -83,7 +83,7 @@ verify_axioms( 'BoundedProcessCaptureContracts', 'BoundedProcessCapture',
 windows_capture_rules('BoundedWindowsProcessCaptureRules');
 checked('BoundedWindowsProcessCapture');
 verify_axioms( 'BoundedWindowsProcessCaptureContracts', 'BoundedWindowsProcessCapture',
-    qw(sharedStreamBudgetConserved retainedBytesWithinSharedBudget outputLimitRequestsJobEnd deadlineRequestsJobEnd deadlineUsesMonotonicTime rootExitRequestsJobEnd jobEndBoundsStreamDrain creationContainsRoot activeDescendantsRetry zeroActiveCompletesDrain rootExitUsesWholeJobDrain nativeReleaseWaitsAreBounded jobStopAdvancesNativeRelease callbackCompletionAdvancesRelease streamCompletionAdvancesRelease failedCallbackQuiescenceRetainsStorage failedStreamQuiescenceRetainsStorage captureSuccessReleasesNativeOwner captureFailureReleasesNativeOwner captureFailurePreservesPrimaryError incompleteUnregisterRetainsEvent successfulNativeReleaseReportsCompletion explicitReleaseRetainsPointerOnFailure destructorTransfersIncompleteOwner incompleteDeferredRetryRetainsOwner completedDeferredRetryReleasesOwner lifecycleBoundariesRetryDeferredCleanup deferredCleanupPreservesExclusiveOwnership cleanupWarningPreservesPrimaryException acquirePreservesMarkerInvariant releasePreservesMarkerInvariant failedCheckedReleasePreservesLease retryAfterRemovalFailureReleasesLease uncheckedFailureDiscardsGhostOwner reacquireAfterUncheckedFailureRemovesMarker sharedCandidateSurvivesOneRelease lastOwnerRemovesCandidate releasedCandidateCannotAuthorizeReuse identityBoundMarkerRejectsStaleCandidate numberOnlyMarkerAuthorizesStaleCandidate markerReferenceCountIsSourceBound lastOwnerRemovalIsSourceBound checkedReleaseIsSourceBound failedReleaseRetryIsSourceBound destructorFallbackIsSourceBound publicationCleanupIsSourceBound nativeHandleReleaseOrderIsSourceBound nativeOwnerRetentionIsSourceBound launchFailureCleanupIsSourceBound observationReleaseOrderIsSourceBound poolCleanupOrderIsSourceBound completionReleaseIsSourceBound markerIdentityIsSourceBound resolverIdentityIsSourceBound uncheckedFailureDiscardIsSourceBound productionObservationLeaseLifecycle)
+    qw(sharedStreamBudgetConserved retainedBytesWithinSharedBudget outputLimitRequestsJobEnd deadlineRequestsJobEnd deadlineUsesMonotonicTime rootExitRequestsJobEnd jobEndBoundsStreamDrain creationContainsRoot activeDescendantsRetry zeroActiveCompletesDrain rootExitUsesWholeJobDrain nativeReleaseWaitsAreBounded jobStopAdvancesNativeRelease callbackCompletionAdvancesRelease streamCompletionAdvancesRelease failedCallbackQuiescenceRetainsStorage failedStreamQuiescenceRetainsStorage captureSuccessReleasesNativeOwner captureFailureReleasesNativeOwner captureFailurePreservesPrimaryError incompleteUnregisterRetainsEvent successfulNativeReleaseReportsCompletion explicitReleaseRetainsPointerOnFailure destructorTransfersIncompleteOwner incompleteDeferredRetryRetainsOwner completedDeferredRetryReleasesOwner lifecycleBoundariesRetryDeferredCleanup deferredCleanupPreservesExclusiveOwnership cleanupWarningPreservesPrimaryException processKeepsPortRetryBoundary acquirePreservesMarkerInvariant releasePreservesMarkerInvariant failedCheckedReleasePreservesLease retryAfterRemovalFailureReleasesLease uncheckedFailureDiscardsGhostOwner reacquireAfterUncheckedFailureRemovesMarker sharedCandidateSurvivesOneRelease lastOwnerRemovesCandidate releasedCandidateCannotAuthorizeReuse identityBoundMarkerRejectsStaleCandidate numberOnlyMarkerAuthorizesStaleCandidate markerReferenceCountIsSourceBound lastOwnerRemovalIsSourceBound checkedReleaseIsSourceBound failedReleaseRetryIsSourceBound destructorFallbackIsSourceBound publicationCleanupIsSourceBound nativeHandleReleaseOrderIsSourceBound nativeOwnerRetentionIsSourceBound launchFailureCleanupIsSourceBound observationReleaseOrderIsSourceBound poolCleanupOrderIsSourceBound completionReleaseIsSourceBound markerIdentityIsSourceBound resolverIdentityIsSourceBound uncheckedFailureDiscardIsSourceBound productionObservationLeaseLifecycle)
 );
 cache_rules('CacheVerificationRules');
 checked('CacheVerification');
@@ -266,10 +266,14 @@ for my $case (
     ],
     [
         DroppedDeferredWindowsOwner => 'destructorTransfersIncompleteOwner',
-        'completedDeferredRetryReleasesOwner', 'deferredCleanupPreservesExclusiveOwnership'
+        'completedDeferredRetryReleasesOwner', 'deferredCleanupPreservesExclusiveOwnership',
+        'processKeepsPortRetryBoundary'
     ],
-    [ DroppedDeferredWindowsRetry         => 'incompleteDeferredRetryRetainsOwner' ],
-    [ MissingDeferredWindowsRetryBoundary => 'lifecycleBoundariesRetryDeferredCleanup' ],
+    [ DroppedDeferredWindowsRetry => 'incompleteDeferredRetryRetainsOwner' ],
+    [
+        MissingDeferredWindowsRetryBoundary => 'lifecycleBoundariesRetryDeferredCleanup',
+        'processKeepsPortRetryBoundary'
+    ],
     [
         DuplicateDeferredWindowsOwner => 'deferredCleanupPreservesExclusiveOwnership',
         'incompleteDeferredRetryRetainsOwner'
@@ -278,11 +282,15 @@ for my $case (
         ClobberedWindowsCleanupWarningException => 'cleanupWarningPreservesPrimaryException',
         'captureFailureReleasesNativeOwner', 'captureFailurePreservesPrimaryError'
     ],
-    [ MissingNewPortDeferredRetry     => 'lifecycleBoundariesRetryDeferredCleanup' ],
-    [ MissingLaunchDeferredRetry      => 'lifecycleBoundariesRetryDeferredCleanup' ],
-    [ MissingPortDestroyDeferredRetry => 'lifecycleBoundariesRetryDeferredCleanup' ],
-    [ BreakawayWindowsJob             => 'creationContainsRoot',              'rootExitUsesWholeJobDrain' ],
-    [ UncountedObservationMarker      => 'markerReferenceCountIsSourceBound', 'productionObservationLeaseLifecycle' ],
+    [ MissingNewPortDeferredRetry => 'lifecycleBoundariesRetryDeferredCleanup' ],
+    [ MissingLaunchDeferredRetry  => 'lifecycleBoundariesRetryDeferredCleanup' ],
+    [
+        MissingPortDestroyDeferredRetry => 'lifecycleBoundariesRetryDeferredCleanup',
+        'processKeepsPortRetryBoundary'
+    ],
+    [ DroppedWindowsProcessPortOwner => 'processKeepsPortRetryBoundary' ],
+    [ BreakawayWindowsJob            => 'creationContainsRoot',              'rootExitUsesWholeJobDrain' ],
+    [ UncountedObservationMarker     => 'markerReferenceCountIsSourceBound', 'productionObservationLeaseLifecycle' ],
     [
         LeakedObservationMarker => 'lastOwnerRemovalIsSourceBound',
         'failedReleaseRetryIsSourceBound', 'productionObservationLeaseLifecycle'

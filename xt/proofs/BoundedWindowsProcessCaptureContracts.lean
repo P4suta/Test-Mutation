@@ -136,6 +136,12 @@ example :
       cleanupWarningPreservesException = true :=
   cleanupWarningPreservesPrimaryException
 
+example :
+    processRetainsPortCleanupBoundary = true ∧
+      destructorDefersIncompleteRelease = true ∧
+      portDestroyRetriesDeferredCleanup = true :=
+  processKeepsPortRetryBoundary
+
 example (state : ObservationLeaseState) :
     markerInvariant (acquireObservationLease state) :=
   acquirePreservesMarkerInvariant state
@@ -217,6 +223,7 @@ example (candidate : ObservationCandidate) :
 #print axioms BoundedWindowsProcessCapture.lifecycleBoundariesRetryDeferredCleanup
 #print axioms BoundedWindowsProcessCapture.deferredCleanupPreservesExclusiveOwnership
 #print axioms BoundedWindowsProcessCapture.cleanupWarningPreservesPrimaryException
+#print axioms BoundedWindowsProcessCapture.processKeepsPortRetryBoundary
 #print axioms BoundedWindowsProcessCapture.acquirePreservesMarkerInvariant
 #print axioms BoundedWindowsProcessCapture.releasePreservesMarkerInvariant
 #print axioms BoundedWindowsProcessCapture.failedCheckedReleasePreservesLease

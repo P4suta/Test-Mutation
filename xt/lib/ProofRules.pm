@@ -1404,6 +1404,8 @@ sub windows_retry_boundary_rules ($xs) {
 }
 
 sub windows_process_owner_rules ($xs) {
+    my ($process_object) =
+      $xs =~ /staticSV\*tm_process_object\(tm_process\*process,SV\*port\)\{(.*?)\}MODULE=Test::Mutation/s;
     my ($end_job) = $xs =~ /voidend_job\(object\)(.*)voidrelease\(object\)/s;
     die 'unknown end_job native boundary'
       unless defined $end_job && count_fragment( $end_job, 'tm_stop(tm_pointer(object,TM_PROCESS))' ) == 1;
@@ -1415,14 +1417,22 @@ sub windows_process_owner_rules ($xs) {
       && count_fragment( $release, 'tm_release(process,&released)' ) == 1
       && count_fragment( $destroy, 'tm_release(process,&released)' ) == 1;
     my $explicit_keeps_pointer =
-      in_order( $release, 'error=tm_release(process,&released);', 'if(released)sv_setiv(SvRV(object),0);' );
+      in_order( $release, 'error=tm_release(process,&released);', 'if(released)tm_clear_pointer(object,TM_PROCESS);' );
     my $destructor_defers = in_order(
         $destroy,
         'error=tm_release(process,&released);',
         'if(!released)tm_defer_release(process);',
-        'sv_setiv(SvRV(object),0);'
+        'tm_clear_pointer(object,TM_PROCESS);'
     );
-    return ( $explicit_keeps_pointer, $destructor_defers );
+    my $process_retains_port = defined $process_object
+      && in_order(
+        $process_object, 'AV*owner=newAV();',
+        'av_push(owner,newSViv(PTR2IV(process)));',
+        'av_push(owner,newSVsv(port));',
+        'returnsv_bless(newRV_noinc((SV*)owner),gv_stashpv(TM_PROCESS,GV_ADD));'
+      )
+      && count_fragment( $xs, 'tm_process_object(process,port)' ) == 1;
+    return ( $explicit_keeps_pointer, $destructor_defers, $process_retains_port );
 }
 
 sub windows_job_creation_rules ($job) {
@@ -1489,7 +1499,7 @@ sub windows_native_rules ( $job_source, $xs_source ) {
     my $xs                          = native_compact($xs_source);
     my $warning_preserves_exception = windows_cleanup_warning_rule($xs);
     my ( $retry_boundaries, $new_port_retry, $launch_retry, $port_retry ) = windows_retry_boundary_rules($xs);
-    my ( $explicit_keeps_pointer, $destructor_defers ) = windows_process_owner_rules($xs);
+    my ( $explicit_keeps_pointer, $destructor_defers, $process_retains_port ) = windows_process_owner_rules($xs);
     return (
         'def jobAssignedAtCreation : Bool := true',
         'def extendedStartupInfoPresent : Bool := ' . ( $extended           ? 'true' : 'false' ),
@@ -1507,6 +1517,7 @@ sub windows_native_rules ( $job_source, $xs_source ) {
         'def newPortRetriesDeferredCleanup : Bool := ' .            ( $new_port_retry              ? 'true' : 'false' ),
         'def launchRetriesDeferredCleanup : Bool := ' .             ( $launch_retry                ? 'true' : 'false' ),
         'def portDestroyRetriesDeferredCleanup : Bool := ' .        ( $port_retry                  ? 'true' : 'false' ),
+        'def processRetainsPortCleanupBoundary : Bool := ' .        ( $process_retains_port        ? 'true' : 'false' ),
         @release_rules,
     );
 }

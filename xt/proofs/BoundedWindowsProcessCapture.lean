@@ -374,6 +374,13 @@ theorem cleanupWarningPreservesPrimaryException :
       cleanupWarningPreservesException = true := by
   decide
 
+theorem processKeepsPortRetryBoundary :
+    processRetainsPortCleanupBoundary = true ∧
+      destructorDefersIncompleteRelease = true ∧
+      portDestroyRetriesDeferredCleanup = true := by
+  simp [processRetainsPortCleanupBoundary, destructorDefersIncompleteRelease,
+    portDestroyRetriesDeferredCleanup]
+
 inductive MarkerRemoval where
   | succeeded
   | failed
