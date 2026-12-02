@@ -38,6 +38,12 @@ BoundedWindowsProcessCapture::_drain_streams( $process, $state );    ## no criti
 is $process->{reads},    [ 1, 1 ], 'one completion pass reads each ready stream once';
 is $state->{overflowed}, 1,        'the second ready stream reports the shared limit';
 
+is BoundedWindowsProcessCapture::_validate(    ## no critic (Subroutines::ProtectPrivateSubs)
+    command => ['perl'], output_limit => 1, timeout => 1
+  ),
+  undef,
+  'omitted Windows input remains distinct from an explicit empty byte string';
+
 {
     local %ENV = ();
     tie my %environment, 'Local::OrderedEnvironment', [ [ PATH => 'replacement' ], [ Path => undef ] ];
