@@ -148,6 +148,14 @@ my $config = Test::Mutation::Settings::configure(
     given => { origin     => 'call', name => undef, entries => {} },
     facts => { processors => 1, env => {} },
 );
+is $config->test_exclude,
+  [
+    't/fixtures/**',
+    't/discovery/process-registration.t',
+    't/isolation/bounded-process-capture.t',
+    't/unit/bounded-process-capture.t',
+  ],
+  'self measurement leaves process-fixture containment to its private gates';
 my $files = SelfMutationCaptureGate::reachable_files( $config->root, $config->test, $config->test_exclude );
 my @found;
 for my $file (@$files) {
