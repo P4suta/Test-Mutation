@@ -131,6 +131,18 @@ subtest 'a native marker requires one complete bounded read and a successful clo
         local *Test::Mutation::Shim::_native_marker_read = sub {    ## no critic (Subroutines::ProtectPrivateSubs Variables::ProtectPrivateVars)
             my ( undef, $buffer ) = @_;
             $reads++;
+            ${$buffer} = '7-101' if $reads == 1;
+            return 0;
+        };
+        is $identity->($valid), undef, 'a zero-byte first read rejects bytes left in its buffer';
+        is $reads,              2,     'a zero-byte first read receives one end-of-file check';
+    }
+    {
+        no warnings 'redefine';
+        my $reads = 0;
+        local *Test::Mutation::Shim::_native_marker_read = sub {    ## no critic (Subroutines::ProtectPrivateSubs Variables::ProtectPrivateVars)
+            my ( undef, $buffer ) = @_;
+            $reads++;
             if ( $reads == 1 ) {
                 ${$buffer} = '7-101';
                 return 5;
