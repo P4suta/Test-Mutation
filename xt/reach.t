@@ -52,6 +52,10 @@ sub reached ( $proves, $file ) {
     return 0;
 }
 
+sub driver_isolation_overlap ( $driver, $isolated ) {
+    return [ grep { reached( $driver, $_ ) } @$isolated ];
+}
+
 # The commands of a task and of every task it depends on.
 sub commands ( $tasks, $name, $seen = {} ) {
     return if $seen->{$name}++;
