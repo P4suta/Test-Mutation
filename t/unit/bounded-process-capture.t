@@ -12,11 +12,12 @@ use Capability;
 Capability::need( 'posix-processes', $^O ne 'MSWin32', 'owned process groups require POSIX' );
 
 sub process_has_exited ($pid) {
-    die "observe a positive process identifier\n"
-      if !defined $pid || $pid !~ /\A[1-9][0-9]*\z/ || $pid > POSIX::INT_MAX();
-    return 1 if !CORE::kill 0, $pid;
-    return 0 if $^O ne 'linux';
-    open my $status, '<', "/proc/$pid/status" or return !CORE::kill( 0, $pid );
+    die "observe a defined process identifier\n"  if !defined $pid;
+    die "observe a positive process identifier\n" if $pid !~ /\A[1-9][0-9]*\z/ || $pid > POSIX::INT_MAX();
+    return 1                                      if !CORE::kill 0, $pid;
+    return 0                                      if $^O ne 'linux';
+    my $opened = open my $status, '<', "/proc/$pid/status";
+    return !CORE::kill( 0, $pid ) if !$opened;
     while ( my $line = <$status> ) {
         if ( $line =~ /\AState:\s+Z\b/ ) {
             close $status or die "close process status: $!\n";

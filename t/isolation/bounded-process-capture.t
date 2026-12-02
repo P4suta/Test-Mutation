@@ -37,6 +37,7 @@ sub reap_direct_child {
         delete $direct_children{$pid};
         return $waited;
     }
+    return;
 }
 
 END {
