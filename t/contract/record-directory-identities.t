@@ -6,8 +6,9 @@ use File::Temp ();
 use IO::File   ();
 use POSIX      ();
 
-our $failed_observation_close;    ## no critic (Variables::ProhibitPackageVars)
-our $failed_observation_write;    ## no critic (Variables::ProhibitPackageVars)
+our $failed_observation_close;     ## no critic (Variables::ProhibitPackageVars)
+our $failed_observation_unlink;    ## no critic (Variables::ProhibitPackageVars)
+our $failed_observation_write;     ## no critic (Variables::ProhibitPackageVars)
 
 BEGIN {
     no warnings 'once';
@@ -25,6 +26,13 @@ BEGIN {
         }
         $! = Errno::EIO();    ## no critic (Variables::RequireLocalizedPunctuationVars)
         return;
+    };
+    *CORE::GLOBAL::unlink = sub (@paths) {
+        unless ( $failed_observation_unlink && caller eq 'Test::Mutation::Witness::MarkerLease' ) {
+            return CORE::unlink(@paths);
+        }
+        $! = Errno::EACCES();    ## no critic (Variables::RequireLocalizedPunctuationVars)
+        return 0;
     };
 }
 
@@ -98,6 +106,8 @@ mkdir "$work/records" or die "create records: $!";
       'the candidate binds its number to the directory opened by the native handle';
     undef $owner;
     ok -f $hint, 'another owner keeps the shared candidate number registered';
+    ok lives { Test::Mutation::Witness::release_native_handle($list_owner) },
+      'the last owner explicitly invalidates its candidate number';
     undef $list_owner;
     ok !-e $hint, 'the last owner removes the candidate number before it can become stale';
 
@@ -136,6 +146,18 @@ mkdir "$work/records" or die "create records: $!";
     like Raised::error( sub { Test::Mutation::Witness::native_handle($task) } ),
       [ 'environment', 'file-unwritable', qr/handle-42/ ], 'a failed identity write rejects the observation';
     ok !-e $hint, 'a failed identity write leaves no candidate number';
+
+    local $failed_observation_write  = 0;
+    local $failed_observation_unlink = 1;
+    my $unremovable = Test::Mutation::Witness::native_handle($task);
+    like Raised::error( sub { Test::Mutation::Witness::release_native_handle($unremovable) } ),
+      [ 'environment', 'file-unremovable', qr/handle-42/ ], 'a failed explicit release reports its marker';
+    ok -e $hint, 'a failed explicit release retains the candidate for a checked retry';
+    $failed_observation_unlink = 0;
+    ok lives { Test::Mutation::Witness::release_native_handle($unremovable) },
+      'a later explicit release retries the marker';
+    undef $unremovable;
+    ok !-e $hint, 'the successful retry removes the candidate number';
 }
 my $child = write_file( "$work/reserve.pl", <<'PERL' );
 use strict;
