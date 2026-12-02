@@ -5,7 +5,7 @@ use Encode                 ();
 use Fcntl                  ();
 use Hash::Util::FieldHash  qw(fieldhash);
 use POSIX                  ();
-use Types::Standard        qw(FileHandle Int Maybe Str StrMatch Tuple);
+use Types::Standard        qw(FileHandle Int Maybe Str StrMatch Tuple Undef);
 use Types::Common::Numeric qw(PositiveOrZeroInt PositiveInt);
 use Type::Params           qw(signature_for);
 use Test::Mutation::Error;
@@ -255,6 +255,16 @@ sub native_handle ($directory) {
     return wantarray ? ( $handle, $native ) : $handle;
 }
 
+signature_for release_native_handle => ( positional => [FileHandle], returns => Undef );
+
+sub release_native_handle ($handle) {
+    my $lease = $HANDLE_LEASE{$handle};
+    return unless $lease;
+    $lease->release;
+    delete $HANDLE_LEASE{$handle};
+    return;
+}
+
 1;
 
 __END__
@@ -297,5 +307,10 @@ A descendant that clears its environment can still identify its test by the devi
 Opens the directory of a Windows test and returns its Perl filehandle and inheritable native handle.
 The pool passes the native handle to the new process and keeps the Perl filehandle until the native job and its descendants complete.
 A scalar caller receives the Perl filehandle.
+
+=head2 release_native_handle
+
+Invalidates the marker before releasing its native directory handle.
+An unsuccessful removal leaves the marker owned for a checked retry.
 
 =cut

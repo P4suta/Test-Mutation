@@ -95,14 +95,21 @@ sub _launch_task ( $self, $task, $relay ) {
         _wide( $block . "\0" ),
         _wide($cwd), $witness, $relay, undef
     );
-    $self->{observations}{ Scalar::Util::refaddr($process) } = $owner if $process && $owner;
+
+    if ($owner) {
+        if ($process) { $self->{observations}{ Scalar::Util::refaddr($process) } = $owner }
+        else          { Test::Mutation::Witness::release_native_handle($owner) }
+    }
     return [ $process, $code ];
 }
 
 signature_for release_observation => ( method => InstanceOf [__PACKAGE__], positional => [Ref], returns => Undef );
 
 sub release_observation ( $self, $process ) {
-    delete $self->{observations}{ Scalar::Util::refaddr($process) };
+    my $address = Scalar::Util::refaddr($process);
+    my $owner   = $self->{observations}{$address};
+    Test::Mutation::Witness::release_native_handle($owner) if $owner;
+    delete $self->{observations}{$address};
     return;
 }
 

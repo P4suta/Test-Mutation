@@ -1,26 +1,53 @@
 package Test::Mutation::Witness::MarkerLease;
 use v5.36;
 use Moo;
-use Types::Standard qw(HashRef Int Str);
+use Types::Standard qw(Bool HashRef InstanceOf Int Str Undef);
+use Type::Params    qw(signature_for);
+use Test::Mutation::Error;
 
 our $VERSION = '0.001';
 
-has path => ( is => 'ro', isa => Str, required => 1 );
-has owners => ( is => 'ro', isa => HashRef [Int], required => 1 );
+has path      => ( is => 'ro', isa => Str, required => 1 );
+has owners    => ( is => 'ro', isa => HashRef [Int], required => 1 );
+has _released => ( is => 'rw', isa => Bool, default => 0 );
 
 sub BUILD ( $self, $args ) {
     ++$self->owners->{ $self->path };
     return;
 }
 
-sub DESTROY ($self) {
-    local ( $., $@, $!, $^E, $? ) = ( $., $@, $!, $^E, $? );
+signature_for release => ( method => InstanceOf [__PACKAGE__], positional => [], returns => Undef );
+
+sub release ($self) {
+    $self->_release(1);
+    return;
+}
+
+sub _release ( $self, $checked ) {
+    return if $self->_released;
     my $owners = $self->owners;
     my $path   = $self->path;
-    return unless exists $owners->{$path};
-    return if --$owners->{$path};
-    delete $owners->{$path};
-    unlink $path;
+    if ( !exists $owners->{$path} ) {
+        $self->_released(1);
+        return;
+    }
+    if ( $owners->{$path} > 1 ) {
+        --$owners->{$path};
+        $self->_released(1);
+        return;
+    }
+    if ( unlink($path) || !-e $path ) {
+        delete $owners->{$path};
+        $self->_released(1);
+        return;
+    }
+    Test::Mutation::Error::raise( 'file-unremovable', path => $path, reason => "$!" ) if $checked;
+    return;
+}
+
+sub DESTROY ($self) {
+    local ( $., $@, $!, $^E, $? ) = ( $., $@, $!, $^E, $? );
+    $self->_release(0);
     return;
 }
 
@@ -47,8 +74,13 @@ Returns the native handle marker path.
 
 Returns the shared marker owner counts.
 
+=head2 release
+
+Removes the marker when the last checked owner is released.
+An unsuccessful removal retains the lease for a later checked retry.
+
 =head2 DESTROY
 
-Removes the marker when its last owner is released.
+Makes a best-effort removal when checked cleanup did not release the marker.
 
 =cut

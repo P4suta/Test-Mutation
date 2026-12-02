@@ -223,7 +223,8 @@ subtest 'an observation owner lives exactly as long as its native job' => sub {
         Scalar::Util::weaken($weak);
         return ( $owner, 47 );
     };
-    local *WindowsEvents::Job::exit_code = sub ($job) {
+    local *Test::Mutation::Witness::release_native_handle = sub ($owner) { return };
+    local *WindowsEvents::Job::exit_code                  = sub ($job) {
         ok defined $weak, 'the candidate handle remains registered while the native job can create descendants';
         return $exit_code->($job);
     };
@@ -250,6 +251,7 @@ subtest 'a failed native launch releases its observation owner' => sub {
         Scalar::Util::weaken($weak);
         return ( $owner, 47 );
     };
+    local *Test::Mutation::Witness::release_native_handle = sub ($owner) { return };
     exercise(
         sub ($clock) {
             run_tasks( $clock, sub { }, task( observation => { directory => 'C:\\work\\tmp\\1', descriptor => 5 } ) );
@@ -384,6 +386,7 @@ subtest 'a callback failure releases every observation owner' => sub {
         Scalar::Util::weaken( $weak[-1] );
         return ( $owner, 47 + @owners );
     };
+    local *Test::Mutation::Witness::release_native_handle = sub ($owner) { return };
     my $ready = job( 0, 0, [ [undef] ], [ [undef] ] );
     my $busy  = job( 1, 8, [ [] ],      [ [] ] );
     like dies {
@@ -485,6 +488,7 @@ subtest 'each observation stays owned until its native job has completed' => sub
         Scalar::Util::weaken($held);
         return ( $owner, 73 );
     };
+    local *Test::Mutation::Witness::release_native_handle = sub ($owner) { return };
     my $p = job( 0, 0, [ [undef] ], [ [undef] ] );
     my $r = exercise(
         sub ($clock) {
