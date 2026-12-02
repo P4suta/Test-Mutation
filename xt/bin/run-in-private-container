@@ -16,6 +16,35 @@ esac
 
 root=$(git rev-parse --show-toplevel)
 cd "${root}"
+distribution_mount=
+if [ "${TEST_MUTATION_DISTRIBUTION+x}" = x ]; then
+	case "${TEST_MUTATION_DISTRIBUTION}" in
+	"${root}"/*)
+		if [ ! -f "${TEST_MUTATION_DISTRIBUTION}" ]; then
+			echo 'The selected distribution is not a regular file.' >&2
+			exit 2
+		fi
+		TEST_MUTATION_DISTRIBUTION=/repo/${TEST_MUTATION_DISTRIBUTION#"${root}"/}
+		;;
+	/*)
+		if [ ! -f "${TEST_MUTATION_DISTRIBUTION}" ]; then
+			echo 'The selected distribution is not a regular file.' >&2
+			exit 2
+		fi
+		case "${TEST_MUTATION_DISTRIBUTION}" in
+		*,*)
+			echo 'The selected distribution path contains an unsupported comma.' >&2
+			exit 2
+			;;
+		*) ;;
+		esac
+		distribution_mount=${TEST_MUTATION_DISTRIBUTION}
+		TEST_MUTATION_DISTRIBUTION=/distribution.tar.gz
+		;;
+	*) ;;
+	esac
+	export TEST_MUTATION_DISTRIBUTION
+fi
 common=$(git rev-parse --git-common-dir)
 case "${common}" in
 /*) ;;
@@ -47,6 +76,9 @@ run_private() {
 	fi
 	if [ "${TEST_MUTATION_DISTRIBUTION+x}" = x ]; then
 		set -- --env TEST_MUTATION_DISTRIBUTION "$@"
+	fi
+	if [ -n "${distribution_mount}" ]; then
+		set -- --mount "type=bind,source=${distribution_mount},target=/distribution.tar.gz,readonly" "$@"
 	fi
 	if [ "${common}" != "${root}" ] && [ "${common#"${root}"/}" = "${common}" ]; then
 		set -- --mount "type=bind,source=${common},target=${common},readonly" "$@"
