@@ -78,7 +78,7 @@ verify_axioms( 'Contracts', 'Measurement',
 capture_rules('BoundedProcessCaptureRules');
 checked('BoundedProcessCapture');
 verify_axioms( 'BoundedProcessCaptureContracts', 'BoundedProcessCapture',
-    qw(sharedBudgetConserved retainedBytesWithinBudget discardedReadReportsOverflow overflowStopsRetention stableSignalObservationDeliversOnce clearedSignalObservationRearms unconfirmedCaptureHasNoSignalTarget reapedCaptureHasNoSignalTarget observedExitHasNoCleanupTarget stopTargetsOwnedGroup confirmedStartupTargetsOwnedGroup unconfirmedStartupTargetsExactSupervisor startupRegistersBeforeSignals failedStartupReapsSupervisor deadlinesUseMonotonicTime cleanupDrainHasFiniteBound startupHandshakeHasFiniteWait boundedReapUsesNonblockingPolling boundedReapUsesMonotonicTime interruptedReapStillChecksDeadline startupObservationUsesSharedDeadline startupSignalFailureRemainsRetryable startupFailureUsesSharedDeadline finishUsesSharedDeadline activeExitUsesSharedDeadline everyCleanupPathUsesBoundedReap registeredStartupBeginsSupervision workerStatusPreservesLifetimeToken workerStatusStartsGroupStop groupStopPrecedesSupervisorReap groupOnlyStopMissesDetachedDescendant adoptedDescendantIsDirectChild drainedCustodyHasNoDirectChild ownershipConfirmationStartsWorker treeStopRequestsSupervisor treeStopDrainsDescendants descendantDrainPublishesStatus treeStatusPrecedesSupervisorReap)
+    qw(sharedBudgetConserved retainedBytesWithinBudget discardedReadReportsOverflow overflowStopsRetention stableSignalObservationDeliversOnce clearedSignalObservationRearms unconfirmedCaptureHasNoSignalTarget reapedCaptureHasNoSignalTarget observedExitHasNoCleanupTarget stopTargetsOwnedGroup confirmedStartupTargetsOwnedGroup unconfirmedStartupTargetsExactSupervisor startupRegistersBeforeSignals failedStartupReapsSupervisor deadlinesUseMonotonicTime cleanupDrainHasFiniteBound startupHandshakeHasFiniteWait boundedReapUsesNonblockingPolling boundedReapUsesMonotonicTime interruptedReapStillChecksDeadline startupObservationUsesSharedDeadline startupSignalFailureRemainsRetryable startupFailureUsesSharedDeadline capturePhasesShareOperationDeadline finishUsesSharedDeadline activeExitUsesSharedDeadline everyCleanupPathUsesBoundedReap registeredStartupBeginsSupervision workerStatusPreservesLifetimeToken workerStatusStartsGroupStop groupStopPrecedesSupervisorReap descendantCleanupRetainsControlReader workerSignalsRequireSupervisorMediation groupOnlyStopMissesDetachedDescendant adoptedDescendantIsDirectChild drainedCustodyHasNoDirectChild ownershipConfirmationStartsWorker treeStopRequestsSupervisor treeStopDrainsDescendants descendantDrainPublishesStatus treeStatusPrecedesSupervisorReap)
 );
 windows_capture_rules('BoundedWindowsProcessCaptureRules');
 checked('BoundedWindowsProcessCapture');
@@ -178,18 +178,21 @@ for my $case (
         'boundedReapUsesMonotonicTime',
         'everyCleanupPathUsesBoundedReap'
     ],
-    [ UnboundedCaptureCleanup        => 'cleanupDrainHasFiniteBound' ],
-    [ UnboundedOwnershipHandshake    => 'startupHandshakeHasFiniteWait' ],
-    [ BlockingCaptureReap            => 'boundedReapUsesNonblockingPolling', 'everyCleanupPathUsesBoundedReap' ],
-    [ IndependentStartupReapDeadline => 'startupFailureUsesSharedDeadline',  'everyCleanupPathUsesBoundedReap' ],
-    [ IndependentFinishReapDeadline  => 'finishUsesSharedDeadline',          'everyCleanupPathUsesBoundedReap' ],
-    [ IndependentActiveReapDeadline  => 'activeExitUsesSharedDeadline',      'everyCleanupPathUsesBoundedReap' ],
-    [ LatchedFailedStartupStop       => 'startupSignalFailureRemainsRetryable' ],
-    [ EarlyEintrReapRetry            => 'interruptedReapStillChecksDeadline', 'everyCleanupPathUsesBoundedReap' ],
-    [ UnboundedStartupObservation    => 'startupObservationUsesSharedDeadline' ],
-    [ ReleasedWorkerBeforeOwnership  => 'ownershipConfirmationStartsWorker' ],
-    [ MissingCaptureSubreaper        => 'treeStopRequestsSupervisor' ],
-    [ BypassedDescendantCleanup      => 'treeStopDrainsDescendants' ],
+    [ UnboundedCaptureCleanup         => 'cleanupDrainHasFiniteBound' ],
+    [ UnboundedOwnershipHandshake     => 'startupHandshakeHasFiniteWait' ],
+    [ BlockingCaptureReap             => 'boundedReapUsesNonblockingPolling', 'everyCleanupPathUsesBoundedReap' ],
+    [ IndependentStartupReapDeadline  => 'startupFailureUsesSharedDeadline',  'everyCleanupPathUsesBoundedReap' ],
+    [ IndependentFinishReapDeadline   => 'finishUsesSharedDeadline',          'everyCleanupPathUsesBoundedReap' ],
+    [ IndependentActiveReapDeadline   => 'activeExitUsesSharedDeadline',      'everyCleanupPathUsesBoundedReap' ],
+    [ RegeneratedCapturePhaseDeadline => 'capturePhasesShareOperationDeadline' ],
+    [ ClosedControlAfterWorkerWait    => 'descendantCleanupRetainsControlReader' ],
+    [ ParentDirectWorkerSignal        => 'workerSignalsRequireSupervisorMediation' ],
+    [ LatchedFailedStartupStop        => 'startupSignalFailureRemainsRetryable' ],
+    [ EarlyEintrReapRetry             => 'interruptedReapStillChecksDeadline', 'everyCleanupPathUsesBoundedReap' ],
+    [ UnboundedStartupObservation     => 'startupObservationUsesSharedDeadline' ],
+    [ ReleasedWorkerBeforeOwnership   => 'ownershipConfirmationStartsWorker' ],
+    [ MissingCaptureSubreaper         => 'treeStopRequestsSupervisor' ],
+    [ BypassedDescendantCleanup       => 'treeStopDrainsDescendants' ],
     [
         StatusBeforeDescendantDrain => 'treeStopDrainsDescendants',
         'descendantDrainPublishesStatus'

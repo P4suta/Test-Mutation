@@ -1036,6 +1036,9 @@ subtest 'proofs have independent generated inputs' => sub {
     like $checker, qr/RepeatedCaptureSignal/,                'the checker rejects repeated stable signal requests';
     like $checker, qr/UnrearmedCaptureSignal/,               'the checker rejects a signal request that cannot rearm';
     like $checker, qr/ObservedExitAsActiveCapture/,          'the checker rejects a reaped supervisor as active';
+    like $checker, qr/RegeneratedCapturePhaseDeadline/,      'the checker rejects a per-phase deadline';
+    like $checker, qr/ClosedControlAfterWorkerWait/,         'the checker rejects an early control-reader close';
+    like $checker, qr/ParentDirectWorkerSignal/,             'the checker rejects direct parent worker signaling';
     like $checker, qr/RetrylessWindowsJobStop/,              'the checker rejects an active-process polling exit';
     like $checker, qr/BreakawayWindowsJob/,                  'the checker rejects a Job breakaway flag';
     like $checker, qr/UncountedObservationMarker/,           'the checker rejects an uncounted marker owner';

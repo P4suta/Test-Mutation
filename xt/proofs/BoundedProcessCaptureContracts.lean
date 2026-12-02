@@ -93,6 +93,9 @@ example : startupStopRetriesDeliveryFailure = true :=
 example : cleanupPathSharesDeadline .startupFailure = true :=
   startupFailureUsesSharedDeadline
 
+example : operationPhasesShareDeadline = true :=
+  capturePhasesShareOperationDeadline
+
 example :
     cleanupPathSharesDeadline .normalFinish = true ∧
       cleanupPathSharesDeadline .exceptionalFinish = true :=
@@ -119,6 +122,12 @@ example : captureStep .workerStatusReady = .stoppingGroup :=
 
 example : captureStep .stoppingGroup = .supervisorReaped :=
   groupStopPrecedesSupervisorReap
+
+example : controlReaderCoversDescendantCleanup = true :=
+  descendantCleanupRetainsControlReader
+
+example : rootSignalsUseSupervisorChannel = true :=
+  workerSignalsRequireSupervisorMediation
 
 example :
     let supervisor : ProcessNode := ⟨10, 10, 1⟩
@@ -172,6 +181,7 @@ example : treeStep .statusPublished = .supervisorReaped :=
 #print axioms BoundedProcessCapture.startupObservationUsesSharedDeadline
 #print axioms BoundedProcessCapture.startupSignalFailureRemainsRetryable
 #print axioms BoundedProcessCapture.startupFailureUsesSharedDeadline
+#print axioms BoundedProcessCapture.capturePhasesShareOperationDeadline
 #print axioms BoundedProcessCapture.finishUsesSharedDeadline
 #print axioms BoundedProcessCapture.activeExitUsesSharedDeadline
 #print axioms BoundedProcessCapture.everyCleanupPathUsesBoundedReap
@@ -179,6 +189,8 @@ example : treeStep .statusPublished = .supervisorReaped :=
 #print axioms BoundedProcessCapture.workerStatusPreservesLifetimeToken
 #print axioms BoundedProcessCapture.workerStatusStartsGroupStop
 #print axioms BoundedProcessCapture.groupStopPrecedesSupervisorReap
+#print axioms BoundedProcessCapture.descendantCleanupRetainsControlReader
+#print axioms BoundedProcessCapture.workerSignalsRequireSupervisorMediation
 #print axioms BoundedProcessCapture.groupOnlyStopMissesDetachedDescendant
 #print axioms BoundedProcessCapture.adoptedDescendantIsDirectChild
 #print axioms BoundedProcessCapture.drainedCustodyHasNoDirectChild
