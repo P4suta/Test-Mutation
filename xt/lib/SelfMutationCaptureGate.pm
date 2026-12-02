@@ -104,11 +104,11 @@ sub _bounded_handle_violations ( $path, $document ) {
 
     my @violations;
     for my $binding (@bindings) {
-        my $stream = lc $binding->{stream};
-        my $other  = $stream eq 'stdout' ? 'stderr' : 'stdout';
-        my @peers = grep { $_->{stream} ne $binding->{stream} && _bindings_overlap( $binding, $_ ) } @bindings;
+        my $stream       = lc $binding->{stream};
+        my $other        = $stream eq 'stdout' ? 'stderr' : 'stdout';
+        my @peers        = grep { $_->{stream} ne $binding->{stream} && _bindings_overlap( $binding, $_ ) } @bindings;
         my @requirements = @peers ? @peers : (undef);
-        my $bounded = 1;
+        my $bounded      = 1;
         for my $peer (@requirements) {
             my ($pair) = grep {
                      _visible_from( $_->{scope}, $binding->{scope} )
@@ -177,7 +177,7 @@ sub _support_modules ($root) {
                     return if !defined $name;
                     my $literal_name = "$name.pm";
                     my $module_name  = $name =~ s{/}{::}gr;
-                    push $module{$module_name}->@*,          $path;
+                    push $module{$module_name}->@*,             $path;
                     push $literal{$library}{$literal_name}->@*, $path;
                 },
             },
@@ -199,8 +199,7 @@ sub _literal_requirements ($code) {
         my @tokens = _significant_tokens($statement);
         next if !@tokens;
         if ( $tokens[0]->content eq 'use' && @tokens > 1 && $tokens[1]->content eq 'lib' ) {
-            push @libraries,
-              map  { _value($_) }
+            push @libraries, map { _value($_) }
               grep { $_->isa('PPI::Token::Quote') } @tokens[ 2 .. $#tokens ];
             next;
         }
@@ -224,8 +223,8 @@ sub reachable_files ( $root, $include, $exclude ) {
         }
         my ( $libraries, $requirements ) = _literal_requirements($source);
         for my $library (@$libraries) {
-            $library =~ tr{\\}{/};
-            $library =~ s{\A[.]/}{};
+            $library         =~ tr{\\}{/};
+            $library         =~ s{\A[.]/}{};
             next if $library =~ m{(?:\A|/)[.][.](?:/|\z)};
             for my $requirement (@$requirements) {
                 $requirement =~ tr{\\}{/};

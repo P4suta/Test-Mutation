@@ -82,8 +82,7 @@ sub installs_selected_distribution ($step) {
       if defined( ( $step->{env} || {} )->{TEST_MUTATION_DISTRIBUTION} )
       && $run =~ /^\h*mise run verify-install\h*$/m;
     return 1
-      if $run =~
-      /^\h*TEST_MUTATION_DISTRIBUTION=(?:"[^"]+"|'[^']+'|\S+)\h+mise run verify-install\h*$/m;
+      if $run =~ /^\h*TEST_MUTATION_DISTRIBUTION=(?:"[^"]+"|'[^']+'|\S+)\h+mise run verify-install\h*$/m;
     return 0;
 }
 
@@ -150,16 +149,11 @@ subtest 'the gate rejects a test file that no command reaches' => sub {
 
 subtest 'distribution selection belongs to the install invocation' => sub {
     ok installs_selected_distribution(
-        { run => 'mise run verify-install', env => { TEST_MUTATION_DISTRIBUTION => 'candidate.tar.gz' } }
-      ),
+        { run => 'mise run verify-install', env => { TEST_MUTATION_DISTRIBUTION => 'candidate.tar.gz' } } ),
       'a step environment applies to its install command';
-    ok installs_selected_distribution(
-        { run => 'TEST_MUTATION_DISTRIBUTION="$archive" mise run verify-install' }
-      ),
+    ok installs_selected_distribution( { run => 'TEST_MUTATION_DISTRIBUTION="$archive" mise run verify-install' } ),
       'an inline assignment applies to its install command';
-    ok !installs_selected_distribution(
-        { run => "TEST_MUTATION_DISTRIBUTION=other.tar.gz\nmise run verify-install" }
-      ),
+    ok !installs_selected_distribution( { run => "TEST_MUTATION_DISTRIBUTION=other.tar.gz\nmise run verify-install" } ),
       'a non-exported assignment on an earlier line cannot select the archive';
 };
 
@@ -178,10 +172,10 @@ my $isolated = proves( commands( $tasks, 'capture-isolation' ) );
 my $workflow = CPAN::Meta::YAML->read_string( slurp('.github/workflows/check.yml') )->[0];
 is [ sort keys $workflow->{on}->%* ], [qw(merge_group pull_request)],
   'the fast checks run for pull requests and merge queues';
-my $gate_job = $workflow->{jobs}{gate};
-my @runners  = @{ $gate_job->{strategy}{matrix}{include} || [] };
-my @groups   = map { [ commands( $tasks, $_->{task} ) ] } @runners;
-my @local    = commands( $tasks, 'check' );
+my $gate_job      = $workflow->{jobs}{gate};
+my @runners       = @{ $gate_job->{strategy}{matrix}{include} || [] };
+my @groups        = map { [ commands( $tasks, $_->{task} ) ] } @runners;
+my @local         = commands( $tasks, 'check' );
 my @hosted_policy = commands( $tasks, 'check-hosted-policy' );
 is [ map { $_->{task} } @runners ], [qw(check-hosted-policy e2e)],
   'the hosted gate runs policy and end-to-end checks without repeating the local matrices';
@@ -217,7 +211,8 @@ is [ sort keys $distribution->{on}->%* ], [qw(workflow_call workflow_dispatch)],
   'controllers and manual rehearsals run the release checks';
 my @mac     = grep { $_->{'runs-on'} =~ /\Amacos-/ } values $distribution->{jobs}->%*;
 my @install = grep {
-    scalar grep { installs_selected_distribution($_) } $_->{steps}->@*
+    scalar grep { installs_selected_distribution($_) }
+      $_->{steps}->@*
 } @mac;
 ok scalar @install, 'a macOS job installs the shared distribution';
 
