@@ -316,6 +316,24 @@ subtest 'a persistent observation requests one signal until it clears' => sub {
     is \@delivered, [ 'TERM', 'TERM' ], 'a cleared observation rearms one later signal';
 };
 
+subtest 'an observer receives detached output snapshots' => sub {
+    my $bytes = { stdout => "ready\n", stderr => "warning\n" };
+    my @observed;
+    BoundedProcessCapture->can('_signal_requested')->(
+        sub {
+            @observed = @_;
+            $_[0] = 'changed stdout';
+            $_[1] = 'changed stderr';
+            return;
+        },
+        $bytes,
+        sub { die "a snapshot-only observer cannot request delivery\n" },
+        {},
+    );
+    is \@observed, [ "ready\n", "warning\n" ], 'the observer sees both output snapshots';
+    is $bytes, { stdout => "ready\n", stderr => "warning\n" }, 'observer aliases cannot mutate captured output';
+};
+
 subtest 'bounded snapshots can request later signals for the exact child' => sub {
     my ( $requested_hup, $requested_term ) = ( 0, 0 );
     my $signaled = capture_owned_process(
