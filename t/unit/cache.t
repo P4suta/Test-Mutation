@@ -640,10 +640,10 @@ PERL
     }
 
     {
-        my $config = Test::Mutation::Settings::of_call( { root => $project, cache => 1 } );
+        my $config     = Test::Mutation::Settings::of_call( { root => $project, cache => 1 } );
         my $stale_copy = File::Temp::tempdir( CLEANUP => 1 );
         write_file( "$stale_copy/fixture", 'before the refreshed baseline' );
-        my $run    = {
+        my $run = {
             config           => $config,
             jobs             => 1,
             stats            => {},
@@ -714,8 +714,7 @@ PERL
         is $run->{free}, {}, 'the retry leaves no pre-refresh copy available for a fresh job';
         is \@in_place_preparations, [$refreshed],
           'the retry restores changes from the refreshed in-place baseline before fresh mutants';
-        is \@cache_baselines, [ $baseline, $refreshed ],
-          'the retry rebuilds cache facts after refreshing the baseline';
+        is \@cache_baselines, [ $baseline, $refreshed ], 'the retry rebuilds cache facts after refreshing the baseline';
         is \@queue_sources, [ [ 'cache', 'reused' ], [ 'fresh', 'refreshed' ] ],
           'a stale completion constructs a cache-free queue from fresh observations';
         is $result->[0]{status}, 'Killed', 'the fresh verdict replaces the stale cached verdict';
