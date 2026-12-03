@@ -709,6 +709,28 @@ for my $case (
         'tm_retry_releases(void)'
     ],
     [
+        EarlyReturnBeforeDeferredWindowsDetachLock => 'size_t count = 0;',
+        "size_t count = 0;\n    return error;", 'tm_retry_releases(void)'
+    ],
+    [
+        NestedReturnBeforeDeferredWindowsDetachLock => 'size_t count = 0;',
+        "size_t count = 0;\n    if (error) { return error; }", 'tm_retry_releases(void)'
+    ],
+    [
+        InfiniteLoopBeforeDeferredWindowsDetachLock => 'size_t count = 0;',
+        "size_t count = 0;\n    for (;;) { }", 'tm_retry_releases(void)'
+    ],
+    [
+        EarlyReturnAfterDeferredWindowsDetachLock =>
+          "    ReleaseSRWLockExclusive(&tm_cleanup_lock);\n\n    process = batch;",
+        "    ReleaseSRWLockExclusive(&tm_cleanup_lock);\n\n    return error;\n\n    process = batch;",
+        'tm_retry_releases(void)'
+    ],
+    [
+        DroppedDetachedWindowsBatch => 'process = batch;',
+        'process = NULL;', 'tm_retry_releases(void)'
+    ],
+    [
         ZeroDeferredWindowsBatchLimit => '#define TM_DEFERRED_RETRY_LIMIT 32',
         '#define TM_DEFERRED_RETRY_LIMIT 0'
     ],
@@ -728,6 +750,22 @@ for my $case (
     [
         UnreachableDeferredWindowsRetrySplice => 'if (retry) {',
         "if (FALSE)\n        if (retry) {", 'tm_retry_releases(void)'
+    ],
+    [
+        EarlyReturnBeforeDeferredWindowsRetrySplice => '    if (retry) {',
+        "    return error;\n\n    if (retry) {", 'tm_retry_releases(void)'
+    ],
+    [
+        NestedReturnBeforeDeferredWindowsRetrySplice => '    if (retry) {',
+        "    if (error) { return error; }\n\n    if (retry) {", 'tm_retry_releases(void)'
+    ],
+    [
+        ProcessExitBeforeDeferredWindowsRetrySplice => '    if (retry) {',
+        "    ExitProcess(error);\n\n    if (retry) {", 'tm_retry_releases(void)'
+    ],
+    [
+        ClobberedDeferredWindowsRetryHead => '    if (retry) {',
+        "    retry = NULL;\n\n    if (retry) {", 'tm_retry_releases(void)'
     ],
     [
         MisplacedDeferredWindowsRetrySplice => 'if (retry) {',

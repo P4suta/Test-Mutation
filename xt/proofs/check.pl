@@ -409,6 +409,11 @@ for my $case (
     [ UnreachableDeferredWindowsDetachLoop   => 'deferredRetryLimitPlusOneLeavesOne' ],
     [ UnreachableDeferredWindowsDetachLock   => 'deferredRetryLimitPlusOneLeavesOne' ],
     [ EarlyReleasedDeferredWindowsDetachLock => 'deferredRetryLimitPlusOneLeavesOne' ],
+    [ EarlyReturnBeforeDeferredWindowsDetachLock => 'deferredRetryLimitPlusOneLeavesOne' ],
+    [ NestedReturnBeforeDeferredWindowsDetachLock => 'deferredRetryLimitPlusOneLeavesOne' ],
+    [ InfiniteLoopBeforeDeferredWindowsDetachLock => 'deferredRetryLimitPlusOneLeavesOne' ],
+    [ EarlyReturnAfterDeferredWindowsDetachLock => 'incompleteDeferredRetryRetainsOwner' ],
+    [ DroppedDetachedWindowsBatch             => 'incompleteDeferredRetryRetainsOwner' ],
     [
         PreprocessorGuardedDeferredWindowsDetachLoop => 'incompleteDeferredRetryRetainsOwner',
         'deferredRetryLimitPlusOneLeavesOne', 'deferredCleanupPreservesExclusiveOwnership'
@@ -444,6 +449,10 @@ for my $case (
     ],
     [ DroppedDeferredWindowsQueueHead       => 'incompleteDeferredRetryRetainsOwner' ],
     [ UnreachableDeferredWindowsRetrySplice => 'incompleteDeferredRetryRetainsOwner' ],
+    [ EarlyReturnBeforeDeferredWindowsRetrySplice => 'incompleteDeferredRetryRetainsOwner' ],
+    [ NestedReturnBeforeDeferredWindowsRetrySplice => 'incompleteDeferredRetryRetainsOwner' ],
+    [ ProcessExitBeforeDeferredWindowsRetrySplice => 'incompleteDeferredRetryRetainsOwner' ],
+    [ ClobberedDeferredWindowsRetryHead       => 'incompleteDeferredRetryRetainsOwner' ],
     [ MisplacedDeferredWindowsRetrySplice   => 'incompleteDeferredRetryRetainsOwner' ],
     [ UnreachableDeferredWindowsRetryAppend => 'incompleteDeferredRetryRetainsOwner' ],
     [

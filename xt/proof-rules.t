@@ -1269,6 +1269,42 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
       qr/deferredRetryBatchIsBounded : Bool := false/,
       'an early deferred detach unlock reaches the formal rule';
 
+    my $early_return_before_detach = $native;
+    $early_return_before_detach =~ s/(size_t count = 0;)/$1\n    return error;/
+      or die 'missing deferred retry counter';
+    like ProofRules::windows_capture_lean( $capture, $early_return_before_detach, $xs ),
+      qr/deferredRetryBatchIsBounded : Bool := false/,
+      'an early return before the deferred detach lock reaches the formal rule';
+
+    my $nested_return_before_detach = $native;
+    $nested_return_before_detach =~ s/(size_t count = 0;)/$1\n    if (error) { return error; }/
+      or die 'missing deferred retry counter';
+    like ProofRules::windows_capture_lean( $capture, $nested_return_before_detach, $xs ),
+      qr/deferredRetryBatchIsBounded : Bool := false/,
+      'a nested return before the deferred detach lock reaches the formal rule';
+
+    my $infinite_loop_before_detach = $native;
+    $infinite_loop_before_detach =~ s/(size_t count = 0;)/$1\n    for (;;) { }/
+      or die 'missing deferred retry counter';
+    like ProofRules::windows_capture_lean( $capture, $infinite_loop_before_detach, $xs ),
+      qr/deferredRetryBatchIsBounded : Bool := false/,
+      'an infinite loop before the deferred detach lock reaches the formal rule';
+
+    my $early_return_after_detach = $native;
+    $early_return_after_detach =~
+      s/(    ReleaseSRWLockExclusive\(&tm_cleanup_lock\);\n\n)(    process = batch;)/$1    return error;\n\n$2/
+      or die 'missing deferred retry detach boundary';
+    like ProofRules::windows_capture_lean( $capture, $early_return_after_detach, $xs ),
+      qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
+      'an early return after the deferred detach lock reaches the formal rule';
+
+    my $dropped_detached_batch = $native;
+    $dropped_detached_batch =~ s/process = batch;/process = NULL;/
+      or die 'missing detached deferred retry batch';
+    like ProofRules::windows_capture_lean( $capture, $dropped_detached_batch, $xs ),
+      qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
+      'a dropped detached retry batch reaches the formal rule';
+
     my $preprocessor_guarded_detach = $native;
     $preprocessor_guarded_detach =~
       s/(    while \(tm_cleanup_pending && count < TM_DEFERRED_RETRY_LIMIT\) \{)/#if 0\n$1/
@@ -1368,6 +1404,34 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
     like ProofRules::windows_capture_lean( $capture, $unreachable_retry_splice, $xs ),
       qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
       'an unreachable deferred retry splice reaches the formal rule';
+
+    my $early_return_before_retry_splice = $native;
+    $early_return_before_retry_splice =~ s/(    if \(retry\) \{)/    return error;\n\n$1/
+      or die 'missing deferred retry queue splice';
+    like ProofRules::windows_capture_lean( $capture, $early_return_before_retry_splice, $xs ),
+      qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
+      'an early return before the deferred retry splice reaches the formal rule';
+
+    my $nested_return_before_retry_splice = $native;
+    $nested_return_before_retry_splice =~ s/(    if \(retry\) \{)/    if (error) { return error; }\n\n$1/
+      or die 'missing deferred retry queue splice';
+    like ProofRules::windows_capture_lean( $capture, $nested_return_before_retry_splice, $xs ),
+      qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
+      'a nested return before the deferred retry splice reaches the formal rule';
+
+    my $process_exit_before_retry_splice = $native;
+    $process_exit_before_retry_splice =~ s/(    if \(retry\) \{)/    ExitProcess(error);\n\n$1/
+      or die 'missing deferred retry queue splice';
+    like ProofRules::windows_capture_lean( $capture, $process_exit_before_retry_splice, $xs ),
+      qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
+      'a process exit before the deferred retry splice reaches the formal rule';
+
+    my $clobbered_retry_before_splice = $native;
+    $clobbered_retry_before_splice =~ s/(    if \(retry\) \{)/    retry = NULL;\n\n$1/
+      or die 'missing deferred retry queue splice';
+    like ProofRules::windows_capture_lean( $capture, $clobbered_retry_before_splice, $xs ),
+      qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
+      'a clobbered retry head before the deferred splice reaches the formal rule';
 
     my $misplaced_retry_splice = $native;
     $misplaced_retry_splice =~ s/(if \(retry\) \{)/$1\n    }\n    if (TRUE) {/
@@ -1756,7 +1820,7 @@ subtest 'proofs have independent generated inputs' => sub {
         is $dispatch_count{$variant} || 0, 1, "$variant has one exact checker dispatch";
     }
     for my $variant (
-        qw(UnboundedLostWakeObservation PrecedingUnboundedLostWakeObservation TerminalExitBeforeDescendantDrain BlockingGuardianReleaseRetry PrecedingBlockingGuardianReleaseRetry GuardianReleaseFailureEscapesRetry UnclosedGuardianStatusBeforeRelease BlockingTerminalGuardianRetry SingleAttemptTerminalGuardian TerminalCleanupBreaksBeforeDrain TerminalDrainFailureEscapesRetry DroppedDeferredWindowsRetry DroppedDeferredWindowsRetryHead UnreachableDeferredWindowsDetachLoop UnreachableDeferredWindowsDetachLock EarlyReleasedDeferredWindowsDetachLock PreprocessorGuardedDeferredWindowsDetachLoop MacroRedefinedDeferredWindowsLock GloballyRedefinedDeferredWindowsLock UnexpectedDeferredWindowsMacro DuplicateDeferredWindowsMacro UnreachableDeferredWindowsRetrySplice MisplacedDeferredWindowsRetrySplice UnreachableDeferredWindowsRetryAppend)
+        qw(UnboundedLostWakeObservation PrecedingUnboundedLostWakeObservation TerminalExitBeforeDescendantDrain BlockingGuardianReleaseRetry PrecedingBlockingGuardianReleaseRetry GuardianReleaseFailureEscapesRetry UnclosedGuardianStatusBeforeRelease BlockingTerminalGuardianRetry SingleAttemptTerminalGuardian TerminalCleanupBreaksBeforeDrain TerminalDrainFailureEscapesRetry DroppedDeferredWindowsRetry DroppedDeferredWindowsRetryHead UnreachableDeferredWindowsDetachLoop UnreachableDeferredWindowsDetachLock EarlyReleasedDeferredWindowsDetachLock EarlyReturnBeforeDeferredWindowsDetachLock NestedReturnBeforeDeferredWindowsDetachLock InfiniteLoopBeforeDeferredWindowsDetachLock EarlyReturnAfterDeferredWindowsDetachLock DroppedDetachedWindowsBatch PreprocessorGuardedDeferredWindowsDetachLoop MacroRedefinedDeferredWindowsLock GloballyRedefinedDeferredWindowsLock UnexpectedDeferredWindowsMacro DuplicateDeferredWindowsMacro UnreachableDeferredWindowsRetrySplice EarlyReturnBeforeDeferredWindowsRetrySplice NestedReturnBeforeDeferredWindowsRetrySplice ProcessExitBeforeDeferredWindowsRetrySplice ClobberedDeferredWindowsRetryHead MisplacedDeferredWindowsRetrySplice UnreachableDeferredWindowsRetryAppend)
       )
     {
         is $dispatch_count{$variant} || 0, 1, "$variant remains an exact required checker dispatch";
