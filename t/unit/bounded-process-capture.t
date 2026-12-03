@@ -67,25 +67,28 @@ sub spawn_test_supervisor ($reap_descendants) {
         $supervisor = fork;
         die "fork test supervisor: $!\n" if !defined $supervisor;
         if ( !$supervisor ) {
-            BoundedProcessCapture->can('_become_supervisor')->(
-                {
-                    arg           => { code => sub { return 0 } },
-                    output        => $output,
-                    output_writer => $output_writer,
-                    errors        => $errors,
-                    error_writer  => $error_writer,
-                    ready         => $ready,
-                    ready_writer  => $ready_writer,
-                    status        => $status,
-                    status_writer => $status_writer,
-                    start         => $start,
-                    start_writer  => $start_writer,
-                    stop          => $stop,
-                    stop_writer   => $stop_writer,
-                    signal_mask   => undef,
+            run_guardian_test_child(
+                sub {
+                    BoundedProcessCapture->can('_become_supervisor')->(
+                        {
+                            arg           => { code => sub { return 0 } },
+                            output        => $output,
+                            output_writer => $output_writer,
+                            errors        => $errors,
+                            error_writer  => $error_writer,
+                            ready         => $ready,
+                            ready_writer  => $ready_writer,
+                            status        => $status,
+                            status_writer => $status_writer,
+                            start         => $start,
+                            start_writer  => $start_writer,
+                            stop          => $stop,
+                            stop_writer   => $stop_writer,
+                            signal_mask   => undef,
+                        }
+                    );
                 }
             );
-            POSIX::_exit(126);
         }
     }
     close $output_writer or die "close test output writer: $!\n";
