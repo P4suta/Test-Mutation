@@ -51,7 +51,8 @@ subtest 'the POSIX harness rejects containment failures' => sub {
     my ( undef, $cleanup ) = capture_result( cleanup_errors => ['close failed'] );
     like $cleanup, qr/cleanup failed: close failed/, 'a cleanup error is a containment failure';
     my ( undef, $descendant ) = capture_result( descendant_cleanup_signals => 2 );
-    like $descendant, qr/descendant cleanup required 2 signals/, 'outer descendant cleanup is a containment failure';
+    like $descendant, qr/descendant cleanup required 2 signal requests/,
+      'outer descendant cleanup is a containment failure';
     my ($unobserved) = capture_result( descendant_cleanup_signals => undef );
     is $unobserved->{descendant_cleanup_signals}, undef, 'unverified cleanup remains explicit';
 };

@@ -69,13 +69,14 @@ sub _capture_windows (%arg) {
 
 sub _normalize ($result) {
     my %normalized = (
-        exit           => $result->{exit},
-        signal         => defined $result->{signal} ? $result->{signal} : 0,
-        stdout         => defined $result->{stdout} ? $result->{stdout} : q{},
-        stderr         => defined $result->{stderr} ? $result->{stderr} : q{},
-        overflowed     => $result->{overflowed}     ? 1                 : 0,
-        timed_out      => $result->{timed_out}      ? 1                 : 0,
-        cleanup_errors => $result->{cleanup_errors} || [],
+        exit                       => $result->{exit},
+        signal                     => defined $result->{signal} ? $result->{signal} : 0,
+        stdout                     => defined $result->{stdout} ? $result->{stdout} : q{},
+        stderr                     => defined $result->{stderr} ? $result->{stderr} : q{},
+        overflowed                 => $result->{overflowed}     ? 1                 : 0,
+        timed_out                  => $result->{timed_out}      ? 1                 : 0,
+        descendant_cleanup_signals => $result->{descendant_cleanup_signals},
+        cleanup_errors             => $result->{cleanup_errors} || [],
     );
     s/\r\n/\n/g for @normalized{qw(stdout stderr)};
     return \%normalized;

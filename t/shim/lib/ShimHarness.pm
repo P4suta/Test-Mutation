@@ -117,13 +117,16 @@ sub _contained_result {
     push @failures, "terminated by signal $result->{signal}" if $result->{signal};
     push @failures, 'output limit exceeded'                  if $result->{overflowed};
     push @failures, 'time limit exceeded'                    if $result->{timed_out};
+    push @failures, "descendant cleanup required $result->{descendant_cleanup_signals} signal requests"
+      if defined $result->{descendant_cleanup_signals} && $result->{descendant_cleanup_signals} > 0;
     push @failures, map { "cleanup failed: $_" } @{ $result->{cleanup_errors} };
     die "$command->[0] was not contained: " . join( '; ', @failures ) . "\n" if @failures;
     return {
-        status => $result->{exit},
-        signal => $result->{signal},
-        stdout => $result->{stdout},
-        stderr => $result->{stderr},
+        status                     => $result->{exit},
+        signal                     => $result->{signal},
+        stdout                     => $result->{stdout},
+        stderr                     => $result->{stderr},
+        descendant_cleanup_signals => $result->{descendant_cleanup_signals},
     };
 }
 
@@ -176,8 +179,9 @@ sub _run_windows {
             timed_out  => 0,
         };
     }
-    $result->{signal}         = 0;
-    $result->{cleanup_errors} = [];
+    $result->{signal}                     = 0;
+    $result->{descendant_cleanup_signals} = undef;
+    $result->{cleanup_errors}             = [];
     s/\r\n/\n/g for @{$result}{qw(stdout stderr)};
     return _contained_result( $command, $result );
 }
