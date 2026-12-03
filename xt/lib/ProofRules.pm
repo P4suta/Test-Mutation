@@ -150,6 +150,17 @@ sub _native_preprocessor_path_is_resolved ($source) {
     return $source !~ /^\s*#/m;
 }
 
+sub _native_macro_declarations_match ( $source, @expected ) {
+    my %expected = map { $_ => 1 } @expected;
+    my %seen;
+    my $mask = _native_lex($source)->{mask};
+    while ( $mask =~ /^\h*#\h*(define|undef)\h+([A-Za-z_]\w*)\b/mg ) {
+        my ( $directive, $name ) = ( $1, $2 );
+        return 0 if $directive ne 'define' || !$expected{$name} || ++$seen{$name} > 1;
+    }
+    return @expected == keys %seen && !grep { !$seen{$_} } @expected;
+}
+
 sub _native_function_range ( $source, $signature ) {
     my $lex    = _native_lex($source);
     my $needle = native_compact($signature);
@@ -1846,7 +1857,12 @@ sub windows_deferred_release_rules ($job_source) {
     my $defer        = native_compact($defer_source);
     my $retry        = native_compact($retry_source);
     my $preprocessor_resolved =
-      _native_preprocessor_path_is_resolved($defer_source) && _native_preprocessor_path_is_resolved($retry_source);
+         _native_preprocessor_path_is_resolved($defer_source)
+      && _native_preprocessor_path_is_resolved($retry_source)
+      && _native_macro_declarations_match(
+        $job_source,
+        qw(TM_STOP_TIMEOUT_MILLISECONDS TM_DEFERRED_RETRY_LIMIT)
+      );
     my ($batch_limit) = $job =~ /#defineTM_DEFERRED_RETRY_LIMIT(\d+)#endif/;
     die 'unknown Windows deferred release owner'
       unless defined $defer && defined $retry && defined $batch_limit;
