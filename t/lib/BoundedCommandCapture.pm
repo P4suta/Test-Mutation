@@ -4,10 +4,18 @@ use Carp   ();
 use Cwd    ();
 use Encode ();
 use Exporter 'import';
-use utf8 ();
+use Scalar::Util ();
+use utf8         ();
 
 our @EXPORT_OK = qw(capture_command);
 our $WINDOWS   = $^O eq 'MSWin32' ? 1 : 0;
+
+sub _valid_signal_interval ($interval) {
+    return 0 if ref $interval || !Scalar::Util::looks_like_number($interval);
+    my $number = 0 + $interval;
+    return 0 if "$number" =~ /\A[+-]?(?:inf(?:inity)?|nan)\z/i;
+    return $number > 0 ? 1 : 0;
+}
 
 sub _bounded_diagnostic ( $diagnostic, $limit ) {
     my $bytes      = utf8::is_utf8($diagnostic) ? Encode::encode_utf8($diagnostic) : $diagnostic;
@@ -90,6 +98,8 @@ sub capture_command (%arg) {
     Carp::croak("environment must be a hash\n") if defined $arg{environment} && ref $arg{environment} ne 'HASH';
     Carp::croak("signal_when must be code\n")
       if defined $arg{signal_when} && ref $arg{signal_when} ne 'CODE';
+    Carp::croak("a positive finite signal observation interval is required\n")
+      if defined $arg{signal_interval} && !_valid_signal_interval( $arg{signal_interval} );
     Carp::croak("signal observation requires POSIX\n") if $WINDOWS && defined $arg{signal_when};
     $arg{cwd}         = Cwd::getcwd() if !defined $arg{cwd};
     $arg{environment} = {%ENV}        if !defined $arg{environment};

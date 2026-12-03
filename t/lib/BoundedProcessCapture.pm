@@ -7,6 +7,7 @@ use File::Spec              ();
 use IO::Handle              ();
 use IO::Select              ();
 use POSIX                   ();
+use Scalar::Util            ();
 use Time::HiRes             ();
 use BoundedLinuxProcessTree qw(adopt_descendants reap_descendants_until);
 
@@ -17,6 +18,14 @@ my %SIGNAL_RECORD = ( HUP => "H\n", INT => "I\n", QUIT => "Q\n", PIPE => "P\n", 
 my %RECORD_SIGNAL = reverse %SIGNAL_RECORD;
 my %SIGNAL        = map { $_ => 1 } keys %SIGNAL_RECORD;
 my %ACTIVE;
+
+sub _valid_signal_interval {
+    my ($interval) = @_;
+    return 0 if ref $interval || !Scalar::Util::looks_like_number($interval);
+    my $number = 0 + $interval;
+    return 0 if "$number" =~ /\A[+-]?(?:inf(?:inity)?|nan)\z/i;
+    return $number > 0 ? 1 : 0;
+}
 
 sub _now {
     return Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() );
@@ -716,6 +725,8 @@ sub capture_owned_process {
     die "a positive output limit is required\n" if !$arg{output_limit} || $arg{output_limit} <= 0;
     die "a positive timeout is required\n"      if !$arg{timeout}      || $arg{timeout} <= 0;
     die "signal_when must be code\n"            if defined $arg{signal_when} && ref $arg{signal_when} ne 'CODE';
+    die "a positive finite signal observation interval is required\n"
+      if defined $arg{signal_interval} && !_valid_signal_interval( $arg{signal_interval} );
     my $deadline = _now() + $arg{timeout};
     my $capture  = _start( \%arg, $deadline );
     my ( $result, $error );
