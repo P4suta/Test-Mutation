@@ -36,6 +36,14 @@ subtest 'the gate rejects unbounded capture around mutant-loaded subprocesses' =
     is violations("open my \$child, '-|', \$^X, 'child.pl' or die \$!; readline \$child;\n"),
       ['t/example.t:1 captures a child through an unbounded single pipe'], 'a line without a byte bound';
     is violations(
+        "open my \$child, '-|', \$^X, 'child.pl' or die \$!;\nwhile (sysread \$child, my \$chunk, 8192) { \$all .= \$chunk }\n"
+      ), ['t/example.t:1 captures a child through an unbounded single pipe'],
+      'a sysread loop has no cumulative byte bound';
+    is violations(
+        "open my \$child, '-|', \$^X, 'child.pl' or die \$!;\nwhile (read \$child, my \$chunk, 8192) { \$all .= \$chunk }\n"
+      ), ['t/example.t:1 captures a child through an unbounded single pipe'],
+      'a read loop has no cumulative byte bound';
+    is violations(
         "open my \$output, q{-|}, 'ps', '-axo', 'pid=,command=', \$^X, 'child.pl' or die \$!; local \$/; readline \$output;\n"
       ), ['t/example.t:1 captures a child through an unbounded single pipe'],
       'an external probe prefix does not exempt an appended child';
@@ -209,6 +217,6 @@ my $exceptions = {
 };
 Gate::findings( 'self-mutation capture', SelfMutationCaptureGate::apply_exceptions( \@found, $exceptions ) );
 Gate::checked( 'self-mutation files', scalar @$files, at_least => 250 );
-Gate::checked( 'capture patterns',    29,             at_least => 29 );
+Gate::checked( 'capture patterns',    31,             at_least => 31 );
 
 done_testing;
