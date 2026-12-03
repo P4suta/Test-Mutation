@@ -672,8 +672,7 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
       'a guardian cannot begin with release already observed';
 
     my $blocking_release_retry = $capture;
-    $blocking_release_retry =~
-      s/Time::HiRes::sleep\(0\.005\) if !\$released;/POSIX::pause() while !\$released;/
+    $blocking_release_retry =~ s/Time::HiRes::sleep\(0\.005\) if !\$released;/POSIX::pause() while !\$released;/
       or die 'missing guardian release retry backoff';
     like ProofRules::capture_lean( $blocking_release_retry, $tree ),
       qr/guardianReleaseFailureRetriesAutonomously : Bool := false/,
@@ -753,12 +752,14 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
         [
             "last if \$drained;\n        Time::HiRes::sleep(0.005);",
             "last if \$drained;\n        POSIX::_exit(125);",
-            qr/terminalCleanupFailureRetainsCustody : Bool := false/, '_retain_descendant_custody'
+            qr/terminalCleanupFailureRetainsCustody : Bool := false/,
+            '_retain_descendant_custody'
         ],
         [
             "last if \$drained;\n        Time::HiRes::sleep(0.005);",
             "last if \$drained;\n        POSIX::pause();",
-            qr/guardianRetainsCustodyAcrossRetry : Bool := false/, '_retain_descendant_custody'
+            qr/guardianRetainsCustodyAcrossRetry : Bool := false/,
+            '_retain_descendant_custody'
         ],
         [
             'while (1) {', 'if (1) {', qr/guardianRetainsCustodyAcrossRetry : Bool := false/,

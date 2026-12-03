@@ -737,7 +737,7 @@ subtest 'terminal custody retries release observation without an external wake' 
             die "transient release observation failed\n" if $attempts == 1;
             return $await_release->(@arguments);
         };
-        local *BoundedProcessCapture::_drain_descendants = sub {    ## no critic (Variables::ProtectPrivateVars)
+        local *BoundedProcessCapture::_drain_descendants = sub {                        ## no critic (Variables::ProtectPrivateVars)
             return ( 0, 'X' );
         };
         $guardian = fork;
@@ -761,8 +761,8 @@ subtest 'terminal custody retries release observation without an external wake' 
         die "read release retry guardian event: $!\n" if !defined $read;
         return $read ? $event : undef;
     };
-    is $next_event->(), 'R', 'the guardian attempts release observation immediately';
-    is syswrite( $stop_writer, "K\n" ), 2, 'the parent publishes release after the transient failure';
+    is $next_event->(),                 'R', 'the guardian attempts release observation immediately';
+    is syswrite( $stop_writer, "K\n" ), 2,   'the parent publishes release after the transient failure';
     close $stop_writer or die "close release retry parent stop writer: $!\n";
     is $next_event->(), 'R', 'the guardian retries release observation without an external wake';
     my $deadline = Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) + 0.25;

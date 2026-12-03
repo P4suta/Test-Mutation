@@ -1003,17 +1003,12 @@ sub capture_terminal_guardian_rules ($capture) {
       && $terminal_exits[0]->content eq 'POSIX::_exit'
       && compact( $terminal_exits[0]->statement ) eq 'POSIX::_exit(0);';
     my $drain_attempt = 'my$drained=eval{_drain_descendants(1,\'X\');1};';
-    my $waits_for_release = in_order(
-        $retain,
-        'if(!$release_requested){',
-        'my$released=0;',
-        'while(!$released){',
-        '$released=eval{_await_supervisor_release($stop);1};'
-      )
+    my $waits_for_release =
+      in_order( $retain, 'if(!$release_requested){', 'my$released=0;', 'while(!$released){',
+        '$released=eval{_await_supervisor_release($stop);1};' )
       && count_fragment( $retain, '_await_supervisor_release($stop)' ) == 1
       && count_fragment( $retain, 'my$released=0;' ) == 1;
-    my $release_failure_retries_autonomously =
-         $waits_for_release
+    my $release_failure_retries_autonomously = $waits_for_release
       && in_order(
         $retain,
         '$released=eval{_await_supervisor_release($stop);1};',
@@ -1114,14 +1109,14 @@ sub capture_descendant_guardian_rules ($capture) {
       )
       && count_fragment( $finish, 'status_started=>sub{$capture->{descendants_drained}=1}' ) == 1;
     return (
-        'def subreaperRegisteredBeforeWorkerFork : Bool := ' .  ( $adopts_before_fork             ? 'true' : 'false' ),
-        'def treeCleanupCannotBeBypassed : Bool := ' .          ( $tree_cleanup                   ? 'true' : 'false' ),
-        'def statusPublishedAfterDescendantDrain : Bool := ' .  ( $status_after_tree              ? 'true' : 'false' ),
-        'def cleanupCountPreservedAfterReap : Bool := ' .       ( $count_after_reap               ? 'true' : 'false' ),
-        'def cleanupCountPreservedBeforeResult : Bool := ' .    ( $before_result                  ? 'true' : 'false' ),
-        'def unverifiedCleanupEncodedUnknown : Bool := ' .      ( $unknown_encoded                ? 'true' : 'false' ),
-        'def guardianRetriesAfterCleanupFailure : Bool := ' .   ( $retries                        ? 'true' : 'false' ),
-        'def guardianRetainsCustodyAcrossRetry : Bool := ' .    ( $keeps_custody                  ? 'true' : 'false' ),
+        'def subreaperRegisteredBeforeWorkerFork : Bool := ' . ( $adopts_before_fork ? 'true' : 'false' ),
+        'def treeCleanupCannotBeBypassed : Bool := ' .         ( $tree_cleanup       ? 'true' : 'false' ),
+        'def statusPublishedAfterDescendantDrain : Bool := ' . ( $status_after_tree  ? 'true' : 'false' ),
+        'def cleanupCountPreservedAfterReap : Bool := ' .      ( $count_after_reap   ? 'true' : 'false' ),
+        'def cleanupCountPreservedBeforeResult : Bool := ' .   ( $before_result      ? 'true' : 'false' ),
+        'def unverifiedCleanupEncodedUnknown : Bool := ' .     ( $unknown_encoded    ? 'true' : 'false' ),
+        'def guardianRetriesAfterCleanupFailure : Bool := ' .  ( $retries            ? 'true' : 'false' ),
+        'def guardianRetainsCustodyAcrossRetry : Bool := ' .   ( $keeps_custody      ? 'true' : 'false' ),
         'def guardianReleaseFailureRetriesAutonomously : Bool := '
           . ( $release_failure_retries_autonomously ? 'true' : 'false' ),
         'def statusReleaseFollowsDescendantDrain : Bool := ' .  ( $release_after_drain            ? 'true' : 'false' ),
