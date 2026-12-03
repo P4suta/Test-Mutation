@@ -358,7 +358,7 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
       'startup and output capture spend one operation deadline';
     my $refreshed_operation_deadline = $capture;
     $refreshed_operation_deadline =~
-      s/my \$capture = _start\( \\%arg \);/my \$capture = _start( \\%arg ); my \$phase = \\%arg; \$phase->{deadline} = _now() + \$arg{timeout};/
+      s/my \$capture  = _start\( \\%arg, \$deadline \);/my \$capture = _start( \\%arg, \$deadline ); \$deadline = _now() + \$arg{timeout};/
       or die 'missing operation deadline boundary';
     like ProofRules::capture_lean( $refreshed_operation_deadline, $tree ),
       qr/def operationPhasesShareDeadline : Bool := false/,
@@ -537,7 +537,7 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
             '_abort_start'
         ],
         [
-            'deadline   => $arg->{deadline},',
+            'deadline   => $deadline,',
             'deadline   => _now() + $arg->{timeout},',
             qr/operationPhasesShareDeadline : Bool := false/,
             '_finish'

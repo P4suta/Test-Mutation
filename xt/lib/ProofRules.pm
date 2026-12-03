@@ -803,8 +803,8 @@ sub check_active_capture_cleanup ($capture) {
     my $entry = body( $capture, 'capture_owned_process' );
     die 'unknown active capture lifetime release'
       unless in_order(
-        $entry, 'my$capture=_start(\%arg);',
-        '$result=_finish($capture,\%arg);',
+        $entry, 'my$capture=_start(\%arg,$deadline);',
+        '$result=_finish($capture,\%arg,$deadline);',
         'delete$ACTIVE{$capture->{pid}}if_active_releasable($capture);',
         'die$errorif!$finished;', 'return$result;}'
       );
@@ -1022,11 +1022,11 @@ sub capture_operation_deadline_rule ($capture) {
     my $start  = body( $capture, '_start' );
     my $finish = body( $capture, '_finish' );
     return 1
-      if in_order( $entry, '$arg{deadline}=_now()+$arg{timeout};',
-        'my$capture=_start(\%arg);', '$result=_finish($capture,\%arg);' )
-      && count_fragment( $entry,  '$arg{deadline}=_now()+$arg{timeout};' ) == 1
-      && count_fragment( $start,  '_confirm_owned($ready,$capture,$arg->{deadline})' ) == 1
-      && count_fragment( $finish, 'deadline=>$arg->{deadline}' ) == 1;
+      if in_order( $entry, 'my$deadline=_now()+$arg{timeout};',
+        'my$capture=_start(\%arg,$deadline);', '$result=_finish($capture,\%arg,$deadline);' )
+      && count_fragment( $entry,  '$deadline' ) == 3
+      && count_fragment( $start,  '_confirm_owned($ready,$capture,$deadline)' ) == 1
+      && count_fragment( $finish, 'deadline=>$deadline' ) == 1;
     return 0;
 }
 

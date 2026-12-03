@@ -452,7 +452,7 @@ sub _abort_start {
 }
 
 sub _start {
-    my ($arg) = @_;
+    my ( $arg, $deadline ) = @_;
     pipe my $output, my $output_writer or die "create output pipe: $!\n";
     pipe my $errors, my $error_writer  or die "create error pipe: $!\n";
     pipe my $ready,  my $ready_writer  or die "create ownership pipe: $!\n";
@@ -507,7 +507,7 @@ sub _start {
     my $started = eval {
         _restore_start_signals($capture);
         close $ready_writer or die "close ownership writer: $!\n";
-        _confirm_owned( $ready, $capture, $arg->{deadline} )
+        _confirm_owned( $ready, $capture, $deadline )
           or die "capture ownership was not confirmed\n";
         close $stop                         or die "close worker stop reader: $!\n";
         close $start                        or die "close worker start reader: $!\n";
@@ -594,11 +594,11 @@ sub _signal_root {
 }
 
 sub _finish {
-    my ( $capture, $arg ) = @_;
+    my ( $capture, $arg, $deadline ) = @_;
     my ( $bytes, $primary );
     my $control = {
         limit      => $arg->{output_limit},
-        deadline   => $arg->{deadline},
+        deadline   => $deadline,
         tree_owned => $capture->{tree_owned},
         stop       => sub { _stop($capture) },
         complete   => sub {
@@ -666,11 +666,11 @@ sub capture_owned_process {
     die "a positive output limit is required\n" if !$arg{output_limit} || $arg{output_limit} <= 0;
     die "a positive timeout is required\n"      if !$arg{timeout}      || $arg{timeout} <= 0;
     die "signal_when must be code\n"            if defined $arg{signal_when} && ref $arg{signal_when} ne 'CODE';
-    $arg{deadline} = _now() + $arg{timeout};
-    my $capture = _start( \%arg );
+    my $deadline = _now() + $arg{timeout};
+    my $capture  = _start( \%arg, $deadline );
     my ( $result, $error );
     my $finished = eval {
-        $result = _finish( $capture, \%arg );
+        $result = _finish( $capture, \%arg, $deadline );
         1;
     };
     $error = $@                       if !$finished;

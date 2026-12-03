@@ -289,7 +289,7 @@ for my $case (
         '_reap_until( $capture, _now() + $CLEANUP_TIMEOUT )', '_cleanup_active'
     ],
     [
-        RegeneratedCapturePhaseDeadline => 'deadline   => $arg->{deadline},',
+        RegeneratedCapturePhaseDeadline => 'deadline   => $deadline,',
         'deadline   => _now() + $arg->{timeout},', '_finish'
     ],
     [

@@ -229,13 +229,14 @@ subtest 'a malformed terminal status cannot leave its supervisor paused' => sub 
     my $error;
     {
         local $BoundedProcessCapture::CLEANUP_TIMEOUT = 0.05;
+        my $deadline = Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) + 1;
         $error = dies {
             BoundedProcessCapture->can('_finish')->(
                 $capture,
                 {
                     output_limit => 32,
-                    deadline     => Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) + 1,
-                }
+                },
+                $deadline
             );
         };
     }
@@ -776,23 +777,24 @@ subtest 'output cleanup and supervisor reap share one deadline' => sub {
             $active->{reaped} = 1;
             return 0;
         };
-        BoundedProcessCapture->can('_finish')->( $capture, { output_limit => 64, deadline => 101 } );
+        BoundedProcessCapture->can('_finish')->( $capture, { output_limit => 64 }, 101 );
     }
     is $reap_deadline, 41, 'reap receives the original output cleanup deadline';
 };
 
 subtest 'END cleanup has one finite deadline for every active child' => sub {
-    my $start   = BoundedProcessCapture->can('_start');
-    my $capture = $start->(
+    my $start    = BoundedProcessCapture->can('_start');
+    my $deadline = BoundedProcessCapture->can('_now')->() + 3;
+    my $capture  = $start->(
         {
             output_limit => 64,
             timeout      => 3,
-            deadline     => BoundedProcessCapture->can('_now')->() + 3,
             code         => sub {
                 Time::HiRes::sleep(3);
                 return 0;
             },
-        }
+        },
+        $deadline
     );
     my $elapsed;
     {
