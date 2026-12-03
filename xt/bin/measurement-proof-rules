@@ -406,6 +406,11 @@ for my $case (
         'POSIX::pause(); Time::HiRes::sleep(0.005) if !$released;', '_retain_descendant_custody'
     ],
     [
+        GuardianReleaseFailureEscapesRetry => '$released = eval { _await_supervisor_release($stop); 1 };',
+        "\$released = eval { _await_supervisor_release(\$stop); 1 };\n            last unless \$released;",
+        '_retain_descendant_custody'
+    ],
+    [
         UnclosedGuardianStatusBeforeRelease => 'close $status_writer;',
         'defined fileno $status_writer;', '_retain_descendant_custody'
     ],
@@ -424,6 +429,10 @@ for my $case (
     [
         TerminalCleanupBreaksBeforeDrain => 'last if $drained;',
         'last if !$drained;', '_retain_descendant_custody'
+    ],
+    [
+        TerminalDrainFailureEscapesRetry => 'last if $drained;',
+        "last unless \$drained;\n        last if \$drained;", '_retain_descendant_custody'
     ],
     [
         SkippedTerminalDescendantCleanup => "my \$drained = eval { _drain_descendants( 1, 'X' ); 1 };",
@@ -688,6 +697,11 @@ for my $case (
         'if (FALSE) ++count;'
     ],
     [
+        UnreachableDeferredWindowsDetachLoop =>
+          'while (tm_cleanup_pending && count < TM_DEFERRED_RETRY_LIMIT) {',
+        "if (FALSE)\n        while (tm_cleanup_pending && count < TM_DEFERRED_RETRY_LIMIT) {"
+    ],
+    [
         ZeroDeferredWindowsBatchLimit => '#define TM_DEFERRED_RETRY_LIMIT 32',
         '#define TM_DEFERRED_RETRY_LIMIT 0'
     ],
@@ -702,6 +716,10 @@ for my $case (
     [
         DroppedDeferredWindowsQueueHead => 'tm_cleanup_pending_tail = retry_tail;',
         "tm_cleanup_pending_tail = retry_tail;\n        tm_cleanup_pending = NULL;"
+    ],
+    [
+        UnreachableDeferredWindowsRetrySplice => 'if (retry) {',
+        "if (FALSE)\n        if (retry) {"
     ],
   )
 {

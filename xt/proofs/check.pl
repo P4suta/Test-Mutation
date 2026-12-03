@@ -169,6 +169,7 @@ my %capture_allowed_failures = (
       [qw(successfulTerminalCleanupRequiresDrain failedTerminalCleanupKeepsCustody cleanupFailureKeepsGuardianReaping)],
     BlockingGuardianReleaseRetry          => [qw(releaseObservationFailureKeepsGuardianWaiting)],
     PrecedingBlockingGuardianReleaseRetry => [qw(releaseObservationFailureKeepsGuardianWaiting)],
+    GuardianReleaseFailureEscapesRetry    => [qw(releaseObservationFailureKeepsGuardianWaiting)],
     UnclosedGuardianStatusBeforeRelease   => [
         qw(releaseObservationFailureKeepsGuardianWaiting successfulTerminalCleanupRequiresDrain failedTerminalCleanupKeepsCustody cleanupFailureKeepsGuardianReaping)
     ],
@@ -178,6 +179,8 @@ my %capture_allowed_failures = (
     SingleAttemptTerminalGuardian =>
       [qw(successfulTerminalCleanupRequiresDrain failedTerminalCleanupKeepsCustody cleanupFailureKeepsGuardianReaping)],
     TerminalCleanupBreaksBeforeDrain =>
+      [qw(successfulTerminalCleanupRequiresDrain failedTerminalCleanupKeepsCustody cleanupFailureKeepsGuardianReaping)],
+    TerminalDrainFailureEscapesRetry =>
       [qw(successfulTerminalCleanupRequiresDrain failedTerminalCleanupKeepsCustody cleanupFailureKeepsGuardianReaping)],
     SkippedTerminalDescendantCleanup =>
       [qw(successfulTerminalCleanupRequiresDrain failedTerminalCleanupKeepsCustody cleanupFailureKeepsGuardianReaping)],
@@ -288,6 +291,7 @@ for my $case (
     ],
     [ BlockingGuardianReleaseRetry          => 'releaseObservationFailureKeepsGuardianWaiting' ],
     [ PrecedingBlockingGuardianReleaseRetry => 'releaseObservationFailureKeepsGuardianWaiting' ],
+    [ GuardianReleaseFailureEscapesRetry    => 'releaseObservationFailureKeepsGuardianWaiting' ],
     [
         UnclosedGuardianStatusBeforeRelease => 'releaseObservationFailureKeepsGuardianWaiting',
         'successfulTerminalCleanupRequiresDrain', 'failedTerminalCleanupKeepsCustody',
@@ -307,6 +311,10 @@ for my $case (
     ],
     [
         TerminalCleanupBreaksBeforeDrain => 'successfulTerminalCleanupRequiresDrain',
+        'failedTerminalCleanupKeepsCustody', 'cleanupFailureKeepsGuardianReaping'
+    ],
+    [
+        TerminalDrainFailureEscapesRetry => 'successfulTerminalCleanupRequiresDrain',
         'failedTerminalCleanupKeepsCustody', 'cleanupFailureKeepsGuardianReaping'
     ],
     [
@@ -398,6 +406,7 @@ for my $case (
     [ DroppedDeferredWindowsRetryHead      => 'incompleteDeferredRetryRetainsOwner' ],
     [ UncountedDeferredWindowsBatch        => 'deferredRetryLimitPlusOneLeavesOne' ],
     [ UnreachableDeferredWindowsBatchCount => 'deferredRetryLimitPlusOneLeavesOne' ],
+    [ UnreachableDeferredWindowsDetachLoop => 'deferredRetryLimitPlusOneLeavesOne' ],
     [ ZeroDeferredWindowsBatchLimit        => 'deferredRetryLimitIsPositive' ],
     [
         MissingDeferredWindowsRetryBoundary => 'lifecycleBoundariesRetryDeferredCleanup',
@@ -412,6 +421,7 @@ for my $case (
         'incompleteDeferredRetryRetainsOwner'
     ],
     [ DroppedDeferredWindowsQueueHead => 'incompleteDeferredRetryRetainsOwner' ],
+    [ UnreachableDeferredWindowsRetrySplice => 'incompleteDeferredRetryRetainsOwner' ],
     [
         ClobberedWindowsCleanupWarningException => 'cleanupWarningPreservesPrimaryException',
         'captureFailureReleasesNativeOwner', 'captureFailurePreservesPrimaryError'

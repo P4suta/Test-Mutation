@@ -4,6 +4,7 @@ use Test2::V0;
 use CPAN::Meta::YAML ();
 use File::Temp       ();
 use JSON::PP         ();
+use PPI              ();
 use TOML::Tiny       ();
 use lib 't/lib', 'xt/lib';
 use Gate;
@@ -686,6 +687,14 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
       qr/guardianReleaseFailureRetriesAutonomously : Bool := false/,
       'a blocking operation before the backoff reaches the guardian liveness rule';
 
+    my $escaped_release_retry = $capture;
+    $escaped_release_retry =~
+      s/(\$released = eval \{ _await_supervisor_release\(\$stop\); 1 \};)/$1\n            last unless \$released;/
+      or die 'missing guardian release attempt';
+    like ProofRules::capture_lean( $escaped_release_retry, $tree ),
+      qr/guardianReleaseFailureRetriesAutonomously : Bool := false/,
+      'a failed release observation cannot leave its retry loop';
+
     my $unclosed_release_guardian = $capture;
     my $retain_start              = index $unclosed_release_guardian, 'sub _retain_descendant_custody {';
     my $status_close              = index $unclosed_release_guardian, 'close $status_writer;', $retain_start;
@@ -704,6 +713,16 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
     like ProofRules::capture_lean( $premature_terminal_exit, $tree ),
       qr/terminalCleanupFailureRetainsCustody : Bool := false/,
       'an alternate undrained exit spelling cannot retain custody';
+
+    my $escaped_terminal_retry = $capture;
+    $escaped_terminal_retry =~ s/(last if \$drained;)/last unless \$drained;\n        $1/
+      or die 'missing terminal drain success exit';
+    like ProofRules::capture_lean( $escaped_terminal_retry, $tree ),
+      qr/terminalCleanupExitRequiresDrain : Bool := false/,
+      'a failed terminal drain cannot reach the final exit';
+    like ProofRules::capture_lean( $escaped_terminal_retry, $tree ),
+      qr/terminalCleanupFailureRetainsCustody : Bool := false/,
+      'a failed terminal drain cannot leave guardian custody';
 
     for my $case (
         [
@@ -1162,6 +1181,14 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
       qr/deferredRetryBatchIsBounded : Bool := false/,
       'an unreachable deferred retry count reaches the formal rule';
 
+    my $unreachable_detach_loop = $native;
+    $unreachable_detach_loop =~
+      s/(while \(tm_cleanup_pending && count < TM_DEFERRED_RETRY_LIMIT\) \{)/if (FALSE)\n        $1/
+      or die 'missing deferred retry detach loop';
+    like ProofRules::windows_capture_lean( $capture, $unreachable_detach_loop, $xs ),
+      qr/deferredRetryBatchIsBounded : Bool := false/,
+      'an unreachable deferred detach loop reaches the formal rule';
+
     my $zero_retry_limit = $native;
     $zero_retry_limit =~ s/#define TM_DEFERRED_RETRY_LIMIT 32/#define TM_DEFERRED_RETRY_LIMIT 0/
       or die 'missing deferred retry batch limit';
@@ -1215,6 +1242,13 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
     like ProofRules::windows_capture_lean( $capture, $dropped_queue_head, $xs ),
       qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
       'dropping the deferred queue head reaches the formal rule';
+
+    my $unreachable_retry_splice = $native;
+    $unreachable_retry_splice =~ s/(if \(retry\) \{)/if (FALSE)\n        $1/
+      or die 'missing deferred retry queue splice';
+    like ProofRules::windows_capture_lean( $capture, $unreachable_retry_splice, $xs ),
+      qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
+      'an unreachable deferred retry splice reaches the formal rule';
 
     my $clobbered_exception = $xs;
     $clobbered_exception =~ s/PerlIO_printf\(Perl_error_log,/warn(/
@@ -1575,6 +1609,19 @@ subtest 'proofs have independent generated inputs' => sub {
     like $runner, qr/CacheVerificationContracts\.lean/, 'the proof runner includes the cache verification contracts';
 
     my $checker = Test::Mutation::Source::read_bytes('xt/proofs/check.pl');
+    my $checker_document = PPI::Document->new( \$checker ) or die 'cannot parse the proof checker';
+    my %dispatch_count;
+    for my $constructor ( @{ $checker_document->find('PPI::Structure::Constructor') || [] } ) {
+        my $row = join q{}, map { $_->content } grep { $_->significant } $constructor->tokens;
+        ++$dispatch_count{$1} if $row =~ /\A\[([A-Z]\w*)=>/;
+    }
+    my %baseline = map { $_ => 1 }
+      qw(Rules BoundedProcessCaptureRules BoundedWindowsProcessCaptureRules CacheVerificationRules);
+    for my $path ( sort glob "$directory/*.lean" ) {
+        my ($variant) = $path =~ m{/([^/]+)[.]lean\z};
+        next if !defined $variant || $baseline{$variant};
+        is $dispatch_count{$variant} || 0, 1, "$variant has one exact checker dispatch";
+    }
     like $checker, qr/BoundedProcessCaptureRules/,            'the checker compiles the independent source rules';
     like $checker, qr/BoundedProcessCaptureContracts/,        'the checker replays the independent contracts';
     like $checker, qr/BoundedWindowsProcessCaptureRules/,     'the checker compiles the Windows source rules';
