@@ -80,6 +80,25 @@ like dies { syswrite $closed_handle, 'lost' }, qr/\Acaptured stdout is closed\n\
 ok print( {$open_handle} 'kept' ), 'closing one stream leaves the other stream open';
 is [ $closing->stdout, $closing->stderr ], [ q{}, 'kept' ], 'only content from the open stream is retained';
 
+subtest 'captured close delegates backing descriptor ownership to PerlIO' => sub {
+    my $perlio          = BoundedOutput->new( limit => 1 );
+    my ($perlio_handle) = $perlio->handles;
+    my $descriptor      = fileno $perlio_handle;
+    my $raw_closes      = 0;
+    my $close_error;
+    {
+        no warnings 'redefine';
+        local *POSIX::close = sub {
+            $raw_closes++;
+            die "raw descriptor close bypassed PerlIO\n";
+        };
+        $close_error = dies { close $perlio_handle };
+    }
+    is $close_error,              undef, 'the tied close completes through its owned PerlIO handle';
+    is $raw_closes,               0,     'the tied close never bypasses the backing PerlIO handle';
+    is POSIX::close($descriptor), undef, 'the PerlIO close releases the backing descriptor';
+};
+
 my $unicode = BoundedOutput->new( limit => 3 );
 my ( $unicode_output, $unicode_error ) = $unicode->handles;
 my $wide = chr 0x3042;
