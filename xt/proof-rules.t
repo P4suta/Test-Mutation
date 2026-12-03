@@ -388,6 +388,10 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
       'every descendant signal iteration checks the cleanup deadline';
     like $capture_rules, qr/def statusPublishedAfterDescendantDrain : Bool := true/,
       'the supervisor publishes status after draining adopted descendants';
+    like $capture_rules, qr/def descendantCleanupSignalsCounted : Bool := true/,
+      'descendant cleanup counts every successful signal request';
+    like $capture_rules, qr/def descendantCleanupSignalsPreserved : Bool := true/,
+      'the public result preserves the observed cleanup signal count';
     like $capture_rules, qr/def controlReaderCoversDescendantCleanup : Bool := true/,
       'the supervisor retains its control reader through descendant cleanup';
     like $capture_rules, qr/def rootSignalsUseSupervisorChannel : Bool := true/,
@@ -587,6 +591,14 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
     like ProofRules::capture_lean( $unbounded_cleanup, $tree ), qr/boundedCleanupDrain : Bool := false/,
       'removing one cleanup deadline reaches the formal rule';
 
+    my $dropped_cleanup_report = $capture;
+    $dropped_cleanup_report =~
+      s/descendant_cleanup_signals => \$capture->\{descendant_cleanup_signals\}/descendant_cleanup_signals => 0/
+      or die 'missing descendant cleanup report';
+    like ProofRules::capture_lean( $dropped_cleanup_report, $tree ),
+      qr/descendantCleanupSignalsPreserved : Bool := false/,
+      'replacing the observed cleanup count reaches the formal rule';
+
     my $alter_tree = sub ( $scope, $before, $after ) {
         my $changed = $tree;
         my $start   = defined $scope ? index( $changed, "sub $scope {" ) : 0;
@@ -621,6 +633,12 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
         [ '_remaining($deadline);', q{}, qr/descendantReapIterationChecksDeadline : Bool := false/, '_reap_exited' ],
         [ '_remaining($deadline);', q{}, qr/descendantProcReadIterationChecksDeadline : Bool := false/, '_read_proc' ],
         [ '_remaining($deadline);', q{}, qr/descendantPidValidationChecksDeadline : Bool := false/,     '_children' ],
+        [
+            '++$signals if $sent;',
+            '++$signals if 0;',
+            qr/descendantCleanupSignalsCounted : Bool := false/,
+            'reap_descendants_until'
+        ],
         [
             '_remaining($deadline);',                                    q{},
             qr/descendantSignalIterationChecksDeadline : Bool := false/, 'reap_descendants_until'
