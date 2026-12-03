@@ -660,6 +660,10 @@ for my $case (
         'count += 0;'
     ],
     [
+        UnreachableDeferredWindowsBatchCount => '++count;',
+        'if (FALSE) ++count;'
+    ],
+    [
         DuplicateDeferredWindowsOwner => 'if (process->cleanup_deferred)',
         'if (FALSE)'
     ],
