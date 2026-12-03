@@ -142,7 +142,7 @@ sub _source ( $root, $path ) {
 }
 
 sub _support_modules ($root) {
-    my ( %module, %literal );
+    my ( %module, %literal, %project_path );
     my @trees = grep { -d } map { File::Spec->catdir( $root, $_ ) } qw(t xt);
     for my $tree (@trees) {
         File::Find::find(
@@ -159,12 +159,13 @@ sub _support_modules ($root) {
                     my $module_name  = $name =~ s{/}{::}gr;
                     push $module{$module_name}->@*,             $path;
                     push $literal{$library}{$literal_name}->@*, $path;
+                    push $project_path{$path}->@*,              $path;
                 },
             },
             $tree,
         );
     }
-    return { module => \%module, literal => \%literal };
+    return { module => \%module, literal => \%literal, project_path => \%project_path };
 }
 
 sub _included_modules ($code) {
@@ -212,10 +213,14 @@ sub reachable_files ( $root, $include, $exclude ) {
         for my $module ( _included_modules($source) ) {
             push @pending, map { [ $_, \@libraries ] } @{ $support->{module}{$module} || [] };
         }
-        for my $library (@libraries) {
-            for my $requirement (@$requirements) {
-                $requirement =~ tr{\\}{/};
-                next if $requirement =~ m{(?:\A|/)[.][.](?:/|\z)};
+        for my $requirement (@$requirements) {
+            $requirement =~ tr{\\}{/};
+            next if $requirement =~ m{(?:\A|/)[.][.](?:/|\z)};
+            if ( $requirement =~ s{\A[.]/}{} ) {
+                push @pending, map { [ $_, \@libraries ] } @{ $support->{project_path}{$requirement} || [] };
+                next;
+            }
+            for my $library (@libraries) {
                 push @pending, map { [ $_, \@libraries ] } @{ $support->{literal}{$library}{$requirement} || [] };
             }
         }
