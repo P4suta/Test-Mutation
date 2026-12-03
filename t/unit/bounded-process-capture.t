@@ -572,11 +572,18 @@ subtest 'an abandoned published status releases its drained supervisor' => sub {
     close $capture->{errors} or die "close abandoned error reader: $!\n";
 };
 
-subtest 'an expired cleanup keeps its supervisor as the passive custodian' => sub {
-    my $capture;
+subtest 'an expired cleanup consumes terminal control before releasing custody' => sub {
+    my ( $capture, $initial_deadline );
     {
         local $BoundedProcessCapture::CLEANUP_TIMEOUT = 0.02;
-        $capture = spawn_test_supervisor( sub { die "observe captured descendants\n" } );
+        $capture = spawn_test_supervisor(
+            sub {
+                my ($deadline) = @_;
+                $initial_deadline //= $deadline;
+                die "observe captured descendants\n" if $deadline == $initial_deadline;
+                return 0;
+            }
+        );
     }
     is syswrite( $capture->{start_writer}, 'G' ), 1, 'the parent releases the cleanup-failure worker';
     close $capture->{start_writer} or die "close cleanup-failure start writer: $!\n";
@@ -590,13 +597,18 @@ subtest 'an expired cleanup keeps its supervisor as the passive custodian' => su
     ok @terminal, 'the failed cleanup closes its unpublished status';
     my $status_read = @terminal ? sysread( $capture->{status}, my $terminal_status, 32 ) : undef;
     is $status_read, 0, 'the guardian never claims descendant drainage';
-    close $capture->{status}      or die "close cleanup-failure status reader: $!\n";
+    close $capture->{status} or die "close cleanup-failure status reader: $!\n";
+    is syswrite( $capture->{stop_writer}, "K\n" ), 2, 'the parent requests terminal cleanup from the custodian';
     close $capture->{stop_writer} or die "close cleanup-failure stop writer: $!\n";
-    Time::HiRes::sleep(0.05);
-    my $waited = waitpid $capture->{pid}, POSIX::WNOHANG();
-    is $waited, 0, 'the passive guardian retains custody after the cleanup deadline';
+    my $deadline = Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) + 1;
+    my $waited   = 0;
 
-    if ( !$waited ) {
+    while ( $waited != $capture->{pid} && Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) < $deadline ) {
+        $waited = waitpid $capture->{pid}, POSIX::WNOHANG();
+        Time::HiRes::sleep(0.01) if !$waited;
+    }
+    is $waited, $capture->{pid}, 'terminal cleanup makes the custodian reapable without an orphan';
+    if ( $waited != $capture->{pid} ) {
         CORE::kill 'KILL', $capture->{pid};
         waitpid $capture->{pid}, 0;
     }
