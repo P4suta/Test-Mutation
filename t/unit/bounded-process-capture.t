@@ -703,6 +703,34 @@ subtest 'forked test child failures terminate before resuming Test2' => sub {
     close $resumed or die "close child-boundary reader: $!\n";
 };
 
+subtest 'test observations retry EINTR within one monotonic deadline' => sub {
+    my $retry = __PACKAGE__->can('retry_test_observation_within');
+    ok $retry, 'the test harness provides one bounded observation loop';
+    return if !$retry;
+
+    my $attempts = 0;
+    my @remaining;
+    my ($event) = $retry->(
+        1,
+        sub ($left) {
+            push @remaining, $left;
+            if ( ++$attempts == 1 ) {
+                $! = Errno::EINTR();    ## no critic (Variables::RequireLocalizedPunctuationVars)
+                return;
+            }
+            return 'ready';
+        }
+    );
+    is $attempts, 2,       'an interrupted observation retries inside the original deadline';
+    is $event,    'ready', 'the retry returns the completed observation';
+    ok !grep( { $_ <= 0 || $_ > 1 } @remaining ), 'every attempt receives the remaining monotonic budget';
+
+    my $expired_attempts = 0;
+    my @expired = $retry->( 0, sub { ++$expired_attempts; return 'late' } );
+    is \@expired,        [], 'an expired deadline returns no observation';
+    is $expired_attempts, 0, 'an expired deadline starts no operation';
+};
+
 subtest 'a failed test supervisor cannot resume its caller flow' => sub {
     pipe my $escaped, my $escaped_writer or die "create supervisor-boundary pipe: $!\n";
     my $caller = $$;
