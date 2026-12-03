@@ -165,10 +165,21 @@ subtest 'the gate rejects capture in reachable support without scanning unrelate
 
 subtest 'literal require statements reach support files through declared library roots' => sub {
     my $root = File::Temp::tempdir( CLEANUP => 1 );
-    write_source( $root, 't/a.t',         "use lib 't/lib'; require 'Used.pm';\n" );
-    write_source( $root, 't/lib/Used.pm', "package Used; open STDERR, '>', \\my \$errors; 1;\n" );
+    write_source( $root, 't/a.t', "use lib 't/lib'; require 'Used.pm';\n" );
+    write_source( $root, 't/lib/Used.pm', "package Used; require 'ChildCapture.pm'; 1;\n" );
+    write_source( $root, 't/lib/ChildCapture.pm', "package ChildCapture; open STDERR, '>', \\my \$errors; 1;\n" );
     my $files = SelfMutationCaptureGate::reachable_files( $root, ['t/**/*.t'], [] );
-    is $files, [ 't/a.t', 't/lib/Used.pm' ], 'the literal filename resolves through the declared support root';
+    is $files, [ 't/a.t', 't/lib/ChildCapture.pm', 't/lib/Used.pm' ],
+      'the declared support root remains available to nested literal requirements';
+    my @found;
+    for my $file (@$files) {
+        open my $handle, '<:encoding(UTF-8)', "$root/$file" or die "read $file: $!";
+        my $code = do { local $/ = undef; readline $handle };
+        close $handle or die "close $file: $!";
+        push @found, SelfMutationCaptureGate::violations( $file, $code )->@*;
+    }
+    is \@found, ['t/lib/ChildCapture.pm:1 redirects STDERR to an unbounded scalar'],
+      'the nested support capture reaches the gate';
 };
 
 subtest 'the gate rejects stale and nonexact capture exceptions' => sub {
