@@ -1239,6 +1239,17 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
       qr/deferredRetryBatchIsBounded : Bool := false/,
       'an unreachable deferred detach loop reaches the formal rule';
 
+    my $preprocessor_guarded_detach = $native;
+    $preprocessor_guarded_detach =~
+      s/(    while \(tm_cleanup_pending && count < TM_DEFERRED_RETRY_LIMIT\) \{)/#if 0\n$1/
+      or die 'missing deferred retry detach loop';
+    $preprocessor_guarded_detach =~
+      s/(    \}\n    ReleaseSRWLockExclusive\(&tm_cleanup_lock\);)/$1\n#endif/
+      or die 'missing deferred retry detach boundary';
+    like ProofRules::windows_capture_lean( $capture, $preprocessor_guarded_detach, $xs ),
+      qr/deferredRetryBatchIsBounded : Bool := false/,
+      'a preprocessor-guarded deferred detach loop reaches the formal rule';
+
     my $zero_retry_limit = $native;
     $zero_retry_limit =~ s/#define TM_DEFERRED_RETRY_LIMIT 32/#define TM_DEFERRED_RETRY_LIMIT 0/
       or die 'missing deferred retry batch limit';

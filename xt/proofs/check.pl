@@ -407,6 +407,7 @@ for my $case (
     [ UncountedDeferredWindowsBatch        => 'deferredRetryLimitPlusOneLeavesOne' ],
     [ UnreachableDeferredWindowsBatchCount => 'deferredRetryLimitPlusOneLeavesOne' ],
     [ UnreachableDeferredWindowsDetachLoop => 'deferredRetryLimitPlusOneLeavesOne' ],
+    [ PreprocessorGuardedDeferredWindowsDetachLoop => 'deferredRetryLimitPlusOneLeavesOne' ],
     [ ZeroDeferredWindowsBatchLimit        => 'deferredRetryLimitIsPositive' ],
     [
         MissingDeferredWindowsRetryBoundary => 'lifecycleBoundariesRetryDeferredCleanup',

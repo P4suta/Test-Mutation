@@ -730,6 +730,21 @@ for my $case (
     write_windows_capture_rules( $name, $windows_capture_source, $altered );
 }
 
+my $preprocessor_guarded_detach = ProofRules::replace_in_native_function(
+    $windows_job_source, 'tm_retry_releases(void)',
+    '    while (tm_cleanup_pending && count < TM_DEFERRED_RETRY_LIMIT) {',
+    "#if 0\n    while (tm_cleanup_pending && count < TM_DEFERRED_RETRY_LIMIT) {"
+);
+$preprocessor_guarded_detach = ProofRules::replace_in_native_function(
+    $preprocessor_guarded_detach, 'tm_retry_releases(void)',
+    "    }\n    ReleaseSRWLockExclusive(&tm_cleanup_lock);",
+    "    }\n    ReleaseSRWLockExclusive(&tm_cleanup_lock);\n#endif"
+);
+write_windows_capture_rules(
+    'PreprocessorGuardedDeferredWindowsDetachLoop',
+    $windows_capture_source, $preprocessor_guarded_detach
+);
+
 for my $case (
     [
         ClearedWindowsPointerBeforeRelease => "if (released)\n            tm_clear_pointer(object, TM_PROCESS);",
