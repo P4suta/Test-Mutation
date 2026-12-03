@@ -404,7 +404,9 @@ for my $case (
     ],
     [ DroppedDeferredWindowsRetry          => 'incompleteDeferredRetryRetainsOwner' ],
     [ DroppedDeferredWindowsRetryHead      => 'incompleteDeferredRetryRetainsOwner' ],
+    [ MergedDeferredWindowsRetryElse       => 'incompleteDeferredRetryRetainsOwner' ],
     [ UncountedDeferredWindowsBatch        => 'deferredRetryLimitPlusOneLeavesOne' ],
+    [ SplitDeferredWindowsBatchIncrement   => 'deferredRetryLimitPlusOneLeavesOne' ],
     [ UnreachableDeferredWindowsBatchCount => 'deferredRetryLimitPlusOneLeavesOne' ],
     [
         UnreachableDeferredWindowsDetachLoop => 'deferredRetryLimitPlusOneLeavesOne',

@@ -43,6 +43,11 @@ subtest 'source-bound mutations resolve one structured scope' => sub {
         is $native_replacer->( $inside, 'target(void)', 'needle', 'changed' ),
           "static int target(void) { return changed; }\nstatic int later(void) { return needle; }\n",
           'the native replacer changes one fragment inside the resolved function';
+        my $camouflaged =
+          "const char *name = \"target(void)\";\n/* target(void) */\nstatic int target(void) { return needle; }\n";
+        is $native_replacer->( $camouflaged, 'target(void)', 'needle', 'changed' ),
+          "const char *name = \"target(void)\";\n/* target(void) */\nstatic int target(void) { return changed; }\n",
+          'native signatures inside comments and literals do not resolve a function';
     }
 
     my $xs_replacer = ProofRules->can('replace_in_xs_scope');
@@ -75,16 +80,41 @@ subtest 'native control skeleton markers cannot alias source text' => sub {
       'a source-authored marker fails closed';
 };
 
-subtest 'native compaction preserves literals while removing comments' => sub {
+subtest 'native preprocessing tokens have one canonical representation' => sub {
+    my $canonicalize = ProofRules->can('native_token_sequence');
+    ok $canonicalize, 'the proof rules expose native token canonicalization';
+    return unless $canonicalize;
+
     my $source = <<'NATIVE';
 const char *message = "/* retained */ // retained";
 char marker = '/';
 /* removed { target(void) { } */
-int value = 1; // removed
+int/**/value = 1; // removed
+L"wide"; u8"utf8"; U'x';
+++count; + +count;
+else retry; elseretry;
+1e+2 .5 0x1p-2
 NATIVE
-    is ProofRules::native_compact($source),
-      'constchar*message="/* retained */ // retained";charmarker=\'/\';intvalue=1;',
-      'native compaction is aware of quoted comment markers';
+    my $canonical =
+      'const char * message = "/* retained */ // retained" ; char marker = \'/\' ; int value = 1 ; '
+      . 'L"wide" ; u8"utf8" ; U\'x\' ; ++ count ; + + count ; else retry ; elseretry ; 1e+2 .5 0x1p-2';
+    is $canonicalize->($source), $canonical,
+      'canonical tokens preserve comments as separators, literals, numbers, and longest punctuators';
+    is $canonicalize->($canonical), $canonical, 'native token canonicalization is idempotent';
+    isnt $canonicalize->('++count;'), $canonicalize->('+ +count;'),
+      'one increment token differs from two addition tokens';
+    isnt $canonicalize->('else retry = process;'), $canonicalize->('elseretry = process;'),
+      'two identifiers differ from one combined identifier';
+    like dies { $canonicalize->("value\\\ncontinued") }, qr/line splicing/,
+      'unsupported backslash-newline input fails closed';
+    like dies { $canonicalize->('??=define VALUE 1') }, qr/trigraph/,
+      'unsupported trigraph input fails closed';
+
+    my $lex = ProofRules->can('_native_lex') or die 'missing native lexer';
+    my $tokens = $lex->('  alpha + beta')->{tokens};
+    is [ map { [ @{$_}{qw(text start end)} ] } @$tokens ],
+      [ [ 'alpha', 2, 7 ], [ '+', 8, 9 ], [ 'beta', 10, 14 ] ],
+      'native tokens retain their raw source offsets';
 };
 
 subtest 'the checked rules reject changes to the production decisions' => sub {
@@ -1246,12 +1276,24 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
       qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
       'dropping the first incomplete deferred owner reaches the formal rule';
 
+    my $merged_retry_else = ProofRules::build_merged_windows_retry_else($native);
+    like ProofRules::windows_capture_lean( $capture, $merged_retry_else, $xs ),
+      qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
+      'an independent elseretry assignment cannot satisfy the retry else branch';
+
     my $uncounted_retry = $native;
     $uncounted_retry =~ s/\+\+count;/count += 0;/
       or die 'missing deferred retry batch increment';
     like ProofRules::windows_capture_lean( $capture, $uncounted_retry, $xs ),
       qr/deferredRetryBatchIsBounded : Bool := false/,
       'an uncounted deferred retry reaches the formal rule';
+
+    my $split_retry_increment = $native;
+    $split_retry_increment =~ s/\+\+count;/+ +count;/
+      or die 'missing deferred retry batch increment';
+    like ProofRules::windows_capture_lean( $capture, $split_retry_increment, $xs ),
+      qr/deferredRetryBatchIsBounded : Bool := false/,
+      'two addition tokens cannot satisfy the deferred retry increment';
 
     my $unreachable_retry_count = $native;
     $unreachable_retry_count =~ s/\+\+count;/if (FALSE) ++count;/
@@ -1338,15 +1380,17 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
       qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
       'an unreachable decoy detach unlock reaches the formal rule';
 
-    my $forged_owner_skeleton = ProofRules::replace_in_native_function(
-        $native,
-        'tm_retry_releases(void)',
-        '    return error;',
-        "    return error;\n"
-          . "    __TM_OWNER_DETACH__ReleaseSRWLockExclusive(&tm_cleanup_lock);\n"
-          . "    process = batch;\n"
-          . "    __TM_PROCESS_RETRY____TM_RETRY_SPLICE__return error;"
-    );
+    my $build_forged_owner = ProofRules->can('build_forged_windows_owner_skeleton');
+    ok $build_forged_owner, 'the proof rules expose the valid forged skeleton builder';
+    my $forged_owner_skeleton = $build_forged_owner ? $build_forged_owner->($native) : $native;
+    like $forged_owner_skeleton,
+      qr/static VOID\n__TM_OWNER_DETACH__ReleaseSRWLockExclusive\(PSRWLOCK lock\)\n\{\n    ReleaseSRWLockExclusive\(lock\);\n\}/,
+      'the forged skeleton source declares a linked release wrapper';
+    like $forged_owner_skeleton, qr/static DWORD __TM_PROCESS_RETRY____TM_RETRY_SPLICE__returnerror;/,
+      'the forged skeleton source declares its combined scalar';
+    like $forged_owner_skeleton,
+      qr/    return error;\n    __TM_OWNER_DETACH__ReleaseSRWLockExclusive\(&tm_cleanup_lock\);\n    process = batch;\n    __TM_PROCESS_RETRY____TM_RETRY_SPLICE__returnerror;/,
+      'the forged tail ends with one combined identifier expression';
     like ProofRules::windows_capture_lean( $capture, $forged_owner_skeleton, $xs ),
       qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
       'source-authored skeleton markers cannot hide an early return';
@@ -1829,7 +1873,7 @@ subtest 'proofs have independent generated inputs' => sub {
           "$name remains separate from the other proof models";
     }
     for my $name (
-        qw(BoundedProcessCaptureRules AliasedCaptureObserverSnapshot UnboundedDescendantReapIteration UnboundedDescendantEintrRetry UnboundedDescendantProcRead UnboundedDescendantPidValidation UnboundedDescendantSignalIteration UncountedDescendantCleanupSignal DroppedDescendantCleanupSignalReport ResetCleanupCountAfterReap ResetCleanupCountAfterParse ResetCleanupCountBeforeResult EncodedUnverifiedCleanupAsZero ParsedUnknownCleanupAsZero AcceptedUnknownWithVerifiedCustody AcceptedNumericWithoutVerifiedCustody AcceptedOversizedCleanupRecord DroppedDescendantCleanupAccumulator SingleAttemptDescendantCleanup CleanupFailureExitsGuardian BlockingGuardianReleaseRetry PrecedingBlockingGuardianReleaseRetry UnclosedGuardianStatusBeforeRelease BlockingTerminalGuardianRetry SkippedTerminalDescendantCleanup TerminalExitBeforeDescendantDrain SingleAttemptTerminalGuardian TerminalCleanupBreaksBeforeDrain PrematureGroupStopBeforeRelease PrematureActiveRemoval OverRetainedCaptureRead GrowingCaptureBudget MissedCaptureOverflow RepeatedCaptureSignal UnrearmedCaptureSignal MisplacedCaptureSignalRearm PositiveCaptureGroup UnconfirmedCaptureGroup ReapedCaptureGroup ObservedExitAsActiveCapture LateCaptureRegistration StartupConfirmedChild StartupUnconfirmedGroup UnreapedStartupFailure PrematureSupervisorObservation MissingWorkerStatusStop MissingWorkerStatusChannel PrematureSupervisorReap UnwaitedWorkerStatus ReleasedSupervisorToken ReleaseFlagInitiallyTrue WallClockCaptureDeadline UnboundedCaptureCleanup UnboundedOwnershipHandshake BlockingCaptureReap IndependentStartupReapDeadline IndependentFinishReapDeadline IndependentActiveReapDeadline RegeneratedCapturePhaseDeadline ClosedControlAfterWorkerWait ParentDirectWorkerSignal LatchedFailedStartupStop EarlyEintrReapRetry UnboundedStartupObservation ReleasedWorkerBeforeOwnership MissingCaptureSubreaper BypassedDescendantCleanup StatusBeforeDescendantDrain GroupTargetedDescendantCleanup IncompleteDescendantDrain BlockingDescendantDrain WallClockDescendantDrain UnconfirmedCaptureSubreaper BoundedWindowsProcessCaptureRules OverRetainedWindowsRead GrowingWindowsBudget WallClockWindowsDeadline MissedWindowsOverflowEnd MissedWindowsDeadlineEnd MissedWindowsRootExitEnd UnboundedWindowsStreamCleanup RootOnlyWindowsJobStop MissingExtendedStartupInfo RetrylessWindowsJobStop MissingWindowsCompletionEvent UnboundedWindowsCallbackWait BlockingWindowsOverlappedObservation UnboundedWindowsEventWait PerStreamWindowsReleaseDeadline FreedFailedWindowsUnregister FreedFailedWindowsStreamQuiesce MissingWindowsCaptureSuccessRelease MissingWindowsCaptureFailureRelease ReplacedWindowsCapturePrimaryFailure ClosedPendingWindowsUnregisterEvent ClosedEarlyWindowsUnregisterEvent UnreportedWindowsNativeRelease IgnoredWindowsStopReleaseFailure IgnoredWindowsUnregisterReleaseFailure IgnoredWindowsStreamReleaseFailure ClearedWindowsPointerBeforeRelease UnconditionallyClearedWindowsPointer DroppedDeferredWindowsOwner DroppedDeferredWindowsRetry DroppedDeferredWindowsRetryHead UncountedDeferredWindowsBatch UnreachableDeferredWindowsBatchCount ZeroDeferredWindowsBatchLimit MissingDeferredWindowsRetryBoundary DuplicateDeferredWindowsOwner ResetDeferredWindowsOwner DroppedDeferredWindowsQueueHead ClobberedWindowsCleanupWarningException InterruptedWindowsCaptureFailure MissingNewPortDeferredRetry MissingLaunchDeferredRetry MissingPortDestroyDeferredRetry UnreachableNewPortDeferredRetry UnreachableLaunchDeferredRetry UnreachablePortDestroyDeferredRetry DroppedWindowsProcessPortOwner BreakawayWindowsJob)
+        qw(BoundedProcessCaptureRules AliasedCaptureObserverSnapshot UnboundedDescendantReapIteration UnboundedDescendantEintrRetry UnboundedDescendantProcRead UnboundedDescendantPidValidation UnboundedDescendantSignalIteration UncountedDescendantCleanupSignal DroppedDescendantCleanupSignalReport ResetCleanupCountAfterReap ResetCleanupCountAfterParse ResetCleanupCountBeforeResult EncodedUnverifiedCleanupAsZero ParsedUnknownCleanupAsZero AcceptedUnknownWithVerifiedCustody AcceptedNumericWithoutVerifiedCustody AcceptedOversizedCleanupRecord DroppedDescendantCleanupAccumulator SingleAttemptDescendantCleanup CleanupFailureExitsGuardian BlockingGuardianReleaseRetry PrecedingBlockingGuardianReleaseRetry UnclosedGuardianStatusBeforeRelease BlockingTerminalGuardianRetry SkippedTerminalDescendantCleanup TerminalExitBeforeDescendantDrain SingleAttemptTerminalGuardian TerminalCleanupBreaksBeforeDrain PrematureGroupStopBeforeRelease PrematureActiveRemoval OverRetainedCaptureRead GrowingCaptureBudget MissedCaptureOverflow RepeatedCaptureSignal UnrearmedCaptureSignal MisplacedCaptureSignalRearm PositiveCaptureGroup UnconfirmedCaptureGroup ReapedCaptureGroup ObservedExitAsActiveCapture LateCaptureRegistration StartupConfirmedChild StartupUnconfirmedGroup UnreapedStartupFailure PrematureSupervisorObservation MissingWorkerStatusStop MissingWorkerStatusChannel PrematureSupervisorReap UnwaitedWorkerStatus ReleasedSupervisorToken ReleaseFlagInitiallyTrue WallClockCaptureDeadline UnboundedCaptureCleanup UnboundedOwnershipHandshake BlockingCaptureReap IndependentStartupReapDeadline IndependentFinishReapDeadline IndependentActiveReapDeadline RegeneratedCapturePhaseDeadline ClosedControlAfterWorkerWait ParentDirectWorkerSignal LatchedFailedStartupStop EarlyEintrReapRetry UnboundedStartupObservation ReleasedWorkerBeforeOwnership MissingCaptureSubreaper BypassedDescendantCleanup StatusBeforeDescendantDrain GroupTargetedDescendantCleanup IncompleteDescendantDrain BlockingDescendantDrain WallClockDescendantDrain UnconfirmedCaptureSubreaper BoundedWindowsProcessCaptureRules OverRetainedWindowsRead GrowingWindowsBudget WallClockWindowsDeadline MissedWindowsOverflowEnd MissedWindowsDeadlineEnd MissedWindowsRootExitEnd UnboundedWindowsStreamCleanup RootOnlyWindowsJobStop MissingExtendedStartupInfo RetrylessWindowsJobStop MissingWindowsCompletionEvent UnboundedWindowsCallbackWait BlockingWindowsOverlappedObservation UnboundedWindowsEventWait PerStreamWindowsReleaseDeadline FreedFailedWindowsUnregister FreedFailedWindowsStreamQuiesce MissingWindowsCaptureSuccessRelease MissingWindowsCaptureFailureRelease ReplacedWindowsCapturePrimaryFailure ClosedPendingWindowsUnregisterEvent ClosedEarlyWindowsUnregisterEvent UnreportedWindowsNativeRelease IgnoredWindowsStopReleaseFailure IgnoredWindowsUnregisterReleaseFailure IgnoredWindowsStreamReleaseFailure ClearedWindowsPointerBeforeRelease UnconditionallyClearedWindowsPointer DroppedDeferredWindowsOwner DroppedDeferredWindowsRetry DroppedDeferredWindowsRetryHead MergedDeferredWindowsRetryElse UncountedDeferredWindowsBatch SplitDeferredWindowsBatchIncrement UnreachableDeferredWindowsBatchCount ZeroDeferredWindowsBatchLimit MissingDeferredWindowsRetryBoundary DuplicateDeferredWindowsOwner ResetDeferredWindowsOwner DroppedDeferredWindowsQueueHead ClobberedWindowsCleanupWarningException InterruptedWindowsCaptureFailure MissingNewPortDeferredRetry MissingLaunchDeferredRetry MissingPortDestroyDeferredRetry UnreachableNewPortDeferredRetry UnreachableLaunchDeferredRetry UnreachablePortDestroyDeferredRetry DroppedWindowsProcessPortOwner BreakawayWindowsJob)
       )
     {
         my $path = "$directory/$name.lean";
@@ -1873,7 +1917,7 @@ subtest 'proofs have independent generated inputs' => sub {
         is $dispatch_count{$variant} || 0, 1, "$variant has one exact checker dispatch";
     }
     for my $variant (
-        qw(UnboundedLostWakeObservation PrecedingUnboundedLostWakeObservation TerminalExitBeforeDescendantDrain BlockingGuardianReleaseRetry PrecedingBlockingGuardianReleaseRetry GuardianReleaseFailureEscapesRetry UnclosedGuardianStatusBeforeRelease BlockingTerminalGuardianRetry SingleAttemptTerminalGuardian TerminalCleanupBreaksBeforeDrain TerminalDrainFailureEscapesRetry DroppedDeferredWindowsRetry DroppedDeferredWindowsRetryHead UnreachableDeferredWindowsDetachLoop UnreachableDeferredWindowsDetachLock EarlyReleasedDeferredWindowsDetachLock EarlyReturnBeforeDeferredWindowsDetachLock NestedReturnBeforeDeferredWindowsDetachLock GotoBeforeDeferredWindowsDetachLock InfiniteLoopBeforeDeferredWindowsDetachLock EarlyReturnAfterDeferredWindowsDetachLock DecoyDeferredWindowsDetachUnlock ForgedDeferredWindowsOwnerSkeleton DroppedDetachedWindowsBatch PreprocessorGuardedDeferredWindowsDetachLoop MacroRedefinedDeferredWindowsLock GloballyRedefinedDeferredWindowsLock UnexpectedDeferredWindowsMacro DuplicateDeferredWindowsMacro UnreachableDeferredWindowsRetrySplice EarlyReturnBeforeDeferredWindowsRetrySplice NestedReturnBeforeDeferredWindowsRetrySplice ProcessExitBeforeDeferredWindowsRetrySplice ClobberedDeferredWindowsRetryHead MisplacedDeferredWindowsRetrySplice UnreachableDeferredWindowsRetryAppend)
+        qw(UnboundedLostWakeObservation PrecedingUnboundedLostWakeObservation TerminalExitBeforeDescendantDrain BlockingGuardianReleaseRetry PrecedingBlockingGuardianReleaseRetry GuardianReleaseFailureEscapesRetry UnclosedGuardianStatusBeforeRelease BlockingTerminalGuardianRetry SingleAttemptTerminalGuardian TerminalCleanupBreaksBeforeDrain TerminalDrainFailureEscapesRetry DroppedDeferredWindowsRetry DroppedDeferredWindowsRetryHead MergedDeferredWindowsRetryElse SplitDeferredWindowsBatchIncrement UnreachableDeferredWindowsDetachLoop UnreachableDeferredWindowsDetachLock EarlyReleasedDeferredWindowsDetachLock EarlyReturnBeforeDeferredWindowsDetachLock NestedReturnBeforeDeferredWindowsDetachLock GotoBeforeDeferredWindowsDetachLock InfiniteLoopBeforeDeferredWindowsDetachLock EarlyReturnAfterDeferredWindowsDetachLock DecoyDeferredWindowsDetachUnlock ForgedDeferredWindowsOwnerSkeleton DroppedDetachedWindowsBatch PreprocessorGuardedDeferredWindowsDetachLoop MacroRedefinedDeferredWindowsLock GloballyRedefinedDeferredWindowsLock UnexpectedDeferredWindowsMacro DuplicateDeferredWindowsMacro UnreachableDeferredWindowsRetrySplice EarlyReturnBeforeDeferredWindowsRetrySplice NestedReturnBeforeDeferredWindowsRetrySplice ProcessExitBeforeDeferredWindowsRetrySplice ClobberedDeferredWindowsRetryHead MisplacedDeferredWindowsRetrySplice UnreachableDeferredWindowsRetryAppend)
       )
     {
         is $dispatch_count{$variant} || 0, 1, "$variant remains an exact required checker dispatch";

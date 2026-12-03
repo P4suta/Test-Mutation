@@ -690,6 +690,10 @@ for my $case (
         'count += 0;', 'tm_retry_releases(void)'
     ],
     [
+        SplitDeferredWindowsBatchIncrement => '++count;',
+        '+ +count;', 'tm_retry_releases(void)'
+    ],
+    [
         UnreachableDeferredWindowsBatchCount => '++count;',
         'if (FALSE) ++count;', 'tm_retry_releases(void)'
     ],
@@ -730,14 +734,6 @@ for my $case (
         DecoyDeferredWindowsDetachUnlock => "    ReleaseSRWLockExclusive(&tm_cleanup_lock);\n\n    process = batch;",
         "    ReleaseSRWLockExclusive(&tm_cleanup_lock);\n    return error;\n"
           . "    ReleaseSRWLockExclusive(&tm_cleanup_lock);\n\n    process = batch;",
-        'tm_retry_releases(void)'
-    ],
-    [
-        ForgedDeferredWindowsOwnerSkeleton => '    return error;',
-        "    return error;\n"
-          . "    __TM_OWNER_DETACH__ReleaseSRWLockExclusive(&tm_cleanup_lock);\n"
-          . "    process = batch;\n"
-          . "    __TM_PROCESS_RETRY____TM_RETRY_SPLICE__return error;",
         'tm_retry_releases(void)'
     ],
     [
@@ -798,6 +794,11 @@ for my $case (
       : altered_windows_source( $name, $windows_job_source, $before, $after );
     write_windows_capture_rules( $name, $windows_capture_source, $altered );
 }
+
+write_windows_capture_rules( 'ForgedDeferredWindowsOwnerSkeleton', $windows_capture_source,
+    ProofRules::build_forged_windows_owner_skeleton($windows_job_source) );
+write_windows_capture_rules( 'MergedDeferredWindowsRetryElse', $windows_capture_source,
+    ProofRules::build_merged_windows_retry_else($windows_job_source) );
 
 my $goto_before_detach = ProofRules::replace_in_native_function(
     $windows_job_source, 'tm_retry_releases(void)',

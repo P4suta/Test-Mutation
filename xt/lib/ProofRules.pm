@@ -227,6 +227,46 @@ sub replace_in_native_function ( $source, $signature, $before, $after ) {
     return _replace_once_in_range( $source, $start, $end, $signature, $before, $after );
 }
 
+sub build_forged_windows_owner_skeleton ($source) {
+    my $signature = "static DWORD\ntm_retry_releases(void)";
+    my $support   = <<'NATIVE';
+static VOID
+__TM_OWNER_DETACH__ReleaseSRWLockExclusive(PSRWLOCK lock)
+{
+    ReleaseSRWLockExclusive(lock);
+}
+
+static DWORD __TM_PROCESS_RETRY____TM_RETRY_SPLICE__returnerror;
+
+NATIVE
+    my $with_support =
+      _replace_once_in_range( $source, 0, length($source), 'tm_retry_releases(void)', $signature,
+        $support . $signature );
+    return replace_in_native_function(
+        $with_support,
+        'tm_retry_releases(void)',
+        '    return error;',
+        "    return error;\n"
+          . "    __TM_OWNER_DETACH__ReleaseSRWLockExclusive(&tm_cleanup_lock);\n"
+          . "    process = batch;\n"
+          . "    __TM_PROCESS_RETRY____TM_RETRY_SPLICE__returnerror;"
+    );
+}
+
+sub build_merged_windows_retry_else ($source) {
+    my $with_global = _replace_once_in_range(
+        $source, 0, length($source), 'tm_retry_releases(void)',
+        'static tm_process *tm_cleanup_pending_tail;',
+        "static tm_process *tm_cleanup_pending_tail;\nstatic tm_process *elseretry;"
+    );
+    return replace_in_native_function(
+        $with_global,
+        'tm_retry_releases(void)',
+        "            else\n                retry = process;",
+        '            elseretry = process;'
+    );
+}
+
 sub _line_match_offsets ( $source, $line ) {
     my @offset;
     while ( $source =~ /^\Q$line\E[\t ]*$/gm ) {
