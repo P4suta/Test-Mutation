@@ -78,7 +78,7 @@ verify_axioms( 'Contracts', 'Measurement',
 capture_rules('BoundedProcessCaptureRules');
 checked('BoundedProcessCapture');
 verify_axioms( 'BoundedProcessCaptureContracts', 'BoundedProcessCapture',
-    qw(sharedBudgetConserved retainedBytesWithinBudget discardedReadReportsOverflow overflowStopsRetention stableSignalObservationDeliversOnce clearedSignalObservationRearms observerUsesDetachedSnapshot unconfirmedCaptureHasNoSignalTarget reapedCaptureHasNoSignalTarget observedExitHasNoCleanupTarget stopTargetsOwnedGroup confirmedStartupTargetsOwnedGroup unconfirmedStartupTargetsExactSupervisor startupRegistersBeforeSignals failedStartupReapsSupervisor deadlinesUseMonotonicTime cleanupDrainHasFiniteBound startupHandshakeHasFiniteWait boundedReapUsesNonblockingPolling boundedReapUsesMonotonicTime interruptedReapStillChecksDeadline startupObservationUsesSharedDeadline startupSignalFailureRemainsRetryable startupFailureUsesSharedDeadline capturePhasesShareOperationDeadline finishUsesSharedDeadline activeExitUsesSharedDeadline everyCleanupPathUsesBoundedReap registeredStartupBeginsSupervision workerStatusPreservesLifetimeToken workerStatusStartsGroupStop groupStopPrecedesSupervisorReap descendantCleanupRetainsControlReader workerSignalsRequireSupervisorMediation groupOnlyStopMissesDetachedDescendant adoptedDescendantIsDirectChild drainedCustodyHasNoDirectChild ownershipConfirmationStartsWorker treeStopRequestsSupervisor treeStopDrainsDescendants descendantReapIterationsStayBounded descendantEintrRetriesStayBounded descendantProcReadsStayBounded descendantPidValidationStaysBounded descendantSignalIterationsStayBounded descendantDrainPublishesStatus treeStatusPrecedesSupervisorReap)
+    qw(sharedBudgetConserved retainedBytesWithinBudget discardedReadReportsOverflow overflowStopsRetention stableSignalObservationDeliversOnce clearedSignalObservationRearms observerUsesDetachedSnapshot unconfirmedCaptureHasNoSignalTarget reapedCaptureHasNoSignalTarget observedExitHasNoCleanupTarget stopTargetsOwnedGroup confirmedStartupTargetsOwnedGroup unconfirmedStartupTargetsExactSupervisor startupRegistersBeforeSignals failedStartupReapsSupervisor deadlinesUseMonotonicTime cleanupDrainHasFiniteBound startupHandshakeHasFiniteWait boundedReapUsesNonblockingPolling boundedReapUsesMonotonicTime interruptedReapStillChecksDeadline startupObservationUsesSharedDeadline startupSignalFailureRemainsRetryable startupFailureUsesSharedDeadline capturePhasesShareOperationDeadline finishUsesSharedDeadline activeExitUsesSharedDeadline everyCleanupPathUsesBoundedReap registeredStartupBeginsSupervision workerStatusPreservesLifetimeToken workerStatusStartsGroupStop groupStopPrecedesSupervisorReap descendantCleanupRetainsControlReader workerSignalsRequireSupervisorMediation descendantCleanupSignalCountPreserved zeroReportedDescendantCleanupSignalsMeansNoIntervention groupOnlyStopMissesDetachedDescendant adoptedDescendantIsDirectChild drainedCustodyHasNoDirectChild ownershipConfirmationStartsWorker treeStopRequestsSupervisor treeStopDrainsDescendants descendantReapIterationsStayBounded descendantEintrRetriesStayBounded descendantProcReadsStayBounded descendantPidValidationStaysBounded descendantSignalIterationsStayBounded descendantDrainPublishesStatus treeStatusPrecedesSupervisorReap)
 );
 windows_capture_rules('BoundedWindowsProcessCaptureRules');
 checked('BoundedWindowsProcessCapture');
@@ -204,11 +204,21 @@ for my $case (
     [ MissingCaptureSubreaper         => 'treeStopRequestsSupervisor' ],
     [ BypassedDescendantCleanup       => 'treeStopDrainsDescendants' ],
     [
-        StatusBeforeDescendantDrain => 'treeStopDrainsDescendants',
+        UncountedDescendantCleanupSignal => 'descendantCleanupSignalCountPreserved',
+        'zeroReportedDescendantCleanupSignalsMeansNoIntervention', 'treeStopDrainsDescendants'
+    ],
+    [
+        DroppedDescendantCleanupSignalReport => 'descendantCleanupSignalCountPreserved',
+        'zeroReportedDescendantCleanupSignalsMeansNoIntervention', 'descendantDrainPublishesStatus'
+    ],
+    [
+        StatusBeforeDescendantDrain => 'descendantCleanupSignalCountPreserved',
+        'treeStopDrainsDescendants',
         'descendantDrainPublishesStatus', 'descendantCleanupRetainsControlReader'
     ],
     [
-        GroupTargetedDescendantCleanup => 'treeStopDrainsDescendants',
+        GroupTargetedDescendantCleanup => 'descendantCleanupSignalCountPreserved',
+        'treeStopDrainsDescendants',
         'descendantSignalIterationsStayBounded'
     ],
     [ IncompleteDescendantDrain   => 'treeStopDrainsDescendants' ],

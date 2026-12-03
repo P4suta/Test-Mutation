@@ -132,6 +132,12 @@ example : controlReaderCoversDescendantCleanup = true :=
 example : rootSignalsUseSupervisorChannel = true :=
   workerSignalsRequireSupervisorMediation
 
+example (actual : Nat) : reportedDescendantCleanupSignals actual = some actual :=
+  descendantCleanupSignalCountPreserved actual
+
+example (actual : Nat) (reported : reportedDescendantCleanupSignals actual = some 0) : actual = 0 :=
+  zeroReportedDescendantCleanupSignalsMeansNoIntervention actual reported
+
 example :
     let supervisor : ProcessNode := ⟨10, 10, 1⟩
     let detached : ProcessNode := ⟨12, 12, 10⟩
@@ -210,6 +216,8 @@ example : treeStep .statusPublished = .supervisorReaped :=
 #print axioms BoundedProcessCapture.groupStopPrecedesSupervisorReap
 #print axioms BoundedProcessCapture.descendantCleanupRetainsControlReader
 #print axioms BoundedProcessCapture.workerSignalsRequireSupervisorMediation
+#print axioms BoundedProcessCapture.descendantCleanupSignalCountPreserved
+#print axioms BoundedProcessCapture.zeroReportedDescendantCleanupSignalsMeansNoIntervention
 #print axioms BoundedProcessCapture.groupOnlyStopMissesDetachedDescendant
 #print axioms BoundedProcessCapture.adoptedDescendantIsDirectChild
 #print axioms BoundedProcessCapture.drainedCustodyHasNoDirectChild

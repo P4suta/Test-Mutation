@@ -264,6 +264,26 @@ theorem descendantCleanupRetainsControlReader : controlReaderCoversDescendantCle
 theorem workerSignalsRequireSupervisorMediation : rootSignalsUseSupervisorChannel = true := by
   simp [rootSignalsUseSupervisorChannel]
 
+def reportedDescendantCleanupSignals (actual : Nat) : Option Nat :=
+  if descendantCleanupSignalsCounted &&
+      statusPublishedAfterDescendantDrain &&
+      descendantCleanupSignalsPreserved then
+    some actual
+  else
+    none
+
+theorem descendantCleanupSignalCountPreserved (actual : Nat) :
+    reportedDescendantCleanupSignals actual = some actual := by
+  simp [reportedDescendantCleanupSignals, descendantCleanupSignalsCounted,
+    statusPublishedAfterDescendantDrain, descendantCleanupSignalsPreserved]
+
+theorem zeroReportedDescendantCleanupSignalsMeansNoIntervention
+    (actual : Nat)
+    (reported : reportedDescendantCleanupSignals actual = some 0) :
+    actual = 0 := by
+  rw [descendantCleanupSignalCountPreserved actual] at reported
+  exact Option.some.inj reported
+
 inductive TreePhase where
   | ownershipPending
   | workerRunning
@@ -289,12 +309,15 @@ def treeStep : TreePhase → TreePhase
           descendantDrainUsesNonblockingWait && descendantDrainUsesMonotonicDeadline &&
           descendantReapIterationChecksDeadline && descendantEintrRetryChecksDeadline &&
           descendantProcReadIterationChecksDeadline && descendantPidValidationChecksDeadline &&
-          descendantSignalIterationChecksDeadline then
+          descendantSignalIterationChecksDeadline && descendantCleanupSignalsCounted then
         .descendantsDrained
       else
         .failed
   | .descendantsDrained =>
-      if statusPublishedAfterDescendantDrain then .statusPublished else .failed
+      if statusPublishedAfterDescendantDrain && descendantCleanupSignalsPreserved then
+        .statusPublished
+      else
+        .failed
   | .statusPublished =>
       if supervisorReapedAfterGroupStop then .supervisorReaped else .failed
   | .supervisorReaped => .supervisorReaped
@@ -313,7 +336,7 @@ theorem treeStopDrainsDescendants : treeStep .stopRequested = .descendantsDraine
     descendantDrainUsesNonblockingWait, descendantDrainUsesMonotonicDeadline,
     descendantReapIterationChecksDeadline, descendantEintrRetryChecksDeadline,
     descendantProcReadIterationChecksDeadline, descendantPidValidationChecksDeadline,
-    descendantSignalIterationChecksDeadline]
+    descendantSignalIterationChecksDeadline, descendantCleanupSignalsCounted]
 
 theorem descendantReapIterationsStayBounded : descendantReapIterationChecksDeadline = true := by
   simp [descendantReapIterationChecksDeadline]
@@ -331,7 +354,7 @@ theorem descendantSignalIterationsStayBounded : descendantSignalIterationChecksD
   simp [descendantSignalIterationChecksDeadline]
 
 theorem descendantDrainPublishesStatus : treeStep .descendantsDrained = .statusPublished := by
-  simp [treeStep, statusPublishedAfterDescendantDrain]
+  simp [treeStep, statusPublishedAfterDescendantDrain, descendantCleanupSignalsPreserved]
 
 theorem treeStatusPrecedesSupervisorReap : treeStep .statusPublished = .supervisorReaped := by
   simp [treeStep, supervisorReapedAfterGroupStop]
