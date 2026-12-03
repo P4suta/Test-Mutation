@@ -407,7 +407,13 @@ for my $case (
     [ UncountedDeferredWindowsBatch        => 'deferredRetryLimitPlusOneLeavesOne' ],
     [ UnreachableDeferredWindowsBatchCount => 'deferredRetryLimitPlusOneLeavesOne' ],
     [ UnreachableDeferredWindowsDetachLoop => 'deferredRetryLimitPlusOneLeavesOne' ],
+    [ UnreachableDeferredWindowsDetachLock => 'deferredRetryLimitPlusOneLeavesOne' ],
+    [ EarlyReleasedDeferredWindowsDetachLock => 'deferredRetryLimitPlusOneLeavesOne' ],
     [ PreprocessorGuardedDeferredWindowsDetachLoop => 'deferredRetryLimitPlusOneLeavesOne' ],
+    [
+        MacroRedefinedDeferredWindowsLock => 'incompleteDeferredRetryRetainsOwner',
+        'deferredRetryLimitPlusOneLeavesOne', 'deferredCleanupPreservesExclusiveOwnership'
+    ],
     [ ZeroDeferredWindowsBatchLimit        => 'deferredRetryLimitIsPositive' ],
     [
         MissingDeferredWindowsRetryBoundary => 'lifecycleBoundariesRetryDeferredCleanup',
@@ -424,6 +430,7 @@ for my $case (
     [ DroppedDeferredWindowsQueueHead => 'incompleteDeferredRetryRetainsOwner' ],
     [ UnreachableDeferredWindowsRetrySplice => 'incompleteDeferredRetryRetainsOwner' ],
     [ MisplacedDeferredWindowsRetrySplice => 'incompleteDeferredRetryRetainsOwner' ],
+    [ UnreachableDeferredWindowsRetryAppend => 'incompleteDeferredRetryRetainsOwner' ],
     [
         ClobberedWindowsCleanupWarningException => 'cleanupWarningPreservesPrimaryException',
         'captureFailureReleasesNativeOwner', 'captureFailurePreservesPrimaryError'

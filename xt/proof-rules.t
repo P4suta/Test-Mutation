@@ -1239,6 +1239,22 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
       qr/deferredRetryBatchIsBounded : Bool := false/,
       'an unreachable deferred detach loop reaches the formal rule';
 
+    my $unreachable_detach_lock = $native;
+    $unreachable_detach_lock =~
+      s/(size_t count = 0;\n\n    )(AcquireSRWLockExclusive\(&tm_cleanup_lock\);)/$1if (FALSE)\n        $2/
+      or die 'missing deferred retry detach lock';
+    like ProofRules::windows_capture_lean( $capture, $unreachable_detach_lock, $xs ),
+      qr/deferredRetryBatchIsBounded : Bool := false/,
+      'an unreachable deferred detach lock reaches the formal rule';
+
+    my $early_released_detach_lock = $native;
+    $early_released_detach_lock =~
+      s/(size_t count = 0;\n\n    AcquireSRWLockExclusive\(&tm_cleanup_lock\);)/$1\n    ReleaseSRWLockExclusive(&tm_cleanup_lock);/
+      or die 'missing deferred retry detach lock';
+    like ProofRules::windows_capture_lean( $capture, $early_released_detach_lock, $xs ),
+      qr/deferredRetryBatchIsBounded : Bool := false/,
+      'an early deferred detach unlock reaches the formal rule';
+
     my $preprocessor_guarded_detach = $native;
     $preprocessor_guarded_detach =~
       s/(    while \(tm_cleanup_pending && count < TM_DEFERRED_RETRY_LIMIT\) \{)/#if 0\n$1/
@@ -1249,6 +1265,14 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
     like ProofRules::windows_capture_lean( $capture, $preprocessor_guarded_detach, $xs ),
       qr/deferredRetryBatchIsBounded : Bool := false/,
       'a preprocessor-guarded deferred detach loop reaches the formal rule';
+
+    my $macro_redefined_lock = $native;
+    $macro_redefined_lock =~
+      s/(    size_t count = 0;)/$1\n#define AcquireSRWLockExclusive(lock) ((void)0)\n    ;/
+      or die 'missing deferred retry counter';
+    like ProofRules::windows_capture_lean( $capture, $macro_redefined_lock, $xs ),
+      qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
+      'a redefined deferred retry lock reaches the formal rule';
 
     my $zero_retry_limit = $native;
     $zero_retry_limit =~ s/#define TM_DEFERRED_RETRY_LIMIT 32/#define TM_DEFERRED_RETRY_LIMIT 0/
@@ -1317,6 +1341,13 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
     like ProofRules::windows_capture_lean( $capture, $misplaced_retry_splice, $xs ),
       qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
       'a retry splice outside its retry guard reaches the formal rule';
+
+    my $unreachable_retry_append = $native;
+    $unreachable_retry_append =~ s/(if \(!released\) \{)/if (FALSE)\n        $1/
+      or die 'missing failed deferred retry append';
+    like ProofRules::windows_capture_lean( $capture, $unreachable_retry_append, $xs ),
+      qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
+      'an unreachable failed retry append reaches the formal rule';
 
     my $clobbered_exception = $xs;
     $clobbered_exception =~ s/PerlIO_printf\(Perl_error_log,/warn(/
@@ -1690,29 +1721,23 @@ subtest 'proofs have independent generated inputs' => sub {
         next if !defined $variant || $baseline{$variant};
         is $dispatch_count{$variant} || 0, 1, "$variant has one exact checker dispatch";
     }
+    for my $variant (
+        qw(UnboundedLostWakeObservation PrecedingUnboundedLostWakeObservation TerminalExitBeforeDescendantDrain BlockingGuardianReleaseRetry PrecedingBlockingGuardianReleaseRetry GuardianReleaseFailureEscapesRetry UnclosedGuardianStatusBeforeRelease BlockingTerminalGuardianRetry SingleAttemptTerminalGuardian TerminalCleanupBreaksBeforeDrain TerminalDrainFailureEscapesRetry DroppedDeferredWindowsRetry DroppedDeferredWindowsRetryHead UnreachableDeferredWindowsDetachLoop UnreachableDeferredWindowsDetachLock EarlyReleasedDeferredWindowsDetachLock PreprocessorGuardedDeferredWindowsDetachLoop MacroRedefinedDeferredWindowsLock UnreachableDeferredWindowsRetrySplice MisplacedDeferredWindowsRetrySplice UnreachableDeferredWindowsRetryAppend)
+      )
+    {
+        is $dispatch_count{$variant} || 0, 1, "$variant remains an exact required checker dispatch";
+    }
     like $checker, qr/BoundedProcessCaptureRules/,            'the checker compiles the independent source rules';
     like $checker, qr/BoundedProcessCaptureContracts/,        'the checker replays the independent contracts';
     like $checker, qr/BoundedWindowsProcessCaptureRules/,     'the checker compiles the Windows source rules';
     like $checker, qr/BoundedWindowsProcessCaptureContracts/, 'the checker replays the Windows contracts';
     like $checker, qr/MissingExtendedStartupInfo/,            'the checker rejects an inactive creation attribute list';
     like $checker, qr/BlockingReadinessRead/,                 'the checker rejects a blocking readiness read';
-    like $checker, qr/UnboundedLostWakeObservation/,          'the checker rejects an unbounded lost-wake wait';
-    like $checker, qr/PrecedingUnboundedLostWakeObservation/,
-      'the checker rejects an unbounded wait before the bounded lost-wake wait';
     like $checker, qr/RepeatedCaptureSignal/,             'the checker rejects repeated stable signal requests';
     like $checker, qr/UnrearmedCaptureSignal/,            'the checker rejects a signal request that cannot rearm';
     like $checker, qr/MisplacedCaptureSignalRearm/,       'the checker rejects a misplaced signal rearm';
     like $checker, qr/ObservedExitAsActiveCapture/,       'the checker rejects a reaped supervisor as active';
     like $checker, qr/ReleaseFlagInitiallyTrue/,          'the checker requires observed guardian release';
-    like $checker, qr/TerminalExitBeforeDescendantDrain/, 'the checker rejects an undrained guardian exit';
-    like $checker, qr/BlockingGuardianReleaseRetry/,      'the checker rejects a blocking release retry wait';
-    like $checker, qr/PrecedingBlockingGuardianReleaseRetry/,
-      'the checker rejects a blocking operation before the release backoff';
-    like $checker, qr/UnclosedGuardianStatusBeforeRelease/,
-      'the checker requires status closure before the release wait';
-    like $checker, qr/BlockingTerminalGuardianRetry/,          'the checker rejects a blocking guardian retry wait';
-    like $checker, qr/SingleAttemptTerminalGuardian/,          'the checker requires repeated terminal drainage';
-    like $checker, qr/TerminalCleanupBreaksBeforeDrain/,       'the checker rejects an inverted drain exit guard';
     like $checker, qr/RegeneratedCapturePhaseDeadline/,        'the checker rejects a per-phase deadline';
     like $checker, qr/ClosedControlAfterWorkerWait/,           'the checker rejects an early control-reader close';
     like $checker, qr/ParentDirectWorkerSignal/,               'the checker rejects direct parent worker signaling';
@@ -1736,8 +1761,6 @@ subtest 'proofs have independent generated inputs' => sub {
     like $checker, qr/ClearedWindowsPointerBeforeRelease/,     'the checker retains an unreleased Perl pointer';
     like $checker, qr/UnconditionallyClearedWindowsPointer/,   'the checker rejects an unconditional pointer clear';
     like $checker, qr/DroppedDeferredWindowsOwner/,            'the checker transfers incomplete destructor ownership';
-    like $checker, qr/DroppedDeferredWindowsRetry/,            'the checker retains failed deferred cleanup';
-    like $checker, qr/DroppedDeferredWindowsRetryHead/,        'the checker retains the first failed deferred cleanup';
     like $checker, qr/UncountedDeferredWindowsBatch/,          'the checker enforces the deferred retry batch limit';
     like $checker, qr/UnreachableDeferredWindowsBatchCount/, 'the checker rejects an unreachable deferred retry count';
     like $checker, qr/ZeroDeferredWindowsBatchLimit/,        'the checker requires a positive deferred retry limit';
