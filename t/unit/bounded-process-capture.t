@@ -76,6 +76,34 @@ subtest 'the supervisor reports descendant cleanup interventions' => sub {
       'the parent distinguishes supervisor cleanup from worker-owned cleanup';
 };
 
+subtest 'the status record commits worker status and cleanup signals together' => sub {
+    pipe my $status, my $writer or die "create partial status pipe: $!\n";
+    my $ready = IO::Select->new($status);
+    my $state = { status_bytes => q{} };
+    syswrite $writer, "0\t" or die "write partial worker status: $!\n";
+    is BoundedProcessCapture->can('_capture_status')->( $ready, $status, $state ), 0,
+      'a partial record publishes neither value';
+    is $state, { status_bytes => "0\t" }, 'the partial record remains private';
+    syswrite $writer, "2\n" or die "finish worker status: $!\n";
+    is BoundedProcessCapture->can('_capture_status')->( $ready, $status, $state ), 1,
+      'the complete record publishes both values';
+    is $state,
+      { status_bytes => "0\t2\n", worker_status => 0, descendant_cleanup_signals => 2 },
+      'the parser preserves the cleanup signal count';
+    close $writer or die "close partial status writer: $!\n";
+};
+
+subtest 'a worker-only status record cannot claim zero cleanup intervention' => sub {
+    pipe my $status, my $writer or die "create incomplete status pipe: $!\n";
+    syswrite $writer, "0\n" or die "write incomplete worker status: $!\n";
+    close $writer or die "close incomplete status writer: $!\n";
+    my $error = dies {
+        BoundedProcessCapture->can('_capture_status')->( IO::Select->new($status), $status, { status_bytes => q{} } );
+    };
+    like $error, qr/invalid captured worker status/, 'a missing cleanup count fails closed';
+    close $status or die "close incomplete status reader: $!\n" if defined fileno $status;
+};
+
 subtest 'both streams drain while the child is running' => sub {
     my $chunk = 4096;
     my $count = 64;
