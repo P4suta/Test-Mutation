@@ -394,12 +394,16 @@ for my $case (
         'if (1) {', '_drain_descendants'
     ],
     [
-        CleanupFailureExitsGuardian => 'Time::HiRes::sleep(0.005);',
-        'POSIX::_exit(125);', '_retain_descendant_custody'
+        CleanupFailureExitsGuardian => "last if \$drained;\n        Time::HiRes::sleep(0.005);",
+        "last if \$drained;\n        POSIX::_exit(125);", '_retain_descendant_custody'
     ],
     [
-        BlockingTerminalGuardianRetry => 'Time::HiRes::sleep(0.005);',
-        'POSIX::pause();', '_retain_descendant_custody'
+        BlockingGuardianReleaseRetry => 'Time::HiRes::sleep(0.005) if !$released;',
+        'POSIX::pause() while !$released;', '_retain_descendant_custody'
+    ],
+    [
+        BlockingTerminalGuardianRetry => "last if \$drained;\n        Time::HiRes::sleep(0.005);",
+        "last if \$drained;\n        POSIX::pause();", '_retain_descendant_custody'
     ],
     [
         TerminalExitBeforeDescendantDrain => 'POSIX::_exit(0);',

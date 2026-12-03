@@ -188,6 +188,9 @@ example : cleanupRangeUsesIntMax = true :=
 example : publishedGuardianStep false = .running :=
   statusGuardianHoldsUntilRelease
 
+example : releaseObservationFailureStep = .running :=
+  releaseObservationFailureKeepsGuardianWaiting
+
 example (drained : Bool) (exited : terminalExitStep drained = .released) : drained = true :=
   successfulTerminalCleanupRequiresDrain drained exited
 
@@ -312,6 +315,7 @@ example : treeStep .statusPublished = .supervisorReaped :=
 #print axioms BoundedProcessCapture.oversizedCleanupRecordIsRejected
 #print axioms BoundedProcessCapture.cleanupRangeMatchesProductionLimit
 #print axioms BoundedProcessCapture.statusGuardianHoldsUntilRelease
+#print axioms BoundedProcessCapture.releaseObservationFailureKeepsGuardianWaiting
 #print axioms BoundedProcessCapture.successfulTerminalCleanupRequiresDrain
 #print axioms BoundedProcessCapture.failedTerminalCleanupKeepsCustody
 #print axioms BoundedProcessCapture.cleanupFailureKeepsGuardianReaping
