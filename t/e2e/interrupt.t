@@ -81,8 +81,8 @@ TEST
             },
         );
         ok $observed, 'the slow test is running before the signal';
-        is [ $run->@{qw(exit signal overflowed timed_out cleanup_errors)} ],
-          [ $status_of{$signal}, 0, 0, 0, [] ], 'the contained driver exits cleanly with the signal status';
+        is [ $run->@{qw(exit signal overflowed timed_out descendant_cleanup_signals cleanup_errors)} ],
+          [ $status_of{$signal}, 0, 0, 0, 0, [] ], 'the contained driver exits cleanly with the signal status';
         like $run->{stderr}, qr/^mutation: interrupted by SIG$signal$/m, 'and standard error names the signal';
         is text_of( $cleaned->filename ), $child, 'the driver asks the slow test to stop before outer containment';
 
@@ -119,7 +119,8 @@ TEST
               or die "exec: $!";
         },
     );
-    is [ $run->@{qw(exit signal overflowed timed_out cleanup_errors)} ], [ 143, 0, 0, 0, [] ],
+    is [ $run->@{qw(exit signal overflowed timed_out descendant_cleanup_signals cleanup_errors)} ],
+      [ 143, 0, 0, 0, 0, [] ],
       'the contained driver exits cleanly with the signal status';
     like $run->{stderr}, qr/^mutation: interrupted by SIGTERM$/m, 'standard error names the signal';
     my $summary = $run->{stdout};

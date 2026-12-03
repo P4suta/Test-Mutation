@@ -80,6 +80,8 @@ my $result = capture_owned_process(
 is $result->{overflowed},       1,    'overflow stops the captured process group';
 is length( $result->{stderr} ), 4096, 'the shared capture retains only its configured limit';
 is $result->{signal},           9,    'the captured root receives SIGKILL';
+cmp_ok $result->{descendant_cleanup_signals}, '>=', 1,
+  'the capture reports descendant cleanup performed outside the root process';
 
 open my $record, '<', $marker->filename or die "read descendant marker: $!\n";
 my $descendant = readline $record;

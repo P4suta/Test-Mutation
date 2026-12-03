@@ -99,4 +99,42 @@ subtest 'the cleanup deadline covers every child-table entry' => sub {
     is \@deadlines, [ 1, 1 ], 'both procfs reads share the cleanup deadline';
 };
 
+subtest 'descendant cleanup reports every delivered signal' => sub {
+    my @children;
+    for ( 1 .. 2 ) {
+        my $child = fork;
+        die "fork cleanup child: $!\n" if !defined $child;
+        if ( !$child ) {
+            sleep 30;
+            exit 0;
+        }
+        push @children, $child;
+    }
+
+    my @reaped = ( 0, 1 );
+    my ( $signals, $error );
+    {
+        no warnings 'redefine';
+        local *BoundedLinuxProcessTree::_reap_exited = sub { return shift @reaped };    ## no critic (Variables::ProtectPrivateVars)
+        local *BoundedLinuxProcessTree::_children    = sub { return [@children] };      ## no critic (Variables::ProtectPrivateVars)
+        $signals = eval {
+            return BoundedLinuxProcessTree::reap_descendants_until(
+                Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) + 1 );
+        };
+        $error = $@;
+    }
+    CORE::kill 'KILL', $_ for grep { CORE::kill 0, $_ } @children;
+    waitpid $_, 0 for @children;
+    is $error,   q{}, 'the controlled cleanup completes';
+    is $signals, 2,   'the result counts every descendant cleanup signal';
+};
+
+subtest 'an already drained tree reports no cleanup signal' => sub {
+    no warnings 'redefine';
+    local *BoundedLinuxProcessTree::_reap_exited = sub { return 1 };    ## no critic (Variables::ProtectPrivateVars)
+    is BoundedLinuxProcessTree::reap_descendants_until(
+        Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) + 1 ),
+      0, 'a tree without descendants needs no cleanup intervention';
+};
+
 done_testing;

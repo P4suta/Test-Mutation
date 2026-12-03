@@ -49,15 +49,32 @@ my $result = capture_owned_process(
 
 is $result,
   {
-    exit           => 7,
-    signal         => 0,
-    stdout         => "alpha\0omega\n",
-    stderr         => "diagnostic\n",
-    overflowed     => 0,
-    timed_out      => 0,
-    cleanup_errors => [],
+    exit                       => 7,
+    signal                     => 0,
+    stdout                     => "alpha\0omega\n",
+    stderr                     => "diagnostic\n",
+    overflowed                 => 0,
+    timed_out                  => 0,
+    descendant_cleanup_signals => 0,
+    cleanup_errors             => [],
   },
   'capture preserves bounded binary streams and the child exit status';
+
+subtest 'the supervisor reports descendant cleanup interventions' => sub {
+    my $reported;
+    {
+        no warnings 'redefine';
+        local *BoundedProcessCapture::adopt_descendants      = sub { return 1 };    ## no critic (Variables::ProtectPrivateVars)
+        local *BoundedProcessCapture::reap_descendants_until = sub { return 2 };    ## no critic (Variables::ProtectPrivateVars)
+        $reported = capture_owned_process(
+            output_limit => 64,
+            timeout      => 1,
+            code         => sub { return 0 },
+        );
+    }
+    is $reported->{descendant_cleanup_signals}, 2,
+      'the parent distinguishes supervisor cleanup from worker-owned cleanup';
+};
 
 subtest 'both streams drain while the child is running' => sub {
     my $chunk = 4096;
