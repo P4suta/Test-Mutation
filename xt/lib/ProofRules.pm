@@ -55,8 +55,12 @@ sub replace_in_perl_subroutine ( $source, $name, $before, $after ) {
 }
 
 sub _native_lex ($source) {
+    die 'unsupported native line splicing' if $source =~ /\\(?:\r\n|\n|\r)/;
+    die 'unsupported native trigraph' if $source =~ /\?\?[=\/'()!<>-]/;
+
     my ( $compact, $searchable, $mask ) = ( q{}, q{}, q{} );
     my @offset;
+    my @tokens;
     my $length = length $source;
     for ( my $at = 0 ; $at < $length ; ) {
         my $character = substr $source, $at, 1;
@@ -77,12 +81,28 @@ sub _native_lex ($source) {
             $at = $end;
             next;
         }
-        if ( $character eq q{"} || $character eq q{'} ) {
-            my $quote = $character;
-            my $start = $at;
+        if ( $character =~ /\s/ ) {
+            $mask .= $character;
             ++$at;
+            next;
+        }
+
+        my ( $literal_prefix, $quote );
+        for my $prefix ( qw(u8 u U L), q{} ) {
+            next if $at + length($prefix) >= $length;
+            my $candidate = substr $source, $at, length($prefix);
+            my $suffix    = substr $source, $at + length($prefix), 1;
+            if ( $candidate eq $prefix && ( $suffix eq q{"} || $suffix eq q{'} ) ) {
+                ( $literal_prefix, $quote ) = ( $prefix, $suffix );
+                last;
+            }
+        }
+        if ( defined $quote ) {
+            my $start = $at;
+            $at += length($literal_prefix) + 1;
             while ( $at < $length ) {
                 my $current = substr $source, $at, 1;
+                die 'unterminated native literal' if $current eq "\n" || $current eq "\r";
                 if ( $current eq '\\' ) {
                     $at += 2;
                     next;
@@ -96,21 +116,62 @@ sub _native_lex ($source) {
             $searchable .= "\0" x length($literal);
             push @offset, $start .. $at - 1;
             $mask .= $literal =~ s/[^\r\n]/ /gr;
+            push @tokens, { text => $literal, start => $start, end => $at, kind => 'literal' };
             next;
         }
-        $mask .= $character;
-        if ( $character !~ /\s/ ) {
-            $compact    .= $character;
-            $searchable .= $character;
-            push @offset, $at;
+
+        my ( $token, $kind );
+        my $remaining = substr $source, $at;
+        if ( $remaining =~ /\A([A-Za-z_][A-Za-z_0-9]*)/ ) {
+            ( $token, $kind ) = ( $1, 'identifier' );
         }
-        ++$at;
+        elsif ( $remaining =~ /\A((?:\.\d|\d)(?:(?:[eEpP][+-])|[A-Za-z_0-9.])*)/ ) {
+            ( $token, $kind ) = ( $1, 'number' );
+        }
+        else {
+            for my $punctuator (
+                '%:%:', '>>=', '<<=', '...', '->', '++', '--', '<<', '>>', '<=', '>=', '==', '!=', '&&',
+                '||',   '*=',  '/=',  '%=',  '+=', '-=', '&=', '^=', '|=', '##', '<:', ':>', '<%', '%>', '%:',
+                '[',    ']',   '(',   ')',   '{',  '}',  '.',  '&',  '*',  '+',  '-',  '~',  '!',  '/',  '%',
+                '<',    '>',   '^',   '|',   '?',  ':',  ';',  '=',  ',',  '#'
+              )
+            {
+                next unless substr( $source, $at, length($punctuator) ) eq $punctuator;
+                ( $token, $kind ) = ( $punctuator, 'punctuator' );
+                last;
+            }
+        }
+        die "unsupported native token at offset $at" unless defined $token;
+        my $start = $at;
+        $at += length($token);
+        $compact    .= $token;
+        $searchable .= $token;
+        $mask       .= $token;
+        push @offset, $start .. $at - 1;
+        push @tokens, { text => $token, start => $start, end => $at, kind => $kind };
     }
-    return { compact => $compact, searchable => $searchable, offset => \@offset, mask => $mask };
+    return { compact => $compact, searchable => $searchable, offset => \@offset, mask => $mask, tokens => \@tokens };
 }
 
 sub native_compact ($source) {
     return _native_lex($source)->{compact};
+}
+
+sub native_token_sequence ($source) {
+    return join q{ }, map { $_->{text} } @{ _native_lex($source)->{tokens} };
+}
+
+sub _native_token_match_starts ( $source_tokens, $needle_tokens ) {
+    return if !@$needle_tokens || @$needle_tokens > @$source_tokens;
+    my @start;
+  START:
+    for my $at ( 0 .. @$source_tokens - @$needle_tokens ) {
+        for my $offset ( 0 .. $#$needle_tokens ) {
+            next START if $source_tokens->[ $at + $offset ]{text} ne $needle_tokens->[$offset]{text};
+        }
+        push @start, $at;
+    }
+    return @start;
 }
 
 sub _native_fragment_has_direct_path ( $source, $fragment, $expected_depth, $from = 0 ) {
@@ -195,12 +256,12 @@ sub _native_macro_declarations_match ( $source, @expected ) {
 }
 
 sub _native_function_range ( $source, $signature ) {
-    my $lex    = _native_lex($source);
-    my $needle = native_compact($signature);
-    my $at     = index $lex->{searchable}, $needle;
-    die "expected exactly one native function named $signature"
-      if $at < 0 || index( $lex->{searchable}, $needle, $at + 1 ) >= 0;
-    my $after = $lex->{offset}[ $at + length($needle) - 1 ] + 1;
+    my $lex          = _native_lex($source);
+    my $needle       = _native_lex($signature)->{tokens};
+    my @match        = _native_token_match_starts( $lex->{tokens}, $needle );
+    die "expected exactly one native function named $signature" unless @match == 1;
+    my $last         = $match[0] + $#$needle;
+    my $after        = $lex->{tokens}[$last]{end};
     my $open  = $after;
     ++$open while $open < length($source) && substr( $lex->{mask}, $open, 1 ) =~ /\s/;
     die "cannot resolve native function body for $signature"
