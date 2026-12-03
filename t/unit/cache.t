@@ -641,6 +641,8 @@ PERL
 
     {
         my $config = Test::Mutation::Settings::of_call( { root => $project, cache => 1 } );
+        my $stale_copy = File::Temp::tempdir( CLEANUP => 1 );
+        write_file( "$stale_copy/fixture", 'before the refreshed baseline' );
         my $run    = {
             config           => $config,
             jobs             => 1,
@@ -650,6 +652,9 @@ PERL
             reused_originals => { 't/detect.t' => $covered },
             test_paths       => ['t/detect.t'],
             listener         => sub { return },
+            free             => {
+                original => [ { root => $stale_copy, reference => 'original', state => {} } ]
+            },
         };
         my $refreshed = { $baseline->%*, failures => [], refreshed => 1 };
         my $fresh     = {
@@ -696,6 +701,8 @@ PERL
         is \@baseline_plans, [ { tests => {}, missing => ['t/detect.t'] } ],
           'a stale completion remeasures every reused original';
         is $run->{rechecked_baseline}, $refreshed, 'the retry retains the refreshed baseline for later reporting';
+        ok !-d $stale_copy, 'the retry removes copies made from the pre-refresh tree';
+        is $run->{free}, {}, 'the retry leaves no pre-refresh copy available for a fresh job';
         is \@queue_sources, [ [ 'cache', 'reused' ], [ 'fresh', 'refreshed' ] ],
           'a stale completion constructs a cache-free queue from fresh observations';
         is $result->[0]{status}, 'Killed', 'the fresh verdict replaces the stale cached verdict';
