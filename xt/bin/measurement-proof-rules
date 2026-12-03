@@ -664,6 +664,10 @@ for my $case (
         'if (FALSE) ++count;'
     ],
     [
+        ZeroDeferredWindowsBatchLimit => '#define TM_DEFERRED_RETRY_LIMIT 32',
+        '#define TM_DEFERRED_RETRY_LIMIT 0'
+    ],
+    [
         DuplicateDeferredWindowsOwner => 'if (process->cleanup_deferred)',
         'if (FALSE)'
     ],
