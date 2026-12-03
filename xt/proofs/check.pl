@@ -173,6 +173,8 @@ my %capture_allowed_failures = (
       [qw(successfulTerminalCleanupRequiresDrain failedTerminalCleanupKeepsCustody cleanupFailureKeepsGuardianReaping)],
     TerminalCleanupBreaksBeforeDrain =>
       [qw(successfulTerminalCleanupRequiresDrain failedTerminalCleanupKeepsCustody cleanupFailureKeepsGuardianReaping)],
+    SkippedTerminalDescendantCleanup =>
+      [qw(successfulTerminalCleanupRequiresDrain failedTerminalCleanupKeepsCustody cleanupFailureKeepsGuardianReaping)],
 );
 
 for my $case (
@@ -290,9 +292,12 @@ for my $case (
         TerminalCleanupBreaksBeforeDrain => 'successfulTerminalCleanupRequiresDrain',
         'failedTerminalCleanupKeepsCustody', 'cleanupFailureKeepsGuardianReaping'
     ],
-    [ SkippedTerminalDescendantCleanup => 'successfulTerminalCleanupRequiresDrain' ],
-    [ PrematureGroupStopBeforeRelease  => 'forceGroupStopRequiresUnownedOrReleased' ],
-    [ PrematureActiveRemoval           => 'activeRemovalRequiresReapedAndReleasedCustody' ],
+    [
+        SkippedTerminalDescendantCleanup => 'successfulTerminalCleanupRequiresDrain',
+        'failedTerminalCleanupKeepsCustody', 'cleanupFailureKeepsGuardianReaping'
+    ],
+    [ PrematureGroupStopBeforeRelease => 'forceGroupStopRequiresUnownedOrReleased' ],
+    [ PrematureActiveRemoval          => 'activeRemovalRequiresReapedAndReleasedCustody' ],
     [
         IncompleteDescendantDrain => 'treeStopDrainsDescendants',
         'releasedGuardianHasObservedEchild'
