@@ -394,6 +394,10 @@ for my $case (
         'POSIX::_exit(125) if !$drained;', '_retain_descendant_custody'
     ],
     [
+        SkippedTerminalDescendantCleanup => "my \$drained = eval { _drain_descendants( 1, 'X' ); 1 };",
+        'my $drained = 1;', '_retain_descendant_custody'
+    ],
+    [
         PrematureGroupStopBeforeRelease => '$capture->{tree_owned} && !$capture->{descendants_drained}',
         '$capture->{tree_owned} && 0',
         '_stop'

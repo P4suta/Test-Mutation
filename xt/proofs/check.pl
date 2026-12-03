@@ -203,7 +203,10 @@ for my $case (
     [ MissingWorkerStatusChannel => 'workerStatusPreservesLifetimeToken' ],
     [ PrematureSupervisorReap    => 'groupStopPrecedesSupervisorReap',    'treeStatusPrecedesSupervisorReap' ],
     [ UnwaitedWorkerStatus       => 'workerStatusPreservesLifetimeToken', 'treeStopDrainsDescendants' ],
-    [ ReleasedSupervisorToken    => 'workerStatusPreservesLifetimeToken' ],
+    [
+        ReleasedSupervisorToken => 'workerStatusPreservesLifetimeToken',
+        'statusGuardianHoldsUntilRelease'
+    ],
     [
         WallClockCaptureDeadline => 'deadlinesUseMonotonicTime',
         'boundedReapUsesMonotonicTime',
@@ -258,10 +261,14 @@ for my $case (
         DroppedDescendantCleanupAccumulator => 'cleanupCountSurvivesReap',
         'zeroVerifiedCleanupReportMeansNoKillDelivery'
     ],
-    [ SingleAttemptDescendantCleanup  => 'cleanupFailureKeepsGuardianReaping' ],
-    [ CleanupFailureExitsGuardian     => 'cleanupFailureKeepsGuardianReaping' ],
-    [ PrematureGroupStopBeforeRelease => 'forceGroupStopRequiresUnownedOrReleased' ],
-    [ PrematureActiveRemoval          => 'activeRemovalRequiresReapedAndReleasedCustody' ],
+    [ SingleAttemptDescendantCleanup => 'cleanupFailureKeepsGuardianReaping' ],
+    [
+        CleanupFailureExitsGuardian => 'cleanupFailureKeepsGuardianReaping',
+        'failedTerminalCleanupKeepsCustody'
+    ],
+    [ SkippedTerminalDescendantCleanup => 'successfulTerminalCleanupRequiresDrain' ],
+    [ PrematureGroupStopBeforeRelease  => 'forceGroupStopRequiresUnownedOrReleased' ],
+    [ PrematureActiveRemoval           => 'activeRemovalRequiresReapedAndReleasedCustody' ],
     [
         IncompleteDescendantDrain => 'treeStopDrainsDescendants',
         'releasedGuardianHasObservedEchild'
