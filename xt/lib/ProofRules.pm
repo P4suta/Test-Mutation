@@ -857,6 +857,7 @@ sub capture_control_reader_rule ($capture) {
 sub capture_worker_lifetime_rules ($capture) {
     my $supervisor = body( $capture, '_become_supervisor' );
     my $supervise  = body( $capture, '_supervise_worker' );
+    my $release    = body( $capture, '_await_supervisor_release' );
     my $worker_wait =
       in_order( $supervise, 'my$waited=waitpid$pid,POSIX::WNOHANG();', 'if($waited==$pid){', 'return($?,$stopping);' )
       && in_order(
@@ -864,12 +865,33 @@ sub capture_worker_lifetime_rules ($capture) {
         '_supervise_worker($worker,$child->{stop})',
         '_write_record($child->{status_writer},"$status\t$cleanup_record\t$cleanup_retry\n")'
       );
-    my $holds_token = in_order(
+    my $release_record = in_order(
+        $release,
+        'while(1){',
+        'my$read=sysread$stop,my$record,2;',
+        'nextif!defined$read&&$!==Errno::EINTR();',
+        'die"read capture stop request: $!\n"if!defined$read;',
+        'returnif!$read||$recordeq"K\n";',
+        'die"invalid capture control request\n"if!defined$RECORD_SIGNAL{$record};'
+      )
+      && count_fragment( $release, 'returnif!$read||$recordeq"K\n";' ) == 1
+      && count_fragment( $release, 'return' ) == 2;
+    my $stopping_is_release =
+      in_order( $supervise, 'my$signal=!$read||$recordeq"K\n"?\'KILL\':$RECORD_SIGNAL{$record};',
+        'if($signaleq\'KILL\'){', '$stopping=1;' );
+    my $waits_for_release =
+         $release_record
+      && $stopping_is_release
+      && in_order(
         $supervisor,
         '_write_record($child->{status_writer},"$status\t$cleanup_record\t$cleanup_retry\n")',
         'close$child->{status_writer}',
-        'POSIX::_exit(0)if$stopping;', 'POSIX::pause()while1;'
-    );
+        'if(!$stopping){',
+        'my$released=eval{_await_supervisor_release($child->{stop});1};',
+        'POSIX::_exit(125)if!$released;',
+        'POSIX::_exit(0);'
+      )
+      && count_fragment( $supervisor, '_await_supervisor_release($child->{stop})' ) == 1;
     my $drain        = body( $capture, '_drain' );
     my $drain_handle = body( $capture, '_drain_handle' );
     die 'unknown worker status capture'
@@ -926,12 +948,13 @@ sub capture_worker_lifetime_rules ($capture) {
       && index( $finish, '_wait_child($capture->{pid})' ) < 0;
 
     return (
-        'def workerStatusAfterExactWait : Bool := ' .      ( $worker_wait            ? 'true' : 'false' ),
-        'def supervisorHoldsLifetimeToken : Bool := ' .    ( $holds_token            ? 'true' : 'false' ),
-        'def workerStatusIndependentOfOutput : Bool := ' . ( $status_independent     ? 'true' : 'false' ),
-        'def workerStatusStopsGroup : Bool := ' .          ( $worker_stops           ? 'true' : 'false' ),
-        'def supervisorReapedAfterGroupStop : Bool := ' .  ( $reaps_after_stop       ? 'true' : 'false' ),
-        'def finishSharesDeadline : Bool := ' .            ( $finish_shares_deadline ? 'true' : 'false' ),
+        'def workerStatusAfterExactWait : Bool := ' .         ( $worker_wait            ? 'true' : 'false' ),
+        'def supervisorHoldsLifetimeToken : Bool := ' .       ( $waits_for_release      ? 'true' : 'false' ),
+        'def guardianWaitsForReleaseAfterStatus : Bool := ' . ( $waits_for_release      ? 'true' : 'false' ),
+        'def workerStatusIndependentOfOutput : Bool := ' .    ( $status_independent     ? 'true' : 'false' ),
+        'def workerStatusStopsGroup : Bool := ' .             ( $worker_stops           ? 'true' : 'false' ),
+        'def supervisorReapedAfterGroupStop : Bool := ' .     ( $reaps_after_stop       ? 'true' : 'false' ),
+        'def finishSharesDeadline : Bool := ' .               ( $finish_shares_deadline ? 'true' : 'false' ),
     );
 }
 
@@ -954,15 +977,62 @@ sub capture_status_decode_rules ($capture) {
 }
 
 sub capture_descendant_guardian_rules ($capture) {
-    my $supervisor         = body( $capture, '_become_supervisor' );
-    my $drain              = body( $capture, '_drain_descendants' );
-    my $status             = body( $capture, '_capture_status' );
-    my $finish             = body( $capture, '_finish' );
-    my $adopts_before_fork = in_order( $supervisor, 'my$tree_owned=adopt_descendants();', 'my$worker=fork;' );
-    my $tree_cleanup       = count_fragment( $supervisor, '_drain_descendants($tree_owned,' ) == 1;
-    my $status_after_tree  = in_order( $supervisor, '_supervise_worker($worker,$child->{stop})',
-        '_drain_descendants(', '_write_record($child->{status_writer},"$status\t$cleanup_record\t$cleanup_retry\n")' )
-      && count_fragment( $supervisor, '_write_record($child->{status_writer},' ) == 1;
+    my $supervisor                 = body( $capture, '_become_supervisor' );
+    my $drain                      = body( $capture, '_drain_descendants' );
+    my $complete                   = body( $capture, '_complete_descendant_cleanup' );
+    my $retain                     = body( $capture, '_retain_descendant_custody' );
+    my $status                     = body( $capture, '_capture_status' );
+    my $finish                     = body( $capture, '_finish' );
+    my $adopts_before_fork         = in_order( $supervisor, 'my$tree_owned=adopt_descendants();', 'my$worker=fork;' );
+    my $terminal_waits_for_release = in_order( $supervisor, '_complete_descendant_cleanup($tree_owned,',
+        '$child->{status_writer},', '$child->{stop},$stopping' )
+      && in_order(
+        $retain, 'close$status_writer;', 'if(!$release_requested){',
+        'my$released=eval{_await_supervisor_release($stop);1};',
+        'POSIX::pause()while!$released;',
+        'my$drained=eval{_drain_descendants(1,\'X\');1};'
+      )
+      && count_fragment( $retain, '_await_supervisor_release($stop)' ) == 1;
+    my $terminal_exit_requires_drain = $terminal_waits_for_release
+      && in_order(
+        $retain, 'close$status_writer;',
+        'my$drained=eval{_drain_descendants(1,\'X\');1};',
+        'POSIX::pause()while!$drained;',
+        'POSIX::_exit(0);'
+      )
+      && count_fragment( $retain, '_drain_descendants(1,\'X\')' ) == 1
+      && count_fragment( $retain, 'POSIX::_exit(0);' ) == 1;
+    my $terminal_failure_keeps_custody =
+         $terminal_exit_requires_drain
+      && count_fragment( $retain, 'POSIX::pause()while!$drained;' ) == 1
+      && index( $retain, 'POSIX::_exit(125)if!$drained;' ) < 0;
+    my $complete_keeps_custody = in_order(
+        $complete,
+        'my$drained=eval{',
+        '($signals,$cleanup_retry)=_drain_descendants($tree_owned,$retry);',
+        'POSIX::_exit(125)if!$drained&&!$tree_owned;',
+        '_retain_descendant_custody($status_writer,$stop,$release_requested)if!$drained;',
+        'return($signals,$cleanup_retry);'
+      )
+      && count_fragment( $complete, '_drain_descendants($tree_owned,$retry)' ) == 1
+      && count_fragment( $complete, '_retain_descendant_custody(' ) == 1
+      && $terminal_failure_keeps_custody;
+    my $tree_cleanup = in_order(
+        $supervisor,
+        '_supervise_worker($worker,$child->{stop})',
+        '_complete_descendant_cleanup($tree_owned,',
+        '_write_record($child->{status_writer},"$status\t$cleanup_record\t$cleanup_retry\n")'
+      )
+      && count_fragment( $supervisor, '_complete_descendant_cleanup(' ) == 1
+      && $complete_keeps_custody;
+    my $status_after_tree = in_order(
+        $supervisor,
+        '_supervise_worker($worker,$child->{stop})',
+        '_complete_descendant_cleanup(',
+        '_write_record($child->{status_writer},"$status\t$cleanup_record\t$cleanup_retry\n")'
+      )
+      && count_fragment( $supervisor, '_write_record($child->{status_writer},' ) == 1
+      && $complete_keeps_custody;
     my $count_after_reap = in_order( $drain, 'my$signals=0;', '$signals=reap_descendants_until(',
         '\\$signals);', 'return($signals,$retry)if$drained;' )
       && count_fragment( $drain, '$signals=' ) == 2;
@@ -972,7 +1042,7 @@ sub capture_descendant_guardian_rules ($capture) {
         '$retry=_cleanup_retry_code($@)if$retryeq\'N\';',
         'Time::HiRes::sleep(0.005);'
     );
-    my $keeps_custody = $retries && index( $drain, 'POSIX::_exit' ) < 0;
+    my $keeps_custody = $retries && index( $drain, 'POSIX::_exit' ) < 0 && $terminal_failure_keeps_custody;
     my $unknown_encoded =
       count_fragment( $supervisor, "defined\$descendant_cleanup_signals?\$descendant_cleanup_signals:'U'" ) == 1;
     my $before_result = in_order(
@@ -992,19 +1062,21 @@ sub capture_descendant_guardian_rules ($capture) {
     my $supervision_keeps_custody = in_order(
         $supervisor,
         "CORE::kill'KILL',-\$\$if!\$supervised&&!\$tree_owned;",
-        '_drain_descendants($tree_owned,'
-    );
+        '_complete_descendant_cleanup($tree_owned,'
+    ) && $complete_keeps_custody;
     return (
-        'def subreaperRegisteredBeforeWorkerFork : Bool := ' . ( $adopts_before_fork        ? 'true' : 'false' ),
-        'def treeCleanupCannotBeBypassed : Bool := ' .         ( $tree_cleanup              ? 'true' : 'false' ),
-        'def statusPublishedAfterDescendantDrain : Bool := ' . ( $status_after_tree         ? 'true' : 'false' ),
-        'def cleanupCountPreservedAfterReap : Bool := ' .      ( $count_after_reap          ? 'true' : 'false' ),
-        'def cleanupCountPreservedBeforeResult : Bool := ' .   ( $before_result             ? 'true' : 'false' ),
-        'def unverifiedCleanupEncodedUnknown : Bool := ' .     ( $unknown_encoded           ? 'true' : 'false' ),
-        'def guardianRetriesAfterCleanupFailure : Bool := ' .  ( $retries                   ? 'true' : 'false' ),
-        'def guardianRetainsCustodyAcrossRetry : Bool := ' .   ( $keeps_custody             ? 'true' : 'false' ),
-        'def statusReleaseFollowsDescendantDrain : Bool := ' . ( $release_after_drain       ? 'true' : 'false' ),
-        'def supervisionFailureRetainsCustody : Bool := ' .    ( $supervision_keeps_custody ? 'true' : 'false' ),
+        'def subreaperRegisteredBeforeWorkerFork : Bool := ' .  ( $adopts_before_fork             ? 'true' : 'false' ),
+        'def treeCleanupCannotBeBypassed : Bool := ' .          ( $tree_cleanup                   ? 'true' : 'false' ),
+        'def statusPublishedAfterDescendantDrain : Bool := ' .  ( $status_after_tree              ? 'true' : 'false' ),
+        'def cleanupCountPreservedAfterReap : Bool := ' .       ( $count_after_reap               ? 'true' : 'false' ),
+        'def cleanupCountPreservedBeforeResult : Bool := ' .    ( $before_result                  ? 'true' : 'false' ),
+        'def unverifiedCleanupEncodedUnknown : Bool := ' .      ( $unknown_encoded                ? 'true' : 'false' ),
+        'def guardianRetriesAfterCleanupFailure : Bool := ' .   ( $retries                        ? 'true' : 'false' ),
+        'def guardianRetainsCustodyAcrossRetry : Bool := ' .    ( $keeps_custody                  ? 'true' : 'false' ),
+        'def statusReleaseFollowsDescendantDrain : Bool := ' .  ( $release_after_drain            ? 'true' : 'false' ),
+        'def supervisionFailureRetainsCustody : Bool := ' .     ( $supervision_keeps_custody      ? 'true' : 'false' ),
+        'def terminalCleanupExitRequiresDrain : Bool := ' .     ( $terminal_exit_requires_drain   ? 'true' : 'false' ),
+        'def terminalCleanupFailureRetainsCustody : Bool := ' . ( $terminal_failure_keeps_custody ? 'true' : 'false' ),
     );
 }
 
