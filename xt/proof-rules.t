@@ -337,6 +337,8 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
       'the supervisor publishes status after waiting for the worker';
     like $capture_rules, qr/def supervisorHoldsLifetimeToken : Bool := true/,
       'the supervisor remains alive after publishing worker status';
+    like $capture_rules, qr/def guardianWaitsForReleaseAfterStatus : Bool := true/,
+      'the status-publishing guardian waits for a release record or EOF';
     like $capture_rules, qr/def monotonicDeadline : Bool := true/,   'capture deadlines use the monotonic clock';
     like $capture_rules, qr/def boundedCleanupDrain : Bool := true/, 'post-stop output draining has a finite deadline';
     like $capture_rules, qr/def signalRequestEdgeTriggered : Bool := true/,
@@ -423,6 +425,10 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
       'the first status byte releases the parent only after descendant drain';
     like $capture_rules, qr/def supervisionFailureRetainsCustody : Bool := true/,
       'a failed supervisor loop keeps verified descendant custody';
+    like $capture_rules, qr/def terminalCleanupExitRequiresDrain : Bool := true/,
+      'terminal guardian cleanup exits only after descendant drainage';
+    like $capture_rules, qr/def terminalCleanupFailureRetainsCustody : Bool := true/,
+      'failed terminal cleanup keeps verified custody in the guardian';
     like $capture_rules, qr/def forcedStopRequiresReleasedCustody : Bool := true/,
       'the parent can force-stop a verified guardian only after release';
     like $capture_rules, qr/def activeRemovalRequiresReleasedCustody : Bool := true/,
@@ -503,8 +509,16 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
             '_supervise_worker'
         ],
         [
-            'POSIX::pause() while 1;',                        'POSIX::_exit(0);',
-            qr/supervisorHoldsLifetimeToken : Bool := false/, '_become_supervisor'
+            'my $released = eval { _await_supervisor_release( $child->{stop} ); 1 };',
+            'my $released = 1;',
+            qr/supervisorHoldsLifetimeToken : Bool := false/,
+            '_become_supervisor'
+        ],
+        [
+            'my $released = eval { _await_supervisor_release( $child->{stop} ); 1 };',
+            'my $released = 1;',
+            qr/guardianWaitsForReleaseAfterStatus : Bool := false/,
+            '_become_supervisor'
         ],
         [
             'return ( $?, $stopping );',
@@ -570,12 +584,7 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
             qr/subreaperRegisteredBeforeWorkerFork : Bool := false/,
             '_become_supervisor'
         ],
-        [
-            "_drain_descendants( \$tree_owned, \$supervised ? 'N' : 'X' )",
-            "_drain_descendants( 0, \$supervised ? 'N' : 'X' )",
-            qr/treeCleanupCannotBeBypassed : Bool := false/,
-            '_become_supervisor'
-        ],
+        [ '$tree_owned,', '0,', qr/treeCleanupCannotBeBypassed : Bool := false/, '_become_supervisor' ],
       )
     {
         my ( $before, $after, $model, $scope ) = @$case;
@@ -642,9 +651,8 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
       qr/cleanupCountPreservedBeforeResult : Bool := false/,
       'dropping the observed cleanup count reaches the formal rule';
 
-    my $early_status = $capture;
-    my $drain_call =
-      q!my ( $descendant_cleanup_signals, $cleanup_retry ) = _drain_descendants( $tree_owned, $supervised ? 'N' : 'X' );!;
+    my $early_status       = $capture;
+    my $drain_call         = q!my ( $descendant_cleanup_signals, $cleanup_retry ) = _complete_descendant_cleanup(!;
     my $early_publication  = q!_write_record( $child->{status_writer}, "$status\tU\tX\n" );!;
     my $publication_offset = index $early_status, $drain_call;
     die 'missing descendant cleanup drain' if $publication_offset < 0;
@@ -656,8 +664,8 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
 
     for my $case (
         [
-            'return ( $signals, $retry )      if $drained;',
-            'return ( 0, $retry )             if $drained;',
+            'return ( $signals, $retry )',
+            'return ( 0, $retry )',
             qr/cleanupCountPreservedAfterReap : Bool := false/,
             '_drain_descendants'
         ],
@@ -698,8 +706,8 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
             '_decode_status_record'
         ],
         [
-            'reap_descendants_until( _now() + $CLEANUP_TIMEOUT, \$signals )',
-            'reap_descendants_until( _now() + $CLEANUP_TIMEOUT )',
+            'reap_descendants_until( $deadline, \$signals )',
+            'reap_descendants_until( $deadline )',
             qr/cleanupCountPreservedAfterReap : Bool := false/,
             '_drain_descendants'
         ],
@@ -708,6 +716,18 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
             '$started->()                           if 0;',
             qr/statusReleaseFollowsDescendantDrain : Bool := false/,
             '_capture_status'
+        ],
+        [
+            "my \$drained = eval { _drain_descendants( 1, 'X' ); 1 };",
+            'my $drained = 1;',
+            qr/terminalCleanupExitRequiresDrain : Bool := false/,
+            '_retain_descendant_custody'
+        ],
+        [
+            'POSIX::pause() while !$drained;',
+            'POSIX::_exit(125) if !$drained;',
+            qr/terminalCleanupFailureRetainsCustody : Bool := false/,
+            '_retain_descendant_custody'
         ],
       )
     {

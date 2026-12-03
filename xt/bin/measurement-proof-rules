@@ -261,7 +261,10 @@ for my $case (
         UnwaitedWorkerStatus => 'my $waited = waitpid $pid, POSIX::WNOHANG();',
         'my $waited = $pid;', '_supervise_worker'
     ],
-    [ ReleasedSupervisorToken => 'POSIX::pause() while 1;', 'POSIX::_exit(0);', '_become_supervisor' ],
+    [
+        ReleasedSupervisorToken => 'my $released = eval { _await_supervisor_release( $child->{stop} ); 1 };',
+        'my $released = 1;', '_become_supervisor'
+    ],
     [
         WallClockCaptureDeadline => 'Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() )',
         'Time::HiRes::time()', '_now'
@@ -323,13 +326,15 @@ for my $case (
         'my $tree_owned = 0;', '_become_supervisor'
     ],
     [
-        BypassedDescendantCleanup => "_drain_descendants( \$tree_owned, \$supervised ? 'N' : 'X' )",
-        "_drain_descendants( 0, \$supervised ? 'N' : 'X' )",
+        BypassedDescendantCleanup => '$tree_owned,',
+        '0,',
         '_become_supervisor'
     ],
     [
-        StatusBeforeDescendantDrain => "_drain_descendants( \$tree_owned, \$supervised ? 'N' : 'X' )",
-        "_write_record( \$child->{status_writer}, \"\$status\\tU\\tX\\n\" ); _drain_descendants( \$tree_owned, \$supervised ? 'N' : 'X' )",
+        StatusBeforeDescendantDrain =>
+          'my ( $descendant_cleanup_signals, $cleanup_retry ) = _complete_descendant_cleanup(',
+        '_write_record( $child->{status_writer}, "$status\\tU\\tX\\n" ); '
+          . 'my ( $descendant_cleanup_signals, $cleanup_retry ) = _complete_descendant_cleanup(',
         '_become_supervisor'
     ],
     [
@@ -337,8 +342,8 @@ for my $case (
         q{}, '_finish'
     ],
     [
-        ResetCleanupCountAfterReap => '$signals = reap_descendants_until( _now() + $CLEANUP_TIMEOUT, \$signals );',
-        'reap_descendants_until( _now() + $CLEANUP_TIMEOUT, \$signals ); $signals = 0;',
+        ResetCleanupCountAfterReap => '$signals = reap_descendants_until( $deadline, \$signals );',
+        'reap_descendants_until( $deadline, \$signals ); $signals = 0;',
         '_drain_descendants'
     ],
     [
@@ -376,8 +381,8 @@ for my $case (
         '_decode_status_record'
     ],
     [
-        DroppedDescendantCleanupAccumulator => 'reap_descendants_until( _now() + $CLEANUP_TIMEOUT, \$signals )',
-        'reap_descendants_until( _now() + $CLEANUP_TIMEOUT )',
+        DroppedDescendantCleanupAccumulator => 'reap_descendants_until( $deadline, \$signals )',
+        'reap_descendants_until( $deadline )',
         '_drain_descendants'
     ],
     [
@@ -385,9 +390,8 @@ for my $case (
         'if (1) {', '_drain_descendants'
     ],
     [
-        CleanupFailureExitsGuardian => '$retry = _cleanup_retry_code($@) if $retry eq \'N\';',
-        'POSIX::_exit(125); $retry = _cleanup_retry_code($@) if $retry eq \'N\';',
-        '_drain_descendants'
+        CleanupFailureExitsGuardian => 'POSIX::pause() while !$drained;',
+        'POSIX::_exit(125) if !$drained;', '_retain_descendant_custody'
     ],
     [
         PrematureGroupStopBeforeRelease => '$capture->{tree_owned} && !$capture->{descendants_drained}',
