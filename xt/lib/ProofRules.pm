@@ -154,6 +154,14 @@ sub _native_direct_control_body ( $source, $header, $expected_depth ) {
 }
 
 sub _native_top_level_skeleton ( $source, @controls ) {
+    my %marker;
+    for my $control (@controls) {
+        return unless ref $control eq 'ARRAY' && @$control == 2;
+        my $value = $control->[1];
+        return unless defined $value && length $value;
+        return if $marker{$value}++ || index( $source, $value ) >= 0;
+    }
+
     my @ranges;
     for my $control (@controls) {
         my ( $start, $end ) = _native_direct_control_range( $source, $control->[0], 0 );
@@ -1843,9 +1851,9 @@ sub windows_deferred_retry_keeps_incomplete_owner ( $retry, $preprocessor_resolv
       . '}process=next;';
     my $retry_guard    = 'if(retry){';
     my $retry_body     = _native_direct_control_body( $retry, $retry_guard, 0 );
-    my $detach_marker  = '__TM_OWNER_DETACH__';
-    my $process_marker = '__TM_PROCESS_RETRY__';
-    my $splice_marker  = '__TM_RETRY_SPLICE__';
+    my $detach_marker  = "\0TM_OWNER_DETACH\0";
+    my $process_marker = "\0TM_PROCESS_RETRY\0";
+    my $splice_marker  = "\0TM_RETRY_SPLICE\0";
     my $top_level      = _native_top_level_skeleton(
         $retry,
         [ $detach_header,  $detach_marker ],
@@ -1881,7 +1889,7 @@ sub windows_deferred_retry_keeps_incomplete_owner ( $retry, $preprocessor_resolv
 sub windows_deferred_batch_is_counted ( $retry, $preprocessor_resolved ) {
     my $detach        = 'while(tm_cleanup_pending&&count<TM_DEFERRED_RETRY_LIMIT){';
     my $batch_body    = _native_direct_control_body( $retry, $detach, 0 );
-    my $detach_marker = '__TM_DETACH_BATCH__';
+    my $detach_marker = "\0TM_DETACH_BATCH\0";
     my $top_level     = _native_top_level_skeleton( $retry, [ $detach, $detach_marker ] );
     my $expected_prefix =
         'tm_process*batch=NULL;tm_process*batch_tail=NULL;tm_process*retry=NULL;'
