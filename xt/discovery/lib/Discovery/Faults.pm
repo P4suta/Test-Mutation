@@ -115,19 +115,15 @@ sub digest_bench () {
 sub repeated_signal_request ( $state, $signal, $mutants, $removal ) {
     if ( !$state->{first} ) {
         return if !$mutants;
-        $state->{first}           = 1;
-        $state->{removal_reached} = 1 if $removal;
+        $state->{first} = 1;
         return $signal;
     }
     if ( !$state->{rearmed} ) {
-        $state->{rearmed}         = 1;
-        $state->{removal_reached} = 1 if $removal;
+        $state->{rearmed} = 1;
         return;
     }
-    $state->{removal_reached} = 1 if $removal;
-    return                        if $state->{again} || !$state->{removal_reached};
+    return if $state->{again} || !$removal;
     $state->{again} = 1;
-    delete $state->{removal_reached};
     return $signal;
 }
 
