@@ -652,6 +652,7 @@ PERL
             reused_originals => { 't/detect.t' => $covered },
             test_paths       => ['t/detect.t'],
             listener         => sub { return },
+            guard            => {},
             free             => {
                 original => [ { root => $stale_copy, reference => 'original', state => {} } ]
             },
@@ -669,6 +670,7 @@ PERL
         };
         my @queue_sources;
         my @baseline_plans;
+        my @in_place_preparations;
         no warnings 'redefine';
         ## no critic (Variables::ProtectPrivateVars, Subroutines::ProtectPrivateSubs)
         local *Test::Mutation::Runner::_open_cache = sub {
@@ -689,6 +691,10 @@ PERL
             push @baseline_plans, $plan;
             return $refreshed;
         };
+        local *Test::Mutation::Runner::_begin_in_place = sub ( $context, $base ) {
+            push @in_place_preparations, $base;
+            return;
+        };
         local *Test::Mutation::Runner::_execute_jobs = sub ( $context, $base, $next, $entries, $cache ) {
             is [ keys %$entries ], [],         'a stale completion removes every cached result before execution';
             is $base,              $refreshed, 'fresh measurement uses the refreshed baseline';
@@ -703,6 +709,8 @@ PERL
         is $run->{rechecked_baseline}, $refreshed, 'the retry retains the refreshed baseline for later reporting';
         ok !-d $stale_copy, 'the retry removes copies made from the pre-refresh tree';
         is $run->{free}, {}, 'the retry leaves no pre-refresh copy available for a fresh job';
+        is \@in_place_preparations, [$refreshed],
+          'the retry restores changes from the refreshed in-place baseline before fresh mutants';
         is \@queue_sources, [ [ 'cache', 'reused' ], [ 'fresh', 'refreshed' ] ],
           'a stale completion constructs a cache-free queue from fresh observations';
         is $result->[0]{status}, 'Killed', 'the fresh verdict replaces the stale cached verdict';
