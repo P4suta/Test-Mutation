@@ -244,8 +244,9 @@ for my $case (
         'return if $capture->{stopped}; return if !_observe_child($capture);', '_stop'
     ],
     [
-        MissingWorkerStatusStop =>
-          '$control->{complete}->( $state->{worker_status}, $state->{descendant_cleanup_signals} );',
+        MissingWorkerStatusStop => '$control->{complete}'
+          . "\n              "
+          . '->( $state->{worker_status}, $state->{descendant_cleanup_signals}, $state->{descendant_cleanup_retry} );',
         '$state->{worker_status} = undef;', '_drain_handle'
     ],
     [
@@ -322,19 +323,80 @@ for my $case (
         'my $tree_owned = 0;', '_become_supervisor'
     ],
     [
-        BypassedDescendantCleanup =>
-          '$descendant_cleanup_signals = reap_descendants_until( _now() + $CLEANUP_TIMEOUT ) if $tree_owned;',
-        '$descendant_cleanup_signals = reap_descendants_until( _now() + $CLEANUP_TIMEOUT ) if $tree_owned && $child->{arg}{allow_detached};',
+        BypassedDescendantCleanup => "_drain_descendants( \$tree_owned, \$supervised ? 'N' : 'X' )",
+        "_drain_descendants( 0, \$supervised ? 'N' : 'X' )",
         '_become_supervisor'
     ],
     [
-        StatusBeforeDescendantDrain =>
-          '$descendant_cleanup_signals = reap_descendants_until( _now() + $CLEANUP_TIMEOUT ) if $tree_owned;',
-        '$descendant_cleanup_signals = 0 if $tree_owned;', '_become_supervisor'
+        StatusBeforeDescendantDrain => "_drain_descendants( \$tree_owned, \$supervised ? 'N' : 'X' )",
+        "_write_record( \$child->{status_writer}, \"\$status\\tU\\tX\\n\" ); _drain_descendants( \$tree_owned, \$supervised ? 'N' : 'X' )",
+        '_become_supervisor'
     ],
     [
         DroppedDescendantCleanupSignalReport => 'descendant_cleanup_signals => $capture->{descendant_cleanup_signals},',
+        q{}, '_finish'
+    ],
+    [
+        ResetCleanupCountAfterReap => '$signals = reap_descendants_until( _now() + $CLEANUP_TIMEOUT, \$signals );',
+        'reap_descendants_until( _now() + $CLEANUP_TIMEOUT, \$signals ); $signals = 0;',
+        '_drain_descendants'
+    ],
+    [
+        ResetCleanupCountAfterParse => "return ( 0 + \$status, \$cleanup eq 'U' ? undef : 0 + \$cleanup, \$retry );",
+        "return ( 0 + \$status, \$cleanup eq 'U' ? undef : 0, \$retry );",
+        '_decode_status_record'
+    ],
+    [
+        ResetCleanupCountBeforeResult => 'descendant_cleanup_signals => $capture->{descendant_cleanup_signals},',
         'descendant_cleanup_signals => 0,', '_finish'
+    ],
+    [
+        EncodedUnverifiedCleanupAsZero => "defined \$descendant_cleanup_signals ? \$descendant_cleanup_signals : 'U'",
+        'defined $descendant_cleanup_signals ? $descendant_cleanup_signals : 0',
+        '_become_supervisor'
+    ],
+    [
+        ParsedUnknownCleanupAsZero => "return ( 0 + \$status, \$cleanup eq 'U' ? undef : 0 + \$cleanup, \$retry );",
+        "return ( 0 + \$status, \$cleanup eq 'U' ? 0 : 0 + \$cleanup, \$retry );",
+        '_decode_status_record'
+    ],
+    [
+        AcceptedUnknownWithVerifiedCustody => "\$cleanup eq 'U' || \$cleanup > POSIX::INT_MAX()",
+        "\$cleanup ne 'U' && \$cleanup > POSIX::INT_MAX()",
+        '_decode_status_record'
+    ],
+    [
+        AcceptedNumericWithoutVerifiedCustody => "( \$cleanup ne 'U' || \$retry ne 'N' )",
+        "( \$retry ne 'N' )",
+        '_decode_status_record'
+    ],
+    [
+        AcceptedOversizedCleanupRecord => "\$cleanup eq 'U' || \$cleanup > POSIX::INT_MAX()",
+        "\$cleanup eq 'U' || \$cleanup <= POSIX::INT_MAX()",
+        '_decode_status_record'
+    ],
+    [
+        DroppedDescendantCleanupAccumulator => 'reap_descendants_until( _now() + $CLEANUP_TIMEOUT, \$signals )',
+        'reap_descendants_until( _now() + $CLEANUP_TIMEOUT )',
+        '_drain_descendants'
+    ],
+    [
+        SingleAttemptDescendantCleanup => 'while (1) {',
+        'if (1) {', '_drain_descendants'
+    ],
+    [
+        CleanupFailureExitsGuardian => '$retry = _cleanup_retry_code($@) if $retry eq \'N\';',
+        'POSIX::_exit(125); $retry = _cleanup_retry_code($@) if $retry eq \'N\';',
+        '_drain_descendants'
+    ],
+    [
+        PrematureGroupStopBeforeRelease => '$capture->{tree_owned} && !$capture->{descendants_drained}',
+        '$capture->{tree_owned} && 0',
+        '_stop'
+    ],
+    [
+        PrematureActiveRemoval => 'delete $ACTIVE{$pid} if _active_releasable($capture);',
+        'delete $ACTIVE{$pid};', '_cleanup_active'
     ],
   )
 {
@@ -394,8 +456,8 @@ for my $case (
     ],
     [ UnconfirmedCaptureSubreaper => "unpack( 'i', \$active ) == 1", "unpack( 'i', \$active ) != 1" ],
     [
-        UncountedDescendantCleanupSignal => '++$signals                                       if $sent;',
-        '++$signals                                       if 0;'
+        UncountedDescendantCleanupSignal => '++$signals;',
+        '$signals += 0;'
     ],
   )
 {

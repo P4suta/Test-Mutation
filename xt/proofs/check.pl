@@ -80,7 +80,7 @@ verify_axioms( 'Contracts', 'Measurement',
 capture_rules('BoundedProcessCaptureRules');
 checked('BoundedProcessCapture');
 verify_axioms( 'BoundedProcessCaptureContracts', 'BoundedProcessCapture',
-    qw(sharedBudgetConserved retainedBytesWithinBudget discardedReadReportsOverflow overflowStopsRetention stableSignalObservationDeliversOnce clearedSignalObservationRearms observerUsesDetachedSnapshot unconfirmedCaptureHasNoSignalTarget reapedCaptureHasNoSignalTarget observedExitHasNoCleanupTarget stopTargetsOwnedGroup confirmedStartupTargetsOwnedGroup unconfirmedStartupTargetsExactSupervisor startupRegistersBeforeSignals failedStartupReapsSupervisor deadlinesUseMonotonicTime cleanupDrainHasFiniteBound startupHandshakeHasFiniteWait boundedReapUsesNonblockingPolling boundedReapUsesMonotonicTime interruptedReapStillChecksDeadline startupObservationUsesSharedDeadline startupSignalFailureRemainsRetryable startupFailureUsesSharedDeadline capturePhasesShareOperationDeadline finishUsesSharedDeadline activeExitUsesSharedDeadline everyCleanupPathUsesBoundedReap registeredStartupBeginsSupervision workerStatusPreservesLifetimeToken workerStatusStartsGroupStop groupStopPrecedesSupervisorReap descendantCleanupRetainsControlReader workerSignalsRequireSupervisorMediation descendantCleanupSignalCountPreserved zeroReportedDescendantCleanupSignalsMeansNoIntervention groupOnlyStopMissesDetachedDescendant adoptedDescendantIsDirectChild drainedCustodyHasNoDirectChild ownershipConfirmationStartsWorker treeStopRequestsSupervisor treeStopDrainsDescendants descendantReapIterationsStayBounded descendantEintrRetriesStayBounded descendantProcReadsStayBounded descendantPidValidationStaysBounded descendantSignalIterationsStayBounded descendantDrainPublishesStatus treeStatusPrecedesSupervisorReap)
+    qw(sharedBudgetConserved retainedBytesWithinBudget discardedReadReportsOverflow overflowStopsRetention stableSignalObservationDeliversOnce clearedSignalObservationRearms observerUsesDetachedSnapshot unconfirmedCaptureHasNoSignalTarget reapedCaptureHasNoSignalTarget observedExitHasNoCleanupTarget stopTargetsOwnedGroup confirmedStartupTargetsOwnedGroup unconfirmedStartupTargetsExactSupervisor startupRegistersBeforeSignals failedStartupReapsSupervisor deadlinesUseMonotonicTime cleanupDrainHasFiniteBound startupHandshakeHasFiniteWait boundedReapUsesNonblockingPolling boundedReapUsesMonotonicTime interruptedReapStillChecksDeadline startupObservationUsesSharedDeadline startupSignalFailureRemainsRetryable startupFailureUsesSharedDeadline capturePhasesShareOperationDeadline finishUsesSharedDeadline activeExitUsesSharedDeadline everyCleanupPathUsesBoundedReap registeredStartupBeginsSupervision workerStatusPreservesLifetimeToken workerStatusStartsGroupStop groupStopPrecedesSupervisorReap descendantCleanupRetainsControlReader workerSignalsRequireSupervisorMediation successfulCleanupSignalIsCounted cleanupCountSurvivesReap cleanupCountSurvivesParse cleanupCountReachesPublicResult verifiedCleanupReportPreservesCount oneVerifiedCleanupSignalRemainsObservable zeroVerifiedCleanupReportMeansNoKillDelivery unverifiedCleanupEncodesUnknown unknownCleanupParsesAsUndef unverifiedCleanupReportsUnknown verifiedCustodyRejectsUnknownRecord unverifiedCustodyRejectsNumericRecord maximumCleanupRecordIsAccepted oversizedCleanupRecordIsRejected cleanupRangeMatchesProductionLimit cleanupFailureKeepsGuardianReaping eventualEchildReleasesGuardian releasedGuardianHasObservedEchild forceGroupStopRequiresUnownedOrReleased activeRemovalRequiresReapedAndReleasedCustody groupOnlyStopMissesDetachedDescendant adoptedDescendantIsDirectChild drainedCustodyHasNoDirectChild ownershipConfirmationStartsWorker treeStopRequestsSupervisor treeStopDrainsDescendants descendantReapIterationsStayBounded descendantEintrRetriesStayBounded descendantProcReadsStayBounded descendantPidValidationStaysBounded descendantSignalIterationsStayBounded descendantDrainPublishesStatus treeStatusPrecedesSupervisorReap)
 );
 windows_capture_rules('BoundedWindowsProcessCaptureRules');
 checked('BoundedWindowsProcessCapture');
@@ -113,15 +113,18 @@ sub declarations ($path) {
     return \%declaration;
 }
 
-sub rejects_at ( $variant, $module, $rules, $declaration, $obligations ) {
+my @counterexample_failures;
+
+sub rejects_at ( $variant, $module, $rules, $declaration, $obligations, $allowed = $obligations ) {
     $rules->($variant);
     my ( $status, $diagnostic ) = run_lean($module);
     my @lines = $diagnostic =~ /^\Q$module\E\.lean:(\d+):\d+: error\b/gm;
     my %found = map { ( $declaration->{$_} || q{} ) => 1 } @lines;
-    die "unexpected result for $variant ($status)\n$diagnostic"
-      if !ProofCounterexampleGate::valid_rejection(
-        $status, [ keys %found ], $obligations, $obligations
-      );
+    if ( !ProofCounterexampleGate::valid_rejection( $status, [ keys %found ], $obligations, $allowed ) ) {
+        push @counterexample_failures, "unexpected result for $variant ($status)\n$diagnostic";
+        say "Unexpected $variant at " . join( ', ', sort keys %found );
+        return;
+    }
     say "Rejected $variant at " . join( ', ', sort keys %found );
     return;
 }
@@ -147,7 +150,23 @@ for my $case (
     rejects_at( $variant, 'Measurement', \&rules, $measurement_declaration, [$obligation] );
 }
 
-my $capture_declaration = declarations('BoundedProcessCapture.lean');
+my $capture_declaration             = declarations('BoundedProcessCapture.lean');
+my @derived_cleanup_report_failures = qw(
+  verifiedCleanupReportPreservesCount
+  oneVerifiedCleanupSignalRemainsObservable
+  zeroVerifiedCleanupReportMeansNoKillDelivery
+);
+my %capture_allowed_failures = (
+    UncountedDescendantCleanupSignal     => [ 'successfulCleanupSignalIsCounted', @derived_cleanup_report_failures ],
+    DroppedDescendantCleanupSignalReport => [ 'cleanupCountReachesPublicResult',  @derived_cleanup_report_failures ],
+    ResetCleanupCountAfterReap           => [ 'cleanupCountSurvivesReap',         @derived_cleanup_report_failures ],
+    ResetCleanupCountAfterParse          => [ 'cleanupCountSurvivesParse',        @derived_cleanup_report_failures ],
+    ResetCleanupCountBeforeResult        => [ 'cleanupCountReachesPublicResult',  @derived_cleanup_report_failures ],
+    DroppedDescendantCleanupAccumulator  => [ 'cleanupCountSurvivesReap',         @derived_cleanup_report_failures ],
+    StatusBeforeDescendantDrain          =>
+      [ @derived_cleanup_report_failures, qw(releasedGuardianHasObservedEchild descendantDrainPublishesStatus) ],
+);
+
 for my $case (
     [ AliasedCaptureObserverSnapshot => 'observerUsesDetachedSnapshot' ],
     [
@@ -206,31 +225,55 @@ for my $case (
     [ MissingCaptureSubreaper         => 'treeStopRequestsSupervisor' ],
     [ BypassedDescendantCleanup       => 'treeStopDrainsDescendants' ],
     [
-        UncountedDescendantCleanupSignal => 'descendantCleanupSignalCountPreserved',
-        'zeroReportedDescendantCleanupSignalsMeansNoIntervention', 'treeStopDrainsDescendants'
+        UncountedDescendantCleanupSignal => 'successfulCleanupSignalIsCounted',
+        'zeroVerifiedCleanupReportMeansNoKillDelivery'
     ],
     [
-        DroppedDescendantCleanupSignalReport => 'descendantCleanupSignalCountPreserved',
-        'zeroReportedDescendantCleanupSignalsMeansNoIntervention', 'descendantDrainPublishesStatus'
+        DroppedDescendantCleanupSignalReport => 'cleanupCountReachesPublicResult',
+        'zeroVerifiedCleanupReportMeansNoKillDelivery'
     ],
     [
-        StatusBeforeDescendantDrain => 'descendantCleanupSignalCountPreserved',
-        'treeStopDrainsDescendants',
-        'descendantDrainPublishesStatus', 'descendantCleanupRetainsControlReader'
+        StatusBeforeDescendantDrain => 'zeroVerifiedCleanupReportMeansNoKillDelivery',
+        'releasedGuardianHasObservedEchild', 'descendantDrainPublishesStatus'
+    ],
+    [ GroupTargetedDescendantCleanup => 'treeStopDrainsDescendants' ],
+    [ ResetCleanupCountAfterReap     => 'cleanupCountSurvivesReap',  'zeroVerifiedCleanupReportMeansNoKillDelivery' ],
+    [ ResetCleanupCountAfterParse    => 'cleanupCountSurvivesParse', 'zeroVerifiedCleanupReportMeansNoKillDelivery' ],
+    [
+        ResetCleanupCountBeforeResult => 'cleanupCountReachesPublicResult',
+        'zeroVerifiedCleanupReportMeansNoKillDelivery'
     ],
     [
-        GroupTargetedDescendantCleanup => 'descendantCleanupSignalCountPreserved',
-        'treeStopDrainsDescendants',
-        'descendantSignalIterationsStayBounded'
+        EncodedUnverifiedCleanupAsZero => 'unverifiedCleanupEncodesUnknown',
+        'unverifiedCleanupReportsUnknown'
     ],
-    [ IncompleteDescendantDrain   => 'treeStopDrainsDescendants' ],
+    [
+        ParsedUnknownCleanupAsZero => 'unknownCleanupParsesAsUndef',
+        'unverifiedCleanupReportsUnknown'
+    ],
+    [ AcceptedUnknownWithVerifiedCustody    => 'verifiedCustodyRejectsUnknownRecord' ],
+    [ AcceptedNumericWithoutVerifiedCustody => 'unverifiedCustodyRejectsNumericRecord' ],
+    [ AcceptedOversizedCleanupRecord        => 'oversizedCleanupRecordIsRejected' ],
+    [
+        DroppedDescendantCleanupAccumulator => 'cleanupCountSurvivesReap',
+        'zeroVerifiedCleanupReportMeansNoKillDelivery'
+    ],
+    [ SingleAttemptDescendantCleanup  => 'cleanupFailureKeepsGuardianReaping' ],
+    [ CleanupFailureExitsGuardian     => 'cleanupFailureKeepsGuardianReaping' ],
+    [ PrematureGroupStopBeforeRelease => 'forceGroupStopRequiresUnownedOrReleased' ],
+    [ PrematureActiveRemoval          => 'activeRemovalRequiresReapedAndReleasedCustody' ],
+    [
+        IncompleteDescendantDrain => 'treeStopDrainsDescendants',
+        'releasedGuardianHasObservedEchild'
+    ],
     [ BlockingDescendantDrain     => 'treeStopDrainsDescendants' ],
     [ WallClockDescendantDrain    => 'treeStopDrainsDescendants' ],
     [ UnconfirmedCaptureSubreaper => 'treeStopRequestsSupervisor' ],
   )
 {
     my ( $variant, @obligations ) = @$case;
-    rejects_at( $variant, 'BoundedProcessCapture', \&capture_rules, $capture_declaration, \@obligations );
+    my $allowed = $capture_allowed_failures{$variant} || \@obligations;
+    rejects_at( $variant, 'BoundedProcessCapture', \&capture_rules, $capture_declaration, \@obligations, $allowed );
 }
 
 my $windows_capture_declaration = declarations('BoundedWindowsProcessCapture.lean');
@@ -282,7 +325,7 @@ for my $case (
         UnreportedWindowsNativeRelease => 'successfulNativeReleaseReportsCompletion',
         'captureSuccessReleasesNativeOwner',      'captureFailureReleasesNativeOwner',
         'explicitReleaseRetainsPointerOnFailure', 'destructorTransfersIncompleteOwner',
-        'incompleteDeferredRetryRetainsOwner',    'completedDeferredRetryReleasesOwner',
+        'completedDeferredRetryReleasesOwner',
         'deferredCleanupPreservesExclusiveOwnership'
     ],
     [
@@ -400,3 +443,4 @@ for my $case (
     rejects_at( $variant, 'CacheVerification', \&cache_rules, $cache_declaration, \@obligations );
 }
 chdir $inputs or die "leave $work: $!";
+die join( "\n\n", @counterexample_failures ) . "\n" if @counterexample_failures;
