@@ -38,6 +38,31 @@ is [ grep { $_->[0] eq 'TERM' } @signals ], [], 'the observer request stays on t
 my @unsafe_cleanup = grep { $_->[0] ne 'KILL' || $_->[1] >= -1 } @signals;
 ok @signals && !@unsafe_cleanup, 'direct delivery remains limited to an owned cleanup group';
 
+subtest 'the discovery observer forwards its polling interval' => sub {
+    my %arguments;
+    no warnings 'redefine';
+    local *Discovery::Engine::capture_command = sub (%given) {    ## no critic (Variables::ProtectPrivateVars)
+        %arguments = %given;
+        return {
+            exit                       => 0,
+            signal                     => 0,
+            stdout                     => q{},
+            stderr                     => q{},
+            overflowed                 => 0,
+            timed_out                  => 0,
+            descendant_cleanup_signals => 0,
+            cleanup_errors             => [],
+        };
+    };
+    Discovery::Engine->new->execute(
+        $project,
+        $project->directory('temporary'),
+        during => sub { return },
+        poll   => 0.001,
+    );
+    is $arguments{signal_interval}, 0.001, 'the bounded capture receives the discovery polling interval';
+};
+
 subtest 'the discovery runner rejects output beyond its shared bound' => sub {
     @signals = ();
     my $emitting = $project->write(

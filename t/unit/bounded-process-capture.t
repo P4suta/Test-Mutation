@@ -722,6 +722,13 @@ subtest 'a persistent observation requests one signal until it clears' => sub {
     is \@delivered, [ 'TERM', 'TERM' ], 'a cleared observation rearms one later signal';
 };
 
+subtest 'signal observation honors its requested interval' => sub {
+    no warnings 'redefine';
+    local *BoundedProcessCapture::_now = sub { return 100 };    ## no critic (Variables::ProtectPrivateVars)
+    my $wait = BoundedProcessCapture->can('_next_wait')->( { deadline => 101 }, sub { return }, 0.001 );
+    is $wait, 0.001, 'a short observer interval bounds the next wait';
+};
+
 subtest 'an observer receives detached output snapshots' => sub {
     my $bytes = { stdout => "ready\n", stderr => "warning\n" };
     my @observed;

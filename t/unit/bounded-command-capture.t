@@ -61,6 +61,36 @@ subtest 'the POSIX adapter forwards bounded signal observation' => sub {
     is [ $signaled->@{qw(signal timed_out)} ], [ 15, 0 ], 'the signal ends the command without a timeout';
 };
 
+subtest 'the POSIX adapter forwards the signal observation interval' => sub {
+    my %arguments;
+    require BoundedProcessCapture;
+    no warnings 'redefine';
+    local $BoundedCommandCapture::WINDOWS = 0;    ## no critic (Variables::ProhibitPackageVars)
+    local *BoundedProcessCapture::capture_owned_process = sub (%given) {    ## no critic (Variables::ProtectPrivateVars)
+        %arguments = %given;
+        return {
+            exit                       => 0,
+            signal                     => 0,
+            stdout                     => q{},
+            stderr                     => q{},
+            overflowed                 => 0,
+            timed_out                  => 0,
+            descendant_cleanup_signals => 0,
+            cleanup_errors             => [],
+        };
+    };
+    capture_command(
+        command         => [ $^X, '-e', '1' ],
+        cwd             => $root,
+        environment     => {},
+        output_limit    => 32,
+        timeout         => 2,
+        signal_when     => sub { return },
+        signal_interval => 0.001,
+    );
+    is $arguments{signal_interval}, 0.001, 'the POSIX capture receives the requested interval';
+};
+
 subtest 'the POSIX adapter preserves observed descendant cleanup' => sub {
     no warnings 'redefine';
     local $BoundedCommandCapture::WINDOWS        = 0;                ## no critic (Variables::ProhibitPackageVars)
