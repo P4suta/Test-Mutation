@@ -186,6 +186,32 @@ sub body ( $document, $name ) {
     return compact( subroutine( $document, $name )->block );
 }
 
+sub _direct_compound ( $block, $header ) {
+    my @matches = grep {
+        $_->isa('PPI::Statement::Compound') && index( compact($_), $header . '{' ) == 0
+    } $block->schildren;
+    return @matches == 1 ? $matches[0] : undef;
+}
+
+sub _compound_block ($compound) {
+    return undef unless $compound;
+    my @blocks = grep { $_->isa('PPI::Structure::Block') } $compound->schildren;
+    return @blocks == 1 ? $blocks[0] : undef;
+}
+
+sub _retry_loop_has_must_backedge ( $loop, $expected, $allowed_transfers ) {
+    my $block = _compound_block($loop);
+    return 0 unless $block;
+    my @statements = map { compact($_) } $block->schildren;
+    return 0 unless join( "\n", @statements ) eq join( "\n", @$expected );
+    my @transfers = map { compact( $_->statement ) }
+      grep {
+             $_->isa('PPI::Token::Word')
+          && $_->content =~ /\A(?:last|next|redo|return|goto|die|Carp::croak|POSIX::_?exit|CORE::_?exit)\z/
+      } $loop->tokens;
+    return join( "\n", @transfers ) eq join( "\n", @$allowed_transfers );
+}
+
 sub in_order ( $body, @fragments ) {
     my $at = 0;
     for my $fragment (@fragments) {
@@ -1140,33 +1166,39 @@ sub capture_terminal_guardian_rules ($capture) {
       && $terminal_exits[0]->content eq 'POSIX::_exit'
       && compact( $terminal_exits[0]->statement ) eq 'POSIX::_exit(0);';
     my $drain_attempt = 'my$drained=eval{_drain_descendants(1,\'X\');1};';
-    my @release_waits =
-      grep { compact($_) =~ /\Aif\(!\$release_requested\)\{/ } $retain_subroutine->block->schildren;
-    my $release_wait = @release_waits == 1 ? compact( $release_waits[0] ) : q{};
+    my $release_wait  = _direct_compound( $retain_subroutine->block, 'if(!$release_requested)' );
+    my $release_block = _compound_block($release_wait);
+    my @release_statements = $release_block ? $release_block->schildren : ();
+    my $release_loop = $release_block ? _direct_compound( $release_block, 'while(!$released)' ) : undef;
+    my $release_attempt = '$released=eval{_await_supervisor_release($stop);1};';
+    my $release_backoff = 'Time::HiRes::sleep(0.005)if!$released;';
     my $waits_for_release =
-      in_order( $retain, 'close$status_writer;', 'if(!$release_requested){', 'my$released=0;', 'while(!$released){',
-        '$released=eval{_await_supervisor_release($stop);1};' )
+         $release_wait
+      && @release_statements == 2
+      && compact( $release_statements[0] ) eq 'my$released=0;'
+      && $release_loop
+      && compact( $release_statements[1] ) eq compact($release_loop)
+      && in_order( $retain, 'close$status_writer;', 'if(!$release_requested){' )
       && count_fragment( $retain, 'close$status_writer;' ) == 1
-      && count_fragment( $retain, '_await_supervisor_release($stop)' ) == 1
-      && count_fragment( $retain, 'my$released=0;' ) == 1;
+      && count_fragment( $retain, '_await_supervisor_release($stop)' ) == 1;
     my $release_failure_retries_autonomously = $waits_for_release
-      && in_order(
-        $retain,
-        '$released=eval{_await_supervisor_release($stop);1};',
-        'Time::HiRes::sleep(0.005)if!$released;'
-      )
-      && count_fragment( $retain, 'Time::HiRes::sleep(0.005)if!$released;' ) == 1
-      && index( $release_wait, 'POSIX::pause' ) < 0;
-    my $drains_until_success =
-         in_order( $retain, 'while(1){', $drain_attempt, 'lastif$drained;', '}POSIX::_exit(0);' )
-      && count_fragment( $retain, 'while(1){' ) == 1
-      && count_fragment( $retain, '_drain_descendants(1,\'X\')' ) == 1
-      && count_fragment( $retain, 'lastif$drained;' ) == 1;
-    my $backs_off_before_retry =
-         in_order( $retain, 'lastif$drained;', 'Time::HiRes::sleep(0.005);', '}POSIX::_exit(0);' )
-      && count_fragment( $retain, 'lastif$drained;Time::HiRes::sleep(0.005);' ) == 1;
-    my $exit_requires_drain   = $waits_for_release && $drains_until_success && $drained_exit;
-    my $failure_keeps_custody = $waits_for_release && $drains_until_success && $backs_off_before_retry && $drained_exit;
+      && _retry_loop_has_must_backedge( $release_loop, [ $release_attempt, $release_backoff ], [] );
+    my $terminal_loop    = _direct_compound( $retain_subroutine->block, 'while(1)' );
+    my $terminal_success = 'lastif$drained;';
+    my $terminal_backoff = 'Time::HiRes::sleep(0.005);';
+    my $drains_until_success = _retry_loop_has_must_backedge(
+        $terminal_loop,
+        [ $drain_attempt, $terminal_success, $terminal_backoff ], [$terminal_success]
+    );
+    my @retain_statements = $retain_subroutine->block->schildren;
+    my $exit_follows_drain = 0;
+    for my $index ( 0 .. $#retain_statements - 1 ) {
+        next unless $terminal_loop && compact( $retain_statements[$index] ) eq compact($terminal_loop);
+        $exit_follows_drain = compact( $retain_statements[ $index + 1 ] ) eq 'POSIX::_exit(0);';
+    }
+    my $exit_requires_drain =
+      $waits_for_release && $drains_until_success && $exit_follows_drain && $drained_exit;
+    my $failure_keeps_custody = $exit_requires_drain;
     return ( $exit_requires_drain, $failure_keeps_custody, $release_failure_retries_autonomously );
 }
 
