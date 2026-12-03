@@ -402,6 +402,14 @@ for my $case (
         'POSIX::pause() while !$released;', '_retain_descendant_custody'
     ],
     [
+        PrecedingBlockingGuardianReleaseRetry => 'Time::HiRes::sleep(0.005) if !$released;',
+        'POSIX::pause(); Time::HiRes::sleep(0.005) if !$released;', '_retain_descendant_custody'
+    ],
+    [
+        UnclosedGuardianStatusBeforeRelease => 'close $status_writer;',
+        'defined fileno $status_writer;', '_retain_descendant_custody'
+    ],
+    [
         BlockingTerminalGuardianRetry => "last if \$drained;\n        Time::HiRes::sleep(0.005);",
         "last if \$drained;\n        POSIX::pause();", '_retain_descendant_custody'
     ],

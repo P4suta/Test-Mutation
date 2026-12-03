@@ -167,7 +167,11 @@ my %capture_allowed_failures = (
       [ @derived_cleanup_report_failures, qw(releasedGuardianHasObservedEchild descendantDrainPublishesStatus) ],
     CleanupFailureExitsGuardian =>
       [qw(successfulTerminalCleanupRequiresDrain failedTerminalCleanupKeepsCustody cleanupFailureKeepsGuardianReaping)],
-    BlockingGuardianReleaseRetry      => [qw(releaseObservationFailureKeepsGuardianWaiting)],
+    BlockingGuardianReleaseRetry          => [qw(releaseObservationFailureKeepsGuardianWaiting)],
+    PrecedingBlockingGuardianReleaseRetry => [qw(releaseObservationFailureKeepsGuardianWaiting)],
+    UnclosedGuardianStatusBeforeRelease   => [
+        qw(releaseObservationFailureKeepsGuardianWaiting successfulTerminalCleanupRequiresDrain failedTerminalCleanupKeepsCustody cleanupFailureKeepsGuardianReaping)
+    ],
     BlockingTerminalGuardianRetry     => [qw(failedTerminalCleanupKeepsCustody cleanupFailureKeepsGuardianReaping)],
     TerminalExitBeforeDescendantDrain =>
       [qw(successfulTerminalCleanupRequiresDrain failedTerminalCleanupKeepsCustody cleanupFailureKeepsGuardianReaping)],
@@ -283,6 +287,12 @@ for my $case (
         'failedTerminalCleanupKeepsCustody'
     ],
     [ BlockingGuardianReleaseRetry => 'releaseObservationFailureKeepsGuardianWaiting' ],
+    [ PrecedingBlockingGuardianReleaseRetry => 'releaseObservationFailureKeepsGuardianWaiting' ],
+    [
+        UnclosedGuardianStatusBeforeRelease => 'releaseObservationFailureKeepsGuardianWaiting',
+        'successfulTerminalCleanupRequiresDrain', 'failedTerminalCleanupKeepsCustody',
+        'cleanupFailureKeepsGuardianReaping'
+    ],
     [
         BlockingTerminalGuardianRetry => 'failedTerminalCleanupKeepsCustody',
         'cleanupFailureKeepsGuardianReaping'
