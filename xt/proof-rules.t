@@ -869,6 +869,8 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
       'destruction moves incomplete cleanup to a native owner';
     like $windows_rules, qr/def deferredRetryKeepsIncompleteOwner : Bool := true/,
       'a failed deferred retry remains owned';
+    like $windows_rules, qr/def deferredRetryBatchIsBounded : Bool := true/,
+      'deferred cleanup retries one counted bounded batch';
     like $windows_rules, qr/def deferredRetryRunsAtLifecycleBoundaries : Bool := true/,
       'later native lifecycle boundaries retry deferred cleanup';
     like $windows_rules, qr/def deferredOwnerIsUnique : Bool := true/,
@@ -1057,6 +1059,20 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
     like ProofRules::windows_capture_lean( $capture, $dropped_retry, $xs ),
       qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
       'dropping an incomplete deferred owner reaches the formal rule';
+
+    my $dropped_retry_head = $native;
+    $dropped_retry_head =~ s/retry = process;/retry = NULL;/
+      or die 'missing deferred retry head assignment';
+    like ProofRules::windows_capture_lean( $capture, $dropped_retry_head, $xs ),
+      qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
+      'dropping the first incomplete deferred owner reaches the formal rule';
+
+    my $uncounted_retry = $native;
+    $uncounted_retry =~ s/\+\+count;/count += 0;/
+      or die 'missing deferred retry batch increment';
+    like ProofRules::windows_capture_lean( $capture, $uncounted_retry, $xs ),
+      qr/deferredRetryBatchIsBounded : Bool := false/,
+      'an uncounted deferred retry reaches the formal rule';
 
     my $early_pointer_clear = $xs;
     $early_pointer_clear =~
