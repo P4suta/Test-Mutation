@@ -234,7 +234,8 @@ sub _drain {
         }
         my @readable = defined $wait ? $ready->can_read($wait) : $ready->can_read;
         _drain_handle( $ready, $_, $state, $control ) for @readable;
-        _signal_requested( $signal_when, $state->{bytes}, $control->{signal_root}, $state ) if defined $signal_when;
+        _signal_requested( $signal_when, $state->{bytes}, $control->{signal_root}, $state )
+          if defined $signal_when && !defined $state->{cleanup_deadline};
     }
     $state->{bytes}{overflowed}                 = $state->{overflowed};
     $state->{bytes}{timed_out}                  = $state->{timed_out};
