@@ -389,12 +389,17 @@ sub _release ( $run, $job ) {
     return;
 }
 
-sub _retire_free_copies ($run) {
-    my $free = delete $run->{free} || {};
+sub _retire_baseline_references ($run) {
+    my $free     = delete $run->{free}     || {};
+    my $controls = delete $run->{controls} || {};
     my @roots;
     push @roots, map { $_->{root} } @$_ for values %$free;
-    _discard(@roots);
-    $run->{free} = {};
+    push @roots, map { $_->{root} } grep { defined $_->{root} } values %$controls;
+    push @roots, delete $run->{pristine};
+    my %seen;
+    _discard( grep { defined && !$seen{$_}++ } @roots );
+    $run->{free}     = {};
+    $run->{controls} = {};
     return;
 }
 
@@ -1617,7 +1622,7 @@ sub _refresh_invalidated_baseline ( $run, $mutants, $baseline, $cache ) {
     return ( $baseline, $cache, 0 )
       unless ( $run->{cache_mismatch} || $run->{cache_retry} ) && keys $run->{reused_originals}->%*;
     $baseline = _complete_baseline( $run, { tests => {}, missing => $run->{test_paths} } );
-    _retire_free_copies($run);
+    _retire_baseline_references($run);
     $run->{rechecked_baseline} = $baseline;
     return ( $baseline, $cache, 1 )    if $baseline->{failures}->@*;
     _begin_in_place( $run, $baseline ) if $run->{guard};
