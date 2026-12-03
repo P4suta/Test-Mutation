@@ -393,7 +393,14 @@ for my $case (
         SingleAttemptDescendantCleanup => 'while (1) {',
         'if (1) {', '_drain_descendants'
     ],
-    [ CleanupFailureExitsGuardian => 'POSIX::pause();', 'POSIX::_exit(125);', '_retain_descendant_custody' ],
+    [
+        CleanupFailureExitsGuardian => 'Time::HiRes::sleep(0.005);',
+        'POSIX::_exit(125);', '_retain_descendant_custody'
+    ],
+    [
+        BlockingTerminalGuardianRetry => 'Time::HiRes::sleep(0.005);',
+        'POSIX::pause();', '_retain_descendant_custody'
+    ],
     [
         TerminalExitBeforeDescendantDrain => 'POSIX::_exit(0);',
         'POSIX::_exit(125) unless $drained; POSIX::_exit(0);', '_retain_descendant_custody'
