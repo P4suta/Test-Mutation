@@ -795,10 +795,7 @@ $goto_before_detach = ProofRules::replace_in_native_function(
     '    return error;',
     "retry_done:\n    return error;"
 );
-write_windows_capture_rules(
-    'GotoBeforeDeferredWindowsDetachLock',
-    $windows_capture_source, $goto_before_detach
-);
+write_windows_capture_rules( 'GotoBeforeDeferredWindowsDetachLock', $windows_capture_source, $goto_before_detach );
 
 my $preprocessor_guarded_detach = ProofRules::replace_in_native_function(
     $windows_job_source, 'tm_retry_releases(void)',
