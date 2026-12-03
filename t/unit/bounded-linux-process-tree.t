@@ -3,6 +3,7 @@ use Test2::V0;
 use English    qw(-no_match_vars);
 use Errno      ();
 use File::Temp ();
+use POSIX      ();
 
 our ( $WAIT_PROBE, $READ_PROBE );
 
@@ -22,6 +23,37 @@ BEGIN {
 
 use lib 't/lib';
 use BoundedLinuxProcessTree ();
+
+sub spawn_sleepers ($count) {
+    my @children;
+    my $spawned = eval {
+        for ( 1 .. $count ) {
+            my $child = fork;
+            die "fork cleanup child: $!\n" if !defined $child;
+            if ( !$child ) {
+                close STDOUT;
+                close STDERR;
+                sleep 30;
+                POSIX::_exit(0);
+            }
+            push @children, $child;
+        }
+        1;
+    };
+    if ( !$spawned ) {
+        my $error = $@;
+        CORE::kill 'KILL', $_ for @children;
+        waitpid $_, 0 for @children;
+        die $error;
+    }
+    return @children;
+}
+
+sub reap_sleepers (@children) {
+    CORE::kill 'KILL', $_ for grep { CORE::kill 0, $_ } @children;
+    waitpid $_, 0 for @children;
+    return;
+}
 
 sub with_clock ( $readings, $code ) {
     my $last = $readings->[-1];
@@ -100,16 +132,7 @@ subtest 'the cleanup deadline covers every child-table entry' => sub {
 };
 
 subtest 'descendant cleanup reports every delivered signal' => sub {
-    my @children;
-    for ( 1 .. 2 ) {
-        my $child = fork;
-        die "fork cleanup child: $!\n" if !defined $child;
-        if ( !$child ) {
-            sleep 30;
-            exit 0;
-        }
-        push @children, $child;
-    }
+    my @children = spawn_sleepers(2);
 
     my @reaped = ( 0, 1 );
     my ( $signals, $error );
@@ -123,10 +146,39 @@ subtest 'descendant cleanup reports every delivered signal' => sub {
         };
         $error = $@;
     }
-    CORE::kill 'KILL', $_ for grep { CORE::kill 0, $_ } @children;
-    waitpid $_, 0 for @children;
+    reap_sleepers(@children);
     is $error,   q{}, 'the controlled cleanup completes';
     is $signals, 2,   'the result counts every descendant cleanup signal';
+};
+
+subtest 'descendant cleanup preserves delivered signals across a retry' => sub {
+    my ($child) = spawn_sleepers(1);
+    my $signals = 0;
+    my $reaps   = 0;
+    my $error;
+    {
+        no warnings 'redefine';
+        local *BoundedLinuxProcessTree::_reap_exited = sub {    ## no critic (Variables::ProtectPrivateVars)
+            return 0 if !$reaps++;
+            die "transient descendant observation failure\n";
+        };
+        local *BoundedLinuxProcessTree::_children = sub { return [$child] };    ## no critic (Variables::ProtectPrivateVars)
+        $error = dies {
+            BoundedLinuxProcessTree::reap_descendants_until(
+                Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) + 1, \$signals );
+        };
+    }
+    like $error, qr/transient descendant observation failure/, 'the first attempt exposes its observation failure';
+    is $signals, 1, 'the successful signal request survives the failed attempt';
+    {
+        no warnings 'redefine';
+        local *BoundedLinuxProcessTree::_reap_exited = sub { return 1 };        ## no critic (Variables::ProtectPrivateVars)
+        is BoundedLinuxProcessTree::reap_descendants_until(
+            Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) + 1, \$signals
+          ),
+          1, 'the successful retry returns the accumulated signal requests';
+    }
+    reap_sleepers($child);
 };
 
 subtest 'an already drained tree reports no cleanup signal' => sub {

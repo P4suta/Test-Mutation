@@ -84,6 +84,26 @@ subtest 'the supervisor reports descendant cleanup interventions' => sub {
       'the parent distinguishes supervisor cleanup from worker-owned cleanup';
 };
 
+subtest 'the supervisor retains custody across a transient descendant cleanup failure' => sub {
+    my $reported;
+    {
+        no warnings 'redefine';
+        local *BoundedProcessCapture::adopt_descendants = sub { return 1 };    ## no critic (Variables::ProtectPrivateVars)
+        my $attempt = 0;
+        local *BoundedProcessCapture::reap_descendants_until = sub {           ## no critic (Variables::ProtectPrivateVars)
+            die "transient descendant observation failure\n" if !$attempt++;
+            return 0;
+        };
+        $reported = capture_owned_process(
+            output_limit => 64,
+            timeout      => 1,
+            code         => sub { return 0 },
+        );
+    }
+    is $reported->{descendant_cleanup_signals}, 0,
+      'the guardian publishes verified drainage after retrying the transient failure';
+};
+
 subtest 'the status record commits worker status and cleanup signals together' => sub {
     pipe my $status, my $writer or die "create partial status pipe: $!\n";
     my $ready          = IO::Select->new($status);
