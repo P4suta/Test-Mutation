@@ -172,11 +172,11 @@ my $isolated = proves( commands( $tasks, 'capture-isolation' ) );
 my $workflow = CPAN::Meta::YAML->read_string( slurp('.github/workflows/check.yml') )->[0];
 is [ sort keys $workflow->{on}->%* ], [qw(merge_group pull_request)],
   'the fast checks run for pull requests and merge queues';
-my $gate_job      = $workflow->{jobs}{gate};
-my @runners       = @{ $gate_job->{strategy}{matrix}{include} || [] };
-my @groups        = map { [ commands( $tasks, $_->{task} ) ] } @runners;
-my @local         = commands( $tasks, 'check' );
-my @hosted        = map { commands( $tasks, $_->{task} ) } @runners;
+my $gate_job = $workflow->{jobs}{gate};
+my @runners  = @{ $gate_job->{strategy}{matrix}{include} || [] };
+my @groups   = map { [ commands( $tasks, $_->{task} ) ] } @runners;
+my @local    = commands( $tasks, 'check' );
+my @hosted   = map { commands( $tasks, $_->{task} ) } @runners;
 is [ map { $_->{task} } @runners ], [qw(check-hosted-policy check-discovery-oracles e2e)],
   'the hosted gate separates policy, discovery, and end-to-end checks without repeating local matrices';
 is scalar( grep { $_ eq $tasks->{'discover-fast'}{run} } @hosted ), 1,
@@ -202,7 +202,7 @@ for my $runner (@runners) {
     $minutes{ $runner->{task} } = defined $value && $value =~ /\A[0-9]+\z/ ? 0 + $value : 0;
 }
 cmp_ok $minutes{e2e}, '>=', 30, 'the end-to-end job on pinned Perl has at least thirty minutes';
-is $minutes{'check-hosted-policy'}, 20, 'the hosted policy gate has twenty minutes';
+is $minutes{'check-hosted-policy'},     20, 'the hosted policy gate has twenty minutes';
 is $minutes{'check-discovery-oracles'}, 20, 'the hosted discovery gate has twenty minutes';
 my ($run_group) =
   grep { defined $_->{env}{CHECK_TASK} && $_->{env}{CHECK_TASK} eq '${{ matrix.task }}' } $gate_job->{steps}->@*;
