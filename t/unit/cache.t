@@ -671,10 +671,12 @@ PERL
         my @queue_sources;
         my @baseline_plans;
         my @in_place_preparations;
+        my @cache_baselines;
         no warnings 'redefine';
         ## no critic (Variables::ProtectPrivateVars, Subroutines::ProtectPrivateSubs)
-        local *Test::Mutation::Runner::_open_cache = sub {
-            return { path => $cache_path, targets => {}, records => {} };
+        local *Test::Mutation::Runner::_open_cache = sub ( $context, $base, $selected = undef ) {
+            push @cache_baselines, $base;
+            return { path => $cache_path, targets => {}, records => {}, baseline => $base };
         };
         local *Test::Mutation::Runner::_measurement_jobs = sub ( $context, $mutants, $base, $cache, $entries ) {
             push @queue_sources, [ defined $cache ? 'cache' : 'fresh', $base->{refreshed} ? 'refreshed' : 'reused' ];
@@ -698,6 +700,7 @@ PERL
         local *Test::Mutation::Runner::_execute_jobs = sub ( $context, $base, $next, $entries, $cache ) {
             is [ keys %$entries ], [],         'a stale completion removes every cached result before execution';
             is $base,              $refreshed, 'fresh measurement uses the refreshed baseline';
+            is $cache->{baseline}, $refreshed, 'fresh verdicts use cache facts from the refreshed baseline';
             $entries->{$detected_id} = $fresh;
             return;
         };
@@ -711,6 +714,8 @@ PERL
         is $run->{free}, {}, 'the retry leaves no pre-refresh copy available for a fresh job';
         is \@in_place_preparations, [$refreshed],
           'the retry restores changes from the refreshed in-place baseline before fresh mutants';
+        is \@cache_baselines, [ $baseline, $refreshed ],
+          'the retry rebuilds cache facts after refreshing the baseline';
         is \@queue_sources, [ [ 'cache', 'reused' ], [ 'fresh', 'refreshed' ] ],
           'a stale completion constructs a cache-free queue from fresh observations';
         is $result->[0]{status}, 'Killed', 'the fresh verdict replaces the stale cached verdict';
