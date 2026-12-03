@@ -16,15 +16,19 @@ my $result = capture_command(
     timeout      => 10,
 );
 
+ok exists $result->{descendant_cleanup_signals}, 'the portable contract includes the cleanup observation';
+ok !defined $result->{descendant_cleanup_signals} || $result->{descendant_cleanup_signals} >= 0,
+  'the cleanup observation is unknown or a non-negative count';
 is $result,
   {
-    exit           => 7,
-    signal         => 0,
-    stdout         => "value\n",
-    stderr         => "error\n",
-    overflowed     => 0,
-    timed_out      => 0,
-    cleanup_errors => [],
+    exit                       => 7,
+    signal                     => 0,
+    stdout                     => "value\n",
+    stderr                     => "error\n",
+    overflowed                 => 0,
+    timed_out                  => 0,
+    descendant_cleanup_signals => $result->{descendant_cleanup_signals},
+    cleanup_errors             => [],
   },
   'the command adapter returns the portable text contract';
 
@@ -57,6 +61,31 @@ subtest 'the POSIX adapter forwards bounded signal observation' => sub {
     is [ $signaled->@{qw(signal timed_out)} ], [ 15, 0 ], 'the signal ends the command without a timeout';
 };
 
+subtest 'the POSIX adapter preserves observed descendant cleanup' => sub {
+    no warnings 'redefine';
+    local $BoundedCommandCapture::WINDOWS        = 0;                ## no critic (Variables::ProhibitPackageVars)
+    local *BoundedCommandCapture::_capture_posix = sub (%given) {    ## no critic (Variables::ProtectPrivateVars)
+        return {
+            exit                       => 0,
+            signal                     => 0,
+            stdout                     => q{},
+            stderr                     => q{},
+            overflowed                 => 0,
+            timed_out                  => 0,
+            descendant_cleanup_signals => 2,
+            cleanup_errors             => [],
+        };
+    };
+    my $captured = capture_command(
+        command      => [ $^X, '-e', '1' ],
+        cwd          => $root,
+        environment  => {},
+        output_limit => 32,
+        timeout      => 2,
+    );
+    is $captured->{descendant_cleanup_signals}, 2, 'the portable result preserves supervisor cleanup intervention';
+};
+
 subtest 'the Windows adapter supplies the same contract' => sub {
     my %arguments;
     no warnings 'redefine';
@@ -80,13 +109,14 @@ subtest 'the Windows adapter supplies the same contract' => sub {
     );
     is $captured,
       {
-        exit           => 9,
-        signal         => 0,
-        stdout         => "output\n",
-        stderr         => "diagnostic\n",
-        overflowed     => 1,
-        timed_out      => 0,
-        cleanup_errors => [],
+        exit                       => 9,
+        signal                     => 0,
+        stdout                     => "output\n",
+        stderr                     => "diagnostic\n",
+        overflowed                 => 1,
+        timed_out                  => 0,
+        descendant_cleanup_signals => undef,
+        cleanup_errors             => [],
       },
       'the Windows result fills platform-independent fields and normalizes newlines';
     is $arguments{environment}, { ONLY => 'windows' }, 'the adapter receives the complete child environment';
