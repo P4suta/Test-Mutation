@@ -666,6 +666,35 @@ subtest 'an expired cleanup consumes terminal control before releasing custody' 
     close $capture->{errors} or die "close cleanup-failure error reader: $!\n";
 };
 
+subtest 'forked test child failures terminate before resuming Test2' => sub {
+    my $run_child = __PACKAGE__->can('run_guardian_test_child');
+    ok $run_child, 'the test harness owns a non-returning child boundary';
+    return if !$run_child;
+
+    pipe my $resumed, my $resumed_writer or die "create child-boundary pipe: $!\n";
+    my $child = fork;
+    die "fork child-boundary fixture: $!\n" if !defined $child;
+    if ( !$child ) {
+        $run_child->(
+            sub {
+                close $resumed or die "close child-boundary reader: $!\n";
+                die "fixture guardian failure\n";
+            }
+        );
+        syswrite( $resumed_writer, 'R' ) or POSIX::_exit(125);
+        POSIX::_exit(127);
+    }
+    close $resumed_writer or die "close child-boundary writer: $!\n";
+    my $waited = waitpid $child, 0;
+    my $status = $?;
+    my $read   = sysread $resumed, my $event, 1;
+    die "read child-boundary event: $!\n" if !defined $read;
+    is $waited, $child,      'the parent consumes the failed child lifetime token';
+    is $status, 126 << 8,    'the child boundary maps an exception to its reserved failure status';
+    is $read,   0,           'the failed child never resumes the surrounding Test2 flow';
+    close $resumed or die "close child-boundary reader: $!\n";
+};
+
 subtest 'terminal custody retries drainage without an external wake' => sub {
     pipe my $status, my $status_writer or die "create retry status pipe: $!\n";
     pipe my $stop,   my $stop_writer   or die "create retry stop pipe: $!\n";
