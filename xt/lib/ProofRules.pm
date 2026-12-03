@@ -1843,18 +1843,25 @@ sub windows_deferred_retry_keeps_incomplete_owner ( $retry, $preprocessor_resolv
       . '}process=next;';
     my $retry_guard    = 'if(retry){';
     my $retry_body     = _native_direct_control_body( $retry, $retry_guard, 0 );
+    my $detach_marker  = '__TM_OWNER_DETACH__';
     my $process_marker = '__TM_PROCESS_RETRY__';
     my $splice_marker  = '__TM_RETRY_SPLICE__';
-    my $top_level =
-      _native_top_level_skeleton( $retry, [ $process_header, $process_marker ], [ $retry_guard, $splice_marker ] );
+    my $top_level      = _native_top_level_skeleton(
+        $retry,
+        [ $detach_header,  $detach_marker ],
+        [ $process_header, $process_marker ],
+        [ $retry_guard,    $splice_marker ]
+    );
     my $expected_suffix =
-      'ReleaseSRWLockExclusive(&tm_cleanup_lock);process=batch;' . $process_marker . $splice_marker . 'returnerror;';
+        $detach_marker
+      . 'ReleaseSRWLockExclusive(&tm_cleanup_lock);process=batch;'
+      . $process_marker
+      . $splice_marker
+      . 'returnerror;';
     my $suffix_reaches_splice =
          defined $top_level
       && length($top_level) >= length($expected_suffix)
-      && substr( $top_level, -length($expected_suffix) ) eq $expected_suffix
-      && _native_fragment_has_direct_path( $retry, 'ReleaseSRWLockExclusive(&tm_cleanup_lock);',
-        0, index( $retry, $detach_header ) );
+      && substr( $top_level, -length($expected_suffix) ) eq $expected_suffix;
     my $expected_splice =
         'AcquireSRWLockExclusive(&tm_cleanup_lock);'
       . 'if(tm_cleanup_pending_tail)tm_cleanup_pending_tail->cleanup_next=retry;elsetm_cleanup_pending=retry;'
