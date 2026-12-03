@@ -694,20 +694,17 @@ for my $case (
         'if (FALSE) ++count;', 'tm_retry_releases(void)'
     ],
     [
-        UnreachableDeferredWindowsDetachLoop =>
-          'while (tm_cleanup_pending && count < TM_DEFERRED_RETRY_LIMIT) {',
+        UnreachableDeferredWindowsDetachLoop => 'while (tm_cleanup_pending && count < TM_DEFERRED_RETRY_LIMIT) {',
         "if (FALSE)\n        while (tm_cleanup_pending && count < TM_DEFERRED_RETRY_LIMIT) {",
         'tm_retry_releases(void)'
     ],
     [
-        UnreachableDeferredWindowsDetachLock =>
-          "size_t count = 0;\n\n    AcquireSRWLockExclusive(&tm_cleanup_lock);",
+        UnreachableDeferredWindowsDetachLock => "size_t count = 0;\n\n    AcquireSRWLockExclusive(&tm_cleanup_lock);",
         "size_t count = 0;\n\n    if (FALSE)\n        AcquireSRWLockExclusive(&tm_cleanup_lock);",
         'tm_retry_releases(void)'
     ],
     [
-        EarlyReleasedDeferredWindowsDetachLock =>
-          "size_t count = 0;\n\n    AcquireSRWLockExclusive(&tm_cleanup_lock);",
+        EarlyReleasedDeferredWindowsDetachLock => "size_t count = 0;\n\n    AcquireSRWLockExclusive(&tm_cleanup_lock);",
         "size_t count = 0;\n\n    AcquireSRWLockExclusive(&tm_cleanup_lock);\n    ReleaseSRWLockExclusive(&tm_cleanup_lock);",
         'tm_retry_releases(void)'
     ],
@@ -760,50 +757,40 @@ $preprocessor_guarded_detach = ProofRules::replace_in_native_function(
     "    }\n    ReleaseSRWLockExclusive(&tm_cleanup_lock);",
     "    }\n    ReleaseSRWLockExclusive(&tm_cleanup_lock);\n#endif"
 );
-write_windows_capture_rules(
-    'PreprocessorGuardedDeferredWindowsDetachLoop',
-    $windows_capture_source, $preprocessor_guarded_detach
-);
+write_windows_capture_rules( 'PreprocessorGuardedDeferredWindowsDetachLoop',
+    $windows_capture_source, $preprocessor_guarded_detach );
 
 my $macro_redefined_lock = ProofRules::replace_in_native_function(
     $windows_job_source, 'tm_retry_releases(void)',
     '    size_t count = 0;',
     "    size_t count = 0;\n#define AcquireSRWLockExclusive(lock) ((void)0)\n    ;"
 );
-write_windows_capture_rules(
-    'MacroRedefinedDeferredWindowsLock',
-    $windows_capture_source, $macro_redefined_lock
-);
+write_windows_capture_rules( 'MacroRedefinedDeferredWindowsLock', $windows_capture_source, $macro_redefined_lock );
 
 my $globally_redefined_lock = altered_windows_source(
-    'GloballyRedefinedDeferredWindowsLock', $windows_job_source,
+    'GloballyRedefinedDeferredWindowsLock',
+    $windows_job_source,
     "static DWORD\ntm_retry_releases(void)",
     "#define AcquireSRWLockExclusive(lock) ((void)0)\nstatic DWORD\ntm_retry_releases(void)"
 );
-write_windows_capture_rules(
-    'GloballyRedefinedDeferredWindowsLock',
-    $windows_capture_source, $globally_redefined_lock
-);
+write_windows_capture_rules( 'GloballyRedefinedDeferredWindowsLock',
+    $windows_capture_source, $globally_redefined_lock );
 
 my $unexpected_macro = altered_windows_source(
-    'UnexpectedDeferredWindowsMacro', $windows_job_source,
+    'UnexpectedDeferredWindowsMacro',
+    $windows_job_source,
     "static DWORD\ntm_retry_releases(void)",
     "#define retry NULL\nstatic DWORD\ntm_retry_releases(void)"
 );
-write_windows_capture_rules(
-    'UnexpectedDeferredWindowsMacro',
-    $windows_capture_source, $unexpected_macro
-);
+write_windows_capture_rules( 'UnexpectedDeferredWindowsMacro', $windows_capture_source, $unexpected_macro );
 
 my $duplicate_macro = altered_windows_source(
-    'DuplicateDeferredWindowsMacro', $windows_job_source,
+    'DuplicateDeferredWindowsMacro',
+    $windows_job_source,
     "static DWORD\ntm_retry_releases(void)",
     "#define TM_DEFERRED_RETRY_LIMIT 0\nstatic DWORD\ntm_retry_releases(void)"
 );
-write_windows_capture_rules(
-    'DuplicateDeferredWindowsMacro',
-    $windows_capture_source, $duplicate_macro
-);
+write_windows_capture_rules( 'DuplicateDeferredWindowsMacro', $windows_capture_source, $duplicate_macro );
 
 for my $case (
     [

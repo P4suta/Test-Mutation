@@ -402,12 +402,12 @@ for my $case (
         'completedDeferredRetryReleasesOwner', 'deferredCleanupPreservesExclusiveOwnership',
         'processKeepsPortRetryBoundary'
     ],
-    [ DroppedDeferredWindowsRetry          => 'incompleteDeferredRetryRetainsOwner' ],
-    [ DroppedDeferredWindowsRetryHead      => 'incompleteDeferredRetryRetainsOwner' ],
-    [ UncountedDeferredWindowsBatch        => 'deferredRetryLimitPlusOneLeavesOne' ],
-    [ UnreachableDeferredWindowsBatchCount => 'deferredRetryLimitPlusOneLeavesOne' ],
-    [ UnreachableDeferredWindowsDetachLoop => 'deferredRetryLimitPlusOneLeavesOne' ],
-    [ UnreachableDeferredWindowsDetachLock => 'deferredRetryLimitPlusOneLeavesOne' ],
+    [ DroppedDeferredWindowsRetry            => 'incompleteDeferredRetryRetainsOwner' ],
+    [ DroppedDeferredWindowsRetryHead        => 'incompleteDeferredRetryRetainsOwner' ],
+    [ UncountedDeferredWindowsBatch          => 'deferredRetryLimitPlusOneLeavesOne' ],
+    [ UnreachableDeferredWindowsBatchCount   => 'deferredRetryLimitPlusOneLeavesOne' ],
+    [ UnreachableDeferredWindowsDetachLoop   => 'deferredRetryLimitPlusOneLeavesOne' ],
+    [ UnreachableDeferredWindowsDetachLock   => 'deferredRetryLimitPlusOneLeavesOne' ],
     [ EarlyReleasedDeferredWindowsDetachLock => 'deferredRetryLimitPlusOneLeavesOne' ],
     [
         PreprocessorGuardedDeferredWindowsDetachLoop => 'incompleteDeferredRetryRetainsOwner',
@@ -429,7 +429,7 @@ for my $case (
         DuplicateDeferredWindowsMacro => 'incompleteDeferredRetryRetainsOwner',
         'deferredRetryLimitPlusOneLeavesOne', 'deferredCleanupPreservesExclusiveOwnership'
     ],
-    [ ZeroDeferredWindowsBatchLimit        => 'deferredRetryLimitIsPositive' ],
+    [ ZeroDeferredWindowsBatchLimit => 'deferredRetryLimitIsPositive' ],
     [
         MissingDeferredWindowsRetryBoundary => 'lifecycleBoundariesRetryDeferredCleanup',
         'processKeepsPortRetryBoundary'
@@ -442,9 +442,9 @@ for my $case (
         ResetDeferredWindowsOwner => 'deferredCleanupPreservesExclusiveOwnership',
         'incompleteDeferredRetryRetainsOwner'
     ],
-    [ DroppedDeferredWindowsQueueHead => 'incompleteDeferredRetryRetainsOwner' ],
+    [ DroppedDeferredWindowsQueueHead       => 'incompleteDeferredRetryRetainsOwner' ],
     [ UnreachableDeferredWindowsRetrySplice => 'incompleteDeferredRetryRetainsOwner' ],
-    [ MisplacedDeferredWindowsRetrySplice => 'incompleteDeferredRetryRetainsOwner' ],
+    [ MisplacedDeferredWindowsRetrySplice   => 'incompleteDeferredRetryRetainsOwner' ],
     [ UnreachableDeferredWindowsRetryAppend => 'incompleteDeferredRetryRetainsOwner' ],
     [
         ClobberedWindowsCleanupWarningException => 'cleanupWarningPreservesPrimaryException',

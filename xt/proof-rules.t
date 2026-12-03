@@ -48,10 +48,12 @@ subtest 'source-bound mutations resolve one structured scope' => sub {
     my $xs_replacer = ProofRules->can('replace_in_xs_scope');
     ok $xs_replacer, 'the proof rules expose the XS scope replacer';
     if ($xs_replacer) {
-        my $outside = "SV *\n_target()\n    CODE:\n        value = 0;\nSV *\n_later()\n    CODE:\n        value = needle;\n";
+        my $outside =
+          "SV *\n_target()\n    CODE:\n        value = 0;\nSV *\n_later()\n    CODE:\n        value = needle;\n";
         like dies { $xs_replacer->( $outside, '_target()', 'needle', 'changed' ) }, qr/exactly one.*_target/,
           'a fragment in a later XS entry cannot satisfy the target scope';
-        my $inside = "SV *\n_target()\n    CODE:\n        value = needle;\nSV *\n_later()\n    CODE:\n        value = needle;\n";
+        my $inside =
+          "SV *\n_target()\n    CODE:\n        value = needle;\nSV *\n_later()\n    CODE:\n        value = needle;\n";
         is $xs_replacer->( $inside, '_target()', 'needle', 'changed' ),
           "SV *\n_target()\n    CODE:\n        value = changed;\nSV *\n_later()\n    CODE:\n        value = needle;\n",
           'the XS replacer changes one fragment inside the resolved entry';
@@ -1271,16 +1273,14 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
     $preprocessor_guarded_detach =~
       s/(    while \(tm_cleanup_pending && count < TM_DEFERRED_RETRY_LIMIT\) \{)/#if 0\n$1/
       or die 'missing deferred retry detach loop';
-    $preprocessor_guarded_detach =~
-      s/(    \}\n    ReleaseSRWLockExclusive\(&tm_cleanup_lock\);)/$1\n#endif/
+    $preprocessor_guarded_detach =~ s/(    \}\n    ReleaseSRWLockExclusive\(&tm_cleanup_lock\);)/$1\n#endif/
       or die 'missing deferred retry detach boundary';
     like ProofRules::windows_capture_lean( $capture, $preprocessor_guarded_detach, $xs ),
       qr/deferredRetryBatchIsBounded : Bool := false/,
       'a preprocessor-guarded deferred detach loop reaches the formal rule';
 
     my $macro_redefined_lock = $native;
-    $macro_redefined_lock =~
-      s/(    size_t count = 0;)/$1\n#define AcquireSRWLockExclusive(lock) ((void)0)\n    ;/
+    $macro_redefined_lock =~ s/(    size_t count = 0;)/$1\n#define AcquireSRWLockExclusive(lock) ((void)0)\n    ;/
       or die 'missing deferred retry counter';
     like ProofRules::windows_capture_lean( $capture, $macro_redefined_lock, $xs ),
       qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
@@ -1295,16 +1295,14 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
       'a globally redefined deferred retry lock reaches the formal rule';
 
     my $unexpected_macro = $native;
-    $unexpected_macro =~
-      s/(static DWORD\ntm_retry_releases\(void\))/#define retry NULL\n$1/
+    $unexpected_macro =~ s/(static DWORD\ntm_retry_releases\(void\))/#define retry NULL\n$1/
       or die 'missing deferred retry function';
     like ProofRules::windows_capture_lean( $capture, $unexpected_macro, $xs ),
       qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
       'an unexpected source macro reaches the formal rule';
 
     my $duplicate_macro = $native;
-    $duplicate_macro =~
-      s/(static DWORD\ntm_retry_releases\(void\))/#define TM_DEFERRED_RETRY_LIMIT 0\n$1/
+    $duplicate_macro =~ s/(static DWORD\ntm_retry_releases\(void\))/#define TM_DEFERRED_RETRY_LIMIT 0\n$1/
       or die 'missing deferred retry function';
     like ProofRules::windows_capture_lean( $capture, $duplicate_macro, $xs ),
       qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
@@ -1743,15 +1741,15 @@ subtest 'proofs have independent generated inputs' => sub {
     like $runner, qr/CacheVerification\.lean/,          'the proof runner includes the cache verification model';
     like $runner, qr/CacheVerificationContracts\.lean/, 'the proof runner includes the cache verification contracts';
 
-    my $checker = Test::Mutation::Source::read_bytes('xt/proofs/check.pl');
+    my $checker          = Test::Mutation::Source::read_bytes('xt/proofs/check.pl');
     my $checker_document = PPI::Document->new( \$checker ) or die 'cannot parse the proof checker';
     my %dispatch_count;
     for my $constructor ( @{ $checker_document->find('PPI::Structure::Constructor') || [] } ) {
         my $row = join q{}, map { $_->content } grep { $_->significant } $constructor->tokens;
         ++$dispatch_count{$1} if $row =~ /\A\[([A-Z]\w*)=>/;
     }
-    my %baseline = map { $_ => 1 }
-      qw(Rules BoundedProcessCaptureRules BoundedWindowsProcessCaptureRules CacheVerificationRules);
+    my %baseline =
+      map { $_ => 1 } qw(Rules BoundedProcessCaptureRules BoundedWindowsProcessCaptureRules CacheVerificationRules);
     for my $path ( sort glob "$directory/*.lean" ) {
         my ($variant) = $path =~ m{/([^/]+)[.]lean\z};
         next if !defined $variant || $baseline{$variant};
@@ -1769,29 +1767,29 @@ subtest 'proofs have independent generated inputs' => sub {
     like $checker, qr/BoundedWindowsProcessCaptureContracts/, 'the checker replays the Windows contracts';
     like $checker, qr/MissingExtendedStartupInfo/,            'the checker rejects an inactive creation attribute list';
     like $checker, qr/BlockingReadinessRead/,                 'the checker rejects a blocking readiness read';
-    like $checker, qr/RepeatedCaptureSignal/,             'the checker rejects repeated stable signal requests';
-    like $checker, qr/UnrearmedCaptureSignal/,            'the checker rejects a signal request that cannot rearm';
-    like $checker, qr/MisplacedCaptureSignalRearm/,       'the checker rejects a misplaced signal rearm';
-    like $checker, qr/ObservedExitAsActiveCapture/,       'the checker rejects a reaped supervisor as active';
-    like $checker, qr/ReleaseFlagInitiallyTrue/,          'the checker requires observed guardian release';
-    like $checker, qr/RegeneratedCapturePhaseDeadline/,        'the checker rejects a per-phase deadline';
-    like $checker, qr/ClosedControlAfterWorkerWait/,           'the checker rejects an early control-reader close';
-    like $checker, qr/ParentDirectWorkerSignal/,               'the checker rejects direct parent worker signaling';
-    like $checker, qr/AliasedCaptureObserverSnapshot/,         'the checker rejects a live capture observer alias';
-    like $checker, qr/UnboundedDescendantReapIteration/,       'the checker bounds each descendant reap iteration';
-    like $checker, qr/UnboundedDescendantEintrRetry/,          'the checker bounds each descendant EINTR retry';
-    like $checker, qr/UnboundedDescendantProcRead/,            'the checker bounds each descendant procfs read';
-    like $checker, qr/UnboundedDescendantPidValidation/,       'the checker bounds each descendant PID validation';
-    like $checker, qr/UnboundedDescendantSignalIteration/,     'the checker bounds each descendant signal iteration';
-    like $checker, qr/RetrylessWindowsJobStop/,                'the checker rejects an active-process polling exit';
-    like $checker, qr/BreakawayWindowsJob/,                    'the checker rejects a Job breakaway flag';
-    like $checker, qr/MissingWindowsCaptureSuccessRelease/,    'the checker rejects a successful capture leak';
-    like $checker, qr/MissingWindowsCaptureFailureRelease/,    'the checker rejects a failed capture leak';
-    like $checker, qr/ReplacedWindowsCapturePrimaryFailure/,   'the checker preserves the primary capture failure';
-    like $checker, qr/ClosedPendingWindowsUnregisterEvent/,    'the checker retains an incomplete unregister event';
-    like $checker, qr/ClosedEarlyWindowsUnregisterEvent/,      'the checker rejects an event closed before its wait';
-    like $checker, qr/UnreportedWindowsNativeRelease/,         'the checker requires native ownership reporting';
-    like $checker, qr/IgnoredWindowsStopReleaseFailure/,       'the checker observes a failed Job stop';
+    like $checker, qr/RepeatedCaptureSignal/,                 'the checker rejects repeated stable signal requests';
+    like $checker, qr/UnrearmedCaptureSignal/,                'the checker rejects a signal request that cannot rearm';
+    like $checker, qr/MisplacedCaptureSignalRearm/,           'the checker rejects a misplaced signal rearm';
+    like $checker, qr/ObservedExitAsActiveCapture/,           'the checker rejects a reaped supervisor as active';
+    like $checker, qr/ReleaseFlagInitiallyTrue/,              'the checker requires observed guardian release';
+    like $checker, qr/RegeneratedCapturePhaseDeadline/,       'the checker rejects a per-phase deadline';
+    like $checker, qr/ClosedControlAfterWorkerWait/,          'the checker rejects an early control-reader close';
+    like $checker, qr/ParentDirectWorkerSignal/,              'the checker rejects direct parent worker signaling';
+    like $checker, qr/AliasedCaptureObserverSnapshot/,        'the checker rejects a live capture observer alias';
+    like $checker, qr/UnboundedDescendantReapIteration/,      'the checker bounds each descendant reap iteration';
+    like $checker, qr/UnboundedDescendantEintrRetry/,         'the checker bounds each descendant EINTR retry';
+    like $checker, qr/UnboundedDescendantProcRead/,           'the checker bounds each descendant procfs read';
+    like $checker, qr/UnboundedDescendantPidValidation/,      'the checker bounds each descendant PID validation';
+    like $checker, qr/UnboundedDescendantSignalIteration/,    'the checker bounds each descendant signal iteration';
+    like $checker, qr/RetrylessWindowsJobStop/,               'the checker rejects an active-process polling exit';
+    like $checker, qr/BreakawayWindowsJob/,                   'the checker rejects a Job breakaway flag';
+    like $checker, qr/MissingWindowsCaptureSuccessRelease/,   'the checker rejects a successful capture leak';
+    like $checker, qr/MissingWindowsCaptureFailureRelease/,   'the checker rejects a failed capture leak';
+    like $checker, qr/ReplacedWindowsCapturePrimaryFailure/,  'the checker preserves the primary capture failure';
+    like $checker, qr/ClosedPendingWindowsUnregisterEvent/,   'the checker retains an incomplete unregister event';
+    like $checker, qr/ClosedEarlyWindowsUnregisterEvent/,     'the checker rejects an event closed before its wait';
+    like $checker, qr/UnreportedWindowsNativeRelease/,        'the checker requires native ownership reporting';
+    like $checker, qr/IgnoredWindowsStopReleaseFailure/,      'the checker observes a failed Job stop';
     like $checker, qr/IgnoredWindowsUnregisterReleaseFailure/, 'the checker observes a failed callback unregister';
     like $checker, qr/IgnoredWindowsStreamReleaseFailure/,     'the checker observes a failed stream quiescence';
     like $checker, qr/ClearedWindowsPointerBeforeRelease/,     'the checker retains an unreleased Perl pointer';
