@@ -167,8 +167,7 @@ my %capture_allowed_failures = (
       [ @derived_cleanup_report_failures, qw(releasedGuardianHasObservedEchild descendantDrainPublishesStatus) ],
     CleanupFailureExitsGuardian =>
       [qw(successfulTerminalCleanupRequiresDrain failedTerminalCleanupKeepsCustody cleanupFailureKeepsGuardianReaping)],
-    BlockingTerminalGuardianRetry =>
-      [qw(failedTerminalCleanupKeepsCustody cleanupFailureKeepsGuardianReaping)],
+    BlockingTerminalGuardianRetry     => [qw(failedTerminalCleanupKeepsCustody cleanupFailureKeepsGuardianReaping)],
     TerminalExitBeforeDescendantDrain =>
       [qw(successfulTerminalCleanupRequiresDrain failedTerminalCleanupKeepsCustody cleanupFailureKeepsGuardianReaping)],
     SingleAttemptTerminalGuardian =>

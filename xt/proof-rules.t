@@ -745,7 +745,7 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
             qr/terminalCleanupFailureRetainsCustody : Bool := false/, '_retain_descendant_custody'
         ],
         [
-            'Time::HiRes::sleep(0.005);', 'POSIX::pause();',
+            'Time::HiRes::sleep(0.005);',                          'POSIX::pause();',
             qr/guardianRetainsCustodyAcrossRetry : Bool := false/, '_retain_descendant_custody'
         ],
         [

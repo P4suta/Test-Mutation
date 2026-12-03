@@ -1017,8 +1017,7 @@ sub capture_terminal_guardian_rules ($capture) {
          in_order( $retain, 'lastif$drained;', 'Time::HiRes::sleep(0.005);', '}POSIX::_exit(0);' )
       && count_fragment( $retain, 'Time::HiRes::sleep(0.005);' ) == 1;
     my $exit_requires_drain   = $waits_for_release && $drains_until_success && $drained_exit;
-    my $failure_keeps_custody =
-      $waits_for_release && $drains_until_success && $backs_off_before_retry && $drained_exit;
+    my $failure_keeps_custody = $waits_for_release && $drains_until_success && $backs_off_before_retry && $drained_exit;
     return ( $exit_requires_drain, $failure_keeps_custody );
 }
 
