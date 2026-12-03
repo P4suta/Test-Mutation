@@ -303,8 +303,11 @@ sub _retain_descendant_custody {
         my $released = eval { _await_supervisor_release($stop); 1 };
         POSIX::pause() while !$released;
     }
-    my $drained = eval { _drain_descendants( 1, 'X' ); 1 };
-    POSIX::pause() while !$drained;
+    while (1) {
+        my $drained = eval { _drain_descendants( 1, 'X' ); 1 };
+        last if $drained;
+        POSIX::pause();
+    }
     POSIX::_exit(0);
     return;
 }
