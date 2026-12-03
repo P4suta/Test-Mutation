@@ -1283,6 +1283,20 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
       qr/deferredRetryBatchIsBounded : Bool := false/,
       'a nested return before the deferred detach lock reaches the formal rule';
 
+    my $goto_before_detach = ProofRules::replace_in_native_function(
+        $native, 'tm_retry_releases(void)',
+        '    size_t count = 0;',
+        "    size_t count = 0;\n    if (error) goto retry_done;"
+    );
+    $goto_before_detach = ProofRules::replace_in_native_function(
+        $goto_before_detach, 'tm_retry_releases(void)',
+        '    return error;',
+        "retry_done:\n    return error;"
+    );
+    like ProofRules::windows_capture_lean( $capture, $goto_before_detach, $xs ),
+      qr/deferredRetryBatchIsBounded : Bool := false/,
+      'a goto before the deferred detach lock reaches the formal rule';
+
     my $infinite_loop_before_detach = $native;
     $infinite_loop_before_detach =~ s/(size_t count = 0;)/$1\n    for (;;) { }/
       or die 'missing deferred retry counter';
@@ -1820,7 +1834,7 @@ subtest 'proofs have independent generated inputs' => sub {
         is $dispatch_count{$variant} || 0, 1, "$variant has one exact checker dispatch";
     }
     for my $variant (
-        qw(UnboundedLostWakeObservation PrecedingUnboundedLostWakeObservation TerminalExitBeforeDescendantDrain BlockingGuardianReleaseRetry PrecedingBlockingGuardianReleaseRetry GuardianReleaseFailureEscapesRetry UnclosedGuardianStatusBeforeRelease BlockingTerminalGuardianRetry SingleAttemptTerminalGuardian TerminalCleanupBreaksBeforeDrain TerminalDrainFailureEscapesRetry DroppedDeferredWindowsRetry DroppedDeferredWindowsRetryHead UnreachableDeferredWindowsDetachLoop UnreachableDeferredWindowsDetachLock EarlyReleasedDeferredWindowsDetachLock EarlyReturnBeforeDeferredWindowsDetachLock NestedReturnBeforeDeferredWindowsDetachLock InfiniteLoopBeforeDeferredWindowsDetachLock EarlyReturnAfterDeferredWindowsDetachLock DroppedDetachedWindowsBatch PreprocessorGuardedDeferredWindowsDetachLoop MacroRedefinedDeferredWindowsLock GloballyRedefinedDeferredWindowsLock UnexpectedDeferredWindowsMacro DuplicateDeferredWindowsMacro UnreachableDeferredWindowsRetrySplice EarlyReturnBeforeDeferredWindowsRetrySplice NestedReturnBeforeDeferredWindowsRetrySplice ProcessExitBeforeDeferredWindowsRetrySplice ClobberedDeferredWindowsRetryHead MisplacedDeferredWindowsRetrySplice UnreachableDeferredWindowsRetryAppend)
+        qw(UnboundedLostWakeObservation PrecedingUnboundedLostWakeObservation TerminalExitBeforeDescendantDrain BlockingGuardianReleaseRetry PrecedingBlockingGuardianReleaseRetry GuardianReleaseFailureEscapesRetry UnclosedGuardianStatusBeforeRelease BlockingTerminalGuardianRetry SingleAttemptTerminalGuardian TerminalCleanupBreaksBeforeDrain TerminalDrainFailureEscapesRetry DroppedDeferredWindowsRetry DroppedDeferredWindowsRetryHead UnreachableDeferredWindowsDetachLoop UnreachableDeferredWindowsDetachLock EarlyReleasedDeferredWindowsDetachLock EarlyReturnBeforeDeferredWindowsDetachLock NestedReturnBeforeDeferredWindowsDetachLock GotoBeforeDeferredWindowsDetachLock InfiniteLoopBeforeDeferredWindowsDetachLock EarlyReturnAfterDeferredWindowsDetachLock DroppedDetachedWindowsBatch PreprocessorGuardedDeferredWindowsDetachLoop MacroRedefinedDeferredWindowsLock GloballyRedefinedDeferredWindowsLock UnexpectedDeferredWindowsMacro DuplicateDeferredWindowsMacro UnreachableDeferredWindowsRetrySplice EarlyReturnBeforeDeferredWindowsRetrySplice NestedReturnBeforeDeferredWindowsRetrySplice ProcessExitBeforeDeferredWindowsRetrySplice ClobberedDeferredWindowsRetryHead MisplacedDeferredWindowsRetrySplice UnreachableDeferredWindowsRetryAppend)
       )
     {
         is $dispatch_count{$variant} || 0, 1, "$variant remains an exact required checker dispatch";

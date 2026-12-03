@@ -785,6 +785,21 @@ for my $case (
     write_windows_capture_rules( $name, $windows_capture_source, $altered );
 }
 
+my $goto_before_detach = ProofRules::replace_in_native_function(
+    $windows_job_source, 'tm_retry_releases(void)',
+    '    size_t count = 0;',
+    "    size_t count = 0;\n    if (error) goto retry_done;"
+);
+$goto_before_detach = ProofRules::replace_in_native_function(
+    $goto_before_detach, 'tm_retry_releases(void)',
+    '    return error;',
+    "retry_done:\n    return error;"
+);
+write_windows_capture_rules(
+    'GotoBeforeDeferredWindowsDetachLock',
+    $windows_capture_source, $goto_before_detach
+);
+
 my $preprocessor_guarded_detach = ProofRules::replace_in_native_function(
     $windows_job_source, 'tm_retry_releases(void)',
     '    while (tm_cleanup_pending && count < TM_DEFERRED_RETRY_LIMIT) {',
