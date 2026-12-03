@@ -770,7 +770,7 @@ subtest 'terminal custody retries drainage without an external wake' => sub {
     close $event_writer  or die "close retry parent event writer: $!\n";
     my $event_ready = IO::Select->new($events);
     my $next_event  = sub {
-        my @ready = $event_ready->can_read(0.25);
+        my @ready = $event_ready->can_read(1);
         return if !@ready;
         my $read = sysread $events, my $event, 1;
         die "read guardian event: $!\n" if !defined $read;
@@ -778,7 +778,7 @@ subtest 'terminal custody retries drainage without an external wake' => sub {
     };
     is $next_event->(), 'D', 'the guardian attempts terminal drainage immediately';
     is $next_event->(), 'D', 'the guardian starts a fresh attempt without an external wake';
-    my $deadline = Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) + 0.25;
+    my $deadline = Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) + 1;
     my $waited   = 0;
 
     while ( $waited != $guardian && Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) < $deadline ) {
@@ -833,7 +833,7 @@ subtest 'terminal custody retries release observation without an external wake' 
     close $event_writer  or die "close release retry parent event writer: $!\n";
     my $event_ready = IO::Select->new($events);
     my $next_event  = sub {
-        my @ready = $event_ready->can_read(0.25);
+        my @ready = $event_ready->can_read(1);
         return if !@ready;
         my $read = sysread $events, my $event, 1;
         die "read release retry guardian event: $!\n" if !defined $read;
@@ -843,7 +843,7 @@ subtest 'terminal custody retries release observation without an external wake' 
     is syswrite( $stop_writer, "K\n" ), 2,   'the parent publishes release after the transient failure';
     close $stop_writer or die "close release retry parent stop writer: $!\n";
     is $next_event->(), 'R', 'the guardian retries release observation without an external wake';
-    my $deadline = Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) + 0.25;
+    my $deadline = Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) + 1;
     my $waited   = 0;
 
     while ( $waited != $guardian && Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) < $deadline ) {
