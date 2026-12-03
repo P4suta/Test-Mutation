@@ -129,7 +129,7 @@ sub _native_fragment_has_direct_path ( $source, $fragment, $expected_depth, $fro
     return substr( $mask, $at - 1, 1 ) =~ /[;{}]/ ? 1 : 0;
 }
 
-sub _native_direct_control_body ( $source, $header, $expected_depth ) {
+sub _native_direct_control_range ( $source, $header, $expected_depth ) {
     return unless count_fragment( $source, $header ) == 1;
     return unless _native_fragment_has_direct_path( $source, $header, $expected_depth );
     my $at   = index $source, $header;
@@ -145,7 +145,30 @@ sub _native_direct_control_body ( $source, $header, $expected_depth ) {
         --$depth if $character eq '}';
     }
     return if $depth;
-    return substr $source, $open + 1, $close - $open - 2;
+    return ( $at, $close, substr $source, $open + 1, $close - $open - 2 );
+}
+
+sub _native_direct_control_body ( $source, $header, $expected_depth ) {
+    my @range = _native_direct_control_range( $source, $header, $expected_depth );
+    return $range[2];
+}
+
+sub _native_top_level_skeleton ( $source, @controls ) {
+    my @ranges;
+    for my $control (@controls) {
+        my ( $start, $end ) = _native_direct_control_range( $source, $control->[0], 0 );
+        return unless defined $start;
+        push @ranges, [ $start, $end, $control->[1] ];
+    }
+    @ranges = sort { $a->[0] <=> $b->[0] } @ranges;
+    for my $index ( 1 .. $#ranges ) {
+        return if $ranges[$index][0] < $ranges[ $index - 1 ][1];
+    }
+    my $skeleton = $source;
+    for my $range ( reverse @ranges ) {
+        substr $skeleton, $range->[0], $range->[1] - $range->[0], $range->[2];
+    }
+    return $skeleton;
 }
 
 sub _native_preprocessor_path_is_resolved ($source) {
@@ -1806,6 +1829,7 @@ sub windows_deferred_owner_is_unique ( $defer, $retry, $guard ) {
 }
 
 sub windows_deferred_retry_keeps_incomplete_owner ( $retry, $preprocessor_resolved ) {
+    my $detach_header  = 'while(tm_cleanup_pending&&count<TM_DEFERRED_RETRY_LIMIT){';
     my $process_header = 'while(process){';
     my $process_body   = _native_direct_control_body( $retry, $process_header, 0 );
     my $failed_retry =
@@ -1819,6 +1843,25 @@ sub windows_deferred_retry_keeps_incomplete_owner ( $retry, $preprocessor_resolv
       . '}process=next;';
     my $retry_guard = 'if(retry){';
     my $retry_body  = _native_direct_control_body( $retry, $retry_guard, 0 );
+    my $process_marker = '__TM_PROCESS_RETRY__';
+    my $splice_marker  = '__TM_RETRY_SPLICE__';
+    my $top_level = _native_top_level_skeleton(
+        $retry,
+        [ $process_header, $process_marker ],
+        [ $retry_guard,   $splice_marker ]
+    );
+    my $expected_suffix =
+        'ReleaseSRWLockExclusive(&tm_cleanup_lock);process=batch;'
+      . $process_marker
+      . $splice_marker
+      . 'returnerror;';
+    my $suffix_reaches_splice = defined $top_level
+      && length($top_level) >= length($expected_suffix)
+      && substr( $top_level, -length($expected_suffix) ) eq $expected_suffix
+      && _native_fragment_has_direct_path(
+        $retry, 'ReleaseSRWLockExclusive(&tm_cleanup_lock);',
+        0, index( $retry, $detach_header )
+      );
     my $expected_splice =
         'AcquireSRWLockExclusive(&tm_cleanup_lock);'
       . 'if(tm_cleanup_pending_tail)tm_cleanup_pending_tail->cleanup_next=retry;elsetm_cleanup_pending=retry;'
@@ -1831,12 +1874,22 @@ sub windows_deferred_retry_keeps_incomplete_owner ( $retry, $preprocessor_resolv
       && $failed_retry eq $failed_append
       && defined $retry_body
       && $retry_body eq $expected_splice
+      && $suffix_reaches_splice
       && count_fragment( $retry, 'tm_cleanup_pending=NULL;' ) == 0;
 }
 
 sub windows_deferred_batch_is_counted ( $retry, $preprocessor_resolved ) {
     my $detach     = 'while(tm_cleanup_pending&&count<TM_DEFERRED_RETRY_LIMIT){';
     my $batch_body = _native_direct_control_body( $retry, $detach, 0 );
+    my $detach_marker = '__TM_DETACH_BATCH__';
+    my $top_level     = _native_top_level_skeleton( $retry, [ $detach, $detach_marker ] );
+    my $expected_prefix =
+        'tm_process*batch=NULL;tm_process*batch_tail=NULL;tm_process*retry=NULL;'
+      . 'tm_process*retry_tail=NULL;tm_process*process;ULONGLONGstarted=GetTickCount64();'
+      . 'DWORDerror=ERROR_SUCCESS;size_tcount=0;AcquireSRWLockExclusive(&tm_cleanup_lock);'
+      . $detach_marker
+      . 'ReleaseSRWLockExclusive(&tm_cleanup_lock);';
+    my $prefix_reaches_detach = defined $top_level && index( $top_level, $expected_prefix ) == 0;
     my $expected_batch =
         'process=tm_cleanup_pending;tm_cleanup_pending=process->cleanup_next;'
       . 'if(!tm_cleanup_pending)tm_cleanup_pending_tail=NULL;process->cleanup_next=NULL;'
@@ -1850,6 +1903,7 @@ sub windows_deferred_batch_is_counted ( $retry, $preprocessor_resolved ) {
       . '}ReleaseSRWLockExclusive(&tm_cleanup_lock);';
     my $bounded_batch =
          $preprocessor_resolved
+      && $prefix_reaches_detach
       && $counted_detach
       && count_fragment( $retry, $lock_region ) == 1
       && _native_fragment_has_direct_path( $retry, 'AcquireSRWLockExclusive(&tm_cleanup_lock);', 0 )
