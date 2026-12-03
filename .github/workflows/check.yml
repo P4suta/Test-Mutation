@@ -23,6 +23,9 @@ jobs:
           - name: fast gate
             task: check-hosted-policy
             minutes: 20
+          - name: discovery oracles
+            task: check-discovery-oracles
+            minutes: 20
           - name: end-to-end on pinned Perl
             task: e2e
             minutes: 30
