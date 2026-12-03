@@ -396,6 +396,11 @@ sub _reap_until {
     return $status;
 }
 
+sub _active_releasable {
+    my ($capture) = @_;
+    return $capture->{reaped} && ( !$capture->{tree_owned} || $capture->{descendants_drained} );
+}
+
 sub _close_capture {
     my ( $cleanup, @handles ) = @_;
     for my $handle (@handles) {
@@ -442,7 +447,7 @@ sub _abort_start {
         my $waited = eval { _reap_until( $capture, $deadline ); 1 };
         push @{ $capture->{cleanup_errors} }, $@ if !$waited;
     }
-    delete $ACTIVE{ $capture->{pid} } if $capture->{reaped};
+    delete $ACTIVE{ $capture->{pid} } if _active_releasable($capture);
     warn "capture cleanup: $_\n" for @{ $capture->{cleanup_errors} };
     die $primary;    ## no critic (ErrorHandling::RequireCarping)
 }
@@ -670,7 +675,7 @@ sub capture_owned_process {
         1;
     };
     $error = $@                       if !$finished;
-    delete $ACTIVE{ $capture->{pid} } if $capture->{reaped};
+    delete $ACTIVE{ $capture->{pid} } if _active_releasable($capture);
     die $error                        if !$finished;           ## no critic (ErrorHandling::RequireCarping)
     return $result;
 }
@@ -699,7 +704,7 @@ sub _cleanup_active {
             push @{ $capture->{cleanup_errors} }, $@ if !$waited;
         }
         warn "capture cleanup: $_\n" for @{ $capture->{cleanup_errors} };
-        delete $ACTIVE{$pid} if $capture->{reaped};
+        delete $ACTIVE{$pid} if _active_releasable($capture);
     }
     return;
 }
