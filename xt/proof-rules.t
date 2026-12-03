@@ -61,23 +61,17 @@ subtest 'source-bound mutations resolve one structured scope' => sub {
 };
 
 subtest 'native control skeleton markers cannot alias source text' => sub {
+    my $skeleton = ProofRules->can('_native_top_level_skeleton')
+      or die 'missing native control skeleton helper';
     my $one_control = 'while(first){body;}tail';
-    ok !defined ProofRules::_native_top_level_skeleton( $one_control, [ 'while(first){', q{} ] ),
-      'an empty marker fails closed';
+    ok !defined $skeleton->( $one_control, [ 'while(first){', q{} ] ), 'an empty marker fails closed';
 
     my $two_controls = 'while(first){one;}while(second){two;}tail';
-    ok !defined ProofRules::_native_top_level_skeleton(
-        $two_controls,
-        [ 'while(first){',  "\0SAME\0" ],
-        [ 'while(second){', "\0SAME\0" ]
-      ),
+    ok !defined $skeleton->( $two_controls, [ 'while(first){', "\0SAME\0" ], [ 'while(second){', "\0SAME\0" ] ),
       'duplicate markers fail closed';
 
     my $source_marker = '__SOURCE_MARKER__';
-    ok !defined ProofRules::_native_top_level_skeleton(
-        $source_marker . q{;} . $one_control,
-        [ 'while(first){', $source_marker ]
-      ),
+    ok !defined $skeleton->( $source_marker . q{;} . $one_control, [ 'while(first){', $source_marker ] ),
       'a source-authored marker fails closed';
 };
 
@@ -1345,7 +1339,8 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
       'an unreachable decoy detach unlock reaches the formal rule';
 
     my $forged_owner_skeleton = ProofRules::replace_in_native_function(
-        $native, 'tm_retry_releases(void)',
+        $native,
+        'tm_retry_releases(void)',
         '    return error;',
         "    return error;\n"
           . "    __TM_OWNER_DETACH__ReleaseSRWLockExclusive(&tm_cleanup_lock);\n"
