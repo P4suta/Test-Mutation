@@ -169,6 +169,10 @@ my %capture_allowed_failures = (
       [qw(successfulTerminalCleanupRequiresDrain failedTerminalCleanupKeepsCustody cleanupFailureKeepsGuardianReaping)],
     TerminalExitBeforeDescendantDrain =>
       [qw(successfulTerminalCleanupRequiresDrain failedTerminalCleanupKeepsCustody cleanupFailureKeepsGuardianReaping)],
+    SingleAttemptTerminalGuardian =>
+      [qw(successfulTerminalCleanupRequiresDrain failedTerminalCleanupKeepsCustody cleanupFailureKeepsGuardianReaping)],
+    TerminalCleanupBreaksBeforeDrain =>
+      [qw(successfulTerminalCleanupRequiresDrain failedTerminalCleanupKeepsCustody cleanupFailureKeepsGuardianReaping)],
 );
 
 for my $case (
@@ -277,6 +281,14 @@ for my $case (
     [
         TerminalExitBeforeDescendantDrain => 'successfulTerminalCleanupRequiresDrain',
         'failedTerminalCleanupKeepsCustody'
+    ],
+    [
+        SingleAttemptTerminalGuardian => 'successfulTerminalCleanupRequiresDrain',
+        'failedTerminalCleanupKeepsCustody', 'cleanupFailureKeepsGuardianReaping'
+    ],
+    [
+        TerminalCleanupBreaksBeforeDrain => 'successfulTerminalCleanupRequiresDrain',
+        'failedTerminalCleanupKeepsCustody', 'cleanupFailureKeepsGuardianReaping'
     ],
     [ SkippedTerminalDescendantCleanup => 'successfulTerminalCleanupRequiresDrain' ],
     [ PrematureGroupStopBeforeRelease  => 'forceGroupStopRequiresUnownedOrReleased' ],
