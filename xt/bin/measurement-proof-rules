@@ -734,6 +734,14 @@ for my $case (
         'tm_retry_releases(void)'
     ],
     [
+        ForgedDeferredWindowsOwnerSkeleton => '    return error;',
+        "    return error;\n"
+          . "    __TM_OWNER_DETACH__ReleaseSRWLockExclusive(&tm_cleanup_lock);\n"
+          . "    process = batch;\n"
+          . "    __TM_PROCESS_RETRY____TM_RETRY_SPLICE__return error;",
+        'tm_retry_releases(void)'
+    ],
+    [
         DroppedDetachedWindowsBatch => 'process = batch;',
         'process = NULL;', 'tm_retry_releases(void)'
     ],
