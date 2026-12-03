@@ -1003,9 +1003,13 @@ sub capture_terminal_guardian_rules ($capture) {
       && $terminal_exits[0]->content eq 'POSIX::_exit'
       && compact( $terminal_exits[0]->statement ) eq 'POSIX::_exit(0);';
     my $drain_attempt = 'my$drained=eval{_drain_descendants(1,\'X\');1};';
+    my @release_waits =
+      grep { compact($_) =~ /\Aif\(!\$release_requested\)\{/ } $retain_subroutine->block->schildren;
+    my $release_wait = @release_waits == 1 ? compact( $release_waits[0] ) : q{};
     my $waits_for_release =
-      in_order( $retain, 'if(!$release_requested){', 'my$released=0;', 'while(!$released){',
+      in_order( $retain, 'close$status_writer;', 'if(!$release_requested){', 'my$released=0;', 'while(!$released){',
         '$released=eval{_await_supervisor_release($stop);1};' )
+      && count_fragment( $retain, 'close$status_writer;' ) == 1
       && count_fragment( $retain, '_await_supervisor_release($stop)' ) == 1
       && count_fragment( $retain, 'my$released=0;' ) == 1;
     my $release_failure_retries_autonomously = $waits_for_release
@@ -1015,7 +1019,7 @@ sub capture_terminal_guardian_rules ($capture) {
         'Time::HiRes::sleep(0.005)if!$released;'
       )
       && count_fragment( $retain, 'Time::HiRes::sleep(0.005)if!$released;' ) == 1
-      && index( $retain, 'POSIX::pause()while!$released;' ) < 0;
+      && index( $release_wait, 'POSIX::pause' ) < 0;
     my $drains_until_success =
          in_order( $retain, 'while(1){', $drain_attempt, 'lastif$drained;', '}POSIX::_exit(0);' )
       && count_fragment( $retain, 'while(1){' ) == 1
