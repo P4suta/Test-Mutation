@@ -300,6 +300,10 @@ for my $case (
         'close $stop; return ( $?, $stopping );', '_supervise_worker'
     ],
     [
+        ReleaseFlagInitiallyTrue => 'my $stopping       = 0;',
+        'my $stopping       = 1;', '_supervise_worker'
+    ],
+    [
         ParentDirectWorkerSignal => '_write_record( $capture->{stop_writer}, $record )',
         '$DELIVER->( $signal, $capture->{root_pid} )', '_signal_root'
     ],

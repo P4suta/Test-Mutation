@@ -208,6 +208,10 @@ for my $case (
         'statusGuardianHoldsUntilRelease'
     ],
     [
+        ReleaseFlagInitiallyTrue => 'workerStatusPreservesLifetimeToken',
+        'statusGuardianHoldsUntilRelease'
+    ],
+    [
         WallClockCaptureDeadline => 'deadlinesUseMonotonicTime',
         'boundedReapUsesMonotonicTime',
         'everyCleanupPathUsesBoundedReap'
