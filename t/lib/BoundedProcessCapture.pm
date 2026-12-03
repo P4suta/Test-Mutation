@@ -306,7 +306,7 @@ sub _retain_descendant_custody {
     while (1) {
         my $drained = eval { _drain_descendants( 1, 'X' ); 1 };
         last if $drained;
-        POSIX::pause();
+        Time::HiRes::sleep(0.005);
     }
     POSIX::_exit(0);
     return;
