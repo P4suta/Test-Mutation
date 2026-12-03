@@ -389,6 +389,15 @@ sub _release ( $run, $job ) {
     return;
 }
 
+sub _retire_free_copies ($run) {
+    my $free = delete $run->{free} || {};
+    my @roots;
+    push @roots, map { $_->{root} } @$_ for values %$free;
+    _discard(@roots);
+    $run->{free} = {};
+    return;
+}
+
 # A test may leave a directory without any right, and such a leftover must not end the run.
 sub _discard (@paths) {
     for my $path (@paths) {
@@ -1608,6 +1617,7 @@ sub _refresh_invalidated_baseline ( $run, $mutants, $baseline, $cache ) {
     return ( $baseline, $cache, 0 )
       unless ( $run->{cache_mismatch} || $run->{cache_retry} ) && keys $run->{reused_originals}->%*;
     $baseline = _complete_baseline( $run, { tests => {}, missing => $run->{test_paths} } );
+    _retire_free_copies($run);
     $run->{rechecked_baseline} = $baseline;
     return ( $baseline, $cache, 1 )                   if $baseline->{failures}->@*;
     $cache = _open_cache( $run, $baseline, $mutants ) if $run->{cache_mismatch};
