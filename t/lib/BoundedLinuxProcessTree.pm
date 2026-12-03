@@ -84,15 +84,18 @@ sub _reap_exited {
 
 sub reap_descendants_until {
     my ($deadline) = @_;
+    my $signals = 0;
     while (1) {
-        return 1 if _reap_exited($deadline);
+        return $signals if _reap_exited($deadline);
         my $children = _children($deadline);
         die "observe captured descendants\n" if !defined $children || !@$children;
         for my $pid (@$children) {
             _remaining($deadline);
             local $! = 0;
             my $sent = CORE::kill 'KILL', $pid;
-            die "stop captured descendant $pid: $!\n" if !$sent && $! != Errno::ESRCH();
+            die "stop captured descendant $pid: $!\n"        if !$sent && $! != Errno::ESRCH();
+            die "capture descendant signal count exceeded\n" if $sent  && $signals >= POSIX::INT_MAX();
+            ++$signals                                       if $sent;
         }
         my $remaining = _remaining($deadline);
         Time::HiRes::sleep( $remaining < 0.005 ? $remaining : 0.005 );

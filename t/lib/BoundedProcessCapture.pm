@@ -112,13 +112,23 @@ sub _capture_status {
         $state->{status_bytes} .= $chunk;
         die "invalid captured worker status\n" if length( $state->{status_bytes} ) > 32;
         return 0 if $state->{status_bytes} !~ /\n\z/;
-        my ($status) = $state->{status_bytes} =~ /\A([0-9]+)\n\z/;
-        die "invalid captured worker status\n" if !defined $status;
-        $state->{worker_status} = 0 + $status;
+        my ( $status, $cleanup ) = $state->{status_bytes} =~ /\A([0-9]+)\t(U|[0-9]+)\n\z/;
+        my $tree_owned = $state->{tree_owned};
+        die "invalid captured worker status\n"
+          if !defined $status
+          || $status > POSIX::INT_MAX()
+          || !defined $cleanup
+          || ( $tree_owned  && ( $cleanup eq 'U' || $cleanup > POSIX::INT_MAX() ) )
+          || ( !$tree_owned && $cleanup ne 'U' );
+        $state->{worker_status}              = 0 + $status;
+        $state->{descendant_cleanup_signals} = $cleanup eq 'U' ? undef : 0 + $cleanup;
     }
+    my $complete = defined $state->{worker_status};
+    die "invalid captured worker status\n"
+      if !$read && !$complete && ( length( $state->{status_bytes} ) || $state->{tree_owned} );
     $ready->remove($handle);
     close $handle or die "close captured worker status: $!\n";
-    return defined $state->{worker_status} ? 1 : 0;
+    return $complete ? 1 : 0;
 }
 
 sub _signal_requested {
@@ -167,7 +177,7 @@ sub _drain_handle {
     my ( $ready, $handle, $state, $control ) = @_;
     if ( fileno($handle) == $state->{status_handle} ) {
         if ( _capture_status( $ready, $handle, $state ) ) {
-            $control->{complete}->( $state->{worker_status} );
+            $control->{complete}->( $state->{worker_status}, $state->{descendant_cleanup_signals} );
             _begin_cleanup( $state, $control );
         }
         return;
@@ -185,6 +195,7 @@ sub _drain {
         stream        => { fileno($output) => 'stdout', fileno($errors) => 'stderr' },
         status_handle => fileno($status),
         status_bytes  => q{},
+        tree_owned    => $control->{tree_owned},
         bytes         => { stdout => q{}, stderr => q{} },
         remaining     => $control->{limit},
         overflowed    => 0,
@@ -206,10 +217,11 @@ sub _drain {
         _drain_handle( $ready, $_, $state, $control ) for @readable;
         _signal_requested( $signal_when, $state->{bytes}, $control->{signal_root}, $state ) if defined $signal_when;
     }
-    $state->{bytes}{overflowed}      = $state->{overflowed};
-    $state->{bytes}{timed_out}       = $state->{timed_out};
-    $state->{bytes}{cleanup_expired} = $state->{cleanup_expired} ? 1 : 0;
-    $state->{bytes}{worker_status}   = $state->{worker_status};
+    $state->{bytes}{overflowed}                 = $state->{overflowed};
+    $state->{bytes}{timed_out}                  = $state->{timed_out};
+    $state->{bytes}{cleanup_expired}            = $state->{cleanup_expired} ? 1 : 0;
+    $state->{bytes}{worker_status}              = $state->{worker_status};
+    $state->{bytes}{descendant_cleanup_signals} = $state->{descendant_cleanup_signals};
     return $state->{bytes};
 }
 
@@ -276,14 +288,16 @@ sub _become_supervisor {
     close $child->{ready_writer} or CORE::kill 'KILL', -$$;
     eval { _restore_signals( $child->{signal_mask} ); 1 } or CORE::kill 'KILL', -$$;
     my ( $status, $stopping );
+    my $descendant_cleanup_signals;
     my $waited = eval {
         ( $status, $stopping ) = _supervise_worker( $worker, $child->{stop} );
-        reap_descendants_until( _now() + $CLEANUP_TIMEOUT ) if $tree_owned;
+        $descendant_cleanup_signals = reap_descendants_until( _now() + $CLEANUP_TIMEOUT ) if $tree_owned;
         1;
     };
     CORE::kill 'KILL', -$$ if !$waited;
     local $SIG{PIPE} = 'IGNORE';
-    _write_record( $child->{status_writer}, "$status\n" ) or CORE::kill 'KILL', -$$;
+    my $cleanup_record = defined $descendant_cleanup_signals ? $descendant_cleanup_signals : 'U';
+    _write_record( $child->{status_writer}, "$status\t$cleanup_record\n" ) or CORE::kill 'KILL', -$$;
     close $child->{status_writer} or CORE::kill 'KILL', -$$;
     POSIX::_exit(0) if $stopping;
     POSIX::pause() while 1;
@@ -539,11 +553,12 @@ sub _finish {
     my ( $capture, $arg ) = @_;
     my ( $bytes, $primary );
     my $control = {
-        limit    => $arg->{output_limit},
-        deadline => $arg->{deadline},
-        stop     => sub { _stop($capture) },
-        complete => sub {
-            ( $capture->{worker_status} ) = @_;
+        limit      => $arg->{output_limit},
+        deadline   => $arg->{deadline},
+        tree_owned => $capture->{tree_owned},
+        stop       => sub { _stop($capture) },
+        complete   => sub {
+            ( $capture->{worker_status}, $capture->{descendant_cleanup_signals} ) = @_;
             $capture->{worker_done} = 1;
         },
         signal_when    => $arg->{signal_when},
@@ -572,16 +587,21 @@ sub _finish {
         warn "capture cleanup: $_\n" for @{ $capture->{cleanup_errors} };
         die $primary;    ## no critic (ErrorHandling::RequireCarping)
     }
+    if ( $capture->{tree_owned} && !defined $capture->{worker_status} ) {
+        push @{ $capture->{cleanup_errors} }, 'missing captured worker status';
+        die join( "\n", @{ $capture->{cleanup_errors} } ) . "\n";
+    }
     my $status = defined $capture->{worker_status} ? $capture->{worker_status} : $supervisor_status;
     die join( "\n", @{ $capture->{cleanup_errors} } ) . "\n" if !defined $status;
     return {
-        exit           => $status >> 8,
-        signal         => $status & 127,
-        stdout         => $bytes->{stdout},
-        stderr         => $bytes->{stderr},
-        overflowed     => $bytes->{overflowed},
-        timed_out      => $bytes->{timed_out},
-        cleanup_errors => $capture->{cleanup_errors},
+        exit                       => $status >> 8,
+        signal                     => $status & 127,
+        stdout                     => $bytes->{stdout},
+        stderr                     => $bytes->{stderr},
+        overflowed                 => $bytes->{overflowed},
+        timed_out                  => $bytes->{timed_out},
+        descendant_cleanup_signals => $capture->{descendant_cleanup_signals},
+        cleanup_errors             => $capture->{cleanup_errors},
     };
 }
 
