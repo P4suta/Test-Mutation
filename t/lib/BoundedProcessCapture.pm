@@ -286,21 +286,27 @@ sub _await_supervisor_release {
 }
 
 sub _retain_descendant_custody {
-    my ($status_writer) = @_;
+    my ( $status_writer, $stop, $release_requested ) = @_;
     close $status_writer;
-    POSIX::pause() while 1;
+    if ( !$release_requested ) {
+        my $released = eval { _await_supervisor_release($stop); 1 };
+        POSIX::pause() while !$released;
+    }
+    my $drained = eval { _drain_descendants( 1, 'X' ); 1 };
+    POSIX::pause() while !$drained;
+    POSIX::_exit(0);
     return;
 }
 
 sub _complete_descendant_cleanup {
-    my ( $tree_owned, $retry, $status_writer ) = @_;
+    my ( $tree_owned, $retry, $status_writer, $stop, $release_requested ) = @_;
     my ( $signals, $cleanup_retry );
     my $drained = eval {
         ( $signals, $cleanup_retry ) = _drain_descendants( $tree_owned, $retry );
         1;
     };
-    POSIX::_exit(125)                          if !$drained && !$tree_owned;
-    _retain_descendant_custody($status_writer) if !$drained;
+    POSIX::_exit(125)                                                       if !$drained && !$tree_owned;
+    _retain_descendant_custody( $status_writer, $stop, $release_requested ) if !$drained;
     return ( $signals, $cleanup_retry );
 }
 
@@ -363,8 +369,12 @@ sub _become_supervisor {
     CORE::kill 'KILL', -$$ if !$supervised && !$tree_owned;
     $status   = 125 << 8 if !$supervised;
     $stopping = 0        if !$supervised;
-    my ( $descendant_cleanup_signals, $cleanup_retry ) =
-      _complete_descendant_cleanup( $tree_owned, $supervised ? 'N' : 'X', $child->{status_writer} );
+    my ( $descendant_cleanup_signals, $cleanup_retry ) = _complete_descendant_cleanup(
+        $tree_owned,
+        $supervised ? 'N' : 'X',
+        $child->{status_writer},
+        $child->{stop}, $stopping
+    );
     local $SIG{PIPE} = 'IGNORE';
     my $cleanup_record = defined $descendant_cleanup_signals ? $descendant_cleanup_signals : 'U';
     _write_record( $child->{status_writer}, "$status\t$cleanup_record\t$cleanup_retry\n" ) or POSIX::_exit(125);
