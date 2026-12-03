@@ -286,7 +286,7 @@ for my $case (
         CleanupFailureExitsGuardian => 'cleanupFailureKeepsGuardianReaping',
         'failedTerminalCleanupKeepsCustody'
     ],
-    [ BlockingGuardianReleaseRetry => 'releaseObservationFailureKeepsGuardianWaiting' ],
+    [ BlockingGuardianReleaseRetry          => 'releaseObservationFailureKeepsGuardianWaiting' ],
     [ PrecedingBlockingGuardianReleaseRetry => 'releaseObservationFailureKeepsGuardianWaiting' ],
     [
         UnclosedGuardianStatusBeforeRelease => 'releaseObservationFailureKeepsGuardianWaiting',

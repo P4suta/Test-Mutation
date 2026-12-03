@@ -688,7 +688,7 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
 
     my $unclosed_release_guardian = $capture;
     my $retain_start              = index $unclosed_release_guardian, 'sub _retain_descendant_custody {';
-    my $status_close = index $unclosed_release_guardian, 'close $status_writer;', $retain_start;
+    my $status_close              = index $unclosed_release_guardian, 'close $status_writer;', $retain_start;
     die 'missing terminal guardian status close' if $retain_start < 0 || $status_close < 0;
     substr $unclosed_release_guardian, $status_close, length('close $status_writer;'), 'defined fileno $status_writer;';
     like ProofRules::capture_lean( $unclosed_release_guardian, $tree ),
@@ -1584,13 +1584,13 @@ subtest 'proofs have independent generated inputs' => sub {
     like $checker, qr/UnboundedLostWakeObservation/,          'the checker rejects an unbounded lost-wake wait';
     like $checker, qr/PrecedingUnboundedLostWakeObservation/,
       'the checker rejects an unbounded wait before the bounded lost-wake wait';
-    like $checker, qr/RepeatedCaptureSignal/,                  'the checker rejects repeated stable signal requests';
-    like $checker, qr/UnrearmedCaptureSignal/,                 'the checker rejects a signal request that cannot rearm';
-    like $checker, qr/MisplacedCaptureSignalRearm/,            'the checker rejects a misplaced signal rearm';
-    like $checker, qr/ObservedExitAsActiveCapture/,            'the checker rejects a reaped supervisor as active';
-    like $checker, qr/ReleaseFlagInitiallyTrue/,               'the checker requires observed guardian release';
-    like $checker, qr/TerminalExitBeforeDescendantDrain/,      'the checker rejects an undrained guardian exit';
-    like $checker, qr/BlockingGuardianReleaseRetry/,           'the checker rejects a blocking release retry wait';
+    like $checker, qr/RepeatedCaptureSignal/,             'the checker rejects repeated stable signal requests';
+    like $checker, qr/UnrearmedCaptureSignal/,            'the checker rejects a signal request that cannot rearm';
+    like $checker, qr/MisplacedCaptureSignalRearm/,       'the checker rejects a misplaced signal rearm';
+    like $checker, qr/ObservedExitAsActiveCapture/,       'the checker rejects a reaped supervisor as active';
+    like $checker, qr/ReleaseFlagInitiallyTrue/,          'the checker requires observed guardian release';
+    like $checker, qr/TerminalExitBeforeDescendantDrain/, 'the checker rejects an undrained guardian exit';
+    like $checker, qr/BlockingGuardianReleaseRetry/,      'the checker rejects a blocking release retry wait';
     like $checker, qr/PrecedingBlockingGuardianReleaseRetry/,
       'the checker rejects a blocking operation before the release backoff';
     like $checker, qr/UnclosedGuardianStatusBeforeRelease/,
