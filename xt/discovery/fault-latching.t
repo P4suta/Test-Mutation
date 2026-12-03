@@ -29,9 +29,12 @@ is Discovery::Faults::repeated_signal_request( \%transient, 'TERM', 1, 0 ), 'TER
   'a transient sequence starts with the first request';
 is Discovery::Faults::repeated_signal_request( \%transient, 'TERM', 1, 1 ), undef,
   'a transient cleanup observation still rearms delivery';
-is Discovery::Faults::repeated_signal_request( \%transient, 'TERM', 1, 0 ), 'TERM',
-  'the cleanup moment remains latched until its request is delivered';
+is Discovery::Faults::repeated_signal_request( \%transient, 'TERM', 1, 0 ), undef,
+  'an ended cleanup moment cannot receive the second signal';
+ok !$transient{again}, 'an ended cleanup moment remains uncredited';
+is Discovery::Faults::repeated_signal_request( \%transient, 'TERM', 1, 1 ), 'TERM',
+  'a later active cleanup moment receives the second signal';
 ok $transient{again}, 'the latched cleanup request receives credit';
 
-Gate::checked( 'signal request transitions', 13, at_least => 13 );
+Gate::checked( 'signal request transitions', 15, at_least => 15 );
 done_testing;
