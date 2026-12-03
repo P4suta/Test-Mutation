@@ -103,6 +103,18 @@ sub _capture_read {
     return length($chunk) > $kept ? 1 : 0;
 }
 
+sub _decode_status_record {
+    my ( $record, $tree_owned ) = @_;
+    my ( $status, $cleanup )    = $record =~ /\A([0-9]+)\t(U|[0-9]+)\n\z/;
+    die "invalid captured worker status\n"
+      if !defined $status
+      || $status > POSIX::INT_MAX()
+      || !defined $cleanup
+      || ( $tree_owned  && ( $cleanup eq 'U' || $cleanup > POSIX::INT_MAX() ) )
+      || ( !$tree_owned && $cleanup ne 'U' );
+    return ( 0 + $status, $cleanup eq 'U' ? undef : 0 + $cleanup );
+}
+
 sub _capture_status {
     my ( $ready, $handle, $state ) = @_;
     my $read = sysread $handle, my $chunk, 32;
@@ -110,18 +122,12 @@ sub _capture_status {
     die "read captured worker status: $!\n" if !defined $read;
     if ($read) {
         $state->{status_bytes} .= $chunk;
+        my $started = delete $state->{status_started};
+        $started->()                           if $started;
         die "invalid captured worker status\n" if length( $state->{status_bytes} ) > 32;
-        return 0 if $state->{status_bytes} !~ /\n\z/;
-        my ( $status, $cleanup ) = $state->{status_bytes} =~ /\A([0-9]+)\t(U|[0-9]+)\n\z/;
-        my $tree_owned = $state->{tree_owned};
-        die "invalid captured worker status\n"
-          if !defined $status
-          || $status > POSIX::INT_MAX()
-          || !defined $cleanup
-          || ( $tree_owned  && ( $cleanup eq 'U' || $cleanup > POSIX::INT_MAX() ) )
-          || ( !$tree_owned && $cleanup ne 'U' );
-        $state->{worker_status}              = 0 + $status;
-        $state->{descendant_cleanup_signals} = $cleanup eq 'U' ? undef : 0 + $cleanup;
+        return 0                               if $state->{status_bytes} !~ /\n\z/;
+        ( $state->{worker_status}, $state->{descendant_cleanup_signals} ) =
+          _decode_status_record( $state->{status_bytes}, $state->{tree_owned} );
     }
     my $complete = defined $state->{worker_status};
     die "invalid captured worker status\n"
@@ -192,15 +198,16 @@ sub _drain {
     my ( $output, $errors, $status, $control ) = @_;
     my $ready = IO::Select->new( $output, $errors, $status );
     my $state = {
-        stream        => { fileno($output) => 'stdout', fileno($errors) => 'stderr' },
-        status_handle => fileno($status),
-        status_bytes  => q{},
-        tree_owned    => $control->{tree_owned},
-        bytes         => { stdout => q{}, stderr => q{} },
-        remaining     => $control->{limit},
-        overflowed    => 0,
-        timed_out     => 0,
-        deadline      => $control->{deadline},
+        stream         => { fileno($output) => 'stdout', fileno($errors) => 'stderr' },
+        status_handle  => fileno($status),
+        status_bytes   => q{},
+        status_started => $control->{status_started},
+        tree_owned     => $control->{tree_owned},
+        bytes          => { stdout => q{}, stderr => q{} },
+        remaining      => $control->{limit},
+        overflowed     => 0,
+        timed_out      => 0,
+        deadline       => $control->{deadline},
     };
     my $signal_when = $control->{signal_when};
 
@@ -516,7 +523,7 @@ sub _observe_child {
 sub _stop {
     my ($capture) = @_;
     return if $capture->{stopped};
-    if ( $capture->{tree_owned} && !$capture->{worker_done} ) {
+    if ( $capture->{tree_owned} && !$capture->{worker_done} && !$capture->{descendants_drained} ) {
         return if $capture->{stop_requested};
         local $SIG{PIPE} = 'IGNORE';
         if ( _write_record( $capture->{stop_writer}, "K\n" ) ) {
@@ -561,6 +568,7 @@ sub _finish {
             ( $capture->{worker_status}, $capture->{descendant_cleanup_signals} ) = @_;
             $capture->{worker_done} = 1;
         },
+        status_started => sub { $capture->{descendants_drained} = 1 },
         signal_when    => $arg->{signal_when},
         signal_root    => sub { _signal_root( $capture, @_ ) },
         cleanup_errors => $capture->{cleanup_errors},

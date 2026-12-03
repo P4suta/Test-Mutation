@@ -86,17 +86,20 @@ subtest 'the supervisor reports descendant cleanup interventions' => sub {
 
 subtest 'the status record commits worker status and cleanup signals together' => sub {
     pipe my $status, my $writer or die "create partial status pipe: $!\n";
-    my $ready = IO::Select->new($status);
-    my $state = { status_bytes => q{}, tree_owned => 1 };
+    my $ready          = IO::Select->new($status);
+    my $status_started = 0;
+    my $state          = { status_bytes => q{}, tree_owned => 1, status_started => sub { $status_started = 1 } };
     syswrite $writer, "0\t" or die "write partial worker status: $!\n";
     is BoundedProcessCapture->can('_capture_status')->( $ready, $status, $state ), 0,
       'a partial record publishes neither value';
-    is $state, { status_bytes => "0\t", tree_owned => 1 }, 'the partial record remains private';
+    is $state->{status_bytes}, "0\t", 'the partial record remains private';
+    is $status_started,        1,     'the trusted writer proves descendant drainage with its first status byte';
+    ok !exists $state->{worker_status},              'the partial record publishes no worker status';
+    ok !exists $state->{descendant_cleanup_signals}, 'the partial record publishes no cleanup count';
     syswrite $writer, "2\n" or die "finish worker status: $!\n";
     is BoundedProcessCapture->can('_capture_status')->( $ready, $status, $state ), 1,
       'the complete record publishes both values';
-    is $state,
-      { status_bytes => "0\t2\n", tree_owned => 1, worker_status => 0, descendant_cleanup_signals => 2 },
+    is [ @{$state}{qw(status_bytes worker_status descendant_cleanup_signals)} ], [ "0\t2\n", 0, 2 ],
       'the parser preserves the cleanup signal count';
     close $writer or die "close partial status writer: $!\n";
 };
