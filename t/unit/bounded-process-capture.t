@@ -572,6 +572,38 @@ subtest 'an abandoned published status releases its drained supervisor' => sub {
     close $capture->{errors} or die "close abandoned error reader: $!\n";
 };
 
+subtest 'an expired cleanup keeps its supervisor as the passive custodian' => sub {
+    my $capture;
+    {
+        local $BoundedProcessCapture::CLEANUP_TIMEOUT = 0.02;
+        $capture = spawn_test_supervisor( sub { die "observe captured descendants\n" } );
+    }
+    is syswrite( $capture->{start_writer}, 'G' ), 1, 'the parent releases the cleanup-failure worker';
+    close $capture->{start_writer} or die "close cleanup-failure start writer: $!\n";
+    my @confirmed = IO::Select->new( $capture->{ready} )->can_read(1);
+    ok @confirmed, 'the cleanup-failure supervisor confirms tree custody';
+    my $ownership = q{};
+    sysread $capture->{ready}, $ownership, 32 if @confirmed;
+    like $ownership, qr/\A[1-9][0-9]*\t1\n\z/, 'the failed cleanup belongs to a tree custodian';
+    close $capture->{ready} or die "close cleanup-failure ownership reader: $!\n";
+    my @terminal = IO::Select->new( $capture->{status} )->can_read(1);
+    ok @terminal, 'the failed cleanup closes its unpublished status';
+    my $status_read = @terminal ? sysread( $capture->{status}, my $terminal_status, 32 ) : undef;
+    is $status_read, 0, 'the guardian never claims descendant drainage';
+    close $capture->{status}      or die "close cleanup-failure status reader: $!\n";
+    close $capture->{stop_writer} or die "close cleanup-failure stop writer: $!\n";
+    Time::HiRes::sleep(0.05);
+    my $waited = waitpid $capture->{pid}, POSIX::WNOHANG();
+    is $waited, 0, 'the passive guardian retains custody after the cleanup deadline';
+
+    if ( !$waited ) {
+        CORE::kill 'KILL', $capture->{pid};
+        waitpid $capture->{pid}, 0;
+    }
+    close $capture->{output} or die "close cleanup-failure output reader: $!\n";
+    close $capture->{errors} or die "close cleanup-failure error reader: $!\n";
+};
+
 subtest 'root signals cross the supervisor control channel' => sub {
     pipe my $control, my $request or die "create signal control pipe: $!\n";
     my @direct;
