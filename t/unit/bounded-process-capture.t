@@ -1,5 +1,6 @@
 use v5.36;
 use Test2::V0;
+use Config      qw(%Config);
 use Errno       ();
 use File::Temp  ();
 use IO::Select  ();
@@ -10,6 +11,13 @@ use BoundedProcessCapture qw(capture_owned_process);
 use Capability;
 
 Capability::need( 'posix-processes', $^O ne 'MSWin32', 'owned process groups require POSIX' );
+
+my $OBSERVES_DESCENDANT_CLEANUP =
+     $^O eq 'linux'
+  && $Config{ptrsize} == 8
+  && $Config{longsize} == 8
+  && $Config{intsize} == 4
+  && $Config{archname} =~ /\A(?:x86_64|aarch64)-/;
 
 sub process_has_exited ($pid) {
     die "observe a defined process identifier\n"  if !defined $pid;
@@ -55,7 +63,7 @@ is $result,
     stderr                     => "diagnostic\n",
     overflowed                 => 0,
     timed_out                  => 0,
-    descendant_cleanup_signals => 0,
+    descendant_cleanup_signals => $OBSERVES_DESCENDANT_CLEANUP ? 0 : undef,
     cleanup_errors             => [],
   },
   'capture preserves bounded binary streams and the child exit status';
@@ -79,16 +87,16 @@ subtest 'the supervisor reports descendant cleanup interventions' => sub {
 subtest 'the status record commits worker status and cleanup signals together' => sub {
     pipe my $status, my $writer or die "create partial status pipe: $!\n";
     my $ready = IO::Select->new($status);
-    my $state = { status_bytes => q{} };
+    my $state = { status_bytes => q{}, tree_owned => 1 };
     syswrite $writer, "0\t" or die "write partial worker status: $!\n";
     is BoundedProcessCapture->can('_capture_status')->( $ready, $status, $state ), 0,
       'a partial record publishes neither value';
-    is $state, { status_bytes => "0\t" }, 'the partial record remains private';
+    is $state, { status_bytes => "0\t", tree_owned => 1 }, 'the partial record remains private';
     syswrite $writer, "2\n" or die "finish worker status: $!\n";
     is BoundedProcessCapture->can('_capture_status')->( $ready, $status, $state ), 1,
       'the complete record publishes both values';
     is $state,
-      { status_bytes => "0\t2\n", worker_status => 0, descendant_cleanup_signals => 2 },
+      { status_bytes => "0\t2\n", tree_owned => 1, worker_status => 0, descendant_cleanup_signals => 2 },
       'the parser preserves the cleanup signal count';
     close $writer or die "close partial status writer: $!\n";
 };
@@ -98,10 +106,36 @@ subtest 'a worker-only status record cannot claim zero cleanup intervention' => 
     syswrite $writer, "0\n" or die "write incomplete worker status: $!\n";
     close $writer or die "close incomplete status writer: $!\n";
     my $error = dies {
-        BoundedProcessCapture->can('_capture_status')->( IO::Select->new($status), $status, { status_bytes => q{} } );
+        BoundedProcessCapture->can('_capture_status')
+          ->( IO::Select->new($status), $status, { status_bytes => q{}, tree_owned => 1 } );
     };
     like $error, qr/invalid captured worker status/, 'a missing cleanup count fails closed';
     close $status or die "close incomplete status reader: $!\n" if defined fileno $status;
+};
+
+subtest 'an unowned status record preserves an unobserved cleanup outcome' => sub {
+    pipe my $status, my $writer or die "create unowned status pipe: $!\n";
+    syswrite $writer, "0\tU\n" or die "write unowned worker status: $!\n";
+    close $writer or die "close unowned status writer: $!\n";
+    my $state = { status_bytes => q{}, tree_owned => 0 };
+    is BoundedProcessCapture->can('_capture_status')->( IO::Select->new($status), $status, $state ), 1,
+      'the unowned status record is complete';
+    is $state->{descendant_cleanup_signals}, undef, 'unverified cleanup remains unobserved';
+};
+
+subtest 'status records must match the confirmed custody mode' => sub {
+    for my $case ( [ 1, "0\tU\n" ], [ 0, "0\t0\n" ] ) {
+        my ( $tree_owned, $record ) = @$case;
+        pipe my $status, my $writer or die "create mismatched status pipe: $!\n";
+        syswrite $writer, $record or die "write mismatched worker status: $!\n";
+        close $writer or die "close mismatched status writer: $!\n";
+        my $error = dies {
+            BoundedProcessCapture->can('_capture_status')
+              ->( IO::Select->new($status), $status, { status_bytes => q{}, tree_owned => $tree_owned } );
+        };
+        like $error, qr/invalid captured worker status/, 'the custody mismatch fails closed';
+        close $status or die "close mismatched status reader: $!\n" if defined fileno $status;
+    }
 };
 
 subtest 'both streams drain while the child is running' => sub {

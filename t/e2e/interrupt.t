@@ -1,5 +1,6 @@
 use v5.36;
 use Test2::V0;
+use Config      qw(%Config);
 use Cwd         ();
 use File::Temp  ();
 use Time::HiRes ();
@@ -14,6 +15,13 @@ my $library      = Cwd::abs_path('lib');
 my $command      = Cwd::abs_path('bin') . '/mutation';
 my $OUTPUT_LIMIT = 4 * 1024 * 1024;
 my $TIMEOUT      = 45;
+my $OBSERVES_DESCENDANT_CLEANUP =
+     $^O eq 'linux'
+  && $Config{ptrsize} == 8
+  && $Config{longsize} == 8
+  && $Config{intsize} == 4
+  && $Config{archname} =~ /\A(?:x86_64|aarch64)-/;
+my $EXPECTED_DESCENDANT_CLEANUP_SIGNALS = $OBSERVES_DESCENDANT_CLEANUP ? 0 : undef;
 
 sub processes_under ($root) {
     open my $ps, q{-|}, 'ps', '-axo', 'pid=,command=' or die "ps: $!";
@@ -82,7 +90,8 @@ TEST
         );
         ok $observed, 'the slow test is running before the signal';
         is [ $run->@{qw(exit signal overflowed timed_out descendant_cleanup_signals cleanup_errors)} ],
-          [ $status_of{$signal}, 0, 0, 0, 0, [] ], 'the contained driver exits cleanly with the signal status';
+          [ $status_of{$signal}, 0, 0, 0, $EXPECTED_DESCENDANT_CLEANUP_SIGNALS, [] ],
+          'the contained driver exits cleanly with the signal status';
         like $run->{stderr}, qr/^mutation: interrupted by SIG$signal$/m, 'and standard error names the signal';
         is text_of( $cleaned->filename ), $child, 'the driver asks the slow test to stop before outer containment';
 
@@ -120,7 +129,7 @@ TEST
         },
     );
     is [ $run->@{qw(exit signal overflowed timed_out descendant_cleanup_signals cleanup_errors)} ],
-      [ 143, 0, 0, 0, 0, [] ],
+      [ 143, 0, 0, 0, $EXPECTED_DESCENDANT_CLEANUP_SIGNALS, [] ],
       'the contained driver exits cleanly with the signal status';
     like $run->{stderr}, qr/^mutation: interrupted by SIGTERM$/m, 'standard error names the signal';
     my $summary = $run->{stdout};
