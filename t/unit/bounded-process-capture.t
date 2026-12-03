@@ -487,6 +487,78 @@ subtest 'worker completion retains the supervisor control channel for descendant
     close $request or die "close supervisor control writer: $!\n";
 };
 
+subtest 'an abandoned published status releases its drained supervisor' => sub {
+    pipe my $output, my $output_writer or die "create abandoned output pipe: $!\n";
+    pipe my $errors, my $error_writer  or die "create abandoned error pipe: $!\n";
+    pipe my $ready,  my $ready_writer  or die "create abandoned ownership pipe: $!\n";
+    pipe my $status, my $status_writer or die "create abandoned status pipe: $!\n";
+    pipe my $start,  my $start_writer  or die "create abandoned start pipe: $!\n";
+    pipe my $stop,   my $stop_writer   or die "create abandoned stop pipe: $!\n";
+    my $supervisor;
+    {
+        no warnings 'redefine';
+        local *BoundedProcessCapture::adopt_descendants      = sub { return 1 };    ## no critic (Variables::ProtectPrivateVars)
+        local *BoundedProcessCapture::reap_descendants_until = sub { return 0 };    ## no critic (Variables::ProtectPrivateVars)
+        local *BoundedProcessCapture::_restore_signals       = sub { return };      ## no critic (Variables::ProtectPrivateVars)
+        $supervisor = fork;
+        die "fork abandoned status supervisor: $!\n" if !defined $supervisor;
+        if ( !$supervisor ) {
+            BoundedProcessCapture->can('_become_supervisor')->(
+                {
+                    arg           => { code => sub { return 0 } },
+                    output        => $output,
+                    output_writer => $output_writer,
+                    errors        => $errors,
+                    error_writer  => $error_writer,
+                    ready         => $ready,
+                    ready_writer  => $ready_writer,
+                    status        => $status,
+                    status_writer => $status_writer,
+                    start         => $start,
+                    start_writer  => $start_writer,
+                    stop          => $stop,
+                    stop_writer   => $stop_writer,
+                    signal_mask   => undef,
+                }
+            );
+            POSIX::_exit(126);
+        }
+    }
+    close $output_writer or die "close abandoned output writer: $!\n";
+    close $error_writer  or die "close abandoned error writer: $!\n";
+    close $ready_writer  or die "close abandoned ownership writer: $!\n";
+    close $status_writer or die "close abandoned status writer: $!\n";
+    close $start         or die "close abandoned start reader: $!\n";
+    close $stop          or die "close abandoned stop reader: $!\n";
+    is syswrite( $start_writer, 'G' ), 1, 'the parent releases the supervised worker';
+    close $start_writer or die "close abandoned start writer: $!\n";
+    my @confirmed = IO::Select->new($ready)->can_read(1);
+    ok @confirmed, 'the supervisor confirms ownership before publishing status';
+    my $ownership = q{};
+    sysread $ready, $ownership, 32 if @confirmed;
+    like $ownership, qr/\A[1-9][0-9]*\t1\n\z/, 'the supervisor owns the drained tree';
+    close $ready or die "close abandoned ownership reader: $!\n";
+    my @published = IO::Select->new($status)->can_read(1);
+    ok @published, 'the terminal status becomes readable';
+    close $status or die "abandon published status: $!\n";
+    is syswrite( $stop_writer, "K\n" ), 2, 'the parent requests release after abandoning the status';
+    close $stop_writer or die "close abandoned stop writer: $!\n";
+    my $deadline = Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) + 1;
+    my $waited   = 0;
+
+    while ( $waited != $supervisor && Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) < $deadline ) {
+        $waited = waitpid $supervisor, POSIX::WNOHANG();
+        Time::HiRes::sleep(0.01) if !$waited;
+    }
+    is $waited, $supervisor, 'the release request makes the drained supervisor reapable';
+    if ( $waited != $supervisor ) {
+        CORE::kill 'KILL', $supervisor;
+        waitpid $supervisor, 0;
+    }
+    close $output or die "close abandoned output reader: $!\n";
+    close $errors or die "close abandoned error reader: $!\n";
+};
+
 subtest 'root signals cross the supervisor control channel' => sub {
     pipe my $control, my $request or die "create signal control pipe: $!\n";
     my @direct;
