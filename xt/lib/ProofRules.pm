@@ -1224,10 +1224,14 @@ sub capture_terminal_guardian_rules ($capture) {
     my $terminal_loop    = _direct_compound( $retain_subroutine->block, 'while(1)' );
     my $terminal_success = 'lastif$drained;';
     my $terminal_backoff = 'Time::HiRes::sleep(0.005);';
-    my $drains_until_success = _retry_loop_has_must_backedge(
+    my $terminal_block   = _compound_block($terminal_loop);
+    my @terminal_statements = $terminal_block ? $terminal_block->schildren : ();
+    my $terminal_retry = @terminal_statements == 3 ? compact( $terminal_statements[2] ) : undef;
+    my $drains_until_success = defined $terminal_retry
+      && _retry_loop_has_must_backedge(
         $terminal_loop,
-        [ $drain_attempt, $terminal_success, $terminal_backoff ], [$terminal_success]
-    );
+        [ $drain_attempt, $terminal_success, $terminal_retry ], [$terminal_success]
+      );
     my @retain_statements = $retain_subroutine->block->schildren;
     my $exit_follows_drain = 0;
     for my $index ( 0 .. $#retain_statements - 1 ) {
@@ -1236,7 +1240,7 @@ sub capture_terminal_guardian_rules ($capture) {
     }
     my $exit_requires_drain =
       $waits_for_release && $drains_until_success && $exit_follows_drain && $drained_exit;
-    my $failure_keeps_custody = $exit_requires_drain;
+    my $failure_keeps_custody = $exit_requires_drain && $terminal_retry eq $terminal_backoff;
     return ( $exit_requires_drain, $failure_keeps_custody, $release_failure_retries_autonomously );
 }
 
