@@ -727,6 +727,13 @@ for my $case (
         'tm_retry_releases(void)'
     ],
     [
+        DecoyDeferredWindowsDetachUnlock =>
+          "    ReleaseSRWLockExclusive(&tm_cleanup_lock);\n\n    process = batch;",
+        "    ReleaseSRWLockExclusive(&tm_cleanup_lock);\n    return error;\n"
+          . "    ReleaseSRWLockExclusive(&tm_cleanup_lock);\n\n    process = batch;",
+        'tm_retry_releases(void)'
+    ],
+    [
         DroppedDetachedWindowsBatch => 'process = batch;',
         'process = NULL;', 'tm_retry_releases(void)'
     ],

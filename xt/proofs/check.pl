@@ -417,6 +417,7 @@ for my $case (
     ],
     [ InfiniteLoopBeforeDeferredWindowsDetachLock => 'deferredRetryLimitPlusOneLeavesOne' ],
     [ EarlyReturnAfterDeferredWindowsDetachLock   => 'incompleteDeferredRetryRetainsOwner' ],
+    [ DecoyDeferredWindowsDetachUnlock            => 'incompleteDeferredRetryRetainsOwner' ],
     [ DroppedDetachedWindowsBatch                 => 'incompleteDeferredRetryRetainsOwner' ],
     [
         PreprocessorGuardedDeferredWindowsDetachLoop => 'incompleteDeferredRetryRetainsOwner',
