@@ -135,10 +135,10 @@ sub _read_token ( $statement, $handle ) {
           if $token->isa('PPI::Token::QuoteLike::Readline')
           && $token->content eq "<$handle>"
           && _nearest_statement($token) == $statement;
-        next if !$token->isa('PPI::Token::Word') || $token->content ne 'readline';
+        next if !$token->isa('PPI::Token::Word') || $token->content !~ /(?:\A|::)(?:readline|read|sysread)\z/;
         next if _nearest_statement($token) != $statement;
-        return $token
-          if grep { $_->isa('PPI::Token::Symbol') && $_->content eq $handle } @tokens[ $index + 1 .. $#tokens ];
+        my ($argument) = grep { $_->isa('PPI::Token::Symbol') } @tokens[ $index + 1 .. $#tokens ];
+        return $token if $argument && $argument->content eq $handle;
     }
     return;
 }
