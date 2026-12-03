@@ -34,6 +34,143 @@ sub compact ($node) {
     return join q{}, map { $_->content } grep { $_->significant } $node->tokens;
 }
 
+sub _replace_once_in_range ( $source, $start, $end, $scope, $before, $after ) {
+    my $body  = substr $source, $start, $end - $start;
+    my $count = count_fragment( $body, $before );
+    die "expected exactly one source change in $scope" unless $count == 1;
+    my $at = index $body, $before;
+    substr $source, $start + $at, length($before), $after;
+    return $source;
+}
+
+sub replace_in_perl_subroutine ( $source, $name, $before, $after ) {
+    my $document = PPI::Document->new( \$source ) || die 'cannot parse scoped Perl source';
+    my @matches = grep { ( $_->name || q{} ) eq $name } @{ $document->find('PPI::Statement::Sub') || [] };
+    die "expected exactly one Perl subroutine named $name" unless @matches == 1;
+    my $content = $matches[0]->content;
+    my $start   = index $source, $content;
+    die "cannot locate Perl subroutine $name in its source" if $start < 0 || index( $source, $content, $start + 1 ) >= 0;
+    return _replace_once_in_range( $source, $start, $start + length($content), $name, $before, $after );
+}
+
+sub _native_lex ($source) {
+    my ( $compact, $searchable, $mask ) = ( q{}, q{}, q{} );
+    my @offset;
+    my $length = length $source;
+    for ( my $at = 0; $at < $length; ) {
+        my $character = substr $source, $at, 1;
+        my $pair      = substr $source, $at, 2;
+        if ( $pair eq '/*' ) {
+            my $end = index $source, '*/', $at + 2;
+            die 'unterminated native block comment' if $end < 0;
+            my $comment = substr $source, $at, $end + 2 - $at;
+            $mask .= $comment =~ s/[^\r\n]/ /gr;
+            $at = $end + 2;
+            next;
+        }
+        if ( $pair eq '//' ) {
+            my $end = index $source, "\n", $at + 2;
+            $end = $length if $end < 0;
+            my $comment = substr $source, $at, $end - $at;
+            $mask .= q{ } x length($comment);
+            $at = $end;
+            next;
+        }
+        if ( $character eq q{"} || $character eq q{'} ) {
+            my $quote = $character;
+            my $start = $at;
+            ++$at;
+            while ( $at < $length ) {
+                my $current = substr $source, $at, 1;
+                if ( $current eq '\\' ) {
+                    $at += 2;
+                    next;
+                }
+                ++$at;
+                last if $current eq $quote;
+            }
+            die 'unterminated native literal' if $at > $length || substr( $source, $at - 1, 1 ) ne $quote;
+            my $literal = substr $source, $start, $at - $start;
+            $compact .= $literal;
+            $searchable .= "\0" x length($literal);
+            push @offset, $start .. $at - 1;
+            $mask .= $literal =~ s/[^\r\n]/ /gr;
+            next;
+        }
+        $mask .= $character;
+        if ( $character !~ /\s/ ) {
+            $compact    .= $character;
+            $searchable .= $character;
+            push @offset, $at;
+        }
+        ++$at;
+    }
+    return { compact => $compact, searchable => $searchable, offset => \@offset, mask => $mask };
+}
+
+sub native_compact ($source) {
+    return _native_lex($source)->{compact};
+}
+
+sub _native_function_range ( $source, $signature ) {
+    my $lex    = _native_lex($source);
+    my $needle = native_compact($signature);
+    my $at     = index $lex->{searchable}, $needle;
+    die "expected exactly one native function named $signature"
+      if $at < 0 || index( $lex->{searchable}, $needle, $at + 1 ) >= 0;
+    my $after = $lex->{offset}[ $at + length($needle) - 1 ] + 1;
+    my $open  = $after;
+    ++$open while $open < length($source) && substr( $lex->{mask}, $open, 1 ) =~ /\s/;
+    die "cannot resolve native function body for $signature"
+      if $open >= length($source) || substr( $lex->{mask}, $open, 1 ) ne '{';
+    my $depth = 1;
+    my $close = $open + 1;
+    for ( ; $close < length($source) && $depth; ++$close ) {
+        my $character = substr $lex->{mask}, $close, 1;
+        ++$depth if $character eq '{';
+        --$depth if $character eq '}';
+    }
+    die "unterminated native function body for $signature" if $depth;
+    return ( $open + 1, $close - 1 );
+}
+
+sub _native_function_body ( $source, $signature ) {
+    my ( $start, $end ) = _native_function_range( $source, $signature );
+    return substr $source, $start, $end - $start;
+}
+
+sub replace_in_native_function ( $source, $signature, $before, $after ) {
+    my ( $start, $end ) = _native_function_range( $source, $signature );
+    return _replace_once_in_range( $source, $start, $end, $signature, $before, $after );
+}
+
+sub _line_match_offsets ( $source, $line ) {
+    my @offset;
+    while ( $source =~ /^\Q$line\E[\t ]*$/gm ) {
+        push @offset, $-[0];
+    }
+    return @offset;
+}
+
+sub _xs_scope_range ( $source, $scope ) {
+    my @start = _line_match_offsets( $source, $scope );
+    die "expected exactly one XS scope named $scope" unless @start == 1;
+    my $end = length $source;
+    pos $source = $start[0] + length($scope);
+    if ( $scope =~ /\AMODULE\s*=/ ) {
+        $end = $-[0] if $source =~ /^MODULE\s*=/gm;
+    }
+    elsif ( $source =~ /^(?:[A-Za-z_]\w*\([^\r\n]*\)|MODULE\s*=|INCLUDE:)/gm ) {
+        $end = $-[0];
+    }
+    return ( $start[0], $end );
+}
+
+sub replace_in_xs_scope ( $source, $scope, $before, $after ) {
+    my ( $start, $end ) = _xs_scope_range( $source, $scope );
+    return _replace_once_in_range( $source, $start, $end, $scope, $before, $after );
+}
+
 sub subroutine ( $document, $name ) {
     my ($sub) = grep { ( $_->name || q{} ) eq $name } @{ $document->find('PPI::Statement::Sub') || [] };
     die "missing implementation of $name" unless $sub;
@@ -1429,13 +1566,6 @@ sub windows_end_rules ($capture) {
     );
 }
 
-sub native_compact ($source) {
-    $source =~ s{/\*.*?\*/}{}gs;
-    $source =~ s{//[^\r\n]*}{}g;
-    $source =~ s/\s+//g;
-    return $source;
-}
-
 sub windows_quiesce_rules ($job) {
     my ($remaining) = $job =~ /staticDWORDtm_remaining\(ULONGLONGstarted\)\{(.*?)\}staticDWORDtm_stop_started/s;
     die 'unknown Windows release deadline'
@@ -1605,9 +1735,10 @@ sub windows_deferred_batch_is_counted ($retry) {
     return $bounded_batch;
 }
 
-sub windows_deferred_release_rules ($job) {
-    my ($defer) = $job =~ /staticvoidtm_defer_release\(tm_process\*process\)\{(.*)\}staticDWORDtm_retry_releases/s;
-    my ($retry) = $job =~ /staticDWORDtm_retry_releases\(void\)\{(.*)\}staticDWORDtm_standard/s;
+sub windows_deferred_release_rules ($job_source) {
+    my $job   = native_compact($job_source);
+    my $defer = native_compact( _native_function_body( $job_source, 'tm_defer_release(tm_process *process)' ) );
+    my $retry = native_compact( _native_function_body( $job_source, 'tm_retry_releases(void)' ) );
     my ($batch_limit) = $job =~ /#defineTM_DEFERRED_RETRY_LIMIT(\d+)#endif/;
     die 'unknown Windows deferred release owner'
       unless defined $defer && defined $retry && defined $batch_limit;
@@ -1768,7 +1899,7 @@ sub windows_native_rules ( $job_source, $xs_source ) {
     my ( $active, $waits_for_root, $active_retry ) = windows_job_stop_rules($job);
     my @release_rules = (
         windows_quiesce_rules($job), windows_unregister_rules($job),
-        windows_release_rules($job), windows_deferred_release_rules($job),
+        windows_release_rules($job), windows_deferred_release_rules($job_source),
     );
 
     my $xs                          = native_compact($xs_source);

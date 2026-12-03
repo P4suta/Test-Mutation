@@ -46,11 +46,10 @@ sub write_cache_rules ( $name, $store, $runner ) {
 }
 
 sub altered_capture ( $name, $before, $after, $scope = undef ) {
+    return ProofRules::replace_in_perl_subroutine( $capture_source, $scope, $before, $after ) if defined $scope;
     my $altered = $capture_source;
-    my $start   = defined $scope ? index( $altered, "sub $scope {" ) : 0;
-    my $at      = index $altered, $before, $start;
-    die "expected capture source change for $name" if $start < 0 || $at < 0;
-    substr $altered, $at, length($before), $after;
+    my $count   = $altered =~ s/\Q$before\E/$after/g;
+    die "expected one capture source change for $name" unless $count == 1;
     return $altered;
 }
 
@@ -86,18 +85,15 @@ sub misplaced_capture_signal_rearm () {
 
 sub altered_windows_source ( $name, $source, $before, $after ) {
     my $altered = $source;
-    my $changed = $altered =~ s/\Q$before\E/$after/;
-    die "expected Windows source change for $name" unless $changed;
+    my $changed = $altered =~ s/\Q$before\E/$after/g;
+    die "expected one Windows source change for $name" unless $changed == 1;
     return $altered;
 }
 
 sub altered_windows_scope ( $name, $source, $scope, $before, $after ) {
-    my $altered = $source;
-    my $start   = index $altered, $scope;
-    my $at      = index $altered, $before, $start;
-    die "expected scoped Windows source change for $name" if $start < 0 || $at < 0;
-    substr $altered, $at, length($before), $after;
-    return $altered;
+    return index( $source, 'MODULE = ' ) >= 0
+      ? ProofRules::replace_in_xs_scope( $source, $scope, $before, $after )
+      : ProofRules::replace_in_native_function( $source, $scope, $before, $after );
 }
 
 write_rules( 'Rules', \%source );
@@ -678,28 +674,30 @@ for my $case (
     [
         UnreportedWindowsNativeRelease =>
           "if (!HeapFree(GetProcessHeap(), 0, process))\n        return GetLastError();\n    *released = TRUE;",
-        "if (!HeapFree(GetProcessHeap(), 0, process))\n        return GetLastError();\n    *released = FALSE;"
+        "if (!HeapFree(GetProcessHeap(), 0, process))\n        return GetLastError();\n    *released = FALSE;",
+        'tm_release_started(tm_process *process, BOOL *released, ULONGLONG started)'
     ],
     [
         DroppedDeferredWindowsRetry => 'retry_tail = process;',
-        'retry_tail = NULL;'
+        'retry_tail = NULL;', 'tm_retry_releases(void)'
     ],
     [
         DroppedDeferredWindowsRetryHead => 'retry = process;',
-        'retry = NULL;'
+        'retry = NULL;', 'tm_retry_releases(void)'
     ],
     [
         UncountedDeferredWindowsBatch => '++count;',
-        'count += 0;'
+        'count += 0;', 'tm_retry_releases(void)'
     ],
     [
         UnreachableDeferredWindowsBatchCount => '++count;',
-        'if (FALSE) ++count;'
+        'if (FALSE) ++count;', 'tm_retry_releases(void)'
     ],
     [
         UnreachableDeferredWindowsDetachLoop =>
           'while (tm_cleanup_pending && count < TM_DEFERRED_RETRY_LIMIT) {',
-        "if (FALSE)\n        while (tm_cleanup_pending && count < TM_DEFERRED_RETRY_LIMIT) {"
+        "if (FALSE)\n        while (tm_cleanup_pending && count < TM_DEFERRED_RETRY_LIMIT) {",
+        'tm_retry_releases(void)'
     ],
     [
         ZeroDeferredWindowsBatchLimit => '#define TM_DEFERRED_RETRY_LIMIT 32',
@@ -707,19 +705,20 @@ for my $case (
     ],
     [
         DuplicateDeferredWindowsOwner => 'if (process->cleanup_deferred)',
-        'if (FALSE)'
+        'if (FALSE)', 'tm_defer_release(tm_process *process)'
     ],
     [
         ResetDeferredWindowsOwner => 'process->cleanup_deferred = TRUE;',
-        "process->cleanup_deferred = TRUE;\n    process->cleanup_deferred = FALSE;"
+        "process->cleanup_deferred = TRUE;\n    process->cleanup_deferred = FALSE;",
+        'tm_defer_release(tm_process *process)'
     ],
     [
         DroppedDeferredWindowsQueueHead => 'tm_cleanup_pending_tail = retry_tail;',
-        "tm_cleanup_pending_tail = retry_tail;\n        tm_cleanup_pending = NULL;"
+        "tm_cleanup_pending_tail = retry_tail;\n        tm_cleanup_pending = NULL;", 'tm_retry_releases(void)'
     ],
     [
         UnreachableDeferredWindowsRetrySplice => 'if (retry) {',
-        "if (FALSE)\n        if (retry) {"
+        "if (FALSE)\n        if (retry) {", 'tm_retry_releases(void)'
     ],
   )
 {
