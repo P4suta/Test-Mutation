@@ -106,6 +106,30 @@ subtest 'the supervisor retains custody across a transient descendant cleanup fa
       'the successful retry preserves the first cleanup failure category';
 };
 
+subtest 'the supervisor retains custody after its worker loop fails' => sub {
+    my $reported;
+    {
+        no warnings 'redefine';
+        local *BoundedProcessCapture::adopt_descendants = sub { return 1 };    ## no critic (Variables::ProtectPrivateVars)
+        local *BoundedProcessCapture::_supervise_worker = sub {               ## no critic (Variables::ProtectPrivateVars)
+            my ($worker) = @_;
+            waitpid $worker, 0;
+            die "injected supervisor failure\n";
+        };
+        local *BoundedProcessCapture::reap_descendants_until = sub { return 3 };    ## no critic (Variables::ProtectPrivateVars)
+        $reported = capture_owned_process(
+            output_limit => 64,
+            timeout      => 1,
+            code         => sub { return 0 },
+        );
+    }
+    is $reported->{exit}, 125, 'the failed supervisor loop cannot publish a successful worker status';
+    is $reported->{descendant_cleanup_signals}, 3,
+      'the guardian drains descendants before publishing the supervisor failure';
+    is $reported->{cleanup_errors}, ['capture descendant cleanup failed before a successful retry'],
+      'the supervisor failure remains visible in the cleanup result';
+};
+
 subtest 'the status record commits worker status and cleanup signals together' => sub {
     pipe my $status, my $writer or die "create partial status pipe: $!\n";
     my $ready          = IO::Select->new($status);
@@ -377,7 +401,7 @@ subtest 'tree containment asks the supervisor to stop descendants before releasi
     is $record,   "K\n", 'the first stop request goes through the confirmed supervisor';
     is \@signals, [],    'the parent does not kill the supervisor before it adopts escaped descendants';
 
-    $capture->{worker_done} = 1;
+    $capture->{descendants_drained} = 1;
     BoundedProcessCapture->can('_stop')->($capture);
     is \@signals, [ [ 'KILL', -42 ] ], 'the completed tree releases its reserved process group';
     close $request        or die "close cleanup request: $!\n";
@@ -404,9 +428,9 @@ subtest 'tree containment falls back after a failed supervisor stop request' => 
         cleanup_errors => [],
     };
     BoundedProcessCapture->can('_stop')->($capture);
-    is \@signals, [ [ 'KILL', -42 ] ], 'the failed tree request reaches the group stop hook';
+    is \@signals, [], 'the failed tree request cannot terminate the guardian before custody is released';
     like $capture->{cleanup_errors}[0], qr/request capture tree stop/, 'the control-channel failure remains visible';
-    like $capture->{cleanup_errors}[1], qr/stop capture group -42/,    'the group-stop failure remains visible';
+    is scalar $capture->{cleanup_errors}->@*, 1, 'the parent records no unsafe group-stop attempt';
     close $request_writer or die "close failed cleanup request writer: $!\n";
 };
 
