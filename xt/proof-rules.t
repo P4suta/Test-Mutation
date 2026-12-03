@@ -420,6 +420,13 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
       'the parent can force-stop a verified guardian only after release';
     like $capture_rules, qr/def activeRemovalRequiresReleasedCustody : Bool := true/,
       'active custody remains registered until release and reap';
+    my $moved_release_guard = $capture;
+    $moved_release_guard =~
+      s/delete \$ACTIVE\{\$pid\} if _active_releasable\(\$capture\);/delete \$ACTIVE{\$pid}; 1 if _active_releasable(\$capture);/
+      or die 'missing active release guard';
+    like ProofRules::capture_lean( $moved_release_guard, $tree ),
+      qr/def activeRemovalRequiresReleasedCustody : Bool := false/,
+      'each active deletion carries its own release guard';
     like $capture_rules, qr/def controlReaderCoversDescendantCleanup : Bool := true/,
       'the supervisor retains its control reader through descendant cleanup';
     like $capture_rules, qr/def rootSignalsUseSupervisorChannel : Bool := true/,
