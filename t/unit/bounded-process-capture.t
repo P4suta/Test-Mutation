@@ -700,6 +700,41 @@ subtest 'forked test child failures terminate before resuming Test2' => sub {
     close $resumed or die "close child-boundary reader: $!\n";
 };
 
+subtest 'a failed test supervisor cannot resume its caller flow' => sub {
+    pipe my $escaped, my $escaped_writer or die "create supervisor-boundary pipe: $!\n";
+    my $caller = $$;
+    my $capture;
+    my $lived;
+    {
+        no warnings 'redefine';
+        local *BoundedProcessCapture::_become_supervisor = sub { die "fixture supervisor failure\n" };    ## no critic (Variables::ProtectPrivateVars)
+        $lived = eval {
+            $capture = spawn_test_supervisor( sub { return 0 } );
+            1;
+        };
+    }
+    if ( $$ != $caller ) {
+        syswrite( $escaped_writer, 'E' ) or POSIX::_exit(124);
+        POSIX::_exit(125);
+    }
+    die $@ if !$lived;
+    close $escaped_writer or die "close supervisor-boundary writer: $!\n";
+    my $waited = waitpid $capture->{pid}, 0;
+    my $status = $?;
+    my $read   = sysread $escaped, my $event, 1;
+    die "read supervisor-boundary event: $!\n" if !defined $read;
+    is $waited, $capture->{pid}, 'the parent consumes the failed supervisor lifetime token';
+    is $status, 126 << 8,        'the failed supervisor exits through the child boundary';
+    is $read,   0,               'the failed supervisor never resumes the caller flow';
+    close $capture->{output}       or die "close supervisor-boundary output reader: $!\n";
+    close $capture->{errors}       or die "close supervisor-boundary error reader: $!\n";
+    close $capture->{ready}        or die "close supervisor-boundary ownership reader: $!\n";
+    close $capture->{status}       or die "close supervisor-boundary status reader: $!\n";
+    close $capture->{start_writer} or die "close supervisor-boundary start writer: $!\n";
+    close $capture->{stop_writer}  or die "close supervisor-boundary stop writer: $!\n";
+    close $escaped                 or die "close supervisor-boundary reader: $!\n";
+};
+
 subtest 'terminal custody retries drainage without an external wake' => sub {
     pipe my $status, my $status_writer or die "create retry status pipe: $!\n";
     pipe my $stop,   my $stop_writer   or die "create retry stop pipe: $!\n";
