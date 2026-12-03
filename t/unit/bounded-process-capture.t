@@ -434,6 +434,18 @@ subtest 'tree containment falls back after a failed supervisor stop request' => 
     close $request_writer or die "close failed cleanup request writer: $!\n";
 };
 
+subtest 'active custody is released only after a safe guardian reap' => sub {
+    my $releasable = BoundedProcessCapture->can('_active_releasable');
+    ok !$releasable->( { reaped => 1, tree_owned => 1, descendants_drained => 0 } ),
+      'a reaped guardian cannot erase unreleased verified custody';
+    ok $releasable->( { reaped => 1, tree_owned => 1, descendants_drained => 1 } ),
+      'a drained and reaped guardian releases verified custody';
+    ok $releasable->( { reaped => 1, tree_owned => 0, descendants_drained => 0 } ),
+      'an unowned capture releases its reaped lifetime token';
+    ok !$releasable->( { reaped => 0, tree_owned => 0, descendants_drained => 0 } ),
+      'an active supervisor remains registered';
+};
+
 subtest 'worker completion retains the supervisor control channel for descendant cleanup' => sub {
     pipe my $control, my $request or die "create supervisor control pipe: $!\n";
     my $worker = fork;
