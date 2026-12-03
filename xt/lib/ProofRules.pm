@@ -1013,10 +1013,12 @@ sub capture_terminal_guardian_rules ($capture) {
       && count_fragment( $retain, 'while(1){' ) == 1
       && count_fragment( $retain, '_drain_descendants(1,\'X\')' ) == 1
       && count_fragment( $retain, 'lastif$drained;' ) == 1;
-    my $waits_before_retry = in_order( $retain, 'lastif$drained;', 'POSIX::pause();', '}POSIX::_exit(0);' )
-      && count_fragment( $retain, 'POSIX::pause();' ) == 1;
+    my $backs_off_before_retry =
+         in_order( $retain, 'lastif$drained;', 'Time::HiRes::sleep(0.005);', '}POSIX::_exit(0);' )
+      && count_fragment( $retain, 'Time::HiRes::sleep(0.005);' ) == 1;
     my $exit_requires_drain   = $waits_for_release && $drains_until_success && $drained_exit;
-    my $failure_keeps_custody = $waits_for_release && $drains_until_success && $waits_before_retry && $drained_exit;
+    my $failure_keeps_custody =
+      $waits_for_release && $drains_until_success && $backs_off_before_retry && $drained_exit;
     return ( $exit_requires_drain, $failure_keeps_custody );
 }
 
