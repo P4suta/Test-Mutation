@@ -127,30 +127,10 @@ sub _bounded_handle_violations ( $path, $document ) {
     return @violations;
 }
 
-sub _read_token ( $statement, $handle ) {
-    my @tokens = _significant_tokens($statement);
-    for my $index ( 0 .. $#tokens ) {
-        my $token = $tokens[$index];
-        return $token
-          if $token->isa('PPI::Token::QuoteLike::Readline')
-          && $token->content eq "<$handle>"
-          && _nearest_statement($token) == $statement;
-        next if !$token->isa('PPI::Token::Word') || $token->content !~ /(?:\A|::)(?:readline|read|sysread)\z/;
-        next if _nearest_statement($token) != $statement;
-        my ($argument) = grep { $_->isa('PPI::Token::Symbol') } @tokens[ $index + 1 .. $#tokens ];
-        return $token if $argument && $argument->content eq $handle;
-    }
-    return;
-}
-
 sub _before ( $one, $other ) {
     my ( $one_line,   $one_column )   = $one->location->@[ 0, 1 ];
     my ( $other_line, $other_column ) = $other->location->@[ 0, 1 ];
     return $one_line < $other_line || $one_line == $other_line && $one_column < $other_column;
-}
-
-sub _reads_pipe ( $document, $handle ) {
-    return scalar grep { _read_token( $_, $handle ) } @{ $document->find('PPI::Statement') || [] };
 }
 
 sub _source ( $root, $path ) {
@@ -298,9 +278,6 @@ sub _open_violation ( $path, $document, $statement ) {
 
     if ( $mode eq '-|' ) {
         return if _fixed_pipe_probe( @tokens[ $mode_index + 1 .. $#tokens ] );
-        my ($handle) = reverse map { $_->content }
-          grep { $_->isa('PPI::Token::Symbol') } @tokens[ $open_index + 1 .. $mode_index - 1 ];
-        return if !defined $handle || !_reads_pipe( $document, $handle );
         return "$path:" . _line( $tokens[$open_index] ) . ' captures a child through an unbounded single pipe';
     }
     my ($stream) = map { $tokens[$_]->content }
