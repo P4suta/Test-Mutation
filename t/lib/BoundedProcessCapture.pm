@@ -330,8 +330,7 @@ sub _become_supervisor {
     CORE::kill 'KILL', -$$ if !$supervised && !$tree_owned;
     $status   = 125 << 8 if !$supervised;
     $stopping = 0        if !$supervised;
-    my ( $descendant_cleanup_signals, $cleanup_retry ) =
-      _drain_descendants( $tree_owned, $supervised ? 'N' : 'X' );
+    my ( $descendant_cleanup_signals, $cleanup_retry ) = _drain_descendants( $tree_owned, $supervised ? 'N' : 'X' );
     local $SIG{PIPE} = 'IGNORE';
     my $cleanup_record = defined $descendant_cleanup_signals ? $descendant_cleanup_signals : 'U';
     _write_record( $child->{status_writer}, "$status\t$cleanup_record\t$cleanup_retry\n" ) or POSIX::_exit(125);
@@ -676,7 +675,7 @@ sub capture_owned_process {
     };
     $error = $@                       if !$finished;
     delete $ACTIVE{ $capture->{pid} } if _active_releasable($capture);
-    die $error                        if !$finished;           ## no critic (ErrorHandling::RequireCarping)
+    die $error                        if !$finished;                     ## no critic (ErrorHandling::RequireCarping)
     return $result;
 }
 

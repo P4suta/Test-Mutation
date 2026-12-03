@@ -111,7 +111,7 @@ subtest 'the supervisor retains custody after its worker loop fails' => sub {
     {
         no warnings 'redefine';
         local *BoundedProcessCapture::adopt_descendants = sub { return 1 };    ## no critic (Variables::ProtectPrivateVars)
-        local *BoundedProcessCapture::_supervise_worker = sub {               ## no critic (Variables::ProtectPrivateVars)
+        local *BoundedProcessCapture::_supervise_worker = sub {                ## no critic (Variables::ProtectPrivateVars)
             my ($worker) = @_;
             waitpid $worker, 0;
             die "injected supervisor failure\n";
