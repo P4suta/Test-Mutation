@@ -285,6 +285,25 @@ sub _await_supervisor_release {
     return;
 }
 
+sub _retain_descendant_custody {
+    my ($status_writer) = @_;
+    close $status_writer;
+    POSIX::pause() while 1;
+    return;
+}
+
+sub _complete_descendant_cleanup {
+    my ( $tree_owned, $retry, $status_writer ) = @_;
+    my ( $signals, $cleanup_retry );
+    my $drained = eval {
+        ( $signals, $cleanup_retry ) = _drain_descendants( $tree_owned, $retry );
+        1;
+    };
+    POSIX::_exit(125)                          if !$drained && !$tree_owned;
+    _retain_descendant_custody($status_writer) if !$drained;
+    return ( $signals, $cleanup_retry );
+}
+
 sub _become_worker {
     my ($child) = @_;
     close $child->{ready_writer};
@@ -344,7 +363,8 @@ sub _become_supervisor {
     CORE::kill 'KILL', -$$ if !$supervised && !$tree_owned;
     $status   = 125 << 8 if !$supervised;
     $stopping = 0        if !$supervised;
-    my ( $descendant_cleanup_signals, $cleanup_retry ) = _drain_descendants( $tree_owned, $supervised ? 'N' : 'X' );
+    my ( $descendant_cleanup_signals, $cleanup_retry ) =
+      _complete_descendant_cleanup( $tree_owned, $supervised ? 'N' : 'X', $child->{status_writer} );
     local $SIG{PIPE} = 'IGNORE';
     my $cleanup_record = defined $descendant_cleanup_signals ? $descendant_cleanup_signals : 'U';
     _write_record( $child->{status_writer}, "$status\t$cleanup_record\t$cleanup_retry\n" ) or POSIX::_exit(125);
