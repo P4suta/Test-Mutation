@@ -1277,7 +1277,7 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
       'an early return before the deferred detach lock reaches the formal rule';
 
     my $nested_return_before_detach = $native;
-    $nested_return_before_detach =~ s/(size_t count = 0;)/$1\n    if (error) { return error; }/
+    $nested_return_before_detach =~ s/(size_t count = 0;)/$1\n    if (count == 0) { return error; }/
       or die 'missing deferred retry counter';
     like ProofRules::windows_capture_lean( $capture, $nested_return_before_detach, $xs ),
       qr/deferredRetryBatchIsBounded : Bool := false/,
@@ -1286,7 +1286,7 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
     my $goto_before_detach = ProofRules::replace_in_native_function(
         $native, 'tm_retry_releases(void)',
         '    size_t count = 0;',
-        "    size_t count = 0;\n    if (error) goto retry_done;"
+        "    size_t count = 0;\n    if (count == 0) goto retry_done;"
     );
     $goto_before_detach = ProofRules::replace_in_native_function(
         $goto_before_detach, 'tm_retry_releases(void)',

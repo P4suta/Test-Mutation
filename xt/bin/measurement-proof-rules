@@ -714,7 +714,7 @@ for my $case (
     ],
     [
         NestedReturnBeforeDeferredWindowsDetachLock => 'size_t count = 0;',
-        "size_t count = 0;\n    if (error) { return error; }", 'tm_retry_releases(void)'
+        "size_t count = 0;\n    if (count == 0) { return error; }", 'tm_retry_releases(void)'
     ],
     [
         InfiniteLoopBeforeDeferredWindowsDetachLock => 'size_t count = 0;',
@@ -803,7 +803,7 @@ for my $case (
 my $goto_before_detach = ProofRules::replace_in_native_function(
     $windows_job_source, 'tm_retry_releases(void)',
     '    size_t count = 0;',
-    "    size_t count = 0;\n    if (error) goto retry_done;"
+    "    size_t count = 0;\n    if (count == 0) goto retry_done;"
 );
 $goto_before_detach = ProofRules::replace_in_native_function(
     $goto_before_detach, 'tm_retry_releases(void)',
