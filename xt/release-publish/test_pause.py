@@ -53,6 +53,22 @@ def _package_index(version: str = "0.001", path: str = PACKAGE_PATH) -> bytes:
     )
 
 
+def _large_package_index() -> bytes:
+    rows = "".join(
+        f"Fixture::{number:06d} 1.0 A/AU/AUTHOR/Fixture-{number:06d}.tar.gz\n"
+        for number in range(100_000)
+    )
+    return gzip.compress(
+        (
+            "File: 02packages.details.txt\n"
+            "Columns: package name, version, path\n"
+            "\n"
+            f"{rows}"
+            f"Test::Mutation 0.001 {PACKAGE_PATH}\n"
+        ).encode(),
+    )
+
+
 class Request(BaseHTTPRequestHandler):
     def do_GET(self):
         self.reply(b"")
@@ -119,7 +135,7 @@ class Pause(unittest.TestCase):
         self.addCleanup(thread.join)
         self.addCleanup(self.server.shutdown)
 
-    def run_adapter(self, *args, token=None):
+    def run_adapter(self, *args, token=None, timeout=None):
         env = {"PAUSE_FIXTURE": f"http://127.0.0.1:{self.server.server_port}"}
         if token is not None:
             env["PAUSE_TOKEN"] = token
@@ -128,6 +144,7 @@ class Pause(unittest.TestCase):
             cwd=self.work.name,
             env=env,
             capture_output=True,
+            timeout=timeout,
         )
 
     def author(self):
@@ -308,6 +325,18 @@ class Pause(unittest.TestCase):
             [(method, path) for method, path, _, _ in self.server.requests],
             [("GET", PUBLISHED), ("GET", PACKAGE_INDEX)],
         )
+
+    def test_large_main_package_index_does_not_block_subprocess_pipes(self):
+        self.server.replies[PUBLISHED] = (200, CONTENT)
+        self.server.replies[PACKAGE_INDEX] = (200, _large_package_index())
+        result = self.run_adapter(
+            "reconcile",
+            self.archive,
+            DIGEST,
+            timeout=5,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"Verified Test::Mutation", result.stdout)
 
     def test_newer_metacpan_release_cannot_block_the_exact_cpan_archive(self):
         self.server.replies[PUBLISHED] = (200, CONTENT)
