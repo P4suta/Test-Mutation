@@ -725,8 +725,45 @@ subtest 'a persistent observation requests one signal until it clears' => sub {
 subtest 'signal observation honors its requested interval' => sub {
     no warnings 'redefine';
     local *BoundedProcessCapture::_now = sub { return 100 };    ## no critic (Variables::ProtectPrivateVars)
-    my $wait = BoundedProcessCapture->can('_next_wait')->( { deadline => 101 }, sub { return }, 0.001 );
-    is $wait, 0.001, 'a short observer interval bounds the next wait';
+    my $next_wait = BoundedProcessCapture->can('_next_wait');
+    is $next_wait->( { deadline => 101 }, sub { return }, 0.001 ), 0.001,
+      'a short observer interval bounds the next wait';
+    is $next_wait->( { deadline => 101 }, sub { return }, undef ), 0.02,
+      'an unspecified observer interval retains the default wait';
+};
+
+subtest 'process capture rejects an invalid signal observation interval before startup' => sub {
+    my @invalid = (
+        [ zero                => 0 ],
+        [ negative            => -0.001 ],
+        [ nonnumeric          => 'immediate' ],
+        [ reference           => [] ],
+        [ 'not a number'      => scalar POSIX::strtod('NaN') ],
+        [ infinity            => scalar POSIX::strtod('Inf') ],
+        [ 'negative infinity' => scalar POSIX::strtod('-Inf') ],
+    );
+    for my $case (@invalid) {
+        my ( $label, $interval ) = @$case;
+        my @warnings;
+        my $starts = 0;
+        no warnings 'redefine';
+        local *BoundedProcessCapture::_start = sub {
+            ++$starts;
+            die "unexpected capture startup\n";
+        };
+        local $SIG{__WARN__} = sub { push @warnings, @_ };
+        like dies {
+            capture_owned_process(
+                output_limit    => 32,
+                timeout         => 1,
+                signal_when     => sub { return },
+                signal_interval => $interval,
+                code            => sub { return 0 },
+            );
+        }, qr/positive finite signal observation interval/, "$label is rejected before capture startup";
+        is \@warnings, [], "$label produces no numeric warning";
+        is $starts, 0, "$label starts no supervisor";
+    }
 };
 
 subtest 'an observer receives detached output snapshots' => sub {

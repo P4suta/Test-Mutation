@@ -2,6 +2,7 @@ use v5.36;
 use Test2::V0;
 use Cwd        ();
 use File::Temp ();
+use POSIX      ();
 use lib 't/lib';
 use BoundedCommandCapture qw(capture_command);
 use Capability;
@@ -89,6 +90,45 @@ subtest 'the POSIX adapter forwards the signal observation interval' => sub {
         signal_interval => 0.001,
     );
     is $arguments{signal_interval}, 0.001, 'the POSIX capture receives the requested interval';
+};
+
+subtest 'every adapter rejects an invalid signal observation interval before dispatch' => sub {
+    my @invalid = (
+        [ zero              => 0 ],
+        [ negative          => -0.001 ],
+        [ nonnumeric        => 'immediate' ],
+        [ reference         => [] ],
+        [ 'not a number'    => scalar POSIX::strtod('NaN') ],
+        [ infinity          => scalar POSIX::strtod('Inf') ],
+        [ 'negative infinity' => scalar POSIX::strtod('-Inf') ],
+    );
+
+    for my $windows ( 0, 1 ) {
+        for my $case (@invalid) {
+            my ( $label, $interval ) = @$case;
+            my @warnings;
+            my $dispatches = 0;
+            my $observer = $windows ? undef : sub { return };
+            no warnings 'redefine';
+            local $BoundedCommandCapture::WINDOWS = $windows;    ## no critic (Variables::ProhibitPackageVars)
+            local *BoundedCommandCapture::_capture_posix = sub { ++$dispatches; return };
+            local *BoundedCommandCapture::_capture_windows = sub { ++$dispatches; return };
+            local $SIG{__WARN__} = sub { push @warnings, @_ };
+            like dies {
+                capture_command(
+                    command         => [ $^X, '-e', '1' ],
+                    cwd             => $root,
+                    environment     => {},
+                    output_limit    => 32,
+                    timeout         => 2,
+                    signal_when     => $observer,
+                    signal_interval => $interval,
+                );
+            }, qr/positive finite signal observation interval/, "$label is rejected on the selected adapter";
+            is \@warnings, [], "$label produces no numeric warning";
+            is $dispatches, 0, "$label reaches no platform adapter";
+        }
+    }
 };
 
 subtest 'the POSIX adapter preserves observed descendant cleanup' => sub {
