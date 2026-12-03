@@ -221,8 +221,8 @@ sub reachable_files ( $root, $include, $exclude ) {
         my ( $declared, $requirements ) = _literal_requirements($source);
         my %libraries;
         for my $library ( @$inherited, @$declared ) {
-            $library =~ tr{\\}{/};
-            $library =~ s{\A[.]/}{};
+            $library         =~ tr{\\}{/};
+            $library         =~ s{\A[.]/}{};
             next if $library =~ m{(?:\A|/)[.][.](?:/|\z)};
             $libraries{$library} = 1;
         }

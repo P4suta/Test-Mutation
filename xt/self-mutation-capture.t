@@ -165,8 +165,8 @@ subtest 'the gate rejects capture in reachable support without scanning unrelate
 
 subtest 'literal require statements reach support files through declared library roots' => sub {
     my $root = File::Temp::tempdir( CLEANUP => 1 );
-    write_source( $root, 't/a.t', "use lib 't/lib'; require 'Used.pm';\n" );
-    write_source( $root, 't/lib/Used.pm', "package Used; require 'ChildCapture.pm'; 1;\n" );
+    write_source( $root, 't/a.t',                 "use lib 't/lib'; require 'Used.pm';\n" );
+    write_source( $root, 't/lib/Used.pm',         "package Used; require 'ChildCapture.pm'; 1;\n" );
     write_source( $root, 't/lib/ChildCapture.pm', "package ChildCapture; open STDERR, '>', \\my \$errors; 1;\n" );
     my $files = SelfMutationCaptureGate::reachable_files( $root, ['t/**/*.t'], [] );
     is $files, [ 't/a.t', 't/lib/ChildCapture.pm', 't/lib/Used.pm' ],
