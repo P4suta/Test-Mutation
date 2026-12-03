@@ -421,6 +421,10 @@ for my $case (
         GloballyRedefinedDeferredWindowsLock => 'incompleteDeferredRetryRetainsOwner',
         'deferredRetryLimitPlusOneLeavesOne', 'deferredCleanupPreservesExclusiveOwnership'
     ],
+    [
+        UnexpectedDeferredWindowsMacro => 'incompleteDeferredRetryRetainsOwner',
+        'deferredRetryLimitPlusOneLeavesOne', 'deferredCleanupPreservesExclusiveOwnership'
+    ],
     [ ZeroDeferredWindowsBatchLimit        => 'deferredRetryLimitIsPositive' ],
     [
         MissingDeferredWindowsRetryBoundary => 'lifecycleBoundariesRetryDeferredCleanup',
