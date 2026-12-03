@@ -795,6 +795,16 @@ write_windows_capture_rules(
     $windows_capture_source, $unexpected_macro
 );
 
+my $duplicate_macro = altered_windows_source(
+    'DuplicateDeferredWindowsMacro', $windows_job_source,
+    "static DWORD\ntm_retry_releases(void)",
+    "#define TM_DEFERRED_RETRY_LIMIT 0\nstatic DWORD\ntm_retry_releases(void)"
+);
+write_windows_capture_rules(
+    'DuplicateDeferredWindowsMacro',
+    $windows_capture_source, $duplicate_macro
+);
+
 for my $case (
     [
         ClearedWindowsPointerBeforeRelease => "if (released)\n            tm_clear_pointer(object, TM_PROCESS);",
