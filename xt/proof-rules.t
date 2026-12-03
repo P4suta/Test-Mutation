@@ -390,8 +390,30 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
       'the supervisor publishes status after draining adopted descendants';
     like $capture_rules, qr/def descendantCleanupSignalsCounted : Bool := true/,
       'descendant cleanup counts every successful signal request';
-    like $capture_rules, qr/def descendantCleanupSignalsPreserved : Bool := true/,
-      'the public result preserves the observed cleanup signal count';
+    like $capture_rules, qr/def cleanupCountPreservedAfterReap : Bool := true/,
+      'the guardian preserves cleanup signals across reap retries';
+    like $capture_rules, qr/def cleanupCountPreservedAfterParse : Bool := true/,
+      'the status parser preserves a numeric cleanup count';
+    like $capture_rules, qr/def cleanupCountPreservedBeforeResult : Bool := true/,
+      'the public result preserves the parsed cleanup count';
+    like $capture_rules, qr/def unverifiedCleanupEncodedUnknown : Bool := true/,
+      'unverified custody emits an unknown cleanup observation';
+    like $capture_rules, qr/def unknownCleanupParsedAsUndef : Bool := true/,
+      'the parser preserves an unknown observation as undef';
+    like $capture_rules, qr/def verifiedCustodyRejectsUnknown : Bool := true/,
+      'verified custody rejects an unknown cleanup record';
+    like $capture_rules, qr/def unverifiedCustodyRejectsNumeric : Bool := true/,
+      'unverified custody rejects a numeric cleanup record';
+    like $capture_rules, qr/def cleanupParserRejectsOversized : Bool := true/,
+      'the parser rejects cleanup counts beyond the public range';
+    like $capture_rules, qr/def cleanupRangeUsesIntMax : Bool := true/,
+      'cleanup parsing uses the process identifier integer bound';
+    like $capture_rules, qr/def guardianRetriesAfterCleanupFailure : Bool := true/,
+      'the guardian retries transient cleanup failures';
+    like $capture_rules, qr/def guardianRetainsCustodyAcrossRetry : Bool := true/,
+      'the same guardian retains custody and the count across retries';
+    like $capture_rules, qr/def statusReleaseFollowsDescendantDrain : Bool := true/,
+      'the first status byte releases the parent only after descendant drain';
     like $capture_rules, qr/def controlReaderCoversDescendantCleanup : Bool := true/,
       'the supervisor retains its control reader through descendant cleanup';
     like $capture_rules, qr/def rootSignalsUseSupervisorChannel : Bool := true/,
@@ -442,7 +464,8 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
             '_drain'
         ],
         [
-            '$control->{complete}->( $state->{worker_status}, $state->{descendant_cleanup_signals} );',
+            '$control->{complete}
+              ->( $state->{worker_status}, $state->{descendant_cleanup_signals}, $state->{descendant_cleanup_retry} );',
             '$state->{worker_status} = undef;',
             qr/workerStatusStopsGroup : Bool := false/,
             '_drain_handle'
@@ -527,8 +550,8 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
             '_become_supervisor'
         ],
         [
-            '$descendant_cleanup_signals = reap_descendants_until( _now() + $CLEANUP_TIMEOUT ) if $tree_owned;',
-            '$descendant_cleanup_signals = reap_descendants_until( _now() + $CLEANUP_TIMEOUT ) if $tree_owned && $child->{arg}{allow_detached};',
+            'my ( $descendant_cleanup_signals, $cleanup_retry ) = _drain_descendants($tree_owned);',
+            'my ( $descendant_cleanup_signals, $cleanup_retry ) = _drain_descendants(0);',
             qr/treeCleanupCannotBeBypassed : Bool := false/,
             '_become_supervisor'
         ],
@@ -596,8 +619,75 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
       s/descendant_cleanup_signals => \$capture->\{descendant_cleanup_signals\}/descendant_cleanup_signals => 0/
       or die 'missing descendant cleanup report';
     like ProofRules::capture_lean( $dropped_cleanup_report, $tree ),
-      qr/descendantCleanupSignalsPreserved : Bool := false/,
+      qr/cleanupCountPreservedBeforeResult : Bool := false/,
       'replacing the observed cleanup count reaches the formal rule';
+
+    for my $case (
+        [
+            'return ( $signals, $retry )      if $drained;',
+            'return ( 0, $retry )             if $drained;',
+            qr/cleanupCountPreservedAfterReap : Bool := false/,
+            '_drain_descendants'
+        ],
+        [
+            "return ( 0 + \$status, \$cleanup eq 'U' ? undef : 0 + \$cleanup, \$retry );",
+            "return ( 0 + \$status, \$cleanup eq 'U' ? undef : 0, \$retry );",
+            qr/cleanupCountPreservedAfterParse : Bool := false/,
+            '_decode_status_record'
+        ],
+        [
+            "return ( 0 + \$status, \$cleanup eq 'U' ? undef : 0 + \$cleanup, \$retry );",
+            "return ( 0 + \$status, \$cleanup eq 'U' ? 0 : 0 + \$cleanup, \$retry );",
+            qr/unknownCleanupParsedAsUndef : Bool := false/,
+            '_decode_status_record'
+        ],
+        [
+            "defined \$descendant_cleanup_signals ? \$descendant_cleanup_signals : 'U'",
+            'defined $descendant_cleanup_signals ? $descendant_cleanup_signals : 0',
+            qr/unverifiedCleanupEncodedUnknown : Bool := false/,
+            '_become_supervisor'
+        ],
+        [
+            q{$tree_owned  && ( $cleanup eq 'U' || $cleanup > POSIX::INT_MAX() )},
+            q{$tree_owned && $cleanup > POSIX::INT_MAX()},
+            qr/verifiedCustodyRejectsUnknown : Bool := false/,
+            '_decode_status_record'
+        ],
+        [
+            q{!$tree_owned && ( $cleanup ne 'U' || $retry ne 'N' )},
+            q{!$tree_owned && $retry ne 'N'},
+            qr/unverifiedCustodyRejectsNumeric : Bool := false/,
+            '_decode_status_record'
+        ],
+        [
+            q{$tree_owned  && ( $cleanup eq 'U' || $cleanup > POSIX::INT_MAX() )},
+            q{$tree_owned && $cleanup eq 'U'},
+            qr/cleanupParserRejectsOversized : Bool := false/,
+            '_decode_status_record'
+        ],
+        [
+            'reap_descendants_until( _now() + $CLEANUP_TIMEOUT, \$signals )',
+            'reap_descendants_until( _now() + $CLEANUP_TIMEOUT )',
+            qr/guardianRetainsCustodyAcrossRetry : Bool := false/,
+            '_drain_descendants'
+        ],
+        [
+            '$started->()                           if $started;',
+            '$started->()                           if 0;',
+            qr/statusReleaseFollowsDescendantDrain : Bool := false/,
+            '_capture_status'
+        ],
+      )
+    {
+        my ( $before, $after, $model, $scope ) = @$case;
+        my $changed = $capture;
+        my $start   = index( $changed, "sub $scope {" );
+        my $at      = index $changed, $before, $start;
+        die "missing cleanup observation decision: $before" if $start < 0 || $at < 0;
+        substr $changed, $at, length($before), $after;
+        like ProofRules::capture_lean( $changed, $tree ), $model,
+          'a changed cleanup observation decision reaches the formal rule';
+    }
 
     my $alter_tree = sub ( $scope, $before, $after ) {
         my $changed = $tree;
@@ -634,8 +724,8 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
         [ '_remaining($deadline);', q{}, qr/descendantProcReadIterationChecksDeadline : Bool := false/, '_read_proc' ],
         [ '_remaining($deadline);', q{}, qr/descendantPidValidationChecksDeadline : Bool := false/,     '_children' ],
         [
-            '++$signals                                       if $sent;',
-            '++$signals                                       if 0;',
+            '++$signals;',
+            '$signals += 0;',
             qr/descendantCleanupSignalsCounted : Bool := false/,
             'reap_descendants_until'
         ],
