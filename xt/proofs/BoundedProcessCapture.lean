@@ -416,6 +416,13 @@ def publishedGuardianStep (releaseObserved : Bool) : GuardianPhase :=
 theorem statusGuardianHoldsUntilRelease : publishedGuardianStep false = .running := by
   simp [publishedGuardianStep, guardianWaitsForReleaseAfterStatus]
 
+def releaseObservationFailureStep : GuardianPhase :=
+  if guardianReleaseFailureRetriesAutonomously then .running else .failed
+
+theorem releaseObservationFailureKeepsGuardianWaiting :
+    releaseObservationFailureStep = .running := by
+  simp [releaseObservationFailureStep, guardianReleaseFailureRetriesAutonomously]
+
 def terminalExitStep (drained : Bool) : GuardianPhase :=
   if terminalCleanupExitRequiresDrain then
     if drained then .released else .reaping

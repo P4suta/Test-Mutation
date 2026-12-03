@@ -1002,12 +1002,25 @@ sub capture_terminal_guardian_rules ($capture) {
          @terminal_exits == 1
       && $terminal_exits[0]->content eq 'POSIX::_exit'
       && compact( $terminal_exits[0]->statement ) eq 'POSIX::_exit(0);';
-    my $waits_for_release = in_order(
-        $retain, 'close$status_writer;', 'if(!$release_requested){',
-        'my$released=eval{_await_supervisor_release($stop);1};',
-        'POSIX::pause()while!$released;'
-    ) && count_fragment( $retain, '_await_supervisor_release($stop)' ) == 1;
     my $drain_attempt = 'my$drained=eval{_drain_descendants(1,\'X\');1};';
+    my $waits_for_release = in_order(
+        $retain,
+        'if(!$release_requested){',
+        'my$released=0;',
+        'while(!$released){',
+        '$released=eval{_await_supervisor_release($stop);1};'
+      )
+      && count_fragment( $retain, '_await_supervisor_release($stop)' ) == 1
+      && count_fragment( $retain, 'my$released=0;' ) == 1;
+    my $release_failure_retries_autonomously =
+         $waits_for_release
+      && in_order(
+        $retain,
+        '$released=eval{_await_supervisor_release($stop);1};',
+        'Time::HiRes::sleep(0.005)if!$released;'
+      )
+      && count_fragment( $retain, 'Time::HiRes::sleep(0.005)if!$released;' ) == 1
+      && index( $retain, 'POSIX::pause()while!$released;' ) < 0;
     my $drains_until_success =
          in_order( $retain, 'while(1){', $drain_attempt, 'lastif$drained;', '}POSIX::_exit(0);' )
       && count_fragment( $retain, 'while(1){' ) == 1
@@ -1015,10 +1028,10 @@ sub capture_terminal_guardian_rules ($capture) {
       && count_fragment( $retain, 'lastif$drained;' ) == 1;
     my $backs_off_before_retry =
          in_order( $retain, 'lastif$drained;', 'Time::HiRes::sleep(0.005);', '}POSIX::_exit(0);' )
-      && count_fragment( $retain, 'Time::HiRes::sleep(0.005);' ) == 1;
+      && count_fragment( $retain, 'lastif$drained;Time::HiRes::sleep(0.005);' ) == 1;
     my $exit_requires_drain   = $waits_for_release && $drains_until_success && $drained_exit;
     my $failure_keeps_custody = $waits_for_release && $drains_until_success && $backs_off_before_retry && $drained_exit;
-    return ( $exit_requires_drain, $failure_keeps_custody );
+    return ( $exit_requires_drain, $failure_keeps_custody, $release_failure_retries_autonomously );
 }
 
 sub capture_completion_routes_failure ($capture) {
@@ -1069,7 +1082,8 @@ sub capture_descendant_guardian_rules ($capture) {
     my $status             = body( $capture, '_capture_status' );
     my $finish             = body( $capture, '_finish' );
     my $adopts_before_fork = in_order( $supervisor, 'my$tree_owned=adopt_descendants();', 'my$worker=fork;' );
-    my ( $terminal_exit_requires_drain, $terminal_failure_keeps_custody ) = capture_terminal_guardian_rules($capture);
+    my ( $terminal_exit_requires_drain, $terminal_failure_keeps_custody, $release_failure_retries_autonomously ) =
+      capture_terminal_guardian_rules($capture);
     my $complete_routes_failure = capture_completion_routes_failure($capture);
     my ( $tree_cleanup, $status_after_tree, $supervision_keeps_custody ) =
       capture_guardian_call_graph_rules( $capture, $complete_routes_failure, $terminal_failure_keeps_custody );
@@ -1108,6 +1122,8 @@ sub capture_descendant_guardian_rules ($capture) {
         'def unverifiedCleanupEncodedUnknown : Bool := ' .      ( $unknown_encoded                ? 'true' : 'false' ),
         'def guardianRetriesAfterCleanupFailure : Bool := ' .   ( $retries                        ? 'true' : 'false' ),
         'def guardianRetainsCustodyAcrossRetry : Bool := ' .    ( $keeps_custody                  ? 'true' : 'false' ),
+        'def guardianReleaseFailureRetriesAutonomously : Bool := '
+          . ( $release_failure_retries_autonomously ? 'true' : 'false' ),
         'def statusReleaseFollowsDescendantDrain : Bool := ' .  ( $release_after_drain            ? 'true' : 'false' ),
         'def supervisionFailureRetainsCustody : Bool := ' .     ( $supervision_keeps_custody      ? 'true' : 'false' ),
         'def terminalCleanupExitRequiresDrain : Bool := ' .     ( $terminal_exit_requires_drain   ? 'true' : 'false' ),
