@@ -831,11 +831,13 @@ sub check_active_capture_cleanup ($capture) {
     ) ? 1 : 0;
     my $shares_stop_deadline = count_fragment( $cleanup, '$stop->($capture,$deadline)' ) == 1 ? 1 : 0;
     my $release              = body( $capture, '_active_releasable' );
+    my $source               = compact($capture);
     my $released_custody =
       $release eq
       '{my($capture)=@_;return$capture->{reaped}&&(!$capture->{tree_owned}||$capture->{descendants_drained});}'
-      && count_fragment( compact($capture), 'delete$ACTIVE{' ) == 3
-      && count_fragment( compact($capture), 'if_active_releasable($capture);' ) == 3;
+      && count_fragment( $source, 'delete$ACTIVE{' ) == 3
+      && count_fragment( $source, 'delete$ACTIVE{$capture->{pid}}if_active_releasable($capture);' ) == 2
+      && count_fragment( $source, 'delete$ACTIVE{$pid}if_active_releasable($capture);' ) == 1;
     return ( $shares_reap_deadline, $shares_stop_deadline, $released_custody ? 1 : 0 );
 }
 
