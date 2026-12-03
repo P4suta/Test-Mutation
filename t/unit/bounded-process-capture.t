@@ -439,11 +439,11 @@ subtest 'overflow stops signal observation before closing control' => sub {
     close $output_writer or die "close overflow output writer: $!\n";
     close $error_writer  or die "close overflow error writer: $!\n";
     close $status_writer or die "close overflow status writer: $!\n";
-    my ( $result, $error );
-    my ( $observations, $deliveries ) = ( 0, 0 );
+    my ( $overflow_result, $overflow_error );
+    my ( $observations,    $deliveries ) = ( 0, 0 );
     {
         local $SIG{__WARN__} = sub { die @_ };
-        $result = eval {
+        $overflow_result = eval {
             BoundedProcessCapture->can('_drain')->(
                 $output, $errors, $status,
                 {
@@ -470,12 +470,12 @@ subtest 'overflow stops signal observation before closing control' => sub {
                 }
             );
         };
-        $error = $@;
+        $overflow_error = $@;
     }
-    is $error,        q{}, 'the closed control pipe cannot replace the overflow result';
-    is $observations, 0,   'signal observation stops when overflow begins cleanup';
-    is $deliveries,   0,   'no signal is written after the stop request';
-    is $result && $result->{overflowed}, 1, 'the capture preserves the primary overflow result';
+    is $overflow_error, q{}, 'the closed control pipe cannot replace the overflow result';
+    is $observations,   0,   'signal observation stops when overflow begins cleanup';
+    is $deliveries,     0,   'no signal is written after the stop request';
+    is $overflow_result && $overflow_result->{overflowed}, 1, 'the capture preserves the primary overflow result';
     close $stop or die "close overflow stop reader: $!\n";
 };
 
@@ -669,8 +669,8 @@ subtest 'an expired cleanup consumes terminal control before releasing custody' 
 subtest 'terminal custody retries drainage after a wake' => sub {
     pipe my $status, my $status_writer or die "create retry status pipe: $!\n";
     pipe my $stop,   my $stop_writer   or die "create retry stop pipe: $!\n";
-    pipe my $events, my $event_writer or die "create retry event pipe: $!\n";
-    pipe my $wake,   my $wake_writer  or die "create retry wake pipe: $!\n";
+    pipe my $events, my $event_writer  or die "create retry event pipe: $!\n";
+    pipe my $wake,   my $wake_writer   or die "create retry wake pipe: $!\n";
     my $attempts = 0;
     my $guardian;
     {
@@ -685,8 +685,8 @@ subtest 'terminal custody retries drainage after a wake' => sub {
             syswrite( $event_writer, 'P' ) or die "record guardian pause: $!\n";
             my $read = sysread $wake, my $command, 1;
             die "read guardian wake: $!\n" if !defined $read;
-            die "guardian wake closed\n" if !$read;
-            die "invalid guardian wake\n" if $command ne 'W';
+            die "guardian wake closed\n"   if !$read;
+            die "invalid guardian wake\n"  if $command ne 'W';
             return;
         };
         $guardian = fork;
@@ -712,13 +712,14 @@ subtest 'terminal custody retries drainage after a wake' => sub {
         die "read guardian event: $!\n" if !defined $read;
         return $read ? $event : undef;
     };
-    is $next_event->(), 'D', 'the guardian attempts terminal drainage before waiting';
-    is $next_event->(), 'P', 'the failed drain retains custody while waiting';
-    is syswrite( $wake_writer, 'W' ), 1, 'the fixture wakes the waiting guardian';
-    is $next_event->(), 'D', 'the wake starts a fresh terminal drain attempt';
+    is $next_event->(),               'D', 'the guardian attempts terminal drainage before waiting';
+    is $next_event->(),               'P', 'the failed drain retains custody while waiting';
+    is syswrite( $wake_writer, 'W' ), 1,   'the fixture wakes the waiting guardian';
+    is $next_event->(),               'D', 'the wake starts a fresh terminal drain attempt';
     close $wake_writer or die "close retry parent wake writer: $!\n";
     my $deadline = Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) + 1;
     my $waited   = 0;
+
     while ( $waited != $guardian && Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) < $deadline ) {
         $waited = waitpid $guardian, POSIX::WNOHANG();
         Time::HiRes::sleep(0.01) if !$waited;
