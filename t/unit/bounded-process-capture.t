@@ -20,6 +20,11 @@ my $OBSERVES_DESCENDANT_CLEANUP =
   && $Config{intsize} == 4
   && $Config{archname} =~ /\A(?:x86_64|aarch64)-/;
 
+sub run_guardian_test_child ($body) {
+    eval { $body->(); 1 };
+    POSIX::_exit(126);
+}
+
 sub process_has_exited ($pid) {
     die "observe a defined process identifier\n"  if !defined $pid;
     die "observe a positive process identifier\n" if $pid !~ /\A[1-9][0-9]*\z/ || $pid > POSIX::INT_MAX();
@@ -712,11 +717,14 @@ subtest 'terminal custody retries drainage without an external wake' => sub {
         $guardian = fork;
         die "fork retry guardian: $!\n" if !defined $guardian;
         if ( !$guardian ) {
-            close $status      or die "close retry child status reader: $!\n";
-            close $stop_writer or die "close retry child stop writer: $!\n";
-            close $events      or die "close retry child event reader: $!\n";
-            BoundedProcessCapture->can('_retain_descendant_custody')->( $status_writer, $stop, 1 );
-            POSIX::_exit(126);
+            run_guardian_test_child(
+                sub {
+                    close $status      or die "close retry child status reader: $!\n";
+                    close $stop_writer or die "close retry child stop writer: $!\n";
+                    close $events      or die "close retry child event reader: $!\n";
+                    BoundedProcessCapture->can('_retain_descendant_custody')->( $status_writer, $stop, 1 );
+                }
+            );
         }
     }
     close $status_writer or die "close retry parent status writer: $!\n";
@@ -772,11 +780,14 @@ subtest 'terminal custody retries release observation without an external wake' 
         $guardian = fork;
         die "fork release retry guardian: $!\n" if !defined $guardian;
         if ( !$guardian ) {
-            close $status      or die "close release retry child status reader: $!\n";
-            close $stop_writer or die "close release retry child stop writer: $!\n";
-            close $events      or die "close release retry child event reader: $!\n";
-            BoundedProcessCapture->can('_retain_descendant_custody')->( $status_writer, $stop, 0 );
-            POSIX::_exit(126);
+            run_guardian_test_child(
+                sub {
+                    close $status      or die "close release retry child status reader: $!\n";
+                    close $stop_writer or die "close release retry child stop writer: $!\n";
+                    close $events      or die "close release retry child event reader: $!\n";
+                    BoundedProcessCapture->can('_retain_descendant_custody')->( $status_writer, $stop, 0 );
+                }
+            );
         }
     }
     close $status_writer or die "close release retry parent status writer: $!\n";
