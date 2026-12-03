@@ -138,6 +138,67 @@ subtest 'status records must match the confirmed custody mode' => sub {
     }
 };
 
+subtest 'a malformed terminal status cannot leave its supervisor paused' => sub {
+    pipe my $output, my $output_writer or die "create malformed output pipe: $!\n";
+    pipe my $errors, my $error_writer  or die "create malformed error pipe: $!\n";
+    pipe my $status, my $status_writer or die "create malformed status pipe: $!\n";
+    pipe my $stop,   my $stop_writer   or die "create malformed stop pipe: $!\n";
+    my $supervisor = fork;
+    die "fork malformed status supervisor: $!\n" if !defined $supervisor;
+    if ( !$supervisor ) {
+        my $session = POSIX::setsid();
+        POSIX::_exit(126) if !defined $session || $session != $$;
+        close $output;
+        close $errors;
+        close $status;
+        close $stop_writer;
+        close $output_writer;
+        close $error_writer;
+        syswrite $status_writer, "0\n" or POSIX::_exit(126);
+        close $status_writer or POSIX::_exit(126);
+        POSIX::pause() while 1;
+    }
+    close $output_writer;
+    close $error_writer;
+    close $status_writer;
+    close $stop;
+    my $capture = {
+        pid            => $supervisor,
+        owned          => 1,
+        tree_owned     => 1,
+        output         => $output,
+        errors         => $errors,
+        status_pipe    => $status,
+        stop_writer    => $stop_writer,
+        reaped         => 0,
+        stopped        => 0,
+        starting       => 0,
+        worker_done    => 0,
+        cleanup_errors => [],
+    };
+    my $error;
+    {
+        local $BoundedProcessCapture::CLEANUP_TIMEOUT = 0.05;
+        $error = dies {
+            BoundedProcessCapture->can('_finish')->(
+                $capture,
+                {
+                    output_limit => 32,
+                    deadline     => Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) + 1,
+                }
+            );
+        };
+    }
+    like $error, qr/invalid captured worker status/, 'the malformed record remains the primary failure';
+    ok process_exits_within($supervisor), 'the failed parser cannot leave the trusted supervisor paused';
+    is $capture->{reaped}, 1, 'the failed capture consumes the supervisor lifetime token';
+    if ( !$capture->{reaped} ) {
+        CORE::kill 'KILL', -$supervisor if !process_has_exited($supervisor);
+        waitpid $supervisor, 0;
+    }
+    close $stop_writer or die "close malformed stop writer: $!\n" if defined fileno $stop_writer;
+};
+
 subtest 'both streams drain while the child is running' => sub {
     my $chunk = 4096;
     my $count = 64;
