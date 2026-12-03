@@ -24,6 +24,13 @@ sub process_calls ($document) {
     } $document->tokens;
 }
 
+sub terminal_exit_calls ($subroutine) {
+    return grep {
+        $_->isa('PPI::Token::Word')
+          && $_->content =~ /\A(?:(?:CORE(?:::GLOBAL)?|POSIX)::)?_?exit\z/
+    } $subroutine->tokens;
+}
+
 sub compact ($node) {
     return join q{}, map { $_->content } grep { $_->significant } $node->tokens;
 }
@@ -989,7 +996,12 @@ sub capture_status_decode_rules ($capture) {
 }
 
 sub capture_terminal_guardian_rules ($capture) {
-    my $retain            = body( $capture, '_retain_descendant_custody' );
+    my $retain_subroutine = subroutine( $capture, '_retain_descendant_custody' );
+    my $retain            = compact( $retain_subroutine->block );
+    my @terminal_exits    = terminal_exit_calls($retain_subroutine);
+    my $drained_exit      = @terminal_exits == 1
+      && $terminal_exits[0]->content eq 'POSIX::_exit'
+      && compact( $terminal_exits[0]->statement ) eq 'POSIX::_exit(0);';
     my $waits_for_release = in_order(
         $retain, 'close$status_writer;', 'if(!$release_requested){',
         'my$released=eval{_await_supervisor_release($stop);1};',
@@ -999,12 +1011,12 @@ sub capture_terminal_guardian_rules ($capture) {
       && in_order( $retain, 'close$status_writer;', 'my$drained=eval{_drain_descendants(1,\'X\');1};',
         'POSIX::_exit(0);' )
       && count_fragment( $retain, '_drain_descendants(1,\'X\')' ) == 1
-      && count_fragment( $retain, 'POSIX::_exit(0);' ) == 1;
+      && $drained_exit;
     my $failure_keeps_custody =
          $waits_for_release
       && in_order( $retain, 'my$drained=', 'POSIX::pause()while!$drained;', 'POSIX::_exit(0);' )
       && count_fragment( $retain, 'POSIX::pause()while!$drained;' ) == 1
-      && index( $retain, 'POSIX::_exit(125)if!$drained;' ) < 0;
+      && $drained_exit;
     return ( $exit_requires_drain, $failure_keeps_custody );
 }
 
