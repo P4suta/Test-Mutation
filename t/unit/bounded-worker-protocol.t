@@ -24,7 +24,7 @@ BEGIN {
 }
 
 use lib 't/lib';
-use BoundedWorkerProtocol qw(await_worker_start run_bounded_workers);
+use BoundedWorkerProtocol qw(await_worker_start bounded_workers_available run_bounded_workers);
 use Capability;
 
 if ( @ARGV && $ARGV[0] eq 'worker' ) {
@@ -57,6 +57,14 @@ sub worker ( $mode, $delay = 0 ) {
         environment => {%ENV},
     };
 }
+
+subtest 'bounded worker availability follows the platform process backend' => sub {
+    ok bounded_workers_available( 'darwin', 0 ), 'POSIX workers use process controllers without interpreter threads';
+    ok bounded_workers_available( 'MSWin32', 1 ),
+      'Windows workers use interpreter threads when the build provides them';
+    ok !bounded_workers_available( 'MSWin32', 0 ),
+      'Windows builds without interpreter threads expose no worker backend';
+};
 
 subtest 'every worker reaches one gate before any worker starts' => sub {
     my $before_release = 0;
