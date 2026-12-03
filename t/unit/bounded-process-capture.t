@@ -666,11 +666,10 @@ subtest 'an expired cleanup consumes terminal control before releasing custody' 
     close $capture->{errors} or die "close cleanup-failure error reader: $!\n";
 };
 
-subtest 'terminal custody retries drainage after a wake' => sub {
+subtest 'terminal custody retries drainage without an external wake' => sub {
     pipe my $status, my $status_writer or die "create retry status pipe: $!\n";
     pipe my $stop,   my $stop_writer   or die "create retry stop pipe: $!\n";
     pipe my $events, my $event_writer  or die "create retry event pipe: $!\n";
-    pipe my $wake,   my $wake_writer   or die "create retry wake pipe: $!\n";
     my $attempts = 0;
     my $guardian;
     {
@@ -681,21 +680,12 @@ subtest 'terminal custody retries drainage after a wake' => sub {
             die "terminal drain failed\n" if $attempts == 1;
             return ( 0, 'X' );
         };
-        local *POSIX::pause = sub {
-            syswrite( $event_writer, 'P' ) or die "record guardian pause: $!\n";
-            my $read = sysread $wake, my $command, 1;
-            die "read guardian wake: $!\n" if !defined $read;
-            die "guardian wake closed\n"   if !$read;
-            die "invalid guardian wake\n"  if $command ne 'W';
-            return;
-        };
         $guardian = fork;
         die "fork retry guardian: $!\n" if !defined $guardian;
         if ( !$guardian ) {
             close $status      or die "close retry child status reader: $!\n";
             close $stop_writer or die "close retry child stop writer: $!\n";
             close $events      or die "close retry child event reader: $!\n";
-            close $wake_writer or die "close retry child wake writer: $!\n";
             BoundedProcessCapture->can('_retain_descendant_custody')->( $status_writer, $stop, 1 );
             POSIX::_exit(126);
         }
@@ -703,21 +693,17 @@ subtest 'terminal custody retries drainage after a wake' => sub {
     close $status_writer or die "close retry parent status writer: $!\n";
     close $stop          or die "close retry parent stop reader: $!\n";
     close $event_writer  or die "close retry parent event writer: $!\n";
-    close $wake          or die "close retry parent wake reader: $!\n";
     my $event_ready = IO::Select->new($events);
     my $next_event  = sub {
-        my @ready = $event_ready->can_read(1);
+        my @ready = $event_ready->can_read(0.25);
         return if !@ready;
         my $read = sysread $events, my $event, 1;
         die "read guardian event: $!\n" if !defined $read;
         return $read ? $event : undef;
     };
-    is $next_event->(),               'D', 'the guardian attempts terminal drainage before waiting';
-    is $next_event->(),               'P', 'the failed drain retains custody while waiting';
-    is syswrite( $wake_writer, 'W' ), 1,   'the fixture wakes the waiting guardian';
-    is $next_event->(),               'D', 'the wake starts a fresh terminal drain attempt';
-    close $wake_writer or die "close retry parent wake writer: $!\n";
-    my $deadline = Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) + 1;
+    is $next_event->(), 'D', 'the guardian attempts terminal drainage immediately';
+    is $next_event->(), 'D', 'the guardian starts a fresh attempt without an external wake';
+    my $deadline = Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) + 0.25;
     my $waited   = 0;
 
     while ( $waited != $guardian && Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) < $deadline ) {
