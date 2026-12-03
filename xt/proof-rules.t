@@ -20,6 +20,56 @@ like $rules, qr/def readinessRetrySafe : Bool := true/,
 like $rules, qr/def lostWakeObservationBounded : Bool := true/,
   'a silent self-pipe wait stays bounded before child reobservation';
 
+subtest 'source-bound mutations resolve one structured scope' => sub {
+    my $perl_replacer = ProofRules->can('replace_in_perl_subroutine');
+    ok $perl_replacer, 'the proof rules expose the Perl subroutine replacer';
+    if ($perl_replacer) {
+        my $outside = "sub target { return 'unchanged'; }\nsub later { return 'needle'; }\n";
+        like dies { $perl_replacer->( $outside, 'target', 'needle', 'changed' ) }, qr/exactly one.*target/,
+          'a fragment in a later Perl subroutine cannot satisfy the target scope';
+        my $inside = "sub target { return 'needle'; }\nsub later { return 'needle'; }\n";
+        is $perl_replacer->( $inside, 'target', 'needle', 'changed' ),
+          "sub target { return 'changed'; }\nsub later { return 'needle'; }\n",
+          'the Perl replacer changes one fragment inside the resolved subroutine';
+    }
+
+    my $native_replacer = ProofRules->can('replace_in_native_function');
+    ok $native_replacer, 'the proof rules expose the native function replacer';
+    if ($native_replacer) {
+        my $outside = "static int target(void) { return 0; }\nstatic int later(void) { return needle; }\n";
+        like dies { $native_replacer->( $outside, 'target(void)', 'needle', 'changed' ) }, qr/exactly one.*target/,
+          'a fragment in a later native function cannot satisfy the target scope';
+        my $inside = "static int target(void) { return needle; }\nstatic int later(void) { return needle; }\n";
+        is $native_replacer->( $inside, 'target(void)', 'needle', 'changed' ),
+          "static int target(void) { return changed; }\nstatic int later(void) { return needle; }\n",
+          'the native replacer changes one fragment inside the resolved function';
+    }
+
+    my $xs_replacer = ProofRules->can('replace_in_xs_scope');
+    ok $xs_replacer, 'the proof rules expose the XS scope replacer';
+    if ($xs_replacer) {
+        my $outside = "SV *\n_target()\n    CODE:\n        value = 0;\nSV *\n_later()\n    CODE:\n        value = needle;\n";
+        like dies { $xs_replacer->( $outside, '_target()', 'needle', 'changed' ) }, qr/exactly one.*_target/,
+          'a fragment in a later XS entry cannot satisfy the target scope';
+        my $inside = "SV *\n_target()\n    CODE:\n        value = needle;\nSV *\n_later()\n    CODE:\n        value = needle;\n";
+        is $xs_replacer->( $inside, '_target()', 'needle', 'changed' ),
+          "SV *\n_target()\n    CODE:\n        value = changed;\nSV *\n_later()\n    CODE:\n        value = needle;\n",
+          'the XS replacer changes one fragment inside the resolved entry';
+    }
+};
+
+subtest 'native compaction preserves literals while removing comments' => sub {
+    my $source = <<'NATIVE';
+const char *message = "/* retained */ // retained";
+char marker = '/';
+/* removed { target(void) { } */
+int value = 1; // removed
+NATIVE
+    is ProofRules::native_compact($source),
+      'constchar*message="/* retained */ // retained";charmarker=\'/\';intvalue=1;',
+      'native compaction is aware of quoted comment markers';
+};
+
 subtest 'the checked rules reject changes to the production decisions' => sub {
     my %changed = %source;
     $changed{Runner} =~ s/keys %unfinished >=/keys %unfinished >/ or die 'missing admission guard';
