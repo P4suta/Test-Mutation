@@ -106,6 +106,28 @@ subtest 'the supervisor retains custody across a transient descendant cleanup fa
       'the successful retry preserves the first cleanup failure category';
 };
 
+subtest 'every descendant cleanup attempt consumes one deadline' => sub {
+    my ( @deadlines, $now, $sleeps );
+    my $error;
+    {
+        no warnings 'redefine';
+        local $BoundedProcessCapture::CLEANUP_TIMEOUT        = 2;
+        local *BoundedProcessCapture::_now                   = sub { return $now++ };    ## no critic (Variables::ProtectPrivateVars)
+        local *BoundedProcessCapture::reap_descendants_until = sub {                     ## no critic (Variables::ProtectPrivateVars)
+            push @deadlines, $_[0];
+            die "observe captured descendants\n";
+        };
+        local *Time::HiRes::sleep = sub {
+            die "cleanup retry escaped deadline\n" if ++$sleeps > 1;
+            return;
+        };
+        $error = dies { BoundedProcessCapture->can('_drain_descendants')->( 1, 'N' ) };
+    }
+    like $error, qr/capture descendant cleanup deadline expired/,
+      'the final failed attempt reaches a terminal deadline error';
+    is \@deadlines, [ 2, 2 ], 'every retry receives the original cleanup deadline';
+};
+
 subtest 'the supervisor retains custody after its worker loop fails' => sub {
     my $reported;
     {
