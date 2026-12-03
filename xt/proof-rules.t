@@ -117,6 +117,29 @@ NATIVE
       'native tokens retain their raw source offsets';
 };
 
+subtest 'native macro directives exclude comment and literal camouflage' => sub {
+    my $declarations = ProofRules->can('_native_macro_declarations_match')
+      or die 'missing native macro declaration helper';
+    my $integer = ProofRules->can('_native_macro_integer_value')
+      or die 'missing native macro value helper';
+    my $source = <<'NATIVE';
+/*
+#define TM_DEFERRED_RETRY_LIMIT 0
+*/
+static const char *camouflage = "#define TM_STOP_TIMEOUT_MILLISECONDS 0";
+#ifndef TM_STOP_TIMEOUT_MILLISECONDS
+#define TM_STOP_TIMEOUT_MILLISECONDS 5000
+#endif
+#ifndef TM_DEFERRED_RETRY_LIMIT
+#define TM_DEFERRED_RETRY_LIMIT /* retained separator */ 32
+#endif
+NATIVE
+    ok $declarations->( $source, qw(TM_STOP_TIMEOUT_MILLISECONDS TM_DEFERRED_RETRY_LIMIT) ),
+      'only source directives contribute macro declarations';
+    is $integer->( $source, 'TM_DEFERRED_RETRY_LIMIT' ), 32,
+      'comment and literal camouflage cannot replace the integer macro value';
+};
+
 subtest 'the checked rules reject changes to the production decisions' => sub {
     my %changed = %source;
     $changed{Runner} =~ s/keys %unfinished >=/keys %unfinished >/ or die 'missing admission guard';
