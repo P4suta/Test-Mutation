@@ -284,6 +284,9 @@ def deferredRetryTransition
         orphanProcess state
   | _ => orphanProcess state
 
+def deferredRetryBatchCount (pending limit : Nat) : Nat :=
+  if deferredRetryBatchIsBounded then min pending limit else pending
+
 def nativeOwnerCount : ProcessOwner → Nat
   | .perl => 1
   | .deferred => 1
@@ -350,6 +353,10 @@ theorem completedDeferredRetryReleasesOwner :
       { phase := .released, owner := .released, primaryPreserved := true } := by
   simp [deferredRetryTransition, destructorReleaseTransition, incompleteNativeReleaseState,
     nativeReleaseReport, destructorDefersIncompleteRelease, nativeReleaseReportsOwnership]
+
+theorem deferredRetryLimitPlusOneLeavesOne (limit : Nat) :
+    (limit + 1) - deferredRetryBatchCount (limit + 1) limit = 1 := by
+  simp [deferredRetryBatchCount, deferredRetryBatchIsBounded]
 
 theorem lifecycleBoundariesRetryDeferredCleanup (boundary : LifecycleBoundary) :
     lifecycleRetriesDeferredCleanup boundary = true ∧

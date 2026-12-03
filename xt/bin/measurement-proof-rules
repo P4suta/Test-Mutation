@@ -636,6 +636,14 @@ for my $case (
         'retry_tail = NULL;'
     ],
     [
+        DroppedDeferredWindowsRetryHead => 'retry = process;',
+        'retry = NULL;'
+    ],
+    [
+        UncountedDeferredWindowsBatch => '++count;',
+        'count += 0;'
+    ],
+    [
         DuplicateDeferredWindowsOwner => 'if (process->cleanup_deferred)',
         'if (FALSE)'
     ],

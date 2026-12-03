@@ -803,7 +803,8 @@ sub check_active_capture_cleanup ($capture) {
     my $entry = body( $capture, 'capture_owned_process' );
     die 'unknown active capture lifetime release'
       unless in_order(
-        $entry, 'my$capture=_start(\%arg,$deadline);',
+        $entry,
+        'my$capture=_start(\%arg,$deadline);',
         '$result=_finish($capture,\%arg,$deadline);',
         'delete$ACTIVE{$capture->{pid}}if_active_releasable($capture);',
         'die$errorif!$finished;', 'return$result;}'
@@ -1022,8 +1023,12 @@ sub capture_operation_deadline_rule ($capture) {
     my $start  = body( $capture, '_start' );
     my $finish = body( $capture, '_finish' );
     return 1
-      if in_order( $entry, 'my$deadline=_now()+$arg{timeout};',
-        'my$capture=_start(\%arg,$deadline);', '$result=_finish($capture,\%arg,$deadline);' )
+      if in_order(
+        $entry,
+        'my$deadline=_now()+$arg{timeout};',
+        'my$capture=_start(\%arg,$deadline);',
+        '$result=_finish($capture,\%arg,$deadline);'
+      )
       && count_fragment( $entry,  '$deadline' ) == 3
       && count_fragment( $start,  '_confirm_owned($ready,$capture,$deadline)' ) == 1
       && count_fragment( $finish, 'deadline=>$deadline' ) == 1;
@@ -1466,18 +1471,27 @@ sub windows_deferred_release_rules ($job) {
       && count_fragment( $retry, 'process->cleanup_deferred=FALSE;' ) == 0
       && count_fragment( $defer, 'AcquireSRWLockExclusive(&tm_cleanup_lock);' ) == 1
       && count_fragment( $defer, 'ReleaseSRWLockExclusive(&tm_cleanup_lock);' ) == 2;
-    my ($failed_retry) = $retry                                =~ /if\(!released\)\{(.*?)\}process=next;/s;
-    my ($retry_owner)  = defined $failed_retry ? $failed_retry =~ /retry_tail=(process|NULL);/ : ();
-    my $keeps_incomplete =
-         defined $retry_owner
-      && $retry_owner eq 'process'
+    my ($failed_retry) = $retry =~ /if\(!released\)\{(.*?)\}process=next;/s;
+    my $keeps_incomplete = defined $failed_retry
+      && count_fragment( $failed_retry,
+        'if(retry_tail)retry_tail->cleanup_next=process;elseretry=process;retry_tail=process;' ) == 1
       && in_order( $retry, 'if(!released){', 'retry_tail=', 'if(retry){',
         'tm_cleanup_pending_tail->cleanup_next=retry;',
         'tm_cleanup_pending=retry;', 'tm_cleanup_pending_tail=retry_tail;' )
       && count_fragment( $retry, 'tm_cleanup_pending=NULL;' ) == 0;
+    my $bounded_batch = in_order(
+        $retry,                                       'size_tcount=0;',
+        'AcquireSRWLockExclusive(&tm_cleanup_lock);', 'while(tm_cleanup_pending&&count<TM_DEFERRED_RETRY_LIMIT){',
+        'process=tm_cleanup_pending;',                'tm_cleanup_pending=process->cleanup_next;',
+        'batch_tail=process;',                        '++count;',
+        '}ReleaseSRWLockExclusive(&tm_cleanup_lock);'
+      )
+      && count_fragment( $retry, '++count;' ) == 1
+      && count_fragment( $retry, 'count' ) == 3;
     return (
         'def deferredOwnerIsUnique : Bool := ' .             ( $unique           ? 'true' : 'false' ),
         'def deferredRetryKeepsIncompleteOwner : Bool := ' . ( $keeps_incomplete ? 'true' : 'false' ),
+        'def deferredRetryBatchIsBounded : Bool := ' .       ( $bounded_batch    ? 'true' : 'false' ),
     );
 }
 

@@ -118,6 +118,10 @@ example :
       { phase := .released, owner := .released, primaryPreserved := true } :=
   completedDeferredRetryReleasesOwner
 
+example (limit : Nat) :
+    (limit + 1) - deferredRetryBatchCount (limit + 1) limit = 1 :=
+  deferredRetryLimitPlusOneLeavesOne limit
+
 example (boundary : LifecycleBoundary) :
     lifecycleRetriesDeferredCleanup boundary = true ∧
       deferredRetryRunsAtLifecycleBoundaries = true :=
@@ -220,6 +224,7 @@ example (candidate : ObservationCandidate) :
 #print axioms BoundedWindowsProcessCapture.destructorTransfersIncompleteOwner
 #print axioms BoundedWindowsProcessCapture.incompleteDeferredRetryRetainsOwner
 #print axioms BoundedWindowsProcessCapture.completedDeferredRetryReleasesOwner
+#print axioms BoundedWindowsProcessCapture.deferredRetryLimitPlusOneLeavesOne
 #print axioms BoundedWindowsProcessCapture.lifecycleBoundariesRetryDeferredCleanup
 #print axioms BoundedWindowsProcessCapture.deferredCleanupPreservesExclusiveOwnership
 #print axioms BoundedWindowsProcessCapture.cleanupWarningPreservesPrimaryException
