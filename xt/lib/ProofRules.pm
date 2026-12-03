@@ -1587,7 +1587,13 @@ sub windows_deferred_release_rules ($job) {
         'tm_cleanup_pending_tail->cleanup_next=retry;',
         'tm_cleanup_pending=retry;', 'tm_cleanup_pending_tail=retry_tail;' )
       && count_fragment( $retry, 'tm_cleanup_pending=NULL;' ) == 0;
-    my $bounded_batch = in_order(
+    my ($batch_body) = $retry =~
+      /while\(tm_cleanup_pending&&count<TM_DEFERRED_RETRY_LIMIT\)\{(.*?)\}ReleaseSRWLockExclusive\(&tm_cleanup_lock\);/s;
+    my $counted_detach = defined $batch_body
+      && $batch_body eq 'process=tm_cleanup_pending;tm_cleanup_pending=process->cleanup_next;'
+      . 'if(!tm_cleanup_pending)tm_cleanup_pending_tail=NULL;process->cleanup_next=NULL;'
+      . 'if(batch_tail)batch_tail->cleanup_next=process;elsebatch=process;batch_tail=process;++count;';
+    my $bounded_batch = $counted_detach && in_order(
         $retry,                                       'size_tcount=0;',
         'AcquireSRWLockExclusive(&tm_cleanup_lock);', 'while(tm_cleanup_pending&&count<TM_DEFERRED_RETRY_LIMIT){',
         'process=tm_cleanup_pending;',                'tm_cleanup_pending=process->cleanup_next;',
