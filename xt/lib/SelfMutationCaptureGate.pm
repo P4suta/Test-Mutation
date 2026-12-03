@@ -213,23 +213,30 @@ sub _literal_requirements ($code) {
 sub reachable_files ( $root, $include, $exclude ) {
     $root = File::Spec->rel2abs($root);
     my $support = _support_modules($root);
-    my @pending = Test::Mutation::Project::files( $root, $include, $exclude )->@*;
-    my %seen;
-    while ( defined( my $file = shift @pending ) ) {
-        next if $seen{$file}++;
+    my @pending = map { [ $_, [] ] } Test::Mutation::Project::files( $root, $include, $exclude )->@*;
+    my ( %seen, %expanded );
+    while ( defined( my $entry = shift @pending ) ) {
+        my ( $file, $inherited ) = @$entry;
         my $source = _source( $root, $file );
-        for my $module ( _included_modules($source) ) {
-            push @pending, grep { !$seen{$_} } @{ $support->{module}{$module} || [] };
-        }
-        my ( $libraries, $requirements ) = _literal_requirements($source);
-        for my $library (@$libraries) {
-            $library         =~ tr{\\}{/};
-            $library         =~ s{\A[.]/}{};
+        my ( $declared, $requirements ) = _literal_requirements($source);
+        my %libraries;
+        for my $library ( @$inherited, @$declared ) {
+            $library =~ tr{\\}{/};
+            $library =~ s{\A[.]/}{};
             next if $library =~ m{(?:\A|/)[.][.](?:/|\z)};
+            $libraries{$library} = 1;
+        }
+        my @libraries = sort keys %libraries;
+        next if $expanded{ join "\0", $file, @libraries }++;
+        $seen{$file} = 1;
+        for my $module ( _included_modules($source) ) {
+            push @pending, map { [ $_, \@libraries ] } @{ $support->{module}{$module} || [] };
+        }
+        for my $library (@libraries) {
             for my $requirement (@$requirements) {
                 $requirement =~ tr{\\}{/};
                 next if $requirement =~ m{(?:\A|/)[.][.](?:/|\z)};
-                push @pending, grep { !$seen{$_} } @{ $support->{literal}{$library}{$requirement} || [] };
+                push @pending, map { [ $_, \@libraries ] } @{ $support->{literal}{$library}{$requirement} || [] };
             }
         }
     }
