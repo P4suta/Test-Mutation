@@ -1,8 +1,28 @@
 use v5.36;
 use Test2::V0;
 use Cwd         ();
+use Errno       ();
 use File::Temp  ();
+use POSIX       ();
 use Time::HiRes ();
+
+our ( $controller_fork_calls, $fail_controller_fork, $started_controller );
+
+BEGIN {
+    no warnings 'once';
+    *CORE::GLOBAL::fork = sub {
+        my $controller_fork = ( caller 0 )[0] eq 'BoundedWorkerProtocol'
+          && ( ( caller 1 )[3] || q{} ) eq 'BoundedWorkerProtocol::_fork_controllers';
+        if ( $controller_fork && $fail_controller_fork && ++$controller_fork_calls == 2 ) {
+            $! = Errno::EAGAIN();    ## no critic (Variables::RequireLocalizedPunctuationVars)
+            return;
+        }
+        my $pid = CORE::fork();
+        $started_controller = $pid if $controller_fork && defined $pid && $pid > 0;
+        return $pid;
+    };
+}
+
 use lib 't/lib';
 use BoundedWorkerProtocol qw(await_worker_start run_bounded_workers);
 use Capability;
@@ -96,6 +116,31 @@ subtest 'a failed ready-state inspection still reaps its worker' => sub {
     my $pid = readline $recorded;
     close $recorded or die "close worker marker: $!";
     ok !CORE::kill( 0, $pid ), 'the failed inspection leaves no live worker';
+};
+
+subtest 'a later controller fork failure reaps every started controller' => sub {
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'the controller fixture requires POSIX fork' ) or return;
+    local $controller_fork_calls = 0;
+    local $fail_controller_fork  = 1;
+    local $started_controller;
+    my $started = Time::HiRes::time();
+    my $error   = dies {
+        run_bounded_workers(
+            workers      => [ worker('echo'), worker('echo') ],
+            cwd          => $cwd,
+            output_limit => 32,
+            timeout      => 0.2,
+        );
+    };
+    my $elapsed = Time::HiRes::time() - $started;
+
+    like $error, qr/\Afork bounded worker controller: \S/, 'the failed fork remains the primary error';
+    cmp_ok $elapsed, '<', 2, 'partial startup cleanup has a finite wall-clock bound';
+    ok defined $started_controller, 'the fixture started one controller before the injected failure';
+    ok !CORE::kill( 0, $started_controller ), 'partial startup cleanup stops the earlier controller';
+    my $waited = waitpid $started_controller, POSIX::WNOHANG();
+    is $waited, -1, 'partial startup cleanup already reaped the earlier controller';
+    waitpid $started_controller, 0 if !$waited;
 };
 
 done_testing;
