@@ -138,8 +138,7 @@ NATIVE
     is $integer->( $source, 'TM_DEFERRED_RETRY_LIMIT' ), 32,
       'comment and literal camouflage cannot replace the integer macro value';
     my $duplicate = $source . "#define TM_DEFERRED_RETRY_LIMIT 0\n";
-    ok !defined $integer->( $duplicate, 'TM_DEFERRED_RETRY_LIMIT' ),
-      'a duplicate integer macro value fails closed';
+    ok !defined $integer->( $duplicate, 'TM_DEFERRED_RETRY_LIMIT' ), 'a duplicate integer macro value fails closed';
 };
 
 subtest 'the checked rules reject changes to the production decisions' => sub {

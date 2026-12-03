@@ -795,10 +795,10 @@ for my $case (
     write_windows_capture_rules( $name, $windows_capture_source, $altered );
 }
 
-write_windows_capture_rules( 'ForgedDeferredWindowsOwnerSkeleton', $windows_capture_source,
-    ProofRules::build_forged_windows_owner_skeleton($windows_job_source) );
-write_windows_capture_rules( 'MergedDeferredWindowsRetryElse', $windows_capture_source,
-    ProofRules::build_merged_windows_retry_else($windows_job_source) );
+write_windows_capture_rules( 'ForgedDeferredWindowsOwnerSkeleton',
+    $windows_capture_source, ProofRules::build_forged_windows_owner_skeleton($windows_job_source) );
+write_windows_capture_rules( 'MergedDeferredWindowsRetryElse',
+    $windows_capture_source, ProofRules::build_merged_windows_retry_else($windows_job_source) );
 
 my $goto_before_detach = ProofRules::replace_in_native_function(
     $windows_job_source, 'tm_retry_releases(void)',
