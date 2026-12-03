@@ -273,6 +273,18 @@ sub _write_record {
     return 1;
 }
 
+sub _await_supervisor_release {
+    my ($stop) = @_;
+    while (1) {
+        my $read = sysread $stop, my $record, 2;
+        next                                    if !defined $read && $! == Errno::EINTR();
+        die "read capture stop request: $!\n"   if !defined $read;
+        return                                  if !$read || $record eq "K\n";
+        die "invalid capture control request\n" if !defined $RECORD_SIGNAL{$record};
+    }
+    return;
+}
+
 sub _become_worker {
     my ($child) = @_;
     close $child->{ready_writer};
@@ -337,8 +349,12 @@ sub _become_supervisor {
     my $cleanup_record = defined $descendant_cleanup_signals ? $descendant_cleanup_signals : 'U';
     _write_record( $child->{status_writer}, "$status\t$cleanup_record\t$cleanup_retry\n" ) or POSIX::_exit(125);
     close $child->{status_writer}                                                          or POSIX::_exit(125);
-    POSIX::_exit(0) if $stopping;
-    POSIX::pause() while 1;
+
+    if ( !$stopping ) {
+        my $released = eval { _await_supervisor_release( $child->{stop} ); 1 };
+        POSIX::_exit(125) if !$released;
+    }
+    POSIX::_exit(0);
     return;
 }
 
