@@ -20,8 +20,15 @@ fn execute(command: &mut Command, input: &[u8]) -> Result<Output> {
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("Cannot start {executable}: {e}"))?;
-    let write = child.stdin.take().unwrap().write_all(input);
-    let output = child.wait_with_output().map_err(|e| e.to_string())?;
+    let mut stdin = child.stdin.take().unwrap();
+    let (output, write) = std::thread::scope(|scope| {
+        let writer = scope.spawn(move || stdin.write_all(input));
+        let output = child.wait_with_output().map_err(|e| e.to_string())?;
+        let write = writer
+            .join()
+            .map_err(|_| format!("Cannot write to {executable}: writer panicked"))?;
+        Ok::<_, String>((output, write))
+    })?;
     if !output.status.success() {
         return Err(format!("{executable} failed ({})", output.status));
     }
