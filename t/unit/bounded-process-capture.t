@@ -25,6 +25,47 @@ sub run_guardian_test_child ($body) {
     return POSIX::_exit(126);
 }
 
+sub retry_test_observation_within ( $seconds, $attempt ) {
+    my $deadline = Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) + $seconds;
+    while (1) {
+        my $remaining = $deadline - Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() );
+        return if $remaining <= 0;
+        local $! = 0;
+        my @observation = $attempt->($remaining);
+        return @observation if @observation;
+    }
+    return;
+}
+
+sub read_test_event_within ( $ready, $handle, $description ) {
+    my ($event) = retry_test_observation_within(
+        1,
+        sub ($remaining) {
+            my @readable = $ready->can_read($remaining);
+            return if !@readable;
+            my $read = sysread $handle, my $event, 1;
+            return if !defined $read && $! == Errno::EINTR();
+            die "read $description: $!\n" if !defined $read;
+            return $read ? $event : undef;
+        }
+    );
+    return $event;
+}
+
+sub reap_test_child_within ($pid) {
+    return retry_test_observation_within(
+        1,
+        sub ($remaining) {
+            my $waited = waitpid $pid, POSIX::WNOHANG();
+            return ( $waited, $? ) if $waited == $pid;
+            return if $waited < 0 && $! == Errno::EINTR();
+            die "wait for test child $pid: $!\n" if $waited < 0;
+            Time::HiRes::sleep( $remaining < 0.01 ? $remaining : 0.01 );
+            return;
+        }
+    );
+}
+
 sub process_has_exited ($pid) {
     die "observe a defined process identifier\n"  if !defined $pid;
     die "observe a positive process identifier\n" if $pid !~ /\A[1-9][0-9]*\z/ || $pid > POSIX::INT_MAX();
@@ -614,13 +655,8 @@ subtest 'an abandoned published status releases its drained supervisor' => sub {
     close $capture->{status} or die "abandon published status: $!\n";
     is syswrite( $capture->{stop_writer}, "K\n" ), 2, 'the parent requests release after abandoning the status';
     close $capture->{stop_writer} or die "close abandoned stop writer: $!\n";
-    my $deadline = Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) + 1;
-    my $waited   = 0;
-
-    while ( $waited != $capture->{pid} && Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) < $deadline ) {
-        $waited = waitpid $capture->{pid}, POSIX::WNOHANG();
-        Time::HiRes::sleep(0.01) if !$waited;
-    }
+    my ($waited) = reap_test_child_within( $capture->{pid} );
+    $waited //= 0;
     is $waited, $capture->{pid}, 'the release request makes the drained supervisor reapable';
     if ( $waited != $capture->{pid} ) {
         CORE::kill 'KILL', $capture->{pid};
@@ -658,13 +694,8 @@ subtest 'an expired cleanup consumes terminal control before releasing custody' 
     close $capture->{status} or die "close cleanup-failure status reader: $!\n";
     is syswrite( $capture->{stop_writer}, "K\n" ), 2, 'the parent requests terminal cleanup from the custodian';
     close $capture->{stop_writer} or die "close cleanup-failure stop writer: $!\n";
-    my $deadline = Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) + 1;
-    my $waited   = 0;
-
-    while ( $waited != $capture->{pid} && Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) < $deadline ) {
-        $waited = waitpid $capture->{pid}, POSIX::WNOHANG();
-        Time::HiRes::sleep(0.01) if !$waited;
-    }
+    my ($waited) = reap_test_child_within( $capture->{pid} );
+    $waited //= 0;
     is $waited, $capture->{pid}, 'terminal cleanup makes the custodian reapable without an orphan';
     if ( $waited != $capture->{pid} ) {
         CORE::kill 'KILL', $capture->{pid};
@@ -797,23 +828,11 @@ subtest 'terminal custody retries drainage without an external wake' => sub {
     close $stop          or die "close retry parent stop reader: $!\n";
     close $event_writer  or die "close retry parent event writer: $!\n";
     my $event_ready = IO::Select->new($events);
-    my $next_event  = sub {
-        my @ready = $event_ready->can_read(1);
-        return if !@ready;
-        my $read = sysread $events, my $event, 1;
-        die "read guardian event: $!\n" if !defined $read;
-        return $read ? $event : undef;
-    };
+    my $next_event  = sub { return read_test_event_within( $event_ready, $events, 'guardian event' ) };
     is $next_event->(), 'D', 'the guardian attempts terminal drainage immediately';
     is $next_event->(), 'D', 'the guardian starts a fresh attempt without an external wake';
-    my $deadline = Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) + 1;
-    my $waited   = 0;
-
-    while ( $waited != $guardian && Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) < $deadline ) {
-        $waited = waitpid $guardian, POSIX::WNOHANG();
-        Time::HiRes::sleep(0.01) if !$waited;
-    }
-    my $guardian_status = $?;
+    my ( $waited, $guardian_status ) = reap_test_child_within($guardian);
+    $waited //= 0;
     is $waited,          $guardian, 'verified drainage releases the guardian lifetime token';
     is $guardian_status, 0,         'the guardian exits only after the successful retry';
     if ( $waited != $guardian ) {
@@ -860,25 +879,14 @@ subtest 'terminal custody retries release observation without an external wake' 
     close $stop          or die "close release retry parent stop reader: $!\n";
     close $event_writer  or die "close release retry parent event writer: $!\n";
     my $event_ready = IO::Select->new($events);
-    my $next_event  = sub {
-        my @ready = $event_ready->can_read(1);
-        return if !@ready;
-        my $read = sysread $events, my $event, 1;
-        die "read release retry guardian event: $!\n" if !defined $read;
-        return $read ? $event : undef;
-    };
+    my $next_event =
+      sub { return read_test_event_within( $event_ready, $events, 'release retry guardian event' ) };
     is $next_event->(),                 'R', 'the guardian attempts release observation immediately';
     is syswrite( $stop_writer, "K\n" ), 2,   'the parent publishes release after the transient failure';
     close $stop_writer or die "close release retry parent stop writer: $!\n";
     is $next_event->(), 'R', 'the guardian retries release observation without an external wake';
-    my $deadline = Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) + 1;
-    my $waited   = 0;
-
-    while ( $waited != $guardian && Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) < $deadline ) {
-        $waited = waitpid $guardian, POSIX::WNOHANG();
-        Time::HiRes::sleep(0.01) if !$waited;
-    }
-    my $guardian_status = $?;
+    my ( $waited, $guardian_status ) = reap_test_child_within($guardian);
+    $waited //= 0;
     is $waited,          $guardian, 'observed release and drainage make the guardian reapable';
     is $guardian_status, 0,         'the guardian exits only after the successful release retry';
     if ( $waited != $guardian ) {
