@@ -641,17 +641,17 @@ sub capture_startup_lifecycle_rules ($capture) {
     my $abort = body( $capture, '_abort_start' );
     die 'unknown startup capture cleanup'
       unless in_order(
-        $abort,                                                 'my$deadline=_now()+$CLEANUP_TIMEOUT;',
-        'eval{_restore_start_signals($capture);1}',             'eval{_stop_starting(',
-        '_close_capture($capture->{cleanup_errors},@handles);', 'if(!$capture->{reaped}){',
-        'delete$ACTIVE{$capture->{pid}}if$capture->{reaped};',  'die$primary;}'
+        $abort,                                                          'my$deadline=_now()+$CLEANUP_TIMEOUT;',
+        'eval{_restore_start_signals($capture);1}',                      'eval{_stop_starting(',
+        '_close_capture($capture->{cleanup_errors},@handles);',          'if(!$capture->{reaped}){',
+        'delete$ACTIVE{$capture->{pid}}if_active_releasable($capture);', 'die$primary;}'
       );
     my $reaps           = in_order( $abort, 'if(!$capture->{reaped}){', 'my$waited=eval{', 'delete$ACTIVE{' );
     my $shares_deadline = in_order(
         $abort,
         'my$deadline=_now()+$CLEANUP_TIMEOUT;',
         'my$waited=eval{_reap_until($capture,$deadline);1};',
-        'delete$ACTIVE{$capture->{pid}}if$capture->{reaped};'
+        'delete$ACTIVE{$capture->{pid}}if_active_releasable($capture);'
     );
 
     return (
@@ -670,7 +670,7 @@ sub capture_operations_known (@operations) {
     ++$count{$_} for @operations;
     return 0 if grep { $_ ne 'CORE::kill' && $_ ne 'waitpid' } keys %count;
     return
-         ( $count{'CORE::kill'} || 0 ) == 9
+         ( $count{'CORE::kill'} || 0 ) == 7
       && ( $count{waitpid} || 0 ) >= 2
       && ( $count{waitpid} || 0 ) <= 3;
 }
@@ -689,8 +689,8 @@ sub check_capture_identity_operations ($capture) {
         '_write_record($child->{ready_writer},"$worker\t$tree_owned\n")',
         'eval{_restore_signals($child->{signal_mask});1}',
         '_supervise_worker($worker,$child->{stop})',
-        '_write_record($child->{status_writer},"$status\t$cleanup_record\n")'
-      ) && count_fragment( $child, "CORE::kill'KILL',-\$\$" ) == 7;
+        '_write_record($child->{status_writer},"$status\t$cleanup_record\t$cleanup_retry\n")'
+      ) && count_fragment( $child, "CORE::kill'KILL',-\$\$" ) == 5;
     die 'unknown exact capture worker wait'
       unless in_order( $supervise, '{my($pid,$stop)=@_;', 'if($waited==$pid){', 'return($?,$stopping);',
         'my$sent=CORE::kill$signal,$pid;' );
@@ -739,11 +739,12 @@ sub check_capture_signal_paths ($capture) {
     my $stop = body( $capture, '_stop' );
     die 'unknown capture group stop'
       unless in_order(
-        $stop,                                                   '{my($capture)=@_;returnif$capture->{stopped};',
-        'if($capture->{tree_owned}&&!$capture->{worker_done}){', q!_write_record($capture->{stop_writer},"K\n")!,
-        '$capture->{stop_requested}=1;',                         'return;',
-        'my$target=_owned_group_target(',                        'returnif!defined$target;',
-        q{my$sent=$DELIVER->('KILL',$target);},                  'return;}'
+        $stop,                                           '{my($capture)=@_;returnif$capture->{stopped};',
+        'if(',                                           'if(!$capture->{stop_requested}){',
+        q!_write_record($capture->{stop_writer},"K\n")!, '$capture->{stop_requested}=1;',
+        '"request capture tree stop: $!";',              'return;}',
+        'my$target=_owned_group_target(',                'returnif!defined$target;',
+        q{my$sent=$DELIVER->('KILL',$target);},          'return;}'
       )
       && $stop =~ /_owned_group_target\(\@\{\$capture\}\{qw\(pid\s+owned\s+reaped\)\}\)/
       && count_fragment( $stop, '$DELIVER->' ) == 1;
@@ -780,16 +781,21 @@ sub check_capture_signal_paths ($capture) {
     my $supervisor_delivers = in_order( $supervise, 'my$signal=', 'my$sent=CORE::kill$signal,$pid;' )
       && count_fragment( $supervise, 'CORE::kill$signal,$pid' ) == 1;
     my $tree_channel = in_order(
-        $stop,
-        'if($capture->{tree_owned}&&!$capture->{worker_done}){',
+        $stop, 'if(',
         q!_write_record($capture->{stop_writer},"K\n")!,
         '$capture->{stop_requested}=1;',
         'return;', 'my$target=_owned_group_target('
     );
+    my $forced_stop_release =
+      count_fragment( $stop, 'if($capture->{tree_owned}&&!$capture->{descendants_drained}){' ) == 1
+      && in_order( $stop, 'if($capture->{tree_owned}&&!$capture->{descendants_drained}){',
+        'return;}', 'my$target=_owned_group_target(' )
+      && index( $stop, '$capture->{worker_done}' ) < 0;
     return (
         $keeps_token, $startup_retry, $startup_deadline,
         $tree_channel                                ? 1 : 0,
-        $root_signal_channel && $supervisor_delivers ? 1 : 0
+        $root_signal_channel && $supervisor_delivers ? 1 : 0,
+        $forced_stop_release                         ? 1 : 0
     );
 }
 
@@ -799,7 +805,7 @@ sub check_active_capture_cleanup ($capture) {
       unless in_order(
         $entry, 'my$capture=_start(\%arg);',
         '$result=_finish($capture,\%arg);',
-        'delete$ACTIVE{$capture->{pid}}if$capture->{reaped};',
+        'delete$ACTIVE{$capture->{pid}}if_active_releasable($capture);',
         'die$errorif!$finished;', 'return$result;}'
       );
 
@@ -814,18 +820,23 @@ sub check_active_capture_cleanup ($capture) {
         'eval{$stop->(',                                          '_close_capture(',
         'formy$active(@active){',                                 'my($pid,$capture)=@{$active};',
         'if(!$capture->{reaped}){',                               'my$waited=eval{',
-        'delete$ACTIVE{$pid}if$capture->{reaped};',               'return;}'
+        'delete$ACTIVE{$pid}',                                    'return;}'
       ) && count_fragment( $cleanup, '$stop->' ) == 1;
     die 'unknown active capture exit hook'
       if index( compact($capture), 'END{my$status=$?;_cleanup_active();$?=$status;}' ) < 0;
     my $shares_reap_deadline = in_order(
-        $cleanup, 'my$deadline=_now()+$CLEANUP_TIMEOUT;',
-        'formy$active(@active){',
-        'my$waited=eval{_reap_until($capture,$deadline);1};',
-        'delete$ACTIVE{$pid}if$capture->{reaped};'
+        $cleanup,                 'my$deadline=_now()+$CLEANUP_TIMEOUT;',
+        'formy$active(@active){', 'my$waited=eval{_reap_until($capture,$deadline);1};',
+        'delete$ACTIVE{$pid}'
     ) ? 1 : 0;
     my $shares_stop_deadline = count_fragment( $cleanup, '$stop->($capture,$deadline)' ) == 1 ? 1 : 0;
-    return ( $shares_reap_deadline, $shares_stop_deadline );
+    my $release              = body( $capture, '_active_releasable' );
+    my $released_custody =
+      $release eq
+      '{my($capture)=@_;return$capture->{reaped}&&(!$capture->{tree_owned}||$capture->{descendants_drained});}'
+      && count_fragment( compact($capture), 'delete$ACTIVE{' ) == 3
+      && count_fragment( compact($capture), 'if_active_releasable($capture);' ) == 3;
+    return ( $shares_reap_deadline, $shares_stop_deadline, $released_custody ? 1 : 0 );
 }
 
 sub capture_control_reader_rule ($capture) {
@@ -836,12 +847,11 @@ sub capture_control_reader_rule ($capture) {
     return in_order(
         $supervisor,
         '_supervise_worker($worker,$child->{stop})',
-        '$descendant_cleanup_signals=reap_descendants_until(_now()+$CLEANUP_TIMEOUT)',
-        '_write_record($child->{status_writer},"$status\t$cleanup_record\n")'
+        '_write_record($child->{status_writer},"$status\t$cleanup_record\t$cleanup_retry\n")'
     ) ? 1 : 0;
 }
 
-sub capture_supervisor_rules ($capture) {
+sub capture_worker_lifetime_rules ($capture) {
     my $supervisor = body( $capture, '_become_supervisor' );
     my $supervise  = body( $capture, '_supervise_worker' );
     my $worker_wait =
@@ -849,27 +859,14 @@ sub capture_supervisor_rules ($capture) {
       && in_order(
         $supervisor,
         '_supervise_worker($worker,$child->{stop})',
-        '_write_record($child->{status_writer},"$status\t$cleanup_record\n")'
+        '_write_record($child->{status_writer},"$status\t$cleanup_record\t$cleanup_retry\n")'
       );
     my $holds_token = in_order(
         $supervisor,
-        '_write_record($child->{status_writer},"$status\t$cleanup_record\n")',
+        '_write_record($child->{status_writer},"$status\t$cleanup_record\t$cleanup_retry\n")',
         'close$child->{status_writer}',
         'POSIX::_exit(0)if$stopping;', 'POSIX::pause()while1;'
     );
-    my $adopts_before_fork = in_order( $supervisor, 'my$tree_owned=adopt_descendants();', 'my$worker=fork;' );
-    my $tree_cleanup_unconditional =
-      count_fragment( $supervisor,
-        '$descendant_cleanup_signals=reap_descendants_until(_now()+$CLEANUP_TIMEOUT)if$tree_owned;' ) == 1;
-    my $status_after_tree = in_order(
-        $supervisor,
-        '_supervise_worker($worker,$child->{stop})',
-        '$descendant_cleanup_signals=reap_descendants_until(_now()+$CLEANUP_TIMEOUT)',
-        '_write_record($child->{status_writer},"$status\t$cleanup_record\n")'
-    );
-    my $control_reader_covers_cleanup = capture_control_reader_rule($capture);
-
-    my $status       = body( $capture, '_capture_status' );
     my $drain        = body( $capture, '_drain' );
     my $drain_handle = body( $capture, '_drain_handle' );
     die 'unknown worker status capture'
@@ -893,7 +890,7 @@ sub capture_supervisor_rules ($capture) {
     my $begin        = body( $capture, '_begin_cleanup' );
     my $worker_stops = in_order(
         $drain_handle,
-        '$control->{complete}->($state->{worker_status},$state->{descendant_cleanup_signals});',
+        '$control->{complete}->($state->{worker_status},$state->{descendant_cleanup_signals},$state->{descendant_cleanup_retry});',
         '_begin_cleanup($state,$control);'
     ) && in_order( $begin, '$control->{stop}->();', '$control->{cleanup_deadline}=', '$state->{cleanup_deadline}=' );
 
@@ -924,39 +921,97 @@ sub capture_supervisor_rules ($capture) {
       && $drain_at >= 0
       && $reap_at > $drain_at
       && index( $finish, '_wait_child($capture->{pid})' ) < 0;
-    my $cleanup_signals_preserved = in_order(
-        $supervisor,
-        '$descendant_cleanup_signals=reap_descendants_until(_now()+$CLEANUP_TIMEOUT)',
-        'my$cleanup_record=defined$descendant_cleanup_signals?$descendant_cleanup_signals:',
-        '_write_record($child->{status_writer},"$status\t$cleanup_record\n")'
-      )
-      && in_order(
-        $status,
-        'my($status,$cleanup)=$state->{status_bytes}=~',
-        'my$tree_owned=$state->{tree_owned};',
-        '$state->{worker_status}=0+$status;',
-        '$state->{descendant_cleanup_signals}=$cleanupeq',
-      )
-      && in_order(
-        $finish,
-        'tree_owned=>$capture->{tree_owned},',
-        '($capture->{worker_status},$capture->{descendant_cleanup_signals})=@_;',
-        'if($capture->{tree_owned}&&!defined$capture->{worker_status}){',
-        'descendant_cleanup_signals=>$capture->{descendant_cleanup_signals},'
-      );
 
     return (
-        'def workerStatusAfterExactWait : Bool := ' .           ( $worker_wait                   ? 'true' : 'false' ),
-        'def supervisorHoldsLifetimeToken : Bool := ' .         ( $holds_token                   ? 'true' : 'false' ),
-        'def workerStatusIndependentOfOutput : Bool := ' .      ( $status_independent            ? 'true' : 'false' ),
-        'def workerStatusStopsGroup : Bool := ' .               ( $worker_stops                  ? 'true' : 'false' ),
-        'def supervisorReapedAfterGroupStop : Bool := ' .       ( $reaps_after_stop              ? 'true' : 'false' ),
-        'def finishSharesDeadline : Bool := ' .                 ( $finish_shares_deadline        ? 'true' : 'false' ),
-        'def subreaperRegisteredBeforeWorkerFork : Bool := ' .  ( $adopts_before_fork            ? 'true' : 'false' ),
-        'def treeCleanupCannotBeBypassed : Bool := ' .          ( $tree_cleanup_unconditional    ? 'true' : 'false' ),
-        'def statusPublishedAfterDescendantDrain : Bool := ' .  ( $status_after_tree             ? 'true' : 'false' ),
-        'def descendantCleanupSignalsPreserved : Bool := ' .    ( $cleanup_signals_preserved     ? 'true' : 'false' ),
-        'def controlReaderCoversDescendantCleanup : Bool := ' . ( $control_reader_covers_cleanup ? 'true' : 'false' ),
+        'def workerStatusAfterExactWait : Bool := ' .      ( $worker_wait            ? 'true' : 'false' ),
+        'def supervisorHoldsLifetimeToken : Bool := ' .    ( $holds_token            ? 'true' : 'false' ),
+        'def workerStatusIndependentOfOutput : Bool := ' . ( $status_independent     ? 'true' : 'false' ),
+        'def workerStatusStopsGroup : Bool := ' .          ( $worker_stops           ? 'true' : 'false' ),
+        'def supervisorReapedAfterGroupStop : Bool := ' .  ( $reaps_after_stop       ? 'true' : 'false' ),
+        'def finishSharesDeadline : Bool := ' .            ( $finish_shares_deadline ? 'true' : 'false' ),
+    );
+}
+
+sub capture_status_decode_rules ($capture) {
+    my $decode             = body( $capture, '_decode_status_record' );
+    my $numeric_preserved  = count_fragment( $decode, ':0+$cleanup,$retry);' ) == 1;
+    my $unknown_preserved  = count_fragment( $decode, "\$cleanupeq'U'?undef:" ) == 1;
+    my $verified_unknown   = count_fragment( $decode, "\$tree_owned&&(\$cleanupeq'U'||" ) == 1;
+    my $unverified_numeric = count_fragment( $decode, "!\$tree_owned&&(\$cleanupne'U'||\$retryne'N')" ) == 1;
+    my $rejects_oversized  = count_fragment( $decode, '$cleanup>POSIX::INT_MAX()' ) == 1;
+    my $range_uses_intmax  = $decode =~ /\$cleanup(?:==|!=|<=|>=|<|>)POSIX::INT_MAX\(\)/;
+    return (
+        'def cleanupCountPreservedAfterParse : Bool := ' . ( $numeric_preserved  ? 'true' : 'false' ),
+        'def unknownCleanupParsedAsUndef : Bool := ' .     ( $unknown_preserved  ? 'true' : 'false' ),
+        'def verifiedCustodyRejectsUnknown : Bool := ' .   ( $verified_unknown   ? 'true' : 'false' ),
+        'def unverifiedCustodyRejectsNumeric : Bool := ' . ( $unverified_numeric ? 'true' : 'false' ),
+        'def cleanupParserRejectsOversized : Bool := ' .   ( $rejects_oversized  ? 'true' : 'false' ),
+        'def cleanupRangeUsesIntMax : Bool := ' .          ( $range_uses_intmax  ? 'true' : 'false' ),
+    );
+}
+
+sub capture_descendant_guardian_rules ($capture) {
+    my $supervisor         = body( $capture, '_become_supervisor' );
+    my $drain              = body( $capture, '_drain_descendants' );
+    my $status             = body( $capture, '_capture_status' );
+    my $finish             = body( $capture, '_finish' );
+    my $adopts_before_fork = in_order( $supervisor, 'my$tree_owned=adopt_descendants();', 'my$worker=fork;' );
+    my $tree_cleanup       = count_fragment( $supervisor, '_drain_descendants($tree_owned,' ) == 1;
+    my $status_after_tree  = in_order( $supervisor, '_supervise_worker($worker,$child->{stop})',
+        '_drain_descendants(', '_write_record($child->{status_writer},"$status\t$cleanup_record\t$cleanup_retry\n")' )
+      && count_fragment( $supervisor, '_write_record($child->{status_writer},' ) == 1;
+    my $count_after_reap = in_order( $drain, 'my$signals=0;', '$signals=reap_descendants_until(',
+        '\\$signals);', 'return($signals,$retry)if$drained;' )
+      && count_fragment( $drain, '$signals=' ) == 2;
+    my $retries = in_order(
+        $drain, 'while(1){', 'my$drained=eval{',
+        'return($signals,$retry)if$drained;',
+        '$retry=_cleanup_retry_code($@)if$retryeq\'N\';',
+        'Time::HiRes::sleep(0.005);'
+    );
+    my $keeps_custody = $retries && index( $drain, 'POSIX::_exit' ) < 0;
+    my $unknown_encoded =
+      count_fragment( $supervisor, "defined\$descendant_cleanup_signals?\$descendant_cleanup_signals:'U'" ) == 1;
+    my $before_result = in_order(
+        $finish,
+        'complete=>sub{($capture->{worker_status},$capture->{descendant_cleanup_signals},$capture->{descendant_cleanup_retry})=@_;',
+        '$capture->{worker_done}=1;',
+        'descendant_cleanup_signals=>$capture->{descendant_cleanup_signals},'
+    );
+    my $release_after_drain = $status_after_tree
+      && in_order(
+        $status,
+        '$state->{status_bytes}.=$chunk;',
+        'my$started=delete$state->{status_started};',
+        '$started->()if$started;', '_decode_status_record('
+      )
+      && count_fragment( $finish, 'status_started=>sub{$capture->{descendants_drained}=1}' ) == 1;
+    my $supervision_keeps_custody = in_order(
+        $supervisor,
+        "CORE::kill'KILL',-\$\$if!\$supervised&&!\$tree_owned;",
+        '_drain_descendants($tree_owned,'
+    );
+    return (
+        'def subreaperRegisteredBeforeWorkerFork : Bool := ' . ( $adopts_before_fork        ? 'true' : 'false' ),
+        'def treeCleanupCannotBeBypassed : Bool := ' .         ( $tree_cleanup              ? 'true' : 'false' ),
+        'def statusPublishedAfterDescendantDrain : Bool := ' . ( $status_after_tree         ? 'true' : 'false' ),
+        'def cleanupCountPreservedAfterReap : Bool := ' .      ( $count_after_reap          ? 'true' : 'false' ),
+        'def cleanupCountPreservedBeforeResult : Bool := ' .   ( $before_result             ? 'true' : 'false' ),
+        'def unverifiedCleanupEncodedUnknown : Bool := ' .     ( $unknown_encoded           ? 'true' : 'false' ),
+        'def guardianRetriesAfterCleanupFailure : Bool := ' .  ( $retries                   ? 'true' : 'false' ),
+        'def guardianRetainsCustodyAcrossRetry : Bool := ' .   ( $keeps_custody             ? 'true' : 'false' ),
+        'def statusReleaseFollowsDescendantDrain : Bool := ' . ( $release_after_drain       ? 'true' : 'false' ),
+        'def supervisionFailureRetainsCustody : Bool := ' .    ( $supervision_keeps_custody ? 'true' : 'false' ),
+    );
+}
+
+sub capture_supervisor_rules ($capture) {
+    my $control_reader = capture_control_reader_rule($capture);
+    return (
+        capture_worker_lifetime_rules($capture),
+        capture_status_decode_rules($capture),
+        capture_descendant_guardian_rules($capture),
+        'def controlReaderCoversDescendantCleanup : Bool := ' . ( $control_reader ? 'true' : 'false' ),
     );
 }
 
@@ -1025,7 +1080,7 @@ sub capture_tree_reap_deadline_rules ($tree) {
 sub capture_tree_signal_deadline_rule ($tree) {
     my $drain = body( $tree, 'reap_descendants_until' );
     return in_order( $drain, 'formy$pid(@$children){', '_remaining($deadline);', 'local$!=0;',
-        q!my$sent=CORE::kill'KILL',$pid;! ) ? 1 : 0;
+        q!my$sent=CORE::kill'KILL',! ) ? 1 : 0;
 }
 
 sub capture_tree_rules ($tree) {
@@ -1041,8 +1096,7 @@ sub capture_tree_rules ($tree) {
     my $exited      = body( $tree, '_reap_exited' );
     my $drain       = body( $tree, 'reap_descendants_until' );
     my $nonblocking = count_fragment( $exited, 'waitpid-1,POSIX::WNOHANG()' ) == 1;
-    my $no_children =
-         in_order( $exited, 'my$waited=waitpid-1,POSIX::WNOHANG();', 'return1if$waited<0&&$!==Errno::ECHILD();' )
+    my $no_children = in_order( $exited, 'my$waited=waitpid-1,', 'return1if$waited<0&&$!==Errno::ECHILD();' )
       && in_order( $drain, 'return$signalsif_reap_exited($deadline);', 'my$children=_children($deadline);' );
     my $direct_children = in_order( $drain, 'my$children=_children($deadline);',
         'formy$pid(@$children){', q!my$sent=CORE::kill'KILL',$pid;! )
@@ -1053,12 +1107,15 @@ sub capture_tree_rules ($tree) {
     my ( $reap_deadline, $eintr_deadline ) = capture_tree_reap_deadline_rules($tree);
     my $signal_deadline = capture_tree_signal_deadline_rule($tree);
     my $signals_counted = in_order(
-        $drain, 'my$signals=0;',
+        $drain,
+        'my$signals=defined$accumulator?${$accumulator}:0;',
         'return$signalsif_reap_exited($deadline);',
-        q!my$sent=CORE::kill'KILL',$pid;!,
+        q!my$sent=CORE::kill'KILL',!,
         'die"stop captured descendant $pid: $!\n"if!$sent&&$!!=Errno::ESRCH();',
-        '++$signalsif$sent;'
-    ) && count_fragment( $drain, '++$signalsif$sent;' ) == 1;
+        'if($sent){',
+        '++$signals;',
+        '${$accumulator}=$signalsifdefined$accumulator;'
+    ) && count_fragment( $drain, '++$signals;' ) == 1;
     my @operations = sort map { $_->content } process_calls($tree);
     die 'unverified bounded descendant process call: ' . join( q{ }, @operations )
       unless join( q{ }, @operations ) eq join( q{ }, 'CORE::kill', ('syscall') x 3, 'waitpid' );
@@ -1083,9 +1140,10 @@ sub capture_process_rules ( $capture, $tree ) {
     my ( $startup, $startup_target_deadline )  = capture_startup_target_rule($capture);
     my @lifecycle = capture_startup_lifecycle_rules($capture);
     my ( $reap_nonblocking, $reap_monotonic, $reap_interrupt_deadline ) = check_capture_identity_operations($capture);
-    my ( $keeps_token, $startup_retry, $startup_stop_deadline, $tree_channel, $root_signal_channel ) =
-      check_capture_signal_paths($capture);
-    my ( $active_reap_deadline, $active_stop_deadline ) = check_active_capture_cleanup($capture);
+    my ( $keeps_token, $startup_retry, $startup_stop_deadline, $tree_channel, $root_signal_channel,
+        $forced_stop_release )
+      = check_capture_signal_paths($capture);
+    my ( $active_reap_deadline, $active_stop_deadline, $active_release ) = check_active_capture_cleanup($capture);
     my @supervisor = capture_supervisor_rules($capture);
     my $abort_stop_deadline =
       grep { $_ eq 'def startupStopSharesDeadline : Bool := true' } @lifecycle;
@@ -1109,16 +1167,18 @@ sub capture_process_rules ( $capture, $tree ) {
         @lifecycle,
         @supervisor,
         capture_tree_rules($tree),
-        'def treeStopUsesSupervisorChannel : Bool := ' .     ( $tree_channel                 ? 'true' : 'false' ),
-        'def groupStopKeepsSupervisorToken : Bool := ' .     ( $keeps_token                  ? 'true' : 'false' ),
-        'def reapUsesNonblockingWait : Bool := ' .           ( $reap_nonblocking             ? 'true' : 'false' ),
-        'def reapUsesMonotonicDeadline : Bool := ' .         ( $reap_monotonic               ? 'true' : 'false' ),
-        'def activeCleanupSharesDeadline : Bool := ' .       ( $active_shares_deadline       ? 'true' : 'false' ),
-        'def operationPhasesShareDeadline : Bool := ' .      ( $operation_deadline           ? 'true' : 'false' ),
-        'def startupStopRetriesDeliveryFailure : Bool := ' . ( $startup_retry                ? 'true' : 'false' ),
-        'def reapChecksDeadlineAfterInterrupt : Bool := ' .  ( $reap_interrupt_deadline      ? 'true' : 'false' ),
-        'def startupObservationChecksDeadline : Bool := ' .  ( $startup_observation_deadline ? 'true' : 'false' ),
-        'def rootSignalsUseSupervisorChannel : Bool := ' .   ( $root_signal_channel          ? 'true' : 'false' ),
+        'def treeStopUsesSupervisorChannel : Bool := ' .        ( $tree_channel                 ? 'true' : 'false' ),
+        'def groupStopKeepsSupervisorToken : Bool := ' .        ( $keeps_token                  ? 'true' : 'false' ),
+        'def reapUsesNonblockingWait : Bool := ' .              ( $reap_nonblocking             ? 'true' : 'false' ),
+        'def reapUsesMonotonicDeadline : Bool := ' .            ( $reap_monotonic               ? 'true' : 'false' ),
+        'def activeCleanupSharesDeadline : Bool := ' .          ( $active_shares_deadline       ? 'true' : 'false' ),
+        'def operationPhasesShareDeadline : Bool := ' .         ( $operation_deadline           ? 'true' : 'false' ),
+        'def startupStopRetriesDeliveryFailure : Bool := ' .    ( $startup_retry                ? 'true' : 'false' ),
+        'def reapChecksDeadlineAfterInterrupt : Bool := ' .     ( $reap_interrupt_deadline      ? 'true' : 'false' ),
+        'def startupObservationChecksDeadline : Bool := ' .     ( $startup_observation_deadline ? 'true' : 'false' ),
+        'def rootSignalsUseSupervisorChannel : Bool := ' .      ( $root_signal_channel          ? 'true' : 'false' ),
+        'def forcedStopRequiresReleasedCustody : Bool := ' .    ( $forced_stop_release          ? 'true' : 'false' ),
+        'def activeRemovalRequiresReleasedCustody : Bool := ' . ( $active_release               ? 'true' : 'false' ),
     );
 }
 

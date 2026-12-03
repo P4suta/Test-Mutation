@@ -411,9 +411,15 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
     like $capture_rules, qr/def guardianRetriesAfterCleanupFailure : Bool := true/,
       'the guardian retries transient cleanup failures';
     like $capture_rules, qr/def guardianRetainsCustodyAcrossRetry : Bool := true/,
-      'the same guardian retains custody and the count across retries';
+      'the same guardian retains custody across retries';
     like $capture_rules, qr/def statusReleaseFollowsDescendantDrain : Bool := true/,
       'the first status byte releases the parent only after descendant drain';
+    like $capture_rules, qr/def supervisionFailureRetainsCustody : Bool := true/,
+      'a failed supervisor loop keeps verified descendant custody';
+    like $capture_rules, qr/def forcedStopRequiresReleasedCustody : Bool := true/,
+      'the parent can force-stop a verified guardian only after release';
+    like $capture_rules, qr/def activeRemovalRequiresReleasedCustody : Bool := true/,
+      'active custody remains registered until release and reap';
     like $capture_rules, qr/def controlReaderCoversDescendantCleanup : Bool := true/,
       'the supervisor retains its control reader through descendant cleanup';
     like $capture_rules, qr/def rootSignalsUseSupervisorChannel : Bool := true/,
@@ -464,8 +470,9 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
             '_drain'
         ],
         [
-            '$control->{complete}
-              ->( $state->{worker_status}, $state->{descendant_cleanup_signals}, $state->{descendant_cleanup_retry} );',
+            '$control->{complete}'
+              . "\n              "
+              . '->( $state->{worker_status}, $state->{descendant_cleanup_signals}, $state->{descendant_cleanup_retry} );',
             '$state->{worker_status} = undef;',
             qr/workerStatusStopsGroup : Bool := false/,
             '_drain_handle'
@@ -550,8 +557,8 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
             '_become_supervisor'
         ],
         [
-            'my ( $descendant_cleanup_signals, $cleanup_retry ) = _drain_descendants($tree_owned);',
-            'my ( $descendant_cleanup_signals, $cleanup_retry ) = _drain_descendants(0);',
+            "_drain_descendants( \$tree_owned, \$supervised ? 'N' : 'X' )",
+            "_drain_descendants( 0, \$supervised ? 'N' : 'X' )",
             qr/treeCleanupCannotBeBypassed : Bool := false/,
             '_become_supervisor'
         ],
@@ -615,12 +622,23 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
       'removing one cleanup deadline reaches the formal rule';
 
     my $dropped_cleanup_report = $capture;
-    $dropped_cleanup_report =~
-      s/descendant_cleanup_signals => \$capture->\{descendant_cleanup_signals\}/descendant_cleanup_signals => 0/
+    $dropped_cleanup_report =~ s/descendant_cleanup_signals => \$capture->\{descendant_cleanup_signals\},//
       or die 'missing descendant cleanup report';
     like ProofRules::capture_lean( $dropped_cleanup_report, $tree ),
       qr/cleanupCountPreservedBeforeResult : Bool := false/,
-      'replacing the observed cleanup count reaches the formal rule';
+      'dropping the observed cleanup count reaches the formal rule';
+
+    my $early_status = $capture;
+    my $drain_call =
+      q!my ( $descendant_cleanup_signals, $cleanup_retry ) = _drain_descendants( $tree_owned, $supervised ? 'N' : 'X' );!;
+    my $early_publication  = q!_write_record( $child->{status_writer}, "$status\tU\tX\n" );!;
+    my $publication_offset = index $early_status, $drain_call;
+    die 'missing descendant cleanup drain' if $publication_offset < 0;
+    substr $early_status, $publication_offset, 0, "$early_publication\n    ";
+    like ProofRules::capture_lean( $early_status, $tree ), qr/statusPublishedAfterDescendantDrain : Bool := false/,
+      'an early status record reaches the publication-order rule';
+    like ProofRules::capture_lean( $early_status, $tree ), qr/statusReleaseFollowsDescendantDrain : Bool := false/,
+      'an early status record reaches the custody-release rule';
 
     for my $case (
         [
@@ -661,14 +679,14 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
         ],
         [
             q{$tree_owned  && ( $cleanup eq 'U' || $cleanup > POSIX::INT_MAX() )},
-            q{$tree_owned && $cleanup eq 'U'},
+            q{$tree_owned && ( $cleanup eq 'U' || $cleanup <= POSIX::INT_MAX() )},
             qr/cleanupParserRejectsOversized : Bool := false/,
             '_decode_status_record'
         ],
         [
             'reap_descendants_until( _now() + $CLEANUP_TIMEOUT, \$signals )',
             'reap_descendants_until( _now() + $CLEANUP_TIMEOUT )',
-            qr/guardianRetainsCustodyAcrossRetry : Bool := false/,
+            qr/cleanupCountPreservedAfterReap : Bool := false/,
             '_drain_descendants'
         ],
         [
@@ -724,10 +742,8 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
         [ '_remaining($deadline);', q{}, qr/descendantProcReadIterationChecksDeadline : Bool := false/, '_read_proc' ],
         [ '_remaining($deadline);', q{}, qr/descendantPidValidationChecksDeadline : Bool := false/,     '_children' ],
         [
-            '++$signals;',
-            '$signals += 0;',
-            qr/descendantCleanupSignalsCounted : Bool := false/,
-            'reap_descendants_until'
+            '++$signals;',                                       '$signals += 0;',
+            qr/descendantCleanupSignalsCounted : Bool := false/, 'reap_descendants_until'
         ],
         [
             '_remaining($deadline);',                                    q{},
@@ -740,6 +756,11 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
         like ProofRules::capture_lean( $capture, $changed ), $model,
           'a changed descendant decision reaches the formal rule';
     }
+
+    my $blocking_descendant_wait = $alter_tree->( '_reap_exited', 'waitpid -1, POSIX::WNOHANG()', 'waitpid -1, 0' );
+    like ProofRules::capture_lean( $capture, $blocking_descendant_wait ),
+      qr/descendantDrainWaitsForNoChildren : Bool := true/,
+      'a blocking wait retains the independent ECHILD observation rule';
 
     my $unbounded_eintr = $alter_tree->(
         '_reap_exited',
@@ -1399,7 +1420,7 @@ subtest 'proofs have independent generated inputs' => sub {
           "$name remains separate from the other proof models";
     }
     for my $name (
-        qw(BoundedProcessCaptureRules AliasedCaptureObserverSnapshot UnboundedDescendantReapIteration UnboundedDescendantEintrRetry UnboundedDescendantProcRead UnboundedDescendantPidValidation UnboundedDescendantSignalIteration UncountedDescendantCleanupSignal DroppedDescendantCleanupSignalReport OverRetainedCaptureRead GrowingCaptureBudget MissedCaptureOverflow RepeatedCaptureSignal UnrearmedCaptureSignal MisplacedCaptureSignalRearm PositiveCaptureGroup UnconfirmedCaptureGroup ReapedCaptureGroup ObservedExitAsActiveCapture LateCaptureRegistration StartupConfirmedChild StartupUnconfirmedGroup UnreapedStartupFailure PrematureSupervisorObservation MissingWorkerStatusStop MissingWorkerStatusChannel PrematureSupervisorReap UnwaitedWorkerStatus ReleasedSupervisorToken WallClockCaptureDeadline UnboundedCaptureCleanup UnboundedOwnershipHandshake BlockingCaptureReap IndependentStartupReapDeadline IndependentFinishReapDeadline IndependentActiveReapDeadline RegeneratedCapturePhaseDeadline ClosedControlAfterWorkerWait ParentDirectWorkerSignal LatchedFailedStartupStop EarlyEintrReapRetry UnboundedStartupObservation ReleasedWorkerBeforeOwnership MissingCaptureSubreaper BypassedDescendantCleanup StatusBeforeDescendantDrain GroupTargetedDescendantCleanup IncompleteDescendantDrain BlockingDescendantDrain WallClockDescendantDrain UnconfirmedCaptureSubreaper BoundedWindowsProcessCaptureRules OverRetainedWindowsRead GrowingWindowsBudget WallClockWindowsDeadline MissedWindowsOverflowEnd MissedWindowsDeadlineEnd MissedWindowsRootExitEnd UnboundedWindowsStreamCleanup RootOnlyWindowsJobStop MissingExtendedStartupInfo RetrylessWindowsJobStop MissingWindowsCompletionEvent UnboundedWindowsCallbackWait BlockingWindowsOverlappedObservation UnboundedWindowsEventWait PerStreamWindowsReleaseDeadline FreedFailedWindowsUnregister FreedFailedWindowsStreamQuiesce MissingWindowsCaptureSuccessRelease MissingWindowsCaptureFailureRelease ReplacedWindowsCapturePrimaryFailure ClosedPendingWindowsUnregisterEvent ClosedEarlyWindowsUnregisterEvent UnreportedWindowsNativeRelease IgnoredWindowsStopReleaseFailure IgnoredWindowsUnregisterReleaseFailure IgnoredWindowsStreamReleaseFailure ClearedWindowsPointerBeforeRelease UnconditionallyClearedWindowsPointer DroppedDeferredWindowsOwner DroppedDeferredWindowsRetry MissingDeferredWindowsRetryBoundary DuplicateDeferredWindowsOwner ResetDeferredWindowsOwner DroppedDeferredWindowsQueueHead ClobberedWindowsCleanupWarningException InterruptedWindowsCaptureFailure MissingNewPortDeferredRetry MissingLaunchDeferredRetry MissingPortDestroyDeferredRetry UnreachableNewPortDeferredRetry UnreachableLaunchDeferredRetry UnreachablePortDestroyDeferredRetry DroppedWindowsProcessPortOwner BreakawayWindowsJob)
+        qw(BoundedProcessCaptureRules AliasedCaptureObserverSnapshot UnboundedDescendantReapIteration UnboundedDescendantEintrRetry UnboundedDescendantProcRead UnboundedDescendantPidValidation UnboundedDescendantSignalIteration UncountedDescendantCleanupSignal DroppedDescendantCleanupSignalReport ResetCleanupCountAfterReap ResetCleanupCountAfterParse ResetCleanupCountBeforeResult EncodedUnverifiedCleanupAsZero ParsedUnknownCleanupAsZero AcceptedUnknownWithVerifiedCustody AcceptedNumericWithoutVerifiedCustody AcceptedOversizedCleanupRecord DroppedDescendantCleanupAccumulator SingleAttemptDescendantCleanup CleanupFailureExitsGuardian PrematureGroupStopBeforeRelease PrematureActiveRemoval OverRetainedCaptureRead GrowingCaptureBudget MissedCaptureOverflow RepeatedCaptureSignal UnrearmedCaptureSignal MisplacedCaptureSignalRearm PositiveCaptureGroup UnconfirmedCaptureGroup ReapedCaptureGroup ObservedExitAsActiveCapture LateCaptureRegistration StartupConfirmedChild StartupUnconfirmedGroup UnreapedStartupFailure PrematureSupervisorObservation MissingWorkerStatusStop MissingWorkerStatusChannel PrematureSupervisorReap UnwaitedWorkerStatus ReleasedSupervisorToken WallClockCaptureDeadline UnboundedCaptureCleanup UnboundedOwnershipHandshake BlockingCaptureReap IndependentStartupReapDeadline IndependentFinishReapDeadline IndependentActiveReapDeadline RegeneratedCapturePhaseDeadline ClosedControlAfterWorkerWait ParentDirectWorkerSignal LatchedFailedStartupStop EarlyEintrReapRetry UnboundedStartupObservation ReleasedWorkerBeforeOwnership MissingCaptureSubreaper BypassedDescendantCleanup StatusBeforeDescendantDrain GroupTargetedDescendantCleanup IncompleteDescendantDrain BlockingDescendantDrain WallClockDescendantDrain UnconfirmedCaptureSubreaper BoundedWindowsProcessCaptureRules OverRetainedWindowsRead GrowingWindowsBudget WallClockWindowsDeadline MissedWindowsOverflowEnd MissedWindowsDeadlineEnd MissedWindowsRootExitEnd UnboundedWindowsStreamCleanup RootOnlyWindowsJobStop MissingExtendedStartupInfo RetrylessWindowsJobStop MissingWindowsCompletionEvent UnboundedWindowsCallbackWait BlockingWindowsOverlappedObservation UnboundedWindowsEventWait PerStreamWindowsReleaseDeadline FreedFailedWindowsUnregister FreedFailedWindowsStreamQuiesce MissingWindowsCaptureSuccessRelease MissingWindowsCaptureFailureRelease ReplacedWindowsCapturePrimaryFailure ClosedPendingWindowsUnregisterEvent ClosedEarlyWindowsUnregisterEvent UnreportedWindowsNativeRelease IgnoredWindowsStopReleaseFailure IgnoredWindowsUnregisterReleaseFailure IgnoredWindowsStreamReleaseFailure ClearedWindowsPointerBeforeRelease UnconditionallyClearedWindowsPointer DroppedDeferredWindowsOwner DroppedDeferredWindowsRetry MissingDeferredWindowsRetryBoundary DuplicateDeferredWindowsOwner ResetDeferredWindowsOwner DroppedDeferredWindowsQueueHead ClobberedWindowsCleanupWarningException InterruptedWindowsCaptureFailure MissingNewPortDeferredRetry MissingLaunchDeferredRetry MissingPortDestroyDeferredRetry UnreachableNewPortDeferredRetry UnreachableLaunchDeferredRetry UnreachablePortDestroyDeferredRetry DroppedWindowsProcessPortOwner BreakawayWindowsJob)
       )
     {
         my $path = "$directory/$name.lean";
