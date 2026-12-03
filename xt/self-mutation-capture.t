@@ -44,6 +44,10 @@ subtest 'the gate rejects unbounded capture around mutant-loaded subprocesses' =
       ), ['t/example.t:1 captures a child through an unbounded single pipe'],
       'a read loop has no cumulative byte bound';
     is violations(
+        "open my \$child, '-|', \$^X, 'child.pl' or die \$!;\nmy \$reader = \$child;\nwhile (sysread \$reader, my \$chunk, 8192) { \$all .= \$chunk }\n"
+      ), ['t/example.t:1 captures a child through an unbounded single pipe'],
+      'an aliased child pipe has no cumulative byte bound';
+    is violations(
         "open my \$output, q{-|}, 'ps', '-axo', 'pid=,command=', \$^X, 'child.pl' or die \$!; local \$/; readline \$output;\n"
       ), ['t/example.t:1 captures a child through an unbounded single pipe'],
       'an external probe prefix does not exempt an appended child';
