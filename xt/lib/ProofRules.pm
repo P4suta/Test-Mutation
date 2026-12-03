@@ -291,15 +291,41 @@ sub _native_preprocessor_path_is_resolved ($source) {
     return $source !~ /^\s*#/m;
 }
 
+sub _native_preprocessor_directives ($source) {
+    my $lex  = _native_lex($source);
+    my $mask = $lex->{mask};
+    my @directive;
+    while ( $mask =~ /^\h*#/mg ) {
+        my $hash = index $mask, '#', $-[0];
+        my $end  = index $mask, "\n", $hash;
+        $end = length($mask) if $end < 0;
+        my @token =
+          map { $_->{text} }
+          grep { $_->{start} >= $hash && $_->{start} < $end } @{ $lex->{tokens} };
+        push @directive, \@token;
+    }
+    return @directive;
+}
+
 sub _native_macro_declarations_match ( $source, @expected ) {
     my %expected = map { $_ => 1 } @expected;
     my %seen;
-    my $mask = _native_lex($source)->{mask};
-    while ( $mask =~ /^\h*#\h*(define|undef)\h+([A-Za-z_]\w*)\b/mg ) {
-        my ( $directive, $name ) = ( $1, $2 );
+    for my $token ( _native_preprocessor_directives($source) ) {
+        next unless @$token >= 3 && $token->[0] eq '#' && ( $token->[1] eq 'define' || $token->[1] eq 'undef' );
+        my ( $directive, $name ) = @$token[ 1, 2 ];
         return 0 if $directive ne 'define' || !$expected{$name} || ++$seen{$name} > 1;
     }
     return @expected == keys %seen && !grep { !$seen{$_} } @expected;
+}
+
+sub _native_macro_integer_value ( $source, $expected ) {
+    my @value;
+    for my $token ( _native_preprocessor_directives($source) ) {
+        next unless @$token == 4 && $token->[0] eq '#' && $token->[1] eq 'define' && $token->[2] eq $expected;
+        push @value, $token->[3] if $token->[3] =~ /\A\d+\z/;
+    }
+    return unless @value;
+    return $value[0];
 }
 
 sub _native_function_range ( $source, $signature ) {
@@ -1847,126 +1873,137 @@ sub windows_end_rules ($capture) {
 }
 
 sub windows_quiesce_rules ($job) {
-    my ($remaining) = $job =~ /staticDWORDtm_remaining\(ULONGLONGstarted\)\{(.*?)\}staticDWORDtm_stop_started/s;
+    my $remaining = _native_function_body( $job, 'tm_remaining(ULONGLONG started)' );
     die 'unknown Windows release deadline'
       unless defined $remaining
-      && in_order(
+      && _native_token_in_order(
         $remaining,
-        'ULONGLONGelapsed=GetTickCount64()-started;',
-        'returnelapsed>=TM_STOP_TIMEOUT_MILLISECONDS?0:TM_STOP_TIMEOUT_MILLISECONDS-(DWORD)elapsed;'
+        'ULONGLONG elapsed = GetTickCount64() - started;',
+        'return elapsed >= TM_STOP_TIMEOUT_MILLISECONDS ? 0 : TM_STOP_TIMEOUT_MILLISECONDS - (DWORD)elapsed;'
       );
-    my ($quiesce) =
-      $job =~ /staticDWORDtm_quiesce\(tm_stream\*stream,ULONGLONGstarted\)\{(.*)\}staticDWORDtm_unregister/s;
+    my $quiesce = _native_function_body( $job, 'tm_quiesce(tm_stream *stream, ULONGLONG started)' );
     die 'unknown Windows stream quiescence' unless defined $quiesce;
-    my ($stream_wait) = $quiesce =~ /WaitForSingleObject\(stream->read\.hEvent,(tm_remaining\(started\)|INFINITE)\)/;
-    my ($overlapped_wait) = $quiesce =~ /GetOverlappedResult\(stream->pipe,&stream->read,&size,(FALSE|TRUE)\)/;
+    my @stream_wait = grep { _native_token_contains( $quiesce, $_ ) } (
+        'WaitForSingleObject(stream->read.hEvent, tm_remaining(started))',
+        'WaitForSingleObject(stream->read.hEvent, INFINITE)'
+    );
+    my @overlapped_wait = grep { _native_token_contains( $quiesce, $_ ) } (
+        'GetOverlappedResult(stream->pipe, &stream->read, &size, FALSE)',
+        'GetOverlappedResult(stream->pipe, &stream->read, &size, TRUE)'
+    );
     die 'unknown Windows stream completion observation'
-      unless defined $stream_wait
-      && defined $overlapped_wait
-      && in_order(
-        $quiesce,                                                'if(!stream->pending)returnERROR_SUCCESS;',
-        'CancelIoEx(stream->pipe,&stream->read)',                'waited=WaitForSingleObject(',
-        'GetOverlappedResult(stream->pipe,&stream->read,&size,', 'stream->pending=FALSE;',
-        'returnERROR_SUCCESS;'
+      unless @stream_wait == 1
+      && @overlapped_wait == 1
+      && _native_token_in_order(
+        $quiesce,                                                   'if (!stream->pending) return ERROR_SUCCESS;',
+        'CancelIoEx(stream->pipe, &stream->read)',                  'waited = WaitForSingleObject(',
+        'GetOverlappedResult(stream->pipe, &stream->read, &size,', 'stream->pending = FALSE;',
+        'return ERROR_SUCCESS;'
       );
     return (
-        'def releaseObservationIsNonblocking : Bool := ' . ( $overlapped_wait eq 'FALSE' ? 'true' : 'false' ),
-        'def releaseStreamsWaitIsBounded : Bool := ' . ( $stream_wait eq 'tm_remaining(started)' ? 'true' : 'false' ),
+        'def releaseObservationIsNonblocking : Bool := '
+          . ( _native_token_contains( $overlapped_wait[0], 'FALSE' ) ? 'true' : 'false' ),
+        'def releaseStreamsWaitIsBounded : Bool := '
+          . ( _native_token_contains( $stream_wait[0], 'tm_remaining(started)' ) ? 'true' : 'false' ),
     );
 }
 
 sub windows_unregister_rules ($job) {
-    my ($unregister) =
-      $job =~ /staticDWORDtm_unregister\(tm_process\*process,ULONGLONGstarted\)\{(.*)\}staticDWORDtm_release_started/s;
+    my $unregister = _native_function_body( $job, 'tm_unregister(tm_process *process, ULONGLONG started)' );
     die 'unknown Windows callback quiescence' unless defined $unregister;
-    my ($unregister_target) =
-      $unregister =~ /UnregisterWaitEx\(process->root_wait,(process->unregister_event|INVALID_HANDLE_VALUE)\)/;
-    my ($callback_wait) =
-      $unregister =~ /WaitForSingleObject\(process->unregister_event,(tm_remaining\(started\)|INFINITE)\)/;
+    my @unregister_target = grep { _native_token_contains( $unregister, $_ ) } (
+        'UnregisterWaitEx(process->root_wait, process->unregister_event)',
+        'UnregisterWaitEx(process->root_wait, INVALID_HANDLE_VALUE)'
+    );
+    my @callback_wait = grep { _native_token_contains( $unregister, $_ ) } (
+        'WaitForSingleObject(process->unregister_event, tm_remaining(started))',
+        'WaitForSingleObject(process->unregister_event, INFINITE)'
+    );
     die 'unknown Windows callback completion observation'
-      unless defined $unregister_target
-      && defined $callback_wait
-      && in_order(
+      unless @unregister_target == 1
+      && @callback_wait == 1
+      && _native_token_in_order(
         $unregister,
-        'if(!process->unregister_event){',
-        'process->unregister_event=CreateEventW(NULL,TRUE,FALSE,NULL);',
-        'if(!process->unregister_event)returnGetLastError();',
-        'if(!UnregisterWaitEx(',
-        'if(error!=ERROR_IO_PENDING){',
-        'waited=WaitForSingleObject(',
+        'if (!process->unregister_event) {',
+        'process->unregister_event = CreateEventW(NULL, TRUE, FALSE, NULL);',
+        'if (!process->unregister_event) return GetLastError();',
+        'if (!UnregisterWaitEx(',
+        'if (error != ERROR_IO_PENDING) {',
+        'waited = WaitForSingleObject(',
         'tm_close(process->unregister_event);',
-        'process->unregister_event=NULL;',
-        'process->root_wait=NULL;',
-        'returnERROR_SUCCESS;'
+        'process->unregister_event = NULL;',
+        'process->root_wait = NULL;',
+        'return ERROR_SUCCESS;'
       );
-    my $event_survives = in_order(
+    my $event_survives = _native_token_in_order(
         $unregister,
-        'if(waited==WAIT_TIMEOUT)returnERROR_TIMEOUT;',
-        'if(waited!=WAIT_OBJECT_0)returnERROR_GEN_FAILURE;',
+        'if (waited == WAIT_TIMEOUT) return ERROR_TIMEOUT;',
+        'if (waited != WAIT_OBJECT_0) return ERROR_GEN_FAILURE;',
         'tm_close(process->unregister_event);'
-    ) && count_fragment( $unregister, 'tm_close(process->unregister_event);' ) == 2;
+    ) && _native_token_count( $unregister, 'tm_close(process->unregister_event);' ) == 2;
     return (
         'def releaseUnregisterUsesCompletionEvent : Bool := '
-          . ( $unregister_target eq 'process->unregister_event' ? 'true' : 'false' ),
+          . ( _native_token_contains( $unregister_target[0], 'process->unregister_event' ) ? 'true' : 'false' ),
         'def releaseCallbackWaitIsBounded : Bool := '
-          . ( $callback_wait eq 'tm_remaining(started)' ? 'true' : 'false' ),
+          . ( _native_token_contains( $callback_wait[0], 'tm_remaining(started)' ) ? 'true' : 'false' ),
         'def unregisterEventSurvivesIncompleteWait : Bool := ' . ( $event_survives ? 'true' : 'false' ),
     );
 }
 
 sub windows_release_rules ($job) {
-    my ($release) =
-      $job =~
-      /staticDWORDtm_release_started\(tm_process\*process,BOOL\*released,ULONGLONGstarted\)\{(.*?)\}staticDWORDtm_release/s;
-    my ($wrapper) =
-      $job =~ /staticDWORDtm_release\(tm_process\*process,BOOL\*released\)\{(.*?)\}staticvoidtm_defer_release/s;
+    my $release =
+      _native_function_body( $job, 'tm_release_started(tm_process *process, BOOL *released, ULONGLONG started)' );
+    my $wrapper = _native_function_body( $job, 'tm_release(tm_process *process, BOOL *released)' );
     die 'unknown Windows Job release' unless defined $release;
-    my ($stream_deadline) = $release =~ /current=tm_quiesce\(&process->streams\[i\],(started|GetTickCount64\(\))\);/;
+    my @stream_deadline = grep { _native_token_contains( $release, $_ ) } (
+        'current = tm_quiesce(&process->streams[i], started);',
+        'current = tm_quiesce(&process->streams[i], GetTickCount64());'
+    );
     die 'unknown Windows Job release'
       unless defined $wrapper
-      && defined $stream_deadline
-      && in_order(
+      && @stream_deadline == 1
+      && _native_token_in_order(
         $release,
-        'current=tm_stop_started(process,started);',
-        'current=tm_unregister(process,started);',
-        'current=tm_quiesce(&process->streams[i],',
-        'current=tm_release_handle(&process->job);'
+        'current = tm_stop_started(process, started);',
+        'current = tm_unregister(process, started);',
+        'current = tm_quiesce(&process->streams[i],',
+        'current = tm_release_handle(&process->job);'
       );
-    my $shares_deadline = in_order(
+    my $shares_deadline = _native_token_in_order(
         $release,
-        'current=tm_stop_started(process,started);',
-        'current=tm_unregister(process,started);',
-        'current=tm_quiesce(&process->streams[i],'
+        'current = tm_stop_started(process, started);',
+        'current = tm_unregister(process, started);',
+        'current = tm_quiesce(&process->streams[i],'
       )
-      && $stream_deadline eq 'started'
-      && count_fragment( $release, 'GetTickCount64()' ) == 0
-      && $wrapper eq 'returntm_release_started(process,released,GetTickCount64());';
-    my $retains_storage = in_order(
-        $release,                                     'current=tm_stop_started(process,started);',
-        'quiescent=FALSE;',                           'current=tm_unregister(process,started);',
-        'quiescent=FALSE;',                           'current=tm_quiesce(&process->streams[i],',
-        'quiescent=FALSE;',                           'if(!quiescent)returnerror;',
-        'current=tm_release_handle(&process->root);', 'if(!HeapFree(GetProcessHeap(),0,process))'
+      && _native_token_contains( $stream_deadline[0], 'started' )
+      && _native_token_count( $release, 'GetTickCount64()' ) == 0
+      && _native_tokens_equal( $wrapper, 'return tm_release_started(process, released, GetTickCount64());' );
+    my $retains_storage = _native_token_in_order(
+        $release,                                       'current = tm_stop_started(process, started);',
+        'quiescent = FALSE;',                           'current = tm_unregister(process, started);',
+        'quiescent = FALSE;',                           'current = tm_quiesce(&process->streams[i],',
+        'quiescent = FALSE;',                           'if (!quiescent) return error;',
+        'current = tm_release_handle(&process->root);', 'if (!HeapFree(GetProcessHeap(), 0, process))'
       )
-      && count_fragment( $release, 'quiescent=FALSE;' ) == 3
-      && count_fragment( $release,
-        'current=tm_stop_started(process,started);if(current){error=current;quiescent=FALSE;}' ) == 1
-      && count_fragment( $release, 'if(current){if(!error)error=current;quiescent=FALSE;}' ) == 2
-      && count_fragment( $release, 'HeapFree(GetProcessHeap(),0,process)' ) == 1;
-    my $reports_ownership = in_order(
+      && _native_token_count( $release, 'quiescent = FALSE;' ) == 3
+      && _native_token_count( $release,
+        'current = tm_stop_started(process, started); if (current) { error = current; quiescent = FALSE; }' ) == 1
+      && _native_token_count( $release, 'if (current) { if (!error) error = current; quiescent = FALSE; }' ) == 2
+      && _native_token_count( $release, 'HeapFree(GetProcessHeap(), 0, process)' ) == 1;
+    my $reports_ownership = _native_token_in_order(
         $release,
-        '*released=FALSE;',
-        'if(!process){*released=TRUE;returnERROR_SUCCESS;}',
-        'current=tm_release_handle(&process->root);',
-        'current=tm_release_handle(&process->job);',
-        'current=tm_release_handle(&process->port);',
-        'if(error)returnerror;',
-        'if(!HeapFree(GetProcessHeap(),0,process))returnGetLastError();',
-        '*released=TRUE;',
-        'returnerror;'
+        '*released = FALSE;',
+        'if (!process) { *released = TRUE; return ERROR_SUCCESS; }',
+        'current = tm_release_handle(&process->root);',
+        'current = tm_release_handle(&process->job);',
+        'current = tm_release_handle(&process->port);',
+        'if (error) return error;',
+        'if (!HeapFree(GetProcessHeap(), 0, process)) return GetLastError();',
+        '*released = TRUE;',
+        'return error;'
       )
-      && count_fragment( $release, 'tm_release_handle(' ) == 5
-      && count_fragment( $release, '*released=TRUE;' ) == 2;
+      && _native_token_count( $release, 'tm_release_handle(' ) == 5
+      && _native_token_count( $release, '*released = TRUE;' ) == 2;
     return (
         'def releaseSharesDeadline : Bool := ' .         ( $shares_deadline   ? 'true' : 'false' ),
         'def quiesceFailureRetainsStorage : Bool := ' .  ( $retains_storage   ? 'true' : 'false' ),
@@ -2118,7 +2155,7 @@ sub windows_deferred_release_rules ($job_source) {
          _native_preprocessor_path_is_resolved($defer_source)
       && _native_preprocessor_path_is_resolved($retry_source)
       && _native_macro_declarations_match( $job_source, qw(TM_STOP_TIMEOUT_MILLISECONDS TM_DEFERRED_RETRY_LIMIT) );
-    my ($batch_limit) = $job_source =~ /^\h*#\h*define\h+TM_DEFERRED_RETRY_LIMIT\h+(\d+)\h*$/m;
+    my $batch_limit = _native_macro_integer_value( $job_source, 'TM_DEFERRED_RETRY_LIMIT' );
     die 'unknown Windows deferred release owner'
       unless defined $defer_source && defined $retry_source && defined $batch_limit;
     my @guard = grep { _native_token_contains( $defer_source, $_ ) } (
@@ -2225,58 +2262,61 @@ sub windows_process_owner_rules ($xs) {
 
 sub windows_job_creation_rules ($job) {
     die 'unknown Windows Job assignment at creation'
-      unless count_fragment( $job, 'PROC_THREAD_ATTRIBUTE_JOB_LIST' ) == 1
-      && in_order(
+      unless _native_token_count( $job, 'PROC_THREAD_ATTRIBUTE_JOB_LIST' ) == 1
+      && _native_token_in_order(
         $job,
-        'limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;',
-        'SetInformationJobObject(process->job,JobObjectExtendedLimitInformation,&limits,sizeof(limits))',
-        'UpdateProcThreadAttribute(startup.lpAttributeList,0,PROC_THREAD_ATTRIBUTE_JOB_LIST,&process->job,sizeof(HANDLE),NULL,NULL)',
+        'limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;',
+        'SetInformationJobObject(process->job, JobObjectExtendedLimitInformation, &limits, sizeof(limits))',
+        'UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, &process->job, sizeof(HANDLE), NULL, NULL)',
         'CreateProcessW('
       );
-    my ($create_flags) = $job =~ /CreateProcessW\(application,command,NULL,NULL,TRUE,(.*?),environment,cwd,/;
-    die 'unknown Windows process creation flags' unless defined $create_flags;
-    my $extended           = index( $create_flags, 'EXTENDED_STARTUPINFO_PRESENT' ) >= 0;
-    my $breakaway_disabled = index( $create_flags, 'CREATE_BREAKAWAY_FROM_JOB' ) < 0;
+    die 'unknown Windows process creation flags'
+      unless _native_token_in_order( $job, 'CreateProcessW(application, command, NULL, NULL, TRUE,', 'environment, cwd,' );
+    my $extended           = _native_token_contains( $job, 'EXTENDED_STARTUPINFO_PRESENT' );
+    my $breakaway_disabled = !_native_token_contains( $job, 'CREATE_BREAKAWAY_FROM_JOB' );
     return ( $extended, $breakaway_disabled );
 }
 
 sub windows_job_stop_rules ($job) {
-    my ($stop) =
-      $job =~ /staticDWORDtm_stop_started\(tm_process\*process,ULONGLONGstarted\)\{(.*?)\}staticDWORDtm_stop\(/s;
-    my ($stop_wrapper) = $job =~ /staticDWORDtm_stop\(tm_process\*process\)\{(.*?)\}staticDWORDtm_quiesce/s;
+    my $stop         = _native_function_body( $job, 'tm_stop_started(tm_process *process, ULONGLONG started)' );
+    my $stop_wrapper = _native_function_body( $job, 'tm_stop(tm_process *process)' );
     die 'missing Windows whole-Job stop' unless defined $stop;
-    my ($active) = $stop =~ /if\((!?accounting\.ActiveProcesses)\)\{process->stopped=TRUE;returnERROR_SUCCESS;\}/;
-    my $waits_for_root = in_order(
+    my @active = grep { _native_token_contains( $stop, $_ ) } (
+        'if (!accounting.ActiveProcesses) { process->stopped = TRUE; return ERROR_SUCCESS; }',
+        'if (accounting.ActiveProcesses) { process->stopped = TRUE; return ERROR_SUCCESS; }'
+    );
+    my $waits_for_root = _native_token_in_order(
         $stop,
-        'waited=WaitForSingleObject(process->root,tm_remaining(started));',
-        'if(waited==WAIT_FAILED)returnGetLastError();',
-        'if(waited==WAIT_TIMEOUT)returnERROR_TIMEOUT;',
-        'if(waited!=WAIT_OBJECT_0)returnERROR_GEN_FAILURE;',
-        'if(!tm_remaining(started))returnERROR_TIMEOUT;'
+        'waited = WaitForSingleObject(process->root, tm_remaining(started));',
+        'if (waited == WAIT_FAILED) return GetLastError();',
+        'if (waited == WAIT_TIMEOUT) return ERROR_TIMEOUT;',
+        'if (waited != WAIT_OBJECT_0) return ERROR_GEN_FAILURE;',
+        'if (!tm_remaining(started)) return ERROR_TIMEOUT;'
       )
       && defined $stop_wrapper
-      && $stop_wrapper eq 'returntm_stop_started(process,GetTickCount64());';
+      && _native_tokens_equal( $stop_wrapper, 'return tm_stop_started(process, GetTickCount64());' );
     die 'unknown Windows whole-Job stop'
-      unless defined $active
-      && in_order(
+      unless @active == 1
+      && _native_token_in_order(
         $stop,
-        'TerminateJobObject(process->job,1)',
-        'WaitForSingleObject(process->root,tm_remaining(started))',
-        'QueryInformationJobObject(process->job,JobObjectBasicAccountingInformation,&accounting,sizeof(accounting),NULL)',
-        "if($active){process->stopped=TRUE;returnERROR_SUCCESS;}"
+        'TerminateJobObject(process->job, 1)',
+        'WaitForSingleObject(process->root, tm_remaining(started))',
+        'QueryInformationJobObject(process->job, JobObjectBasicAccountingInformation, &accounting, sizeof(accounting), NULL)',
+        $active[0]
       )
       && $waits_for_root;
-    my $active_retry = in_order(
+    my $active_retry = _native_token_in_order(
         $stop,
-        'QueryInformationJobObject(process->job,JobObjectBasicAccountingInformation,&accounting,sizeof(accounting),NULL)',
-        "if($active){process->stopped=TRUE;returnERROR_SUCCESS;}",
+        'QueryInformationJobObject(process->job, JobObjectBasicAccountingInformation, &accounting, sizeof(accounting), NULL)',
+        $active[0],
         'Sleep(1);'
     );
-    return ( $active, $waits_for_root, $active_retry );
+    my $zero_active = _native_token_contains( $active[0], '!accounting.ActiveProcesses' );
+    return ( $zero_active, $waits_for_root, $active_retry );
 }
 
 sub windows_native_rules ( $job_source, $xs_source ) {
-    my $job = native_compact($job_source);
+    my $job = $job_source;
     my ( $extended, $breakaway_disabled ) = windows_job_creation_rules($job);
     my ( $active, $waits_for_root, $active_retry ) = windows_job_stop_rules($job);
     my @release_rules = (
@@ -2295,8 +2335,7 @@ sub windows_native_rules ( $job_source, $xs_source ) {
         'def endJobCallsNativeStop : Bool := true',
         'def stopTerminatesJob : Bool := true',
         'def stopWaitsForRoot : Bool := ' . ( $waits_for_root ? 'true' : 'false' ),
-        'def stopWaitsForNoActiveProcesses : Bool := '
-          . ( $active eq '!accounting.ActiveProcesses' ? 'true' : 'false' ),
+        'def stopWaitsForNoActiveProcesses : Bool := ' .            ( $active                      ? 'true' : 'false' ),
         'def activeProcessesRetry : Bool := ' .                     ( $active_retry                ? 'true' : 'false' ),
         'def explicitReleaseKeepsPointerUntilReleased : Bool := ' . ( $explicit_keeps_pointer      ? 'true' : 'false' ),
         'def destructorDefersIncompleteRelease : Bool := ' .        ( $destructor_defers           ? 'true' : 'false' ),
