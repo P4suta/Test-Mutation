@@ -869,8 +869,18 @@ sub capture_guardian_release_rule ($capture) {
       )
       && count_fragment( $release, 'returnif!$read||$recordeq"K\n";' ) == 1
       && count_fragment( $release, 'return' ) == 2;
-    my $stopping = in_order( $supervise, 'my$signal=!$read||$recordeq"K\n"?\'KILL\':$RECORD_SIGNAL{$record};',
-        'if($signaleq\'KILL\'){', '$stopping=1;' );
+    my $stopping = in_order(
+        $supervise,
+        'my$stopping=0;',
+        'return($?,$stopping);',
+        'my$signal=!$read||$recordeq"K\n"?\'KILL\':$RECORD_SIGNAL{$record};',
+        'die"invalid capture control request\n"if!defined$signal;',
+        'if($signaleq\'KILL\'){',
+        '$stopping=1;'
+      )
+      && count_fragment( $supervise, '$stopping' ) == 3
+      && count_fragment( $supervise, 'my$stopping=0;' ) == 1
+      && count_fragment( $supervise, '$stopping=1;' ) == 1;
     my $waiting = in_order(
         $supervisor,
         '_write_record($child->{status_writer},"$status\t$cleanup_record\t$cleanup_retry\n")',
