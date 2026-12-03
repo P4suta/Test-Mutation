@@ -300,8 +300,11 @@ sub _retain_descendant_custody {
     my ( $status_writer, $stop, $release_requested ) = @_;
     close $status_writer;
     if ( !$release_requested ) {
-        my $released = eval { _await_supervisor_release($stop); 1 };
-        POSIX::pause() while !$released;
+        my $released = 0;
+        while ( !$released ) {
+            $released = eval { _await_supervisor_release($stop); 1 };
+            Time::HiRes::sleep(0.005) if !$released;
+        }
     }
     while (1) {
         my $drained = eval { _drain_descendants( 1, 'X' ); 1 };
