@@ -720,6 +720,10 @@ for my $case (
         UnreachableDeferredWindowsRetrySplice => 'if (retry) {',
         "if (FALSE)\n        if (retry) {", 'tm_retry_releases(void)'
     ],
+    [
+        MisplacedDeferredWindowsRetrySplice => 'if (retry) {',
+        "if (retry) {\n    }\n    if (TRUE) {", 'tm_retry_releases(void)'
+    ],
   )
 {
     my ( $name, $before, $after, $scope ) = @$case;

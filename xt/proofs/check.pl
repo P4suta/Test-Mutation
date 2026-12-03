@@ -423,6 +423,7 @@ for my $case (
     ],
     [ DroppedDeferredWindowsQueueHead => 'incompleteDeferredRetryRetainsOwner' ],
     [ UnreachableDeferredWindowsRetrySplice => 'incompleteDeferredRetryRetainsOwner' ],
+    [ MisplacedDeferredWindowsRetrySplice => 'incompleteDeferredRetryRetainsOwner' ],
     [
         ClobberedWindowsCleanupWarningException => 'cleanupWarningPreservesPrimaryException',
         'captureFailureReleasesNativeOwner', 'captureFailurePreservesPrimaryError'

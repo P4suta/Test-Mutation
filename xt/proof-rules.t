@@ -1311,6 +1311,13 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
       qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
       'an unreachable deferred retry splice reaches the formal rule';
 
+    my $misplaced_retry_splice = $native;
+    $misplaced_retry_splice =~ s/(if \(retry\) \{)/$1\n    }\n    if (TRUE) {/
+      or die 'missing deferred retry queue splice';
+    like ProofRules::windows_capture_lean( $capture, $misplaced_retry_splice, $xs ),
+      qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
+      'a retry splice outside its retry guard reaches the formal rule';
+
     my $clobbered_exception = $xs;
     $clobbered_exception =~ s/PerlIO_printf\(Perl_error_log,/warn(/
       or die 'missing nonthrowing cleanup diagnostic';
