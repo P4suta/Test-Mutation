@@ -734,7 +734,7 @@ PERL
             Test::Mutation::Runner::_next_test( $context, $job, $base );
             is $job->{starting_tree}, 'refreshed-root', 'the fresh job starts from the refreshed baseline root';
             {
-                local $context->{guard};
+                local $context->{guard} = undef;
                 Test::Mutation::Runner::_after_test(
                     $context, $base,
                     { payload => { job => $job, test => 't/detect.t' } },
