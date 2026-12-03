@@ -96,7 +96,7 @@ else retry; elseretry;
 1e+2 .5 0x1p-2
 NATIVE
     my $canonical =
-      'const char * message = "/* retained */ // retained" ; char marker = \'/\' ; int value = 1 ; '
+        'const char * message = "/* retained */ // retained" ; char marker = \'/\' ; int value = 1 ; '
       . 'L"wide" ; u8"utf8" ; U\'x\' ; ++ count ; + + count ; else retry ; elseretry ; 1e+2 .5 0x1p-2';
     is $canonicalize->($source), $canonical,
       'canonical tokens preserve comments as separators, literals, numbers, and longest punctuators';
@@ -107,10 +107,9 @@ NATIVE
       'two identifiers differ from one combined identifier';
     like dies { $canonicalize->("value\\\ncontinued") }, qr/line splicing/,
       'unsupported backslash-newline input fails closed';
-    like dies { $canonicalize->('??=define VALUE 1') }, qr/trigraph/,
-      'unsupported trigraph input fails closed';
+    like dies { $canonicalize->('??=define VALUE 1') }, qr/trigraph/, 'unsupported trigraph input fails closed';
 
-    my $lex = ProofRules->can('_native_lex') or die 'missing native lexer';
+    my $lex    = ProofRules->can('_native_lex') or die 'missing native lexer';
     my $tokens = $lex->('  alpha + beta')->{tokens};
     is [ map { [ @{$_}{qw(text start end)} ] } @$tokens ],
       [ [ 'alpha', 2, 7 ], [ '+', 8, 9 ], [ 'beta', 10, 14 ] ],
@@ -138,6 +137,9 @@ NATIVE
       'only source directives contribute macro declarations';
     is $integer->( $source, 'TM_DEFERRED_RETRY_LIMIT' ), 32,
       'comment and literal camouflage cannot replace the integer macro value';
+    my $duplicate = $source . "#define TM_DEFERRED_RETRY_LIMIT 0\n";
+    ok !defined $integer->( $duplicate, 'TM_DEFERRED_RETRY_LIMIT' ),
+      'a duplicate integer macro value fails closed';
 };
 
 subtest 'the checked rules reject changes to the production decisions' => sub {
