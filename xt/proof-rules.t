@@ -1574,13 +1574,12 @@ subtest 'proofs have independent generated inputs' => sub {
     like $checker, qr/DroppedDeferredWindowsRetry/,            'the checker retains failed deferred cleanup';
     like $checker, qr/DroppedDeferredWindowsRetryHead/,        'the checker retains the first failed deferred cleanup';
     like $checker, qr/UncountedDeferredWindowsBatch/,          'the checker enforces the deferred retry batch limit';
-    like $checker, qr/UnreachableDeferredWindowsBatchCount/,
-      'the checker rejects an unreachable deferred retry count';
-    like $checker, qr/ZeroDeferredWindowsBatchLimit/,          'the checker requires a positive deferred retry limit';
-    like $checker, qr/MissingDeferredWindowsRetryBoundary/,    'the checker requires deferred cleanup retry boundaries';
-    like $checker, qr/DuplicateDeferredWindowsOwner/,          'the checker rejects duplicate deferred ownership';
-    like $checker, qr/ResetDeferredWindowsOwner/,              'the checker rejects a reset deferred owner';
-    like $checker, qr/DroppedDeferredWindowsQueueHead/,        'the checker rejects a dropped deferred queue';
+    like $checker, qr/UnreachableDeferredWindowsBatchCount/, 'the checker rejects an unreachable deferred retry count';
+    like $checker, qr/ZeroDeferredWindowsBatchLimit/,        'the checker requires a positive deferred retry limit';
+    like $checker, qr/MissingDeferredWindowsRetryBoundary/,  'the checker requires deferred cleanup retry boundaries';
+    like $checker, qr/DuplicateDeferredWindowsOwner/,        'the checker rejects duplicate deferred ownership';
+    like $checker, qr/ResetDeferredWindowsOwner/,            'the checker rejects a reset deferred owner';
+    like $checker, qr/DroppedDeferredWindowsQueueHead/,      'the checker rejects a dropped deferred queue';
     like $checker, qr/ClobberedWindowsCleanupWarningException/,
       'the checker preserves an active exception across cleanup warnings';
     like $checker, qr/InterruptedWindowsCaptureFailure/, 'the checker rejects a throw before the primary failure';

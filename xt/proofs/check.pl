@@ -360,11 +360,11 @@ for my $case (
         'completedDeferredRetryReleasesOwner', 'deferredCleanupPreservesExclusiveOwnership',
         'processKeepsPortRetryBoundary'
     ],
-    [ DroppedDeferredWindowsRetry     => 'incompleteDeferredRetryRetainsOwner' ],
-    [ DroppedDeferredWindowsRetryHead => 'incompleteDeferredRetryRetainsOwner' ],
-    [ UncountedDeferredWindowsBatch   => 'deferredRetryLimitPlusOneLeavesOne' ],
+    [ DroppedDeferredWindowsRetry          => 'incompleteDeferredRetryRetainsOwner' ],
+    [ DroppedDeferredWindowsRetryHead      => 'incompleteDeferredRetryRetainsOwner' ],
+    [ UncountedDeferredWindowsBatch        => 'deferredRetryLimitPlusOneLeavesOne' ],
     [ UnreachableDeferredWindowsBatchCount => 'deferredRetryLimitPlusOneLeavesOne' ],
-    [ ZeroDeferredWindowsBatchLimit => 'deferredRetryLimitIsPositive' ],
+    [ ZeroDeferredWindowsBatchLimit        => 'deferredRetryLimitIsPositive' ],
     [
         MissingDeferredWindowsRetryBoundary => 'lifecycleBoundariesRetryDeferredCleanup',
         'processKeepsPortRetryBoundary'
