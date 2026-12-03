@@ -21,8 +21,8 @@ my $OBSERVES_DESCENDANT_CLEANUP =
   && $Config{archname} =~ /\A(?:x86_64|aarch64)-/;
 
 sub run_guardian_test_child ($body) {
-    eval { $body->(); 1 };
-    POSIX::_exit(126);
+    eval { $body->(); 1 } or POSIX::_exit(126);
+    return POSIX::_exit(126);
 }
 
 sub process_has_exited ($pid) {
@@ -694,9 +694,9 @@ subtest 'forked test child failures terminate before resuming Test2' => sub {
     my $status = $?;
     my $read   = sysread $resumed, my $event, 1;
     die "read child-boundary event: $!\n" if !defined $read;
-    is $waited, $child,      'the parent consumes the failed child lifetime token';
-    is $status, 126 << 8,    'the child boundary maps an exception to its reserved failure status';
-    is $read,   0,           'the failed child never resumes the surrounding Test2 flow';
+    is $waited, $child,   'the parent consumes the failed child lifetime token';
+    is $status, 126 << 8, 'the child boundary maps an exception to its reserved failure status';
+    is $read,   0,        'the failed child never resumes the surrounding Test2 flow';
     close $resumed or die "close child-boundary reader: $!\n";
 };
 
