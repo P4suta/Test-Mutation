@@ -2,7 +2,6 @@ package BoundedOutput;
 use v5.36;
 use Encode     ();
 use File::Spec ();
-use POSIX      ();
 use Symbol     ();
 use utf8       ();
 
@@ -15,9 +14,12 @@ sub new ( $class, %arg ) {
 }
 
 sub _handle ( $self, $stream ) {
+    my $backing = Symbol::gensym();
+    open $backing, '>', File::Spec->devnull or die "open null descriptor: $!\n";
     my $handle = Symbol::gensym();
-    open $handle, '>', File::Spec->devnull or die "open null descriptor: $!\n";
-    tie *{$handle}, __PACKAGE__, $self, $stream, fileno $handle;
+    my $sink   = q{};
+    open $handle, '>', \$sink or die "open tied stream: $!\n";
+    tie *{$handle}, __PACKAGE__, $self, $stream, $backing;
     return $handle;
 }
 
@@ -47,8 +49,8 @@ sub stderr ($self) {
     return $self->{content}{stderr};
 }
 
-sub TIEHANDLE ( $class, $capture, $stream, $descriptor ) {
-    return bless { capture => $capture, stream => $stream, descriptor => $descriptor }, $class;
+sub TIEHANDLE ( $class, $capture, $stream, $backing ) {
+    return bless { capture => $capture, stream => $stream, backing => $backing }, $class;
 }
 
 sub PRINT ( $self, @values ) {
@@ -81,14 +83,14 @@ sub BINMODE ( $self, $layer = undef ) {
 }
 
 sub FILENO ($self) {
-    return $self->{closed} ? undef : $self->{descriptor};
+    return $self->{closed} ? undef : fileno $self->{backing};
 }
 
 sub CLOSE ($self) {
     return 1 if $self->{closed};
     $self->{closed} = 1;
-    my $closed = POSIX::close( delete $self->{descriptor} );
-    return defined $closed ? 1 : 0;
+    my $backing = delete $self->{backing};
+    return close($backing) ? 1 : 0;
 }
 
 1;
