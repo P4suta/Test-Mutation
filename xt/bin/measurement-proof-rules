@@ -398,6 +398,10 @@ for my $case (
         'POSIX::_exit(125) if !$drained;', '_retain_descendant_custody'
     ],
     [
+        TerminalExitBeforeDescendantDrain => 'POSIX::_exit(0);',
+        'POSIX::_exit(125) unless $drained; POSIX::_exit(0);', '_retain_descendant_custody'
+    ],
+    [
         SkippedTerminalDescendantCleanup => "my \$drained = eval { _drain_descendants( 1, 'X' ); 1 };",
         'my $drained = 1;', '_retain_descendant_custody'
     ],

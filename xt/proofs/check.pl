@@ -270,6 +270,10 @@ for my $case (
         CleanupFailureExitsGuardian => 'cleanupFailureKeepsGuardianReaping',
         'failedTerminalCleanupKeepsCustody'
     ],
+    [
+        TerminalExitBeforeDescendantDrain => 'successfulTerminalCleanupRequiresDrain',
+        'failedTerminalCleanupKeepsCustody'
+    ],
     [ SkippedTerminalDescendantCleanup => 'successfulTerminalCleanupRequiresDrain' ],
     [ PrematureGroupStopBeforeRelease  => 'forceGroupStopRequiresUnownedOrReleased' ],
     [ PrematureActiveRemoval           => 'activeRemovalRequiresReapedAndReleasedCustody' ],
