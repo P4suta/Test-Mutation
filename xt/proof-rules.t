@@ -356,6 +356,13 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
       'startup failure cleanup shares one deadline';
     like $capture_rules, qr/def operationPhasesShareDeadline : Bool := true/,
       'startup and output capture spend one operation deadline';
+    my $refreshed_operation_deadline = $capture;
+    $refreshed_operation_deadline =~
+      s/my \$capture = _start\( \\%arg \);/my \$capture = _start( \\%arg ); my \$phase = \\%arg; \$phase->{deadline} = _now() + \$arg{timeout};/
+      or die 'missing operation deadline boundary';
+    like ProofRules::capture_lean( $refreshed_operation_deadline, $tree ),
+      qr/def operationPhasesShareDeadline : Bool := false/,
+      'phase aliases cannot refresh the operation deadline';
     like $capture_rules, qr/def finishSharesDeadline : Bool := true/,
       'normal and exceptional finish cleanup share one deadline';
     like $capture_rules, qr/def activeCleanupSharesDeadline : Bool := true/,
