@@ -264,30 +264,206 @@ theorem descendantCleanupRetainsControlReader : controlReaderCoversDescendantCle
 theorem workerSignalsRequireSupervisorMediation : rootSignalsUseSupervisorChannel = true := by
   simp [rootSignalsUseSupervisorChannel]
 
-def reportedDescendantCleanupSignals (actual : Nat) : Option Nat :=
-  if descendantCleanupSignalsCounted &&
-      statusPublishedAfterDescendantDrain &&
-      descendantCleanupSignalsPreserved then
-    some actual
+inductive Custody where
+  | verified
+  | unverified
+  deriving DecidableEq
+
+inductive CleanupWire where
+  | unknown
+  | numeric (value : Nat)
+  deriving DecidableEq
+
+inductive CleanupObservation where
+  | accepted (value : Option Nat)
+  | rejected
+  deriving DecidableEq
+
+abbrev CleanupCount (limit : Nat) :=
+  { value : Nat // value ≤ limit }
+
+def preserveCleanupStage (enabled : Bool) (value : Nat) : Nat :=
+  if enabled then value else 0
+
+def cleanupSignalsCountedWithinDirectTarget : Bool :=
+  !descendantSignalsUseDirectChildren || descendantCleanupSignalsCounted
+
+def observedCleanupCount (actual : Nat) : Nat :=
+  let counted := preserveCleanupStage cleanupSignalsCountedWithinDirectTarget actual
+  let published := preserveCleanupStage statusPublishedAfterDescendantDrain counted
+  let reaped := preserveCleanupStage cleanupCountPreservedAfterReap published
+  let parsed := preserveCleanupStage cleanupCountPreservedAfterParse reaped
+  preserveCleanupStage cleanupCountPreservedBeforeResult parsed
+
+def encodeCleanup (custody : Custody) (actual : Nat) : CleanupWire :=
+  match custody with
+  | .verified => .numeric (observedCleanupCount actual)
+  | .unverified => if unverifiedCleanupEncodedUnknown then .unknown else .numeric 0
+
+def parseCleanup (limit : Nat) (custody : Custody) (wire : CleanupWire) : CleanupObservation :=
+  match custody, wire with
+  | .verified, .unknown =>
+      if verifiedCustodyRejectsUnknown then .rejected else .accepted none
+  | .unverified, .unknown =>
+      if unknownCleanupParsedAsUndef then .accepted none else .accepted (some 0)
+  | .unverified, .numeric value =>
+      if unverifiedCustodyRejectsNumeric then .rejected else .accepted (some value)
+  | .verified, .numeric value =>
+      if value > limit then
+        if cleanupParserRejectsOversized && cleanupRangeUsesIntMax then .rejected else .accepted (some value)
+      else
+        .accepted (some value)
+
+def verifiedCleanupReport (limit : Nat) (actual : CleanupCount limit) : CleanupObservation :=
+  parseCleanup limit .verified (encodeCleanup .verified actual.val)
+
+def unverifiedCleanupReport (limit : Nat) : CleanupObservation :=
+  parseCleanup limit .unverified (encodeCleanup .unverified 0)
+
+theorem successfulCleanupSignalIsCounted : descendantCleanupSignalsCounted = true := by
+  simp [descendantCleanupSignalsCounted]
+
+theorem cleanupCountSurvivesReap : cleanupCountPreservedAfterReap = true := by
+  simp [cleanupCountPreservedAfterReap]
+
+theorem cleanupCountSurvivesParse : cleanupCountPreservedAfterParse = true := by
+  simp [cleanupCountPreservedAfterParse]
+
+theorem cleanupCountReachesPublicResult : cleanupCountPreservedBeforeResult = true := by
+  simp [cleanupCountPreservedBeforeResult]
+
+theorem verifiedCleanupReportPreservesCount (limit : Nat) (actual : CleanupCount limit) :
+    verifiedCleanupReport limit actual = .accepted (some actual.val) := by
+  have bounded : ¬actual.val > limit := by omega
+  simp [verifiedCleanupReport, parseCleanup, encodeCleanup, observedCleanupCount,
+    preserveCleanupStage, cleanupSignalsCountedWithinDirectTarget,
+    descendantSignalsUseDirectChildren, descendantCleanupSignalsCounted,
+    statusPublishedAfterDescendantDrain,
+    cleanupCountPreservedAfterReap, cleanupCountPreservedAfterParse,
+    cleanupCountPreservedBeforeResult, bounded]
+
+theorem oneVerifiedCleanupSignalRemainsObservable (limit : Nat) (positive : 1 ≤ limit) :
+    verifiedCleanupReport limit ⟨1, positive⟩ = .accepted (some 1) := by
+  have nonzero : limit ≠ 0 := Nat.ne_of_gt positive
+  simp [verifiedCleanupReport, parseCleanup, encodeCleanup, observedCleanupCount,
+    preserveCleanupStage, cleanupSignalsCountedWithinDirectTarget,
+    descendantSignalsUseDirectChildren, descendantCleanupSignalsCounted,
+    statusPublishedAfterDescendantDrain,
+    cleanupCountPreservedAfterReap, cleanupCountPreservedAfterParse,
+    cleanupCountPreservedBeforeResult, nonzero]
+
+theorem zeroVerifiedCleanupReportMeansNoKillDelivery
+    (limit : Nat)
+    (actual : CleanupCount limit)
+    (reported : verifiedCleanupReport limit actual = .accepted (some 0)) :
+    actual.val = 0 := by
+  have bounded : ¬actual.val > limit := by omega
+  simpa [verifiedCleanupReport, parseCleanup, encodeCleanup, observedCleanupCount,
+    preserveCleanupStage, cleanupSignalsCountedWithinDirectTarget,
+    descendantSignalsUseDirectChildren, descendantCleanupSignalsCounted,
+    statusPublishedAfterDescendantDrain,
+    cleanupCountPreservedAfterReap, cleanupCountPreservedAfterParse,
+    cleanupCountPreservedBeforeResult, bounded] using reported
+
+theorem unverifiedCleanupEncodesUnknown (actual : Nat) :
+    encodeCleanup .unverified actual = .unknown := by
+  simp [encodeCleanup, unverifiedCleanupEncodedUnknown]
+
+theorem unknownCleanupParsesAsUndef (limit : Nat) :
+    parseCleanup limit .unverified .unknown = .accepted none := by
+  simp [parseCleanup, unknownCleanupParsedAsUndef]
+
+theorem unverifiedCleanupReportsUnknown (limit : Nat) :
+    unverifiedCleanupReport limit = .accepted none := by
+  simp [unverifiedCleanupReport, encodeCleanup, parseCleanup,
+    unverifiedCleanupEncodedUnknown, unknownCleanupParsedAsUndef]
+
+theorem verifiedCustodyRejectsUnknownRecord (limit : Nat) :
+    parseCleanup limit .verified .unknown = .rejected := by
+  simp [parseCleanup, verifiedCustodyRejectsUnknown]
+
+theorem unverifiedCustodyRejectsNumericRecord (limit value : Nat) :
+    parseCleanup limit .unverified (.numeric value) = .rejected := by
+  simp [parseCleanup, unverifiedCustodyRejectsNumeric]
+
+theorem maximumCleanupRecordIsAccepted (limit : Nat) :
+    parseCleanup limit .verified (.numeric limit) = .accepted (some limit) := by
+  simp [parseCleanup]
+
+theorem oversizedCleanupRecordIsRejected (limit : Nat) :
+    parseCleanup limit .verified (.numeric (limit + 1)) = .rejected := by
+  simp [parseCleanup, cleanupParserRejectsOversized, cleanupRangeUsesIntMax]
+
+theorem cleanupRangeMatchesProductionLimit : cleanupRangeUsesIntMax = true := by
+  simp [cleanupRangeUsesIntMax]
+
+inductive GuardianPhase where
+  | running
+  | reaping
+  | released
+  | reaped
+  | failed
+  deriving DecidableEq
+
+def guardianRetryStep (cleanupFailed observedEchild : Bool) : GuardianPhase :=
+  if observedEchild then
+    .released
+  else if cleanupFailed && guardianRetriesAfterCleanupFailure && guardianRetainsCustodyAcrossRetry then
+    .reaping
   else
-    none
+    .failed
 
-theorem descendantCleanupSignalCountPreserved (actual : Nat) :
-    reportedDescendantCleanupSignals actual = some actual := by
-  simp [reportedDescendantCleanupSignals, descendantCleanupSignalsCounted,
-    statusPublishedAfterDescendantDrain, descendantCleanupSignalsPreserved]
+theorem cleanupFailureKeepsGuardianReaping :
+    guardianRetryStep true false = .reaping := by
+  simp [guardianRetryStep, guardianRetriesAfterCleanupFailure,
+    guardianRetainsCustodyAcrossRetry]
 
-theorem zeroReportedDescendantCleanupSignalsMeansNoIntervention
-    (actual : Nat)
-    (reported : reportedDescendantCleanupSignals actual = some 0) :
-    actual = 0 := by
-  rw [descendantCleanupSignalCountPreserved actual] at reported
-  exact Option.some.inj reported
+theorem eventualEchildReleasesGuardian
+    (observedEchild : Nat → Bool)
+    (eventual : ∃ attempt, observedEchild attempt = true) :
+    ∃ attempt, guardianRetryStep false (observedEchild attempt) = .released := by
+  obtain ⟨attempt, observed⟩ := eventual
+  exact ⟨attempt, by simp [guardianRetryStep, observed]⟩
+
+inductive GuardianReleaseEvidence where
+  | observedEchild
+  | absent
+  deriving DecidableEq
+
+def guardianReleaseEvidence : GuardianReleaseEvidence :=
+  if statusReleaseFollowsDescendantDrain && descendantDrainWaitsForNoChildren then
+    .observedEchild
+  else
+    .absent
+
+theorem releasedGuardianHasObservedEchild : guardianReleaseEvidence = .observedEchild := by
+  simp [guardianReleaseEvidence, statusReleaseFollowsDescendantDrain,
+    descendantDrainWaitsForNoChildren]
+
+def forceGroupStopAllowed (treeOwned released : Bool) : Bool :=
+  if forcedStopRequiresReleasedCustody then !treeOwned || released else true
+
+theorem forceGroupStopRequiresUnownedOrReleased
+    (treeOwned released : Bool)
+    (allowed : forceGroupStopAllowed treeOwned released = true) :
+    treeOwned = false ∨ released = true := by
+  simp [forceGroupStopAllowed, forcedStopRequiresReleasedCustody] at allowed
+  exact allowed
+
+def activeRemovalAllowed (treeOwned released reaped : Bool) : Bool :=
+  reaped && (if activeRemovalRequiresReleasedCustody then !treeOwned || released else true)
+
+theorem activeRemovalRequiresReapedAndReleasedCustody
+    (treeOwned released reaped : Bool)
+    (allowed : activeRemovalAllowed treeOwned released reaped = true) :
+    reaped = true ∧ (treeOwned = false ∨ released = true) := by
+  simpa [activeRemovalAllowed, activeRemovalRequiresReleasedCustody] using allowed
 
 inductive TreePhase where
   | ownershipPending
   | workerRunning
   | stopRequested
+  | reaping
   | descendantsDrained
   | statusPublished
   | supervisorReaped
@@ -309,12 +485,13 @@ def treeStep : TreePhase → TreePhase
           descendantDrainUsesNonblockingWait && descendantDrainUsesMonotonicDeadline &&
           descendantReapIterationChecksDeadline && descendantEintrRetryChecksDeadline &&
           descendantProcReadIterationChecksDeadline && descendantPidValidationChecksDeadline &&
-          descendantSignalIterationChecksDeadline && descendantCleanupSignalsCounted then
-        .descendantsDrained
+          descendantSignalIterationChecksDeadline then
+        .reaping
       else
         .failed
+  | .reaping => .reaping
   | .descendantsDrained =>
-      if statusPublishedAfterDescendantDrain && descendantCleanupSignalsPreserved then
+      if statusPublishedAfterDescendantDrain && statusReleaseFollowsDescendantDrain then
         .statusPublished
       else
         .failed
@@ -330,13 +507,23 @@ theorem treeStopRequestsSupervisor : treeStep .workerRunning = .stopRequested :=
   simp [treeStep, treeStopUsesSupervisorChannel, subreaperRegisteredBeforeWorkerFork,
     subreaperRegistrationConfirmed]
 
-theorem treeStopDrainsDescendants : treeStep .stopRequested = .descendantsDrained := by
-  simp [treeStep, workerStatusAfterExactWait, treeCleanupCannotBeBypassed,
-    descendantSignalsUseDirectChildren, descendantDrainWaitsForNoChildren,
-    descendantDrainUsesNonblockingWait, descendantDrainUsesMonotonicDeadline,
-    descendantReapIterationChecksDeadline, descendantEintrRetryChecksDeadline,
-    descendantProcReadIterationChecksDeadline, descendantPidValidationChecksDeadline,
-    descendantSignalIterationChecksDeadline, descendantCleanupSignalsCounted]
+def treeReapStep (observedEchild : Bool) : TreePhase :=
+  if observedEchild then .descendantsDrained else .reaping
+
+theorem treeStopDrainsDescendants
+    (observedEchild : Nat → Bool)
+    (eventual : ∃ attempt, observedEchild attempt = true) :
+    treeStep .stopRequested = .reaping ∧
+      ∃ attempt, treeReapStep (observedEchild attempt) = .descendantsDrained := by
+  constructor
+  · simp [treeStep, workerStatusAfterExactWait, treeCleanupCannotBeBypassed,
+      descendantSignalsUseDirectChildren, descendantDrainWaitsForNoChildren,
+      descendantDrainUsesNonblockingWait, descendantDrainUsesMonotonicDeadline,
+      descendantReapIterationChecksDeadline, descendantEintrRetryChecksDeadline,
+      descendantProcReadIterationChecksDeadline, descendantPidValidationChecksDeadline,
+      descendantSignalIterationChecksDeadline]
+  · obtain ⟨attempt, observed⟩ := eventual
+    exact ⟨attempt, by simp [treeReapStep, observed]⟩
 
 theorem descendantReapIterationsStayBounded : descendantReapIterationChecksDeadline = true := by
   simp [descendantReapIterationChecksDeadline]
@@ -354,7 +541,7 @@ theorem descendantSignalIterationsStayBounded : descendantSignalIterationChecksD
   simp [descendantSignalIterationChecksDeadline]
 
 theorem descendantDrainPublishesStatus : treeStep .descendantsDrained = .statusPublished := by
-  simp [treeStep, statusPublishedAfterDescendantDrain, descendantCleanupSignalsPreserved]
+  simp [treeStep, statusPublishedAfterDescendantDrain, statusReleaseFollowsDescendantDrain]
 
 theorem treeStatusPrecedesSupervisorReap : treeStep .statusPublished = .supervisorReaped := by
   simp [treeStep, supervisorReapedAfterGroupStop]

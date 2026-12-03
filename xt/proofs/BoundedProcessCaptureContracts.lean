@@ -132,11 +132,79 @@ example : controlReaderCoversDescendantCleanup = true :=
 example : rootSignalsUseSupervisorChannel = true :=
   workerSignalsRequireSupervisorMediation
 
-example (actual : Nat) : reportedDescendantCleanupSignals actual = some actual :=
-  descendantCleanupSignalCountPreserved actual
+example : descendantCleanupSignalsCounted = true :=
+  successfulCleanupSignalIsCounted
 
-example (actual : Nat) (reported : reportedDescendantCleanupSignals actual = some 0) : actual = 0 :=
-  zeroReportedDescendantCleanupSignalsMeansNoIntervention actual reported
+example : cleanupCountPreservedAfterReap = true :=
+  cleanupCountSurvivesReap
+
+example : cleanupCountPreservedAfterParse = true :=
+  cleanupCountSurvivesParse
+
+example : cleanupCountPreservedBeforeResult = true :=
+  cleanupCountReachesPublicResult
+
+example (limit : Nat) (actual : CleanupCount limit) :
+    verifiedCleanupReport limit actual = .accepted (some actual.val) :=
+  verifiedCleanupReportPreservesCount limit actual
+
+example (limit : Nat) (positive : 1 ≤ limit) :
+    verifiedCleanupReport limit ⟨1, positive⟩ = .accepted (some 1) :=
+  oneVerifiedCleanupSignalRemainsObservable limit positive
+
+example (limit : Nat) (actual : CleanupCount limit)
+    (reported : verifiedCleanupReport limit actual = .accepted (some 0)) :
+    actual.val = 0 :=
+  zeroVerifiedCleanupReportMeansNoKillDelivery limit actual reported
+
+example (actual : Nat) : encodeCleanup .unverified actual = .unknown :=
+  unverifiedCleanupEncodesUnknown actual
+
+example (limit : Nat) :
+    parseCleanup limit .unverified .unknown = .accepted none :=
+  unknownCleanupParsesAsUndef limit
+
+example (limit : Nat) : unverifiedCleanupReport limit = .accepted none :=
+  unverifiedCleanupReportsUnknown limit
+
+example (limit : Nat) : parseCleanup limit .verified .unknown = .rejected :=
+  verifiedCustodyRejectsUnknownRecord limit
+
+example (limit value : Nat) :
+    parseCleanup limit .unverified (.numeric value) = .rejected :=
+  unverifiedCustodyRejectsNumericRecord limit value
+
+example (limit : Nat) :
+    parseCleanup limit .verified (.numeric limit) = .accepted (some limit) :=
+  maximumCleanupRecordIsAccepted limit
+
+example (limit : Nat) :
+    parseCleanup limit .verified (.numeric (limit + 1)) = .rejected :=
+  oversizedCleanupRecordIsRejected limit
+
+example : cleanupRangeUsesIntMax = true :=
+  cleanupRangeMatchesProductionLimit
+
+example : guardianRetryStep true false = .reaping :=
+  cleanupFailureKeepsGuardianReaping
+
+example (observedEchild : Nat → Bool)
+    (eventual : ∃ attempt, observedEchild attempt = true) :
+    ∃ attempt, guardianRetryStep false (observedEchild attempt) = .released :=
+  eventualEchildReleasesGuardian observedEchild eventual
+
+example : guardianReleaseEvidence = .observedEchild :=
+  releasedGuardianHasObservedEchild
+
+example (treeOwned released : Bool)
+    (allowed : forceGroupStopAllowed treeOwned released = true) :
+    treeOwned = false ∨ released = true :=
+  forceGroupStopRequiresUnownedOrReleased treeOwned released allowed
+
+example (treeOwned released reaped : Bool)
+    (allowed : activeRemovalAllowed treeOwned released reaped = true) :
+    reaped = true ∧ (treeOwned = false ∨ released = true) :=
+  activeRemovalRequiresReapedAndReleasedCustody treeOwned released reaped allowed
 
 example :
     let supervisor : ProcessNode := ⟨10, 10, 1⟩
@@ -158,8 +226,11 @@ example : treeStep .ownershipPending = .workerRunning :=
 example : treeStep .workerRunning = .stopRequested :=
   treeStopRequestsSupervisor
 
-example : treeStep .stopRequested = .descendantsDrained :=
-  treeStopDrainsDescendants
+example (observedEchild : Nat → Bool)
+    (eventual : ∃ attempt, observedEchild attempt = true) :
+    treeStep .stopRequested = .reaping ∧
+      ∃ attempt, treeReapStep (observedEchild attempt) = .descendantsDrained :=
+  treeStopDrainsDescendants observedEchild eventual
 
 example : descendantReapIterationChecksDeadline = true :=
   descendantReapIterationsStayBounded
@@ -216,8 +287,26 @@ example : treeStep .statusPublished = .supervisorReaped :=
 #print axioms BoundedProcessCapture.groupStopPrecedesSupervisorReap
 #print axioms BoundedProcessCapture.descendantCleanupRetainsControlReader
 #print axioms BoundedProcessCapture.workerSignalsRequireSupervisorMediation
-#print axioms BoundedProcessCapture.descendantCleanupSignalCountPreserved
-#print axioms BoundedProcessCapture.zeroReportedDescendantCleanupSignalsMeansNoIntervention
+#print axioms BoundedProcessCapture.successfulCleanupSignalIsCounted
+#print axioms BoundedProcessCapture.cleanupCountSurvivesReap
+#print axioms BoundedProcessCapture.cleanupCountSurvivesParse
+#print axioms BoundedProcessCapture.cleanupCountReachesPublicResult
+#print axioms BoundedProcessCapture.verifiedCleanupReportPreservesCount
+#print axioms BoundedProcessCapture.oneVerifiedCleanupSignalRemainsObservable
+#print axioms BoundedProcessCapture.zeroVerifiedCleanupReportMeansNoKillDelivery
+#print axioms BoundedProcessCapture.unverifiedCleanupEncodesUnknown
+#print axioms BoundedProcessCapture.unknownCleanupParsesAsUndef
+#print axioms BoundedProcessCapture.unverifiedCleanupReportsUnknown
+#print axioms BoundedProcessCapture.verifiedCustodyRejectsUnknownRecord
+#print axioms BoundedProcessCapture.unverifiedCustodyRejectsNumericRecord
+#print axioms BoundedProcessCapture.maximumCleanupRecordIsAccepted
+#print axioms BoundedProcessCapture.oversizedCleanupRecordIsRejected
+#print axioms BoundedProcessCapture.cleanupRangeMatchesProductionLimit
+#print axioms BoundedProcessCapture.cleanupFailureKeepsGuardianReaping
+#print axioms BoundedProcessCapture.eventualEchildReleasesGuardian
+#print axioms BoundedProcessCapture.releasedGuardianHasObservedEchild
+#print axioms BoundedProcessCapture.forceGroupStopRequiresUnownedOrReleased
+#print axioms BoundedProcessCapture.activeRemovalRequiresReapedAndReleasedCustody
 #print axioms BoundedProcessCapture.groupOnlyStopMissesDetachedDescendant
 #print axioms BoundedProcessCapture.adoptedDescendantIsDirectChild
 #print axioms BoundedProcessCapture.drainedCustodyHasNoDirectChild
