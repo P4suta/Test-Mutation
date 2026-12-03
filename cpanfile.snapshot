@@ -911,6 +911,18 @@ DISTRIBUTIONS
       perl 5.008004
       strict 0
       warnings 0
+  DateTime-TimeZone-Local-Win32-2.10
+    pathname: D/DA/DAPINK/DateTime-TimeZone-Local-Win32-2.10.tar.gz
+    provides:
+      DateTime::TimeZone::Local::Win32 2.10
+    requirements:
+      ExtUtils::MakeMaker 0
+      Try::Tiny 0
+      Win32::TieRegistry 0.27
+      parent 0
+      perl 5.006
+      strict 0
+      warnings 0
   Devel-Cover-1.52
     pathname: P/PJ/PJCJ/Devel-Cover-1.52.tar.gz
     provides:
@@ -2920,6 +2932,32 @@ DISTRIBUTIONS
       Win32::ShellQuote 0.003001
     requirements:
       perl 5.006
+  Win32-TieRegistry-0.30
+    pathname: C/CH/CHORNY/Win32-TieRegistry-0.30.tar.gz
+    provides:
+      Tie::Registry 0.15
+      Win32::TieRegistry 0.30
+    requirements:
+      Carp 0
+      ExtUtils::MakeMaker 0
+      Tie::Hash 0
+      Win32::WinError 0
+      Win32API::Registry 0.33
+      perl 5.006
+  Win32-WinError-0.04
+    pathname: J/JD/JDB/Win32-WinError-0.04.tar.gz
+    provides:
+      Win32::WinError 0.04
+    requirements:
+      ExtUtils::MakeMaker 0
+      perl 5.006
+  Win32API-Registry-0.33
+    pathname: C/CH/CHORNY/Win32API-Registry-0.33.tar.gz
+    provides:
+      Win32API::Registry 0.33
+    requirements:
+      ExtUtils::MakeMaker 0
+      perl 5.005
   XString-0.005
     pathname: A/AT/ATOOMIC/XString-0.005.tar.gz
     provides:
