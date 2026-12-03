@@ -40,7 +40,8 @@ subtest 'the POSIX harness rejects containment failures' => sub {
     my ($captured) = capture_result( exit => 7 );
     is_deeply [ @{$captured}{qw(status signal stdout stderr)} ], [ 7, 0, 'captured output', 'captured error' ],
       'a contained nonzero exit keeps the command result';
-    is $captured->{descendant_cleanup_signals}, 0, 'the contained result preserves verified zero intervention';
+    ok !exists $captured->{descendant_cleanup_signals},
+      'the contained command result consumes verified cleanup evidence';
 
     my ( undef, $signal ) = capture_result( signal => 9 );
     like $signal, qr/terminated by signal 9/, 'a signal is a containment failure';
@@ -54,7 +55,8 @@ subtest 'the POSIX harness rejects containment failures' => sub {
     like $descendant, qr/descendant cleanup required 2 signal requests/,
       'outer descendant cleanup is a containment failure';
     my ($unobserved) = capture_result( descendant_cleanup_signals => undef );
-    is $unobserved->{descendant_cleanup_signals}, undef, 'unverified cleanup remains explicit';
+    ok !exists $unobserved->{descendant_cleanup_signals},
+      'the contained command result consumes unknown cleanup evidence';
 };
 
 subtest 'the Windows harness uses its test-owned boundary' => sub {
@@ -76,7 +78,7 @@ subtest 'the Windows harness uses its test-owned boundary' => sub {
     is_deeply [ @{$run}{qw(status signal stdout stderr)} ],
       [ 7, 0, "captured output\n", "captured error\n" ],
       'the unchanged Windows helper supplies the normalized command result';
-    is $run->{descendant_cleanup_signals}, undef, 'Windows reports descendant cleanup as unobserved';
+    ok !exists $run->{descendant_cleanup_signals}, 'the Windows command result preserves the contained-result boundary';
 
     local *BoundedWindowsProcessCapture::capture_windows_process = sub {
         return { exit => 9, stdout => q{}, stderr => q{}, overflowed => 1, timed_out => 0 };

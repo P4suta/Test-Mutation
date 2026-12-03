@@ -122,11 +122,10 @@ sub _contained_result {
     push @failures, map { "cleanup failed: $_" } @{ $result->{cleanup_errors} };
     die "$command->[0] was not contained: " . join( '; ', @failures ) . "\n" if @failures;
     return {
-        status                     => $result->{exit},
-        signal                     => $result->{signal},
-        stdout                     => $result->{stdout},
-        stderr                     => $result->{stderr},
-        descendant_cleanup_signals => $result->{descendant_cleanup_signals},
+        status => $result->{exit},
+        signal => $result->{signal},
+        stdout => $result->{stdout},
+        stderr => $result->{stderr},
     };
 }
 
