@@ -45,11 +45,12 @@ sub _replace_once_in_range ( $source, $start, $end, $scope, $before, $after ) {
 
 sub replace_in_perl_subroutine ( $source, $name, $before, $after ) {
     my $document = PPI::Document->new( \$source ) || die 'cannot parse scoped Perl source';
-    my @matches = grep { ( $_->name || q{} ) eq $name } @{ $document->find('PPI::Statement::Sub') || [] };
+    my @matches  = grep { ( $_->name || q{} ) eq $name } @{ $document->find('PPI::Statement::Sub') || [] };
     die "expected exactly one Perl subroutine named $name" unless @matches == 1;
     my $content = $matches[0]->content;
     my $start   = index $source, $content;
-    die "cannot locate Perl subroutine $name in its source" if $start < 0 || index( $source, $content, $start + 1 ) >= 0;
+    die "cannot locate Perl subroutine $name in its source"
+      if $start < 0 || index( $source, $content, $start + 1 ) >= 0;
     return _replace_once_in_range( $source, $start, $start + length($content), $name, $before, $after );
 }
 
@@ -57,7 +58,7 @@ sub _native_lex ($source) {
     my ( $compact, $searchable, $mask ) = ( q{}, q{}, q{} );
     my @offset;
     my $length = length $source;
-    for ( my $at = 0; $at < $length; ) {
+    for ( my $at = 0 ; $at < $length ; ) {
         my $character = substr $source, $at, 1;
         my $pair      = substr $source, $at, 2;
         if ( $pair eq '/*' ) {
@@ -91,7 +92,7 @@ sub _native_lex ($source) {
             }
             die 'unterminated native literal' if $at > $length || substr( $source, $at - 1, 1 ) ne $quote;
             my $literal = substr $source, $start, $at - $start;
-            $compact .= $literal;
+            $compact    .= $literal;
             $searchable .= "\0" x length($literal);
             push @offset, $start .. $at - 1;
             $mask .= $literal =~ s/[^\r\n]/ /gr;
@@ -129,20 +130,21 @@ sub _native_fragment_has_direct_path ( $source, $fragment, $expected_depth, $fro
 }
 
 sub _native_direct_control_body ( $source, $header, $expected_depth ) {
-    return undef unless count_fragment( $source, $header ) == 1;
-    return undef unless _native_fragment_has_direct_path( $source, $header, $expected_depth );
+    return unless count_fragment( $source, $header ) == 1;
+    return unless _native_fragment_has_direct_path( $source, $header, $expected_depth );
     my $at   = index $source, $header;
     my $open = $at + length($header) - 1;
-    return undef unless substr( $source, $open, 1 ) eq '{';
+    return unless substr( $source, $open, 1 ) eq '{';
     my $mask  = _native_lex($source)->{mask};
     my $depth = 1;
     my $close = $open + 1;
-    for ( ; $close < length($source) && $depth; ++$close ) {
+
+    for ( ; $close < length($source) && $depth ; ++$close ) {
         my $character = substr $mask, $close, 1;
         ++$depth if $character eq '{';
         --$depth if $character eq '}';
     }
-    return undef if $depth;
+    return if $depth;
     return substr $source, $open + 1, $close - $open - 2;
 }
 
@@ -174,7 +176,8 @@ sub _native_function_range ( $source, $signature ) {
       if $open >= length($source) || substr( $lex->{mask}, $open, 1 ) ne '{';
     my $depth = 1;
     my $close = $open + 1;
-    for ( ; $close < length($source) && $depth; ++$close ) {
+
+    for ( ; $close < length($source) && $depth ; ++$close ) {
         my $character = substr $lex->{mask}, $close, 1;
         ++$depth if $character eq '{';
         --$depth if $character eq '}';
@@ -236,14 +239,13 @@ sub body ( $document, $name ) {
 }
 
 sub _direct_compound ( $block, $header ) {
-    my @matches = grep {
-        $_->isa('PPI::Statement::Compound') && index( compact($_), $header . '{' ) == 0
-    } $block->schildren;
+    my @matches =
+      grep { $_->isa('PPI::Statement::Compound') && index( compact($_), $header . '{' ) == 0 } $block->schildren;
     return @matches == 1 ? $matches[0] : undef;
 }
 
 sub _compound_block ($compound) {
-    return undef unless $compound;
+    return unless $compound;
     my @blocks = grep { $_->isa('PPI::Structure::Block') } $compound->schildren;
     return @blocks == 1 ? $blocks[0] : undef;
 }
@@ -1206,21 +1208,13 @@ sub capture_status_decode_rules ($capture) {
     );
 }
 
-sub capture_terminal_guardian_rules ($capture) {
-    my $retain_subroutine = subroutine( $capture, '_retain_descendant_custody' );
-    my $retain            = compact( $retain_subroutine->block );
-    my @terminal_exits    = terminal_exit_calls($retain_subroutine);
-    my $drained_exit =
-         @terminal_exits == 1
-      && $terminal_exits[0]->content eq 'POSIX::_exit'
-      && compact( $terminal_exits[0]->statement ) eq 'POSIX::_exit(0);';
-    my $drain_attempt = 'my$drained=eval{_drain_descendants(1,\'X\');1};';
-    my $release_wait  = _direct_compound( $retain_subroutine->block, 'if(!$release_requested)' );
-    my $release_block = _compound_block($release_wait);
-    my @release_statements = $release_block ? $release_block->schildren : ();
-    my $release_loop = $release_block ? _direct_compound( $release_block, 'while(!$released)' ) : undef;
-    my $release_attempt = '$released=eval{_await_supervisor_release($stop);1};';
-    my $release_backoff = 'Time::HiRes::sleep(0.005)if!$released;';
+sub _guardian_release_rules ( $retain_subroutine, $retain ) {
+    my $release_wait       = _direct_compound( $retain_subroutine->block, 'if(!$release_requested)' );
+    my $release_block      = _compound_block($release_wait);
+    my @release_statements = $release_block ? $release_block->schildren                               : ();
+    my $release_loop       = $release_block ? _direct_compound( $release_block, 'while(!$released)' ) : undef;
+    my $release_attempt    = '$released=eval{_await_supervisor_release($stop);1};';
+    my $release_backoff    = 'Time::HiRes::sleep(0.005)if!$released;';
     my $waits_for_release =
          $release_wait
       && @release_statements == 2
@@ -1232,26 +1226,48 @@ sub capture_terminal_guardian_rules ($capture) {
       && count_fragment( $retain, '_await_supervisor_release($stop)' ) == 1;
     my $release_failure_retries_autonomously = $waits_for_release
       && _retry_loop_has_must_backedge( $release_loop, [ $release_attempt, $release_backoff ], [] );
-    my $terminal_loop    = _direct_compound( $retain_subroutine->block, 'while(1)' );
-    my $terminal_success = 'lastif$drained;';
-    my $terminal_backoff = 'Time::HiRes::sleep(0.005);';
-    my $terminal_block   = _compound_block($terminal_loop);
-    my @terminal_statements = $terminal_block ? $terminal_block->schildren : ();
-    my $terminal_retry = @terminal_statements == 3 ? compact( $terminal_statements[2] ) : undef;
-    my $drains_until_success = defined $terminal_retry
-      && _retry_loop_has_must_backedge(
-        $terminal_loop,
-        [ $drain_attempt, $terminal_success, $terminal_retry ], [$terminal_success]
-      );
-    my @retain_statements = $retain_subroutine->block->schildren;
-    my $exit_follows_drain = 0;
-    for my $index ( 0 .. $#retain_statements - 1 ) {
-        next unless $terminal_loop && compact( $retain_statements[$index] ) eq compact($terminal_loop);
-        $exit_follows_drain = compact( $retain_statements[ $index + 1 ] ) eq 'POSIX::_exit(0);';
+    return ( $waits_for_release, $release_failure_retries_autonomously );
+}
+
+sub _compound_precedes_statement ( $block, $compound, $expected ) {
+    my @statements = $block->schildren;
+    for my $index ( 0 .. $#statements - 1 ) {
+        next unless $compound && compact( $statements[$index] ) eq compact($compound);
+        return compact( $statements[ $index + 1 ] ) eq $expected;
     }
-    my $exit_requires_drain =
-      $waits_for_release && $drains_until_success && $exit_follows_drain && $drained_exit;
+    return 0;
+}
+
+sub _guardian_terminal_drain_rules ( $retain_subroutine, $waits_for_release, $drained_exit ) {
+    my $drain_attempt        = 'my$drained=eval{_drain_descendants(1,\'X\');1};';
+    my $terminal_loop        = _direct_compound( $retain_subroutine->block, 'while(1)' );
+    my $terminal_success     = 'lastif$drained;';
+    my $terminal_backoff     = 'Time::HiRes::sleep(0.005);';
+    my $terminal_block       = _compound_block($terminal_loop);
+    my @terminal_statements  = $terminal_block           ? $terminal_block->schildren         : ();
+    my $terminal_retry       = @terminal_statements == 3 ? compact( $terminal_statements[2] ) : undef;
+    my $drains_until_success = defined $terminal_retry
+      && _retry_loop_has_must_backedge( $terminal_loop, [ $drain_attempt, $terminal_success, $terminal_retry ],
+        [$terminal_success] );
+    my $exit_follows_drain =
+      _compound_precedes_statement( $retain_subroutine->block, $terminal_loop, 'POSIX::_exit(0);' );
+    my $exit_requires_drain   = $waits_for_release   && $drains_until_success && $exit_follows_drain && $drained_exit;
     my $failure_keeps_custody = $exit_requires_drain && $terminal_retry eq $terminal_backoff;
+    return ( $exit_requires_drain, $failure_keeps_custody );
+}
+
+sub capture_terminal_guardian_rules ($capture) {
+    my $retain_subroutine = subroutine( $capture, '_retain_descendant_custody' );
+    my $retain            = compact( $retain_subroutine->block );
+    my @terminal_exits    = terminal_exit_calls($retain_subroutine);
+    my $drained_exit =
+         @terminal_exits == 1
+      && $terminal_exits[0]->content eq 'POSIX::_exit'
+      && compact( $terminal_exits[0]->statement ) eq 'POSIX::_exit(0);';
+    my ( $waits_for_release, $release_failure_retries_autonomously ) =
+      _guardian_release_rules( $retain_subroutine, $retain );
+    my ( $exit_requires_drain, $failure_keeps_custody ) =
+      _guardian_terminal_drain_rules( $retain_subroutine, $waits_for_release, $drained_exit );
     return ( $exit_requires_drain, $failure_keeps_custody, $release_failure_retries_autonomously );
 }
 
@@ -1794,8 +1810,7 @@ sub windows_deferred_retry_keeps_incomplete_owner ( $retry, $preprocessor_resolv
     my $process_body   = _native_direct_control_body( $retry, $process_header, 0 );
     my $failed_retry =
       defined $process_body ? _native_direct_control_body( $process_body, 'if(!released){', 0 ) : undef;
-    my $failed_append =
-      'if(retry_tail)retry_tail->cleanup_next=process;elseretry=process;retry_tail=process;';
+    my $failed_append = 'if(retry_tail)retry_tail->cleanup_next=process;elseretry=process;retry_tail=process;';
     my $expected_process =
         'tm_process*next=process->cleanup_next;DWORDcurrent;BOOLreleased;process->cleanup_next=NULL;'
       . 'current=tm_release_started(process,&released,started);if(current&&!error)error=current;'
@@ -1808,7 +1823,8 @@ sub windows_deferred_retry_keeps_incomplete_owner ( $retry, $preprocessor_resolv
         'AcquireSRWLockExclusive(&tm_cleanup_lock);'
       . 'if(tm_cleanup_pending_tail)tm_cleanup_pending_tail->cleanup_next=retry;elsetm_cleanup_pending=retry;'
       . 'tm_cleanup_pending_tail=retry_tail;ReleaseSRWLockExclusive(&tm_cleanup_lock);';
-    return $preprocessor_resolved
+    return
+         $preprocessor_resolved
       && defined $process_body
       && $process_body eq $expected_process
       && defined $failed_retry
@@ -1819,7 +1835,7 @@ sub windows_deferred_retry_keeps_incomplete_owner ( $retry, $preprocessor_resolv
 }
 
 sub windows_deferred_batch_is_counted ( $retry, $preprocessor_resolved ) {
-    my $detach = 'while(tm_cleanup_pending&&count<TM_DEFERRED_RETRY_LIMIT){';
+    my $detach     = 'while(tm_cleanup_pending&&count<TM_DEFERRED_RETRY_LIMIT){';
     my $batch_body = _native_direct_control_body( $retry, $detach, 0 );
     my $expected_batch =
         'process=tm_cleanup_pending;tm_cleanup_pending=process->cleanup_next;'
@@ -1832,12 +1848,13 @@ sub windows_deferred_batch_is_counted ( $retry, $preprocessor_resolved ) {
       . $detach
       . $expected_batch
       . '}ReleaseSRWLockExclusive(&tm_cleanup_lock);';
-    my $bounded_batch = $preprocessor_resolved
+    my $bounded_batch =
+         $preprocessor_resolved
       && $counted_detach
       && count_fragment( $retry, $lock_region ) == 1
       && _native_fragment_has_direct_path( $retry, 'AcquireSRWLockExclusive(&tm_cleanup_lock);', 0 )
-      && _native_fragment_has_direct_path( $retry, 'ReleaseSRWLockExclusive(&tm_cleanup_lock);', 0,
-        index( $retry, $detach ) )
+      && _native_fragment_has_direct_path( $retry, 'ReleaseSRWLockExclusive(&tm_cleanup_lock);',
+        0, index( $retry, $detach ) )
       && in_order(
         $retry,                                       'size_tcount=0;',
         'AcquireSRWLockExclusive(&tm_cleanup_lock);', 'while(tm_cleanup_pending&&count<TM_DEFERRED_RETRY_LIMIT){',
@@ -1851,7 +1868,7 @@ sub windows_deferred_batch_is_counted ( $retry, $preprocessor_resolved ) {
 }
 
 sub windows_deferred_release_rules ($job_source) {
-    my $job   = native_compact($job_source);
+    my $job          = native_compact($job_source);
     my $defer_source = _native_function_body( $job_source, 'tm_defer_release(tm_process *process)' );
     my $retry_source = _native_function_body( $job_source, 'tm_retry_releases(void)' );
     my $defer        = native_compact($defer_source);
@@ -1859,10 +1876,7 @@ sub windows_deferred_release_rules ($job_source) {
     my $preprocessor_resolved =
          _native_preprocessor_path_is_resolved($defer_source)
       && _native_preprocessor_path_is_resolved($retry_source)
-      && _native_macro_declarations_match(
-        $job_source,
-        qw(TM_STOP_TIMEOUT_MILLISECONDS TM_DEFERRED_RETRY_LIMIT)
-      );
+      && _native_macro_declarations_match( $job_source, qw(TM_STOP_TIMEOUT_MILLISECONDS TM_DEFERRED_RETRY_LIMIT) );
     my ($batch_limit) = $job =~ /#defineTM_DEFERRED_RETRY_LIMIT(\d+)#endif/;
     die 'unknown Windows deferred release owner'
       unless defined $defer && defined $retry && defined $batch_limit;
@@ -1884,7 +1898,7 @@ sub windows_deferred_release_rules ($job_source) {
         'AcquireSRWLockExclusive(&tm_cleanup_lock);', 'tm_cleanup_pending_tail=retry_tail;',
         'ReleaseSRWLockExclusive(&tm_cleanup_lock);'
       );
-    my $unique = $preprocessor_resolved && windows_deferred_owner_is_unique( $defer, $retry, $guard );
+    my $unique           = $preprocessor_resolved && windows_deferred_owner_is_unique( $defer, $retry, $guard );
     my $keeps_incomplete = windows_deferred_retry_keeps_incomplete_owner( $retry, $preprocessor_resolved );
     my $bounded_batch    = windows_deferred_batch_is_counted( $retry, $preprocessor_resolved );
     return (
