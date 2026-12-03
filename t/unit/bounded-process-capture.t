@@ -430,6 +430,55 @@ subtest 'overflow requests one stop for the owned group' => sub {
     cmp_ok $signals[0][1], '<=', -2, 'the stop target is an owned process group';
 };
 
+subtest 'overflow stops signal observation before closing control' => sub {
+    pipe my $output, my $output_writer or die "create overflow output pipe: $!\n";
+    pipe my $errors, my $error_writer  or die "create overflow error pipe: $!\n";
+    pipe my $status, my $status_writer or die "create overflow status pipe: $!\n";
+    pipe my $stop,   my $stop_writer   or die "create overflow stop pipe: $!\n";
+    is syswrite( $output_writer, 'xx' ), 2, 'the fixture exceeds its output limit';
+    close $output_writer or die "close overflow output writer: $!\n";
+    close $error_writer  or die "close overflow error writer: $!\n";
+    close $status_writer or die "close overflow status writer: $!\n";
+    my ( $result, $error );
+    my ( $observations, $deliveries ) = ( 0, 0 );
+    {
+        local $SIG{__WARN__} = sub { die @_ };
+        $result = eval {
+            BoundedProcessCapture->can('_drain')->(
+                $output, $errors, $status,
+                {
+                    limit      => 1,
+                    deadline   => BoundedProcessCapture->can('_now')->() + 1,
+                    tree_owned => 0,
+                    stop       => sub {
+                        close $stop_writer or die "close overflow stop writer: $!\n";
+                        return;
+                    },
+                    complete    => sub { die "overflow cannot complete the worker\n" },
+                    signal_when => sub {
+                        ++$observations;
+                        return 'TERM';
+                    },
+                    signal_root => sub {
+                        ++$deliveries;
+                        local $SIG{PIPE} = 'IGNORE';
+                        syswrite $stop_writer, "T\n"
+                          or die "request overflow worker signal: $!\n";
+                        return;
+                    },
+                    cleanup_errors => [],
+                }
+            );
+        };
+        $error = $@;
+    }
+    is $error,        q{}, 'the closed control pipe cannot replace the overflow result';
+    is $observations, 0,   'signal observation stops when overflow begins cleanup';
+    is $deliveries,   0,   'no signal is written after the stop request';
+    is $result && $result->{overflowed}, 1, 'the capture preserves the primary overflow result';
+    close $stop or die "close overflow stop reader: $!\n";
+};
+
 subtest 'a completed leader remains the group lifetime token' => sub {
     my $pid = fork;
     die "fork completed child: $!\n" if !defined $pid;
