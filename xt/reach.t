@@ -201,7 +201,7 @@ for my $runner (@runners) {
     my $value = defined $field ? $runner->{$field} : $timeout;
     $minutes{ $runner->{task} } = defined $value && $value =~ /\A[0-9]+\z/ ? 0 + $value : 0;
 }
-cmp_ok $minutes{e2e}, '>=', 30, 'the end-to-end job on pinned Perl has at least thirty minutes';
+cmp_ok $minutes{e2e},                   '>=', 30, 'the end-to-end job on pinned Perl has at least thirty minutes';
 cmp_ok $minutes{'check-hosted-policy'}, '>=', 30, 'the hosted policy gate has runtime headroom';
 is $minutes{'check-discovery-oracles'}, 20, 'the hosted discovery gate has twenty minutes';
 my ($run_group) =
