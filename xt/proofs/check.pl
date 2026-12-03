@@ -411,7 +411,10 @@ for my $case (
     [ EarlyReleasedDeferredWindowsDetachLock => 'deferredRetryLimitPlusOneLeavesOne' ],
     [ EarlyReturnBeforeDeferredWindowsDetachLock => 'deferredRetryLimitPlusOneLeavesOne' ],
     [ NestedReturnBeforeDeferredWindowsDetachLock => 'deferredRetryLimitPlusOneLeavesOne' ],
-    [ GotoBeforeDeferredWindowsDetachLock       => 'deferredRetryLimitPlusOneLeavesOne' ],
+    [
+        GotoBeforeDeferredWindowsDetachLock => 'deferredRetryLimitPlusOneLeavesOne',
+        'incompleteDeferredRetryRetainsOwner'
+    ],
     [ InfiniteLoopBeforeDeferredWindowsDetachLock => 'deferredRetryLimitPlusOneLeavesOne' ],
     [ EarlyReturnAfterDeferredWindowsDetachLock => 'incompleteDeferredRetryRetainsOwner' ],
     [ DroppedDetachedWindowsBatch             => 'incompleteDeferredRetryRetainsOwner' ],

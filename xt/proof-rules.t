@@ -1296,6 +1296,9 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
     like ProofRules::windows_capture_lean( $capture, $goto_before_detach, $xs ),
       qr/deferredRetryBatchIsBounded : Bool := false/,
       'a goto before the deferred detach lock reaches the formal rule';
+    like ProofRules::windows_capture_lean( $capture, $goto_before_detach, $xs ),
+      qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
+      'a goto around deferred retry processing reaches the formal rule';
 
     my $infinite_loop_before_detach = $native;
     $infinite_loop_before_detach =~ s/(size_t count = 0;)/$1\n    for (;;) { }/
