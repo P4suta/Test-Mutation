@@ -54,9 +54,58 @@ sub replace_in_perl_subroutine ( $source, $name, $before, $after ) {
     return _replace_once_in_range( $source, $start, $start + length($content), $name, $before, $after );
 }
 
+sub _native_literal_at ( $source, $at ) {
+    my $length = length $source;
+    my ( $literal_prefix, $quote );
+    for my $prefix ( qw(u8 u U L), q{} ) {
+        next if $at + length($prefix) >= $length;
+        my $candidate = substr $source, $at, length($prefix);
+        my $suffix    = substr $source, $at + length($prefix), 1;
+        if ( $candidate eq $prefix && ( $suffix eq q{"} || $suffix eq q{'} ) ) {
+            ( $literal_prefix, $quote ) = ( $prefix, $suffix );
+            last;
+        }
+    }
+    return unless defined $quote;
+
+    my $end = $at + length($literal_prefix) + 1;
+    while ( $end < $length ) {
+        my $current = substr $source, $end, 1;
+        die 'unterminated native literal' if $current eq "\n" || $current eq "\r";
+        if ( $current eq '\\' ) {
+            $end += 2;
+            next;
+        }
+        ++$end;
+        last if $current eq $quote;
+    }
+    die 'unterminated native literal' if $end > $length || substr( $source, $end - 1, 1 ) ne $quote;
+    return ( substr( $source, $at, $end - $at ), $end );
+}
+
+sub _native_token_at ( $source, $at ) {
+    my $remaining = substr $source, $at;
+    if ( $remaining =~ /\A([A-Za-z_][A-Za-z_0-9]*)/ ) {
+        return ( $1, 'identifier' );
+    }
+    if ( $remaining =~ /\A((?:\.\d|\d)(?:(?:[eEpP][+-])|[A-Za-z_0-9.])*)/ ) {
+        return ( $1, 'number' );
+    }
+    for my $punctuator (
+        '%:%:', '>>=', '<<=', '...', '->', '++', '--', '<<', '>>', '<=', '>=', '==', '!=', '&&',
+        '||',   '*=',  '/=',  '%=',  '+=', '-=', '&=', '^=', '|=', '##', '<:', ':>', '<%', '%>',
+        '%:',   '[',   ']',   '(',   ')',  '{',  '}',  '.',  '&',  '*',  '+',  '-',  '~',  '!',
+        '/',    '%',   '<',   '>',   '^',  '|',  '?',  ':',  ';',  '=',  ',',  '#'
+      )
+    {
+        return ( $punctuator, 'punctuator' ) if substr( $source, $at, length($punctuator) ) eq $punctuator;
+    }
+    return;
+}
+
 sub _native_lex ($source) {
     die 'unsupported native line splicing' if $source =~ /\\(?:\r\n|\n|\r)/;
-    die 'unsupported native trigraph' if $source =~ /\?\?[=\/'()!<>-]/;
+    die 'unsupported native trigraph'      if $source =~ /\?\?[=\/'()!<>-]/;
 
     my $mask = q{};
     my @tokens;
@@ -86,57 +135,15 @@ sub _native_lex ($source) {
             next;
         }
 
-        my ( $literal_prefix, $quote );
-        for my $prefix ( qw(u8 u U L), q{} ) {
-            next if $at + length($prefix) >= $length;
-            my $candidate = substr $source, $at, length($prefix);
-            my $suffix    = substr $source, $at + length($prefix), 1;
-            if ( $candidate eq $prefix && ( $suffix eq q{"} || $suffix eq q{'} ) ) {
-                ( $literal_prefix, $quote ) = ( $prefix, $suffix );
-                last;
-            }
-        }
-        if ( defined $quote ) {
-            my $start = $at;
-            $at += length($literal_prefix) + 1;
-            while ( $at < $length ) {
-                my $current = substr $source, $at, 1;
-                die 'unterminated native literal' if $current eq "\n" || $current eq "\r";
-                if ( $current eq '\\' ) {
-                    $at += 2;
-                    next;
-                }
-                ++$at;
-                last if $current eq $quote;
-            }
-            die 'unterminated native literal' if $at > $length || substr( $source, $at - 1, 1 ) ne $quote;
-            my $literal = substr $source, $start, $at - $start;
+        my ( $literal, $literal_end ) = _native_literal_at( $source, $at );
+        if ( defined $literal ) {
             $mask .= $literal =~ s/[^\r\n]/ /gr;
-            push @tokens, { text => $literal, start => $start, end => $at, kind => 'literal' };
+            push @tokens, { text => $literal, start => $at, end => $literal_end, kind => 'literal' };
+            $at = $literal_end;
             next;
         }
 
-        my ( $token, $kind );
-        my $remaining = substr $source, $at;
-        if ( $remaining =~ /\A([A-Za-z_][A-Za-z_0-9]*)/ ) {
-            ( $token, $kind ) = ( $1, 'identifier' );
-        }
-        elsif ( $remaining =~ /\A((?:\.\d|\d)(?:(?:[eEpP][+-])|[A-Za-z_0-9.])*)/ ) {
-            ( $token, $kind ) = ( $1, 'number' );
-        }
-        else {
-            for my $punctuator (
-                '%:%:', '>>=', '<<=', '...', '->', '++', '--', '<<', '>>', '<=', '>=', '==', '!=', '&&',
-                '||',   '*=',  '/=',  '%=',  '+=', '-=', '&=', '^=', '|=', '##', '<:', ':>', '<%', '%>', '%:',
-                '[',    ']',   '(',   ')',   '{',  '}',  '.',  '&',  '*',  '+',  '-',  '~',  '!',  '/',  '%',
-                '<',    '>',   '^',   '|',   '?',  ':',  ';',  '=',  ',',  '#'
-              )
-            {
-                next unless substr( $source, $at, length($punctuator) ) eq $punctuator;
-                ( $token, $kind ) = ( $punctuator, 'punctuator' );
-                last;
-            }
-        }
+        my ( $token, $kind ) = _native_token_at( $source, $at );
         die "unsupported native token at offset $at" unless defined $token;
         my $start = $at;
         $at += length($token);
@@ -167,10 +174,12 @@ sub _native_token_ranges ( $source, $fragment ) {
     my $source_tokens = _native_lex($source)->{tokens};
     my $needle_tokens = _native_lex($fragment)->{tokens};
     my @start         = _native_token_match_starts( $source_tokens, $needle_tokens );
-    return map {
-        my $last = $_ + $#$needle_tokens;
-        [ $source_tokens->[$_]{start}, $source_tokens->[$last]{end}, $_, $last ]
-    } @start;
+    my @range;
+    for my $start (@start) {
+        my $last = $start + $#$needle_tokens;
+        push @range, [ $source_tokens->[$start]{start}, $source_tokens->[$last]{end}, $start, $last ];
+    }
+    return @range;
 }
 
 sub _native_token_count ( $source, $fragment ) {
@@ -285,7 +294,7 @@ sub _native_preprocessor_directives ($source) {
     my $mask = $lex->{mask};
     my @directive;
     while ( $mask =~ /^\h*#/mg ) {
-        my $hash = index $mask, '#', $-[0];
+        my $hash = index $mask, '#',  $-[0];
         my $end  = index $mask, "\n", $hash;
         $end = length($mask) if $end < 0;
         my @token =
@@ -300,7 +309,9 @@ sub _native_macro_declarations_match ( $source, @expected ) {
     my %expected = map { $_ => 1 } @expected;
     my %seen;
     for my $token ( _native_preprocessor_directives($source) ) {
-        next unless @$token >= 3 && $token->[0] eq '#' && ( $token->[1] eq 'define' || $token->[1] eq 'undef' );
+        next if @$token < 3;
+        next if $token->[0] ne '#';
+        next if $token->[1] ne 'define' && $token->[1] ne 'undef';
         my ( $directive, $name ) = @$token[ 1, 2 ];
         return 0 if $directive ne 'define' || !$expected{$name} || ++$seen{$name} > 1;
     }
@@ -313,17 +324,17 @@ sub _native_macro_integer_value ( $source, $expected ) {
         next unless @$token == 4 && $token->[0] eq '#' && $token->[1] eq 'define' && $token->[2] eq $expected;
         push @value, $token->[3] if $token->[3] =~ /\A\d+\z/;
     }
-    return unless @value;
+    return unless @value == 1;
     return $value[0];
 }
 
 sub _native_function_range ( $source, $signature ) {
-    my $lex          = _native_lex($source);
-    my $needle       = _native_lex($signature)->{tokens};
-    my @match        = _native_token_match_starts( $lex->{tokens}, $needle );
+    my $lex    = _native_lex($source);
+    my $needle = _native_lex($signature)->{tokens};
+    my @match  = _native_token_match_starts( $lex->{tokens}, $needle );
     die "expected exactly one native function named $signature" unless @match == 1;
-    my $last         = $match[0] + $#$needle;
-    my $after        = $lex->{tokens}[$last]{end};
+    my $last  = $match[0] + $#$needle;
+    my $after = $lex->{tokens}[$last]{end};
     my $open  = $after;
     ++$open while $open < length($source) && substr( $lex->{mask}, $open, 1 ) =~ /\s/;
     die "cannot resolve native function body for $signature"
@@ -365,15 +376,11 @@ NATIVE
     my $with_support =
       _replace_once_in_range( $source, 0, length($source), 'tm_retry_releases(void)', $signature,
         $support . $signature );
-    return replace_in_native_function(
-        $with_support,
-        'tm_retry_releases(void)',
-        '    return error;',
-        "    return error;\n"
+    return replace_in_native_function( $with_support, 'tm_retry_releases(void)', '    return error;',
+            "    return error;\n"
           . "    __TM_OWNER_DETACH__ReleaseSRWLockExclusive(&tm_cleanup_lock);\n"
           . "    process = batch;\n"
-          . "    __TM_PROCESS_RETRY____TM_RETRY_SPLICE__returnerror;"
-    );
+          . "    __TM_PROCESS_RETRY____TM_RETRY_SPLICE__returnerror;" );
 }
 
 sub build_merged_windows_retry_else ($source) {
@@ -383,8 +390,7 @@ sub build_merged_windows_retry_else ($source) {
         "static tm_process *tm_cleanup_pending_tail;\nstatic tm_process *elseretry;"
     );
     return replace_in_native_function(
-        $with_global,
-        'tm_retry_releases(void)',
+        $with_global, 'tm_retry_releases(void)',
         "            else\n                retry = process;",
         '            elseretry = process;'
     );
@@ -1889,9 +1895,12 @@ sub windows_quiesce_rules ($job) {
       unless @stream_wait == 1
       && @overlapped_wait == 1
       && _native_token_in_order(
-        $quiesce,                                                   'if (!stream->pending) return ERROR_SUCCESS;',
-        'CancelIoEx(stream->pipe, &stream->read)',                  'waited = WaitForSingleObject(',
-        'GetOverlappedResult(stream->pipe, &stream->read, &size,', 'stream->pending = FALSE;',
+        $quiesce,
+        'if (!stream->pending) return ERROR_SUCCESS;',
+        'CancelIoEx(stream->pipe, &stream->read)',
+        'waited = WaitForSingleObject(',
+        'GetOverlappedResult(stream->pipe, &stream->read, &size,',
+        'stream->pending = FALSE;',
         'return ERROR_SUCCESS;'
       );
     return (
@@ -1973,11 +1982,16 @@ sub windows_release_rules ($job) {
       && _native_token_count( $release, 'GetTickCount64()' ) == 0
       && _native_tokens_equal( $wrapper, 'return tm_release_started(process, released, GetTickCount64());' );
     my $retains_storage = _native_token_in_order(
-        $release,                                       'current = tm_stop_started(process, started);',
-        'quiescent = FALSE;',                           'current = tm_unregister(process, started);',
-        'quiescent = FALSE;',                           'current = tm_quiesce(&process->streams[i],',
-        'quiescent = FALSE;',                           'if (!quiescent) return error;',
-        'current = tm_release_handle(&process->root);', 'if (!HeapFree(GetProcessHeap(), 0, process))'
+        $release,
+        'current = tm_stop_started(process, started);',
+        'quiescent = FALSE;',
+        'current = tm_unregister(process, started);',
+        'quiescent = FALSE;',
+        'current = tm_quiesce(&process->streams[i],',
+        'quiescent = FALSE;',
+        'if (!quiescent) return error;',
+        'current = tm_release_handle(&process->root);',
+        'if (!HeapFree(GetProcessHeap(), 0, process))'
       )
       && _native_token_count( $release, 'quiescent = FALSE;' ) == 3
       && _native_token_count( $release,
@@ -2059,8 +2073,7 @@ NATIVE
     my $expected_suffix = join q{ }, $detach_marker,
       native_token_sequence('ReleaseSRWLockExclusive(&tm_cleanup_lock); process = batch;'),
       $process_marker, $splice_marker, native_token_sequence('return error;');
-    my $suffix_reaches_splice =
-         defined $top_level
+    my $suffix_reaches_splice = defined $top_level
       && ( $top_level eq $expected_suffix || $top_level =~ / \Q$expected_suffix\E\z/ );
     my $expected_splice = <<'NATIVE';
 AcquireSRWLockExclusive(&tm_cleanup_lock);
@@ -2088,7 +2101,7 @@ sub windows_deferred_batch_is_counted ( $retry, $preprocessor_resolved ) {
     my $batch_body    = _native_direct_control_body( $retry, $detach, 0 );
     my $detach_marker = "\0TM_DETACH_BATCH\0";
     my $top_level     = _native_top_level_skeleton( $retry, [ $detach, $detach_marker ] );
-    my $prefix = <<'NATIVE';
+    my $prefix        = <<'NATIVE';
 tm_process *batch = NULL;
 tm_process *batch_tail = NULL;
 tm_process *retry = NULL;
@@ -2118,7 +2131,10 @@ batch_tail = process;
 NATIVE
     my $counted_detach = defined $batch_body
       && _native_tokens_equal( $batch_body, $expected_batch );
-    my $lock_region = 'AcquireSRWLockExclusive(&tm_cleanup_lock);' . $detach . $expected_batch
+    my $lock_region =
+        'AcquireSRWLockExclusive(&tm_cleanup_lock);'
+      . $detach
+      . $expected_batch
       . '} ReleaseSRWLockExclusive(&tm_cleanup_lock);';
     my ($detach_range) = _native_token_ranges( $retry, $detach );
     my $bounded_batch =
@@ -2128,13 +2144,16 @@ NATIVE
       && _native_token_count( $retry, $lock_region ) == 1
       && _native_fragment_has_direct_path( $retry, 'AcquireSRWLockExclusive(&tm_cleanup_lock);', 0 )
       && defined $detach_range
-      && _native_fragment_has_direct_path( $retry, 'ReleaseSRWLockExclusive(&tm_cleanup_lock);',
-        0, $detach_range->[0] )
+      && _native_fragment_has_direct_path( $retry, 'ReleaseSRWLockExclusive(&tm_cleanup_lock);', 0, $detach_range->[0] )
       && _native_token_in_order(
-        $retry,                                       'size_t count = 0;',
-        'AcquireSRWLockExclusive(&tm_cleanup_lock);', 'while (tm_cleanup_pending && count < TM_DEFERRED_RETRY_LIMIT) {',
-        'process = tm_cleanup_pending;',              'tm_cleanup_pending = process->cleanup_next;',
-        'batch_tail = process;',                      '++count;',
+        $retry,
+        'size_t count = 0;',
+        'AcquireSRWLockExclusive(&tm_cleanup_lock);',
+        'while (tm_cleanup_pending && count < TM_DEFERRED_RETRY_LIMIT) {',
+        'process = tm_cleanup_pending;',
+        'tm_cleanup_pending = process->cleanup_next;',
+        'batch_tail = process;',
+        '++count;',
         '} ReleaseSRWLockExclusive(&tm_cleanup_lock);'
       )
       && _native_token_count( $retry, '++count;' ) == 1
@@ -2150,8 +2169,9 @@ sub windows_deferred_release_rules ($job_source) {
       && _native_preprocessor_path_is_resolved($retry_source)
       && _native_macro_declarations_match( $job_source, qw(TM_STOP_TIMEOUT_MILLISECONDS TM_DEFERRED_RETRY_LIMIT) );
     my $batch_limit = _native_macro_integer_value( $job_source, 'TM_DEFERRED_RETRY_LIMIT' );
+    $batch_limit = 1 unless defined $batch_limit;
     die 'unknown Windows deferred release owner'
-      unless defined $defer_source && defined $retry_source && defined $batch_limit;
+      unless defined $defer_source && defined $retry_source;
     my @guard = grep { _native_token_contains( $defer_source, $_ ) } (
         'if (process->cleanup_deferred) { ReleaseSRWLockExclusive(&tm_cleanup_lock); return; }',
         'if (FALSE) { ReleaseSRWLockExclusive(&tm_cleanup_lock); return; }'
@@ -2165,15 +2185,19 @@ sub windows_deferred_release_rules ($job_source) {
         'tm_cleanup_pending_tail = process;',         'ReleaseSRWLockExclusive(&tm_cleanup_lock);'
       )
       && _native_token_in_order(
-        $retry_source,                                'started = GetTickCount64();',
-        'AcquireSRWLockExclusive(&tm_cleanup_lock);', 'while (tm_cleanup_pending && count < TM_DEFERRED_RETRY_LIMIT) {',
-        'ReleaseSRWLockExclusive(&tm_cleanup_lock);', 'current = tm_release_started(process, &released, started);',
-        'if (!released) {',                           'if (retry) {',
-        'AcquireSRWLockExclusive(&tm_cleanup_lock);', 'tm_cleanup_pending_tail = retry_tail;',
+        $retry_source,
+        'started = GetTickCount64();',
+        'AcquireSRWLockExclusive(&tm_cleanup_lock);',
+        'while (tm_cleanup_pending && count < TM_DEFERRED_RETRY_LIMIT) {',
+        'ReleaseSRWLockExclusive(&tm_cleanup_lock);',
+        'current = tm_release_started(process, &released, started);',
+        'if (!released) {',
+        'if (retry) {',
+        'AcquireSRWLockExclusive(&tm_cleanup_lock);',
+        'tm_cleanup_pending_tail = retry_tail;',
         'ReleaseSRWLockExclusive(&tm_cleanup_lock);'
       );
-    my $unique =
-      $preprocessor_resolved && windows_deferred_owner_is_unique( $defer_source, $retry_source, $guard[0] );
+    my $unique = $preprocessor_resolved && windows_deferred_owner_is_unique( $defer_source, $retry_source, $guard[0] );
     my $keeps_incomplete = windows_deferred_retry_keeps_incomplete_owner( $retry_source, $preprocessor_resolved );
     my $bounded_batch    = windows_deferred_batch_is_counted( $retry_source, $preprocessor_resolved );
     return (
@@ -2199,22 +2223,31 @@ sub windows_cleanup_warning_rule ($xs) {
 
 sub windows_retry_boundary_rules ($xs) {
     my $new_port = _xs_scope_source( $xs, '_new_port()' );
-    my $launch = _xs_scope_source( $xs, '_launch(port, program, search, command, environment, cwd, witness, relay, input)' );
+    my $launch =
+      _xs_scope_source( $xs, '_launch(port, program, search, command, environment, cwd, witness, relay, input)' );
     my $port = _xs_scope_source( $xs, 'MODULE = Test::Mutation  PACKAGE = Test::Mutation::Pool::Windows::Port' );
     die 'unknown Windows deferred retry boundaries' unless defined $new_port && defined $launch && defined $port;
-    my $new_port_retry = _native_token_in_order( $new_port, 'cleanup_error = tm_retry_releases();', 'CreateIoCompletionPort(' )
+    my $new_port_retry =
+      _native_token_in_order( $new_port, 'cleanup_error = tm_retry_releases();', 'CreateIoCompletionPort(' )
       && _native_token_contains(
         $new_port,
         'CODE: cleanup_error = tm_retry_releases(); if (cleanup_error) tm_cleanup_warning("Deferred test job", cleanup_error); port = CreateIoCompletionPort('
       );
     my $launch_retry = _native_token_in_order( $launch, 'cleanup_error = tm_retry_releases();', 'tm_spawn(' )
-      && _native_token_contains( $launch,
+      && _native_token_contains(
+        $launch,
         'PPCODE: cleanup_error = tm_retry_releases(); if (cleanup_error) tm_cleanup_warning("Deferred test job", cleanup_error); handle = tm_pointer(port, TM_PORT);'
       );
-    my $port_retry = _native_token_in_order( $port, 'tm_close(tm_pointer(object, TM_PORT));',
-        'sv_setiv(SvRV(object), 0);', 'cleanup_error = tm_retry_releases();' )
-      && _native_token_contains( $port,
-        'CODE: tm_close(tm_pointer(object, TM_PORT)); sv_setiv(SvRV(object), 0); cleanup_error = tm_retry_releases();' );
+    my $port_retry = _native_token_in_order(
+        $port,
+        'tm_close(tm_pointer(object, TM_PORT));',
+        'sv_setiv(SvRV(object), 0);',
+        'cleanup_error = tm_retry_releases();'
+      )
+      && _native_token_contains(
+        $port,
+        'CODE: tm_close(tm_pointer(object, TM_PORT)); sv_setiv(SvRV(object), 0); cleanup_error = tm_retry_releases();'
+      );
     return ( $new_port_retry && $launch_retry && $port_retry, $new_port_retry, $launch_retry, $port_retry );
 }
 
@@ -2232,10 +2265,11 @@ sub windows_process_owner_rules ($xs) {
       && defined $destroy
       && _native_token_count( $release, 'tm_release(process, &released)' ) == 1
       && _native_token_count( $destroy, 'tm_release(process, &released)' ) == 1;
-    my $explicit_keeps_pointer =
-      _native_token_in_order( $release, 'error = tm_release(process, &released);',
-        'if (released) tm_clear_pointer(object, TM_PROCESS);' )
-      && _native_token_count( $release, 'tm_clear_pointer(object, TM_PROCESS);' ) == 1;
+    my $explicit_keeps_pointer = _native_token_in_order(
+        $release,
+        'error = tm_release(process, &released);',
+        'if (released) tm_clear_pointer(object, TM_PROCESS);'
+    ) && _native_token_count( $release, 'tm_clear_pointer(object, TM_PROCESS);' ) == 1;
     my $destructor_defers = _native_token_in_order(
         $destroy,
         'error = tm_release(process, &released);',
@@ -2244,7 +2278,8 @@ sub windows_process_owner_rules ($xs) {
     );
     my $process_retains_port = defined $process_object
       && _native_token_in_order(
-        $process_object, 'AV *owner = newAV();',
+        $process_object,
+        'AV *owner = newAV();',
         'av_push(owner, newSViv(PTR2IV(process)));',
         'av_push(owner, newSVsv(port));',
         'return sv_bless(newRV_noinc((SV *)owner), gv_stashpv(TM_PROCESS, GV_ADD));'
@@ -2264,8 +2299,9 @@ sub windows_job_creation_rules ($job) {
         'CreateProcessW('
       );
     die 'unknown Windows process creation flags'
-      unless _native_token_in_order( $job, 'CreateProcessW(application, command, NULL, NULL, TRUE,', 'environment, cwd,' );
-    my $extended           = _native_token_contains( $job, 'EXTENDED_STARTUPINFO_PRESENT' );
+      unless _native_token_in_order( $job, 'CreateProcessW(application, command, NULL, NULL, TRUE,',
+        'environment, cwd,' );
+    my $extended           = _native_token_contains( $job,  'EXTENDED_STARTUPINFO_PRESENT' );
     my $breakaway_disabled = !_native_token_contains( $job, 'CREATE_BREAKAWAY_FROM_JOB' );
     return ( $extended, $breakaway_disabled );
 }
@@ -2327,7 +2363,7 @@ sub windows_native_rules ( $job_source, $xs_source ) {
         'def jobBreakawayDisabled : Bool := ' .       ( $breakaway_disabled ? 'true' : 'false' ),
         'def endJobCallsNativeStop : Bool := true',
         'def stopTerminatesJob : Bool := true',
-        'def stopWaitsForRoot : Bool := ' . ( $waits_for_root ? 'true' : 'false' ),
+        'def stopWaitsForRoot : Bool := ' .                         ( $waits_for_root              ? 'true' : 'false' ),
         'def stopWaitsForNoActiveProcesses : Bool := ' .            ( $active                      ? 'true' : 'false' ),
         'def activeProcessesRetry : Bool := ' .                     ( $active_retry                ? 'true' : 'false' ),
         'def explicitReleaseKeepsPointerUntilReleased : Bool := ' . ( $explicit_keeps_pointer      ? 'true' : 'false' ),
