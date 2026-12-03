@@ -123,6 +123,9 @@ example :
         deferredRetryBatchCount (Nat.succ deferredRetryBatchLimit) deferredRetryBatchLimit = 1 :=
   deferredRetryLimitPlusOneLeavesOne
 
+example : 0 < deferredRetryBatchLimit ∧ deferredRetryBatchLimitPositive = true :=
+  deferredRetryLimitIsPositive
+
 example (boundary : LifecycleBoundary) :
     lifecycleRetriesDeferredCleanup boundary = true ∧
       deferredRetryRunsAtLifecycleBoundaries = true :=
@@ -226,6 +229,7 @@ example (candidate : ObservationCandidate) :
 #print axioms BoundedWindowsProcessCapture.incompleteDeferredRetryRetainsOwner
 #print axioms BoundedWindowsProcessCapture.completedDeferredRetryReleasesOwner
 #print axioms BoundedWindowsProcessCapture.deferredRetryLimitPlusOneLeavesOne
+#print axioms BoundedWindowsProcessCapture.deferredRetryLimitIsPositive
 #print axioms BoundedWindowsProcessCapture.lifecycleBoundariesRetryDeferredCleanup
 #print axioms BoundedWindowsProcessCapture.deferredCleanupPreservesExclusiveOwnership
 #print axioms BoundedWindowsProcessCapture.cleanupWarningPreservesPrimaryException

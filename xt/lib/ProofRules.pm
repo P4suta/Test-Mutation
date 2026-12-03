@@ -1607,6 +1607,7 @@ sub windows_deferred_release_rules ($job) {
         'def deferredRetryKeepsIncompleteOwner : Bool := ' . ( $keeps_incomplete ? 'true' : 'false' ),
         'def deferredRetryBatchIsBounded : Bool := ' .       ( $bounded_batch    ? 'true' : 'false' ),
         'def deferredRetryBatchLimit : Nat := ' . $batch_limit,
+        'def deferredRetryBatchLimitPositive : Bool := ' . ( $batch_limit > 0 ? 'true' : 'false' ),
     );
 }
 

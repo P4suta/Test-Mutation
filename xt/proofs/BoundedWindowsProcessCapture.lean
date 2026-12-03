@@ -359,6 +359,10 @@ theorem deferredRetryLimitPlusOneLeavesOne :
         deferredRetryBatchCount (Nat.succ deferredRetryBatchLimit) deferredRetryBatchLimit = 1 := by
   decide
 
+theorem deferredRetryLimitIsPositive :
+    0 < deferredRetryBatchLimit ∧ deferredRetryBatchLimitPositive = true := by
+  decide
+
 theorem lifecycleBoundariesRetryDeferredCleanup (boundary : LifecycleBoundary) :
     lifecycleRetriesDeferredCleanup boundary = true ∧
       deferredRetryRunsAtLifecycleBoundaries = true := by
