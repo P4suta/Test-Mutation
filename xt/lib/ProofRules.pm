@@ -112,6 +112,44 @@ sub native_compact ($source) {
     return _native_lex($source)->{compact};
 }
 
+sub _native_fragment_has_direct_path ( $source, $fragment, $expected_depth, $from = 0 ) {
+    my $at = index $source, $fragment, $from;
+    return 0 if $at < 0;
+    my $mask  = _native_lex($source)->{mask};
+    my $depth = 0;
+    for my $index ( 0 .. $at - 1 ) {
+        my $character = substr $mask, $index, 1;
+        ++$depth if $character eq '{';
+        --$depth if $character eq '}';
+        return 0 if $depth < 0;
+    }
+    return 0 unless $depth == $expected_depth;
+    return 1 if !$at;
+    return substr( $mask, $at - 1, 1 ) =~ /[;{}]/ ? 1 : 0;
+}
+
+sub _native_direct_control_body ( $source, $header, $expected_depth ) {
+    return undef unless count_fragment( $source, $header ) == 1;
+    return undef unless _native_fragment_has_direct_path( $source, $header, $expected_depth );
+    my $at   = index $source, $header;
+    my $open = $at + length($header) - 1;
+    return undef unless substr( $source, $open, 1 ) eq '{';
+    my $mask  = _native_lex($source)->{mask};
+    my $depth = 1;
+    my $close = $open + 1;
+    for ( ; $close < length($source) && $depth; ++$close ) {
+        my $character = substr $mask, $close, 1;
+        ++$depth if $character eq '{';
+        --$depth if $character eq '}';
+    }
+    return undef if $depth;
+    return substr $source, $open + 1, $close - $open - 2;
+}
+
+sub _native_preprocessor_path_is_resolved ($source) {
+    return $source !~ /^\s*#/m;
+}
+
 sub _native_function_range ( $source, $signature ) {
     my $lex    = _native_lex($source);
     my $needle = native_compact($signature);
@@ -1736,25 +1774,55 @@ sub windows_deferred_owner_is_unique ( $defer, $retry, $guard ) {
       && count_fragment( $defer, 'ReleaseSRWLockExclusive(&tm_cleanup_lock);' ) == 2;
 }
 
-sub windows_deferred_retry_keeps_incomplete_owner ($retry) {
-    my ($failed_retry) = $retry =~ /if\(!released\)\{(.*?)\}process=next;/s;
-    return defined $failed_retry
-      && count_fragment( $failed_retry,
-        'if(retry_tail)retry_tail->cleanup_next=process;elseretry=process;retry_tail=process;' ) == 1
-      && in_order( $retry, 'if(!released){', 'retry_tail=', 'if(retry){',
-        'tm_cleanup_pending_tail->cleanup_next=retry;',
-        'tm_cleanup_pending=retry;', 'tm_cleanup_pending_tail=retry_tail;' )
+sub windows_deferred_retry_keeps_incomplete_owner ( $retry, $preprocessor_resolved ) {
+    my $process_header = 'while(process){';
+    my $process_body   = _native_direct_control_body( $retry, $process_header, 0 );
+    my $failed_retry =
+      defined $process_body ? _native_direct_control_body( $process_body, 'if(!released){', 0 ) : undef;
+    my $failed_append =
+      'if(retry_tail)retry_tail->cleanup_next=process;elseretry=process;retry_tail=process;';
+    my $expected_process =
+        'tm_process*next=process->cleanup_next;DWORDcurrent;BOOLreleased;process->cleanup_next=NULL;'
+      . 'current=tm_release_started(process,&released,started);if(current&&!error)error=current;'
+      . 'if(!released){'
+      . $failed_append
+      . '}process=next;';
+    my $retry_guard = 'if(retry){';
+    my $retry_body  = _native_direct_control_body( $retry, $retry_guard, 0 );
+    my $expected_splice =
+        'AcquireSRWLockExclusive(&tm_cleanup_lock);'
+      . 'if(tm_cleanup_pending_tail)tm_cleanup_pending_tail->cleanup_next=retry;elsetm_cleanup_pending=retry;'
+      . 'tm_cleanup_pending_tail=retry_tail;ReleaseSRWLockExclusive(&tm_cleanup_lock);';
+    return $preprocessor_resolved
+      && defined $process_body
+      && $process_body eq $expected_process
+      && defined $failed_retry
+      && $failed_retry eq $failed_append
+      && defined $retry_body
+      && $retry_body eq $expected_splice
       && count_fragment( $retry, 'tm_cleanup_pending=NULL;' ) == 0;
 }
 
-sub windows_deferred_batch_is_counted ($retry) {
-    my ($batch_body) = $retry =~
-      /while\(tm_cleanup_pending&&count<TM_DEFERRED_RETRY_LIMIT\)\{(.*?)\}ReleaseSRWLockExclusive\(&tm_cleanup_lock\);/s;
-    my $counted_detach = defined $batch_body
-      && $batch_body eq 'process=tm_cleanup_pending;tm_cleanup_pending=process->cleanup_next;'
+sub windows_deferred_batch_is_counted ( $retry, $preprocessor_resolved ) {
+    my $detach = 'while(tm_cleanup_pending&&count<TM_DEFERRED_RETRY_LIMIT){';
+    my $batch_body = _native_direct_control_body( $retry, $detach, 0 );
+    my $expected_batch =
+        'process=tm_cleanup_pending;tm_cleanup_pending=process->cleanup_next;'
       . 'if(!tm_cleanup_pending)tm_cleanup_pending_tail=NULL;process->cleanup_next=NULL;'
       . 'if(batch_tail)batch_tail->cleanup_next=process;elsebatch=process;batch_tail=process;++count;';
-    my $bounded_batch = $counted_detach
+    my $counted_detach = defined $batch_body
+      && $batch_body eq $expected_batch;
+    my $lock_region =
+        'AcquireSRWLockExclusive(&tm_cleanup_lock);'
+      . $detach
+      . $expected_batch
+      . '}ReleaseSRWLockExclusive(&tm_cleanup_lock);';
+    my $bounded_batch = $preprocessor_resolved
+      && $counted_detach
+      && count_fragment( $retry, $lock_region ) == 1
+      && _native_fragment_has_direct_path( $retry, 'AcquireSRWLockExclusive(&tm_cleanup_lock);', 0 )
+      && _native_fragment_has_direct_path( $retry, 'ReleaseSRWLockExclusive(&tm_cleanup_lock);', 0,
+        index( $retry, $detach ) )
       && in_order(
         $retry,                                       'size_tcount=0;',
         'AcquireSRWLockExclusive(&tm_cleanup_lock);', 'while(tm_cleanup_pending&&count<TM_DEFERRED_RETRY_LIMIT){',
@@ -1769,8 +1837,12 @@ sub windows_deferred_batch_is_counted ($retry) {
 
 sub windows_deferred_release_rules ($job_source) {
     my $job   = native_compact($job_source);
-    my $defer = native_compact( _native_function_body( $job_source, 'tm_defer_release(tm_process *process)' ) );
-    my $retry = native_compact( _native_function_body( $job_source, 'tm_retry_releases(void)' ) );
+    my $defer_source = _native_function_body( $job_source, 'tm_defer_release(tm_process *process)' );
+    my $retry_source = _native_function_body( $job_source, 'tm_retry_releases(void)' );
+    my $defer        = native_compact($defer_source);
+    my $retry        = native_compact($retry_source);
+    my $preprocessor_resolved =
+      _native_preprocessor_path_is_resolved($defer_source) && _native_preprocessor_path_is_resolved($retry_source);
     my ($batch_limit) = $job =~ /#defineTM_DEFERRED_RETRY_LIMIT(\d+)#endif/;
     die 'unknown Windows deferred release owner'
       unless defined $defer && defined $retry && defined $batch_limit;
@@ -1792,9 +1864,9 @@ sub windows_deferred_release_rules ($job_source) {
         'AcquireSRWLockExclusive(&tm_cleanup_lock);', 'tm_cleanup_pending_tail=retry_tail;',
         'ReleaseSRWLockExclusive(&tm_cleanup_lock);'
       );
-    my $unique           = windows_deferred_owner_is_unique( $defer, $retry, $guard );
-    my $keeps_incomplete = windows_deferred_retry_keeps_incomplete_owner($retry);
-    my $bounded_batch    = windows_deferred_batch_is_counted($retry);
+    my $unique = $preprocessor_resolved && windows_deferred_owner_is_unique( $defer, $retry, $guard );
+    my $keeps_incomplete = windows_deferred_retry_keeps_incomplete_owner( $retry, $preprocessor_resolved );
+    my $bounded_batch    = windows_deferred_batch_is_counted( $retry, $preprocessor_resolved );
     return (
         'def deferredOwnerIsUnique : Bool := ' .             ( $unique           ? 'true' : 'false' ),
         'def deferredRetryKeepsIncompleteOwner : Bool := ' . ( $keeps_incomplete ? 'true' : 'false' ),
@@ -1827,11 +1899,11 @@ sub windows_retry_boundary_rules ($xs) {
     my $new_port_retry = in_order( $new_port, 'cleanup_error=tm_retry_releases();', 'CreateIoCompletionPort(' )
       && index(
         $new_port,
-        'CODE:cleanup_error=tm_retry_releases();if(cleanup_error)tm_cleanup_warning("Deferredtestjob",cleanup_error);port=CreateIoCompletionPort('
+        'CODE:cleanup_error=tm_retry_releases();if(cleanup_error)tm_cleanup_warning("Deferred test job",cleanup_error);port=CreateIoCompletionPort('
       ) >= 0;
     my $launch_retry = in_order( $launch, 'cleanup_error=tm_retry_releases();', 'tm_spawn(' )
       && index( $launch,
-        'PPCODE:cleanup_error=tm_retry_releases();if(cleanup_error)tm_cleanup_warning("Deferredtestjob",cleanup_error);handle=tm_pointer(port,TM_PORT);'
+        'PPCODE:cleanup_error=tm_retry_releases();if(cleanup_error)tm_cleanup_warning("Deferred test job",cleanup_error);handle=tm_pointer(port,TM_PORT);'
       ) >= 0;
     my $port_retry = in_order( $port, 'tm_close(tm_pointer(object,TM_PORT));',
         'sv_setiv(SvRV(object),0);', 'cleanup_error=tm_retry_releases();' )
