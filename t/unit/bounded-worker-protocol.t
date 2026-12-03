@@ -6,7 +6,7 @@ use File::Temp  ();
 use POSIX       ();
 use Time::HiRes ();
 
-our ( $controller_fork_calls, $fail_controller_fork, $started_controller );
+our ( $controller_fork_calls, $fail_controller_fork, $started_controller );    ## no critic (Variables::ProhibitPackageVars)
 
 BEGIN {
     no warnings 'once';
@@ -122,9 +122,11 @@ subtest 'a later controller fork failure reaps every started controller' => sub 
     Capability::has( 'posix-processes', $^O ne 'MSWin32', 'the controller fixture requires POSIX fork' ) or return;
     local $controller_fork_calls = 0;
     local $fail_controller_fork  = 1;
-    local $started_controller;
+    local $started_controller    = undef;
+    local $SIG{ALRM}             = sub { die "partial controller cleanup stalled\n" };
     my $started = Time::HiRes::time();
-    my $error   = dies {
+    alarm 5;
+    my $error = dies {
         run_bounded_workers(
             workers      => [ worker('echo'), worker('echo') ],
             cwd          => $cwd,
@@ -132,11 +134,12 @@ subtest 'a later controller fork failure reaps every started controller' => sub 
             timeout      => 0.2,
         );
     };
+    alarm 0;
     my $elapsed = Time::HiRes::time() - $started;
 
     like $error, qr/\Afork bounded worker controller: \S/, 'the failed fork remains the primary error';
     cmp_ok $elapsed, '<', 2, 'partial startup cleanup has a finite wall-clock bound';
-    ok defined $started_controller, 'the fixture started one controller before the injected failure';
+    ok defined $started_controller,           'the fixture started one controller before the injected failure';
     ok !CORE::kill( 0, $started_controller ), 'partial startup cleanup stops the earlier controller';
     my $waited = waitpid $started_controller, POSIX::WNOHANG();
     is $waited, -1, 'partial startup cleanup already reaped the earlier controller';
