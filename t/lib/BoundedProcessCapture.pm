@@ -244,10 +244,10 @@ sub _cleanup_retry_code {
 }
 
 sub _drain_descendants {
-    my ($tree_owned) = @_;
+    my ( $tree_owned, $retry ) = @_;
+    $retry = 'N' if !defined $retry;
     return ( undef, 'N' ) if !$tree_owned;
     my $signals = 0;
-    my $retry   = 'N';
     while (1) {
         my $drained = eval {
             $signals = reap_descendants_until( _now() + $CLEANUP_TIMEOUT, \$signals );
@@ -327,8 +327,11 @@ sub _become_supervisor {
         ( $status, $stopping ) = _supervise_worker( $worker, $child->{stop} );
         1;
     };
-    CORE::kill 'KILL', -$$ if !$supervised;
-    my ( $descendant_cleanup_signals, $cleanup_retry ) = _drain_descendants($tree_owned);
+    CORE::kill 'KILL', -$$ if !$supervised && !$tree_owned;
+    $status   = 125 << 8 if !$supervised;
+    $stopping = 0        if !$supervised;
+    my ( $descendant_cleanup_signals, $cleanup_retry ) =
+      _drain_descendants( $tree_owned, $supervised ? 'N' : 'X' );
     local $SIG{PIPE} = 'IGNORE';
     my $cleanup_record = defined $descendant_cleanup_signals ? $descendant_cleanup_signals : 'U';
     _write_record( $child->{status_writer}, "$status\t$cleanup_record\t$cleanup_retry\n" ) or POSIX::_exit(125);
@@ -550,14 +553,17 @@ sub _observe_child {
 sub _stop {
     my ($capture) = @_;
     return if $capture->{stopped};
-    if ( $capture->{tree_owned} && !$capture->{worker_done} && !$capture->{descendants_drained} ) {
-        return if $capture->{stop_requested};
-        local $SIG{PIPE} = 'IGNORE';
-        if ( _write_record( $capture->{stop_writer}, "K\n" ) ) {
-            $capture->{stop_requested} = 1;
-            return;
+    if ( $capture->{tree_owned} && !$capture->{descendants_drained} ) {
+        if ( !$capture->{stop_requested} ) {
+            local $SIG{PIPE} = 'IGNORE';
+            if ( _write_record( $capture->{stop_writer}, "K\n" ) ) {
+                $capture->{stop_requested} = 1;
+            }
+            else {
+                push @{ $capture->{cleanup_errors} }, "request capture tree stop: $!";
+            }
         }
-        push @{ $capture->{cleanup_errors} }, "request capture tree stop: $!";
+        return;
     }
     my $target = _owned_group_target( @{$capture}{qw(pid owned reaped)} );
     return if !defined $target;
