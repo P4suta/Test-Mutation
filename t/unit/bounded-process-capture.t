@@ -722,6 +722,67 @@ subtest 'terminal custody retries drainage without an external wake' => sub {
     close $events      or die "close retry parent event reader: $!\n";
 };
 
+subtest 'terminal custody retries release observation without an external wake' => sub {
+    pipe my $status, my $status_writer or die "create release retry status pipe: $!\n";
+    pipe my $stop,   my $stop_writer   or die "create release retry stop pipe: $!\n";
+    pipe my $events, my $event_writer  or die "create release retry event pipe: $!\n";
+    my $await_release = BoundedProcessCapture->can('_await_supervisor_release');
+    my $attempts      = 0;
+    my $guardian;
+    {
+        no warnings 'redefine';
+        local *BoundedProcessCapture::_await_supervisor_release = sub (@arguments) {    ## no critic (Variables::ProtectPrivateVars)
+            ++$attempts;
+            syswrite( $event_writer, 'R' ) or die "record guardian release attempt: $!\n";
+            die "transient release observation failed\n" if $attempts == 1;
+            return $await_release->(@arguments);
+        };
+        local *BoundedProcessCapture::_drain_descendants = sub {    ## no critic (Variables::ProtectPrivateVars)
+            return ( 0, 'X' );
+        };
+        $guardian = fork;
+        die "fork release retry guardian: $!\n" if !defined $guardian;
+        if ( !$guardian ) {
+            close $status      or die "close release retry child status reader: $!\n";
+            close $stop_writer or die "close release retry child stop writer: $!\n";
+            close $events      or die "close release retry child event reader: $!\n";
+            BoundedProcessCapture->can('_retain_descendant_custody')->( $status_writer, $stop, 0 );
+            POSIX::_exit(126);
+        }
+    }
+    close $status_writer or die "close release retry parent status writer: $!\n";
+    close $stop          or die "close release retry parent stop reader: $!\n";
+    close $event_writer  or die "close release retry parent event writer: $!\n";
+    my $event_ready = IO::Select->new($events);
+    my $next_event  = sub {
+        my @ready = $event_ready->can_read(0.25);
+        return if !@ready;
+        my $read = sysread $events, my $event, 1;
+        die "read release retry guardian event: $!\n" if !defined $read;
+        return $read ? $event : undef;
+    };
+    is $next_event->(), 'R', 'the guardian attempts release observation immediately';
+    is syswrite( $stop_writer, "K\n" ), 2, 'the parent publishes release after the transient failure';
+    close $stop_writer or die "close release retry parent stop writer: $!\n";
+    is $next_event->(), 'R', 'the guardian retries release observation without an external wake';
+    my $deadline = Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) + 0.25;
+    my $waited   = 0;
+
+    while ( $waited != $guardian && Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) < $deadline ) {
+        $waited = waitpid $guardian, POSIX::WNOHANG();
+        Time::HiRes::sleep(0.01) if !$waited;
+    }
+    my $guardian_status = $?;
+    is $waited,          $guardian, 'observed release and drainage make the guardian reapable';
+    is $guardian_status, 0,         'the guardian exits only after the successful release retry';
+    if ( $waited != $guardian ) {
+        CORE::kill 'KILL', $guardian;
+        waitpid $guardian, 0;
+    }
+    close $status or die "close release retry parent status reader: $!\n";
+    close $events or die "close release retry parent event reader: $!\n";
+};
+
 subtest 'root signals cross the supervisor control channel' => sub {
     pipe my $control, my $request or die "create signal control pipe: $!\n";
     my @direct;
