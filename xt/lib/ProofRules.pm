@@ -1008,18 +1008,15 @@ sub capture_terminal_guardian_rules ($capture) {
         'POSIX::pause()while!$released;'
     ) && count_fragment( $retain, '_await_supervisor_release($stop)' ) == 1;
     my $drain_attempt = 'my$drained=eval{_drain_descendants(1,\'X\');1};';
-    my $drains_until_success = in_order(
-        $retain, 'while(1){', $drain_attempt,
-        'lastif$drained;', '}POSIX::_exit(0);'
-      )
+    my $drains_until_success =
+         in_order( $retain, 'while(1){', $drain_attempt, 'lastif$drained;', '}POSIX::_exit(0);' )
       && count_fragment( $retain, 'while(1){' ) == 1
       && count_fragment( $retain, '_drain_descendants(1,\'X\')' ) == 1
       && count_fragment( $retain, 'lastif$drained;' ) == 1;
     my $waits_before_retry = in_order( $retain, 'lastif$drained;', 'POSIX::pause();', '}POSIX::_exit(0);' )
       && count_fragment( $retain, 'POSIX::pause();' ) == 1;
-    my $exit_requires_drain = $waits_for_release && $drains_until_success && $drained_exit;
-    my $failure_keeps_custody =
-      $waits_for_release && $drains_until_success && $waits_before_retry && $drained_exit;
+    my $exit_requires_drain   = $waits_for_release && $drains_until_success && $drained_exit;
+    my $failure_keeps_custody = $waits_for_release && $drains_until_success && $waits_before_retry && $drained_exit;
     return ( $exit_requires_drain, $failure_keeps_custody );
 }
 
