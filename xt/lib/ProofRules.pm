@@ -428,6 +428,11 @@ sub replace_in_xs_scope ( $source, $scope, $before, $after ) {
     return _replace_once_in_range( $source, $start, $end, $scope, $before, $after );
 }
 
+sub _xs_scope_source ( $source, $scope ) {
+    my ( $start, $end ) = _xs_scope_range( $source, $scope );
+    return substr $source, $start, $end - $start;
+}
+
 sub subroutine ( $document, $name ) {
     my ($sub) = grep { ( $_->name || q{} ) eq $name } @{ $document->find('PPI::Statement::Sub') || [] };
     die "missing implementation of $name" unless $sub;
@@ -2192,71 +2197,70 @@ sub windows_deferred_release_rules ($job_source) {
 }
 
 sub windows_cleanup_warning_rule ($xs) {
-    my ($cleanup_warning) =
-      $xs =~ /staticvoidtm_cleanup_warning\(constchar\*operation,DWORDerror\)\{(.*)\}staticvoidtm_file_id/s;
+    my $cleanup_warning = _native_function_body( $xs, 'tm_cleanup_warning(const char *operation, DWORD error)' );
     die 'unknown Windows cleanup warning boundary'
       if !defined $cleanup_warning
-      || ( index( $cleanup_warning, 'PerlIO_printf(Perl_error_log,' ) < 0
-        && index( $cleanup_warning, 'warn(' ) < 0 );
+      || ( !_native_token_contains( $cleanup_warning, 'PerlIO_printf(Perl_error_log,' )
+        && !_native_token_contains( $cleanup_warning, 'warn(' ) );
     return
-         index( $cleanup_warning, 'PerlIO_printf(Perl_error_log,' ) >= 0
-      && index( $cleanup_warning, 'warn(' ) < 0
-      && index( $cleanup_warning, 'ERRSV' ) < 0;
+         _native_token_contains( $cleanup_warning, 'PerlIO_printf(Perl_error_log,' )
+      && !_native_token_contains( $cleanup_warning, 'warn(' )
+      && !_native_token_contains( $cleanup_warning, 'ERRSV' );
 }
 
 sub windows_retry_boundary_rules ($xs) {
-    my ($new_port) = $xs =~ /_new_port\(\)(.*?)void_wait\(port,milliseconds\)/s;
-    my ($launch) =
-      $xs =~
-      /void_launch\(port,program,search,command,environment,cwd,witness,relay,input\)(.*?)MODULE=Test::MutationPACKAGE=Test::Mutation::Pool::Windows::Process/s;
-    my ($port) = $xs =~ /MODULE=Test::MutationPACKAGE=Test::Mutation::Pool::Windows::Port(.*?)INCLUDE:report\.xsi/s;
+    my $new_port = _xs_scope_source( $xs, '_new_port()' );
+    my $launch = _xs_scope_source( $xs, '_launch(port, program, search, command, environment, cwd, witness, relay, input)' );
+    my $port = _xs_scope_source( $xs, 'MODULE = Test::Mutation  PACKAGE = Test::Mutation::Pool::Windows::Port' );
     die 'unknown Windows deferred retry boundaries' unless defined $new_port && defined $launch && defined $port;
-    my $new_port_retry = in_order( $new_port, 'cleanup_error=tm_retry_releases();', 'CreateIoCompletionPort(' )
-      && index(
+    my $new_port_retry = _native_token_in_order( $new_port, 'cleanup_error = tm_retry_releases();', 'CreateIoCompletionPort(' )
+      && _native_token_contains(
         $new_port,
-        'CODE:cleanup_error=tm_retry_releases();if(cleanup_error)tm_cleanup_warning("Deferred test job",cleanup_error);port=CreateIoCompletionPort('
-      ) >= 0;
-    my $launch_retry = in_order( $launch, 'cleanup_error=tm_retry_releases();', 'tm_spawn(' )
-      && index( $launch,
-        'PPCODE:cleanup_error=tm_retry_releases();if(cleanup_error)tm_cleanup_warning("Deferred test job",cleanup_error);handle=tm_pointer(port,TM_PORT);'
-      ) >= 0;
-    my $port_retry = in_order( $port, 'tm_close(tm_pointer(object,TM_PORT));',
-        'sv_setiv(SvRV(object),0);', 'cleanup_error=tm_retry_releases();' )
-      && index( $port,
-        'CODE:tm_close(tm_pointer(object,TM_PORT));sv_setiv(SvRV(object),0);cleanup_error=tm_retry_releases();' ) >= 0;
+        'CODE: cleanup_error = tm_retry_releases(); if (cleanup_error) tm_cleanup_warning("Deferred test job", cleanup_error); port = CreateIoCompletionPort('
+      );
+    my $launch_retry = _native_token_in_order( $launch, 'cleanup_error = tm_retry_releases();', 'tm_spawn(' )
+      && _native_token_contains( $launch,
+        'PPCODE: cleanup_error = tm_retry_releases(); if (cleanup_error) tm_cleanup_warning("Deferred test job", cleanup_error); handle = tm_pointer(port, TM_PORT);'
+      );
+    my $port_retry = _native_token_in_order( $port, 'tm_close(tm_pointer(object, TM_PORT));',
+        'sv_setiv(SvRV(object), 0);', 'cleanup_error = tm_retry_releases();' )
+      && _native_token_contains( $port,
+        'CODE: tm_close(tm_pointer(object, TM_PORT)); sv_setiv(SvRV(object), 0); cleanup_error = tm_retry_releases();' );
     return ( $new_port_retry && $launch_retry && $port_retry, $new_port_retry, $launch_retry, $port_retry );
 }
 
 sub windows_process_owner_rules ($xs) {
-    my ($process_object) =
-      $xs =~ /staticSV\*tm_process_object\(tm_process\*process,SV\*port\)\{(.*?)\}MODULE=Test::Mutation/s;
-    my ($end_job) = $xs =~ /voidend_job\(object\)(.*)voidrelease\(object\)/s;
+    my $process_object = _native_function_body( $xs, 'tm_process_object(tm_process *process, SV *port)' );
+    my $process_module =
+      _xs_scope_source( $xs, 'MODULE = Test::Mutation  PACKAGE = Test::Mutation::Pool::Windows::Process' );
+    my $end_job = _xs_scope_source( $process_module, 'end_job(object)' );
     die 'unknown end_job native boundary'
-      unless defined $end_job && count_fragment( $end_job, 'tm_stop(tm_pointer(object,TM_PROCESS))' ) == 1;
-    my ($release) = $xs =~ /voidrelease\(object\)(.*?)voidDESTROY\(object\)/s;
-    my ($destroy) = $xs =~ /voidDESTROY\(object\)(.*)MODULE=Test::MutationPACKAGE=Test::Mutation::Pool::Windows::Port/s;
+      unless defined $end_job && _native_token_count( $end_job, 'tm_stop(tm_pointer(object, TM_PROCESS))' ) == 1;
+    my $release = _xs_scope_source( $process_module, 'release(object)' );
+    my $destroy = _xs_scope_source( $process_module, 'DESTROY(object)' );
     die 'unknown Windows Process release boundary'
       unless defined $release
       && defined $destroy
-      && count_fragment( $release, 'tm_release(process,&released)' ) == 1
-      && count_fragment( $destroy, 'tm_release(process,&released)' ) == 1;
+      && _native_token_count( $release, 'tm_release(process, &released)' ) == 1
+      && _native_token_count( $destroy, 'tm_release(process, &released)' ) == 1;
     my $explicit_keeps_pointer =
-      in_order( $release, 'error=tm_release(process,&released);', 'if(released)tm_clear_pointer(object,TM_PROCESS);' )
-      && count_fragment( $release, 'tm_clear_pointer(object,TM_PROCESS);' ) == 1;
-    my $destructor_defers = in_order(
+      _native_token_in_order( $release, 'error = tm_release(process, &released);',
+        'if (released) tm_clear_pointer(object, TM_PROCESS);' )
+      && _native_token_count( $release, 'tm_clear_pointer(object, TM_PROCESS);' ) == 1;
+    my $destructor_defers = _native_token_in_order(
         $destroy,
-        'error=tm_release(process,&released);',
-        'if(!released)tm_defer_release(process);',
-        'tm_clear_pointer(object,TM_PROCESS);'
+        'error = tm_release(process, &released);',
+        'if (!released) tm_defer_release(process);',
+        'tm_clear_pointer(object, TM_PROCESS);'
     );
     my $process_retains_port = defined $process_object
-      && in_order(
-        $process_object, 'AV*owner=newAV();',
-        'av_push(owner,newSViv(PTR2IV(process)));',
-        'av_push(owner,newSVsv(port));',
-        'returnsv_bless(newRV_noinc((SV*)owner),gv_stashpv(TM_PROCESS,GV_ADD));'
+      && _native_token_in_order(
+        $process_object, 'AV *owner = newAV();',
+        'av_push(owner, newSViv(PTR2IV(process)));',
+        'av_push(owner, newSVsv(port));',
+        'return sv_bless(newRV_noinc((SV *)owner), gv_stashpv(TM_PROCESS, GV_ADD));'
       )
-      && count_fragment( $xs, 'tm_process_object(process,port)' ) == 1;
+      && _native_token_count( $xs, 'tm_process_object(process, port)' ) == 1;
     return ( $explicit_keeps_pointer, $destructor_defers, $process_retains_port );
 }
 
@@ -2324,7 +2328,7 @@ sub windows_native_rules ( $job_source, $xs_source ) {
         windows_release_rules($job), windows_deferred_release_rules($job_source),
     );
 
-    my $xs                          = native_compact($xs_source);
+    my $xs                          = $xs_source;
     my $warning_preserves_exception = windows_cleanup_warning_rule($xs);
     my ( $retry_boundaries, $new_port_retry, $launch_retry, $port_retry ) = windows_retry_boundary_rules($xs);
     my ( $explicit_keeps_pointer, $destructor_defers, $process_retains_port ) = windows_process_owner_rules($xs);
