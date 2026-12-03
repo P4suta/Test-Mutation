@@ -5,6 +5,7 @@ use JSON::PP   ();
 use lib 't/e2e/lib';
 use Fixture qw(copy_of write_file);
 use Fcntl   qw(:flock);
+use Test::Mutation::Record;
 use Test::Mutation::Runner;
 use Test::Mutation::Settings;
 use Test::Mutation::Store;
@@ -640,11 +641,16 @@ PERL
     }
 
     {
-        my $config     = Test::Mutation::Settings::of_call( { root => $project, cache => 1 } );
-        my $stale_copy = File::Temp::tempdir( CLEANUP => 1 );
-        write_file( "$stale_copy/fixture", 'before the refreshed baseline' );
+        my $config         = Test::Mutation::Settings::of_call( { root => $project, cache => 1 } );
+        my $stale_copy     = File::Temp::tempdir( CLEANUP => 1 );
+        my $stale_control  = File::Temp::tempdir( CLEANUP => 1 );
+        my $stale_pristine = File::Temp::tempdir( CLEANUP => 1 );
+        write_file( "$stale_copy/fixture",     'before the refreshed baseline' );
+        write_file( "$stale_control/fixture",  'before the refreshed baseline' );
+        write_file( "$stale_pristine/fixture", 'before the refreshed baseline' );
         my $run = {
             config           => $config,
+            root             => 'refreshed-root',
             jobs             => 1,
             stats            => {},
             reused           => 1,
@@ -653,12 +659,23 @@ PERL
             test_paths       => ['t/detect.t'],
             listener         => sub { return },
             guard            => {},
-            free             => {
+            controls         => {
+                't/detect.t' => { root => $stale_control },
+                't/also.t'   => { same => 1 },
+            },
+            pristine  => $stale_pristine,
+            sensitive => {},
+            free      => {
                 original => [ { root => $stale_copy, reference => 'original', state => {} } ]
             },
         };
-        my $refreshed = { $baseline->%*, failures => [], refreshed => 1 };
-        my $fresh     = {
+        my $refreshed = {
+            $baseline->%*,
+            failures  => [],
+            refreshed => 1,
+            tests     => { $baseline->{tests}->%*, 't/detect.t' => { $covered->%*, anomalies => {} } },
+        };
+        my $fresh = {
             mutant     => $detected,
             status     => 'Killed',
             reason     => undef,
@@ -672,6 +689,10 @@ PERL
         my @baseline_plans;
         my @in_place_preparations;
         my @cache_baselines;
+        my @control_states;
+        my @control_proofs;
+        my $control_record =
+          Test::Mutation::Record::parse( ["begin\t1\nseen\t0\nend\t1\n"], [ 'refreshed-root/' . $detected->path ] );
         no warnings 'redefine';
         ## no critic (Variables::ProtectPrivateVars, Subroutines::ProtectPrivateSubs)
         local *Test::Mutation::Runner::_open_cache = sub ( $context, $base, $selected = undef ) {
@@ -697,10 +718,29 @@ PERL
             push @in_place_preparations, $base;
             return;
         };
+        local *Test::Mutation::Runner::_write_mutant       = sub { return ( 'mutant.pm', 'fresh.spec' ) };
+        local *Test::Mutation::Runner::_test_task          = sub { return {} };
+        local *Test::Mutation::Runner::_collect            = sub { return $control_record };
+        local *Test::Mutation::Runner::_verified_reference = sub ( $context, $base, $test ) {
+            push @control_proofs, [ $base, $test ];
+            return { same => 1 };
+        };
         local *Test::Mutation::Runner::_execute_jobs = sub ( $context, $base, $next, $entries, $cache ) {
             is [ keys %$entries ], [],         'a stale completion removes every cached result before execution';
             is $base,              $refreshed, 'fresh measurement uses the refreshed baseline';
             is $cache->{baseline}, $refreshed, 'fresh verdicts use cache facts from the refreshed baseline';
+            push @control_states, [ sort keys $context->{controls}->%* ];
+            my $job = { mutant => $detected, tests => ['t/detect.t'], index => 0, duration => 0 };
+            Test::Mutation::Runner::_next_test( $context, $job, $base );
+            is $job->{starting_tree}, 'refreshed-root', 'the fresh job starts from the refreshed baseline root';
+            {
+                local $context->{guard};
+                Test::Mutation::Runner::_after_test(
+                    $context, $base,
+                    { payload => { job => $job, test => 't/detect.t' } },
+                    { passed  => 0, duration => 1 }
+                );
+            }
             $entries->{$detected_id} = $fresh;
             return;
         };
@@ -710,8 +750,14 @@ PERL
         is \@baseline_plans, [ { tests => {}, missing => ['t/detect.t'] } ],
           'a stale completion remeasures every reused original';
         is $run->{rechecked_baseline}, $refreshed, 'the retry retains the refreshed baseline for later reporting';
-        ok !-d $stale_copy, 'the retry removes copies made from the pre-refresh tree';
+        ok !-d $stale_copy,     'the retry removes copies made from the pre-refresh tree';
+        ok !-d $stale_control,  'the retry removes a retained control root made from the pre-refresh tree';
+        ok !-d $stale_pristine, 'the retry removes the pre-refresh source shared by control proofs';
         is $run->{free}, {}, 'the retry leaves no pre-refresh copy available for a fresh job';
+        is \@control_states, [ [] ], 'the fresh queue starts without a proof from the pre-refresh baseline';
+        is \@control_proofs, [ [ $refreshed, 't/detect.t' ] ], 'a failed fresh test rebuilds its control proof';
+        is $run->{controls}, { 't/detect.t' => { same => 1 } }, 'only the proof rebuilt after refresh remains';
+        ok !exists $run->{pristine}, 'the next proof must prepare a new pristine reference';
         is \@in_place_preparations, [$refreshed],
           'the retry restores changes from the refreshed in-place baseline before fresh mutants';
         is \@cache_baselines, [ $baseline, $refreshed ], 'the retry rebuilds cache facts after refreshing the baseline';
