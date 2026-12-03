@@ -409,9 +409,16 @@ for my $case (
     [ UnreachableDeferredWindowsDetachLoop => 'deferredRetryLimitPlusOneLeavesOne' ],
     [ UnreachableDeferredWindowsDetachLock => 'deferredRetryLimitPlusOneLeavesOne' ],
     [ EarlyReleasedDeferredWindowsDetachLock => 'deferredRetryLimitPlusOneLeavesOne' ],
-    [ PreprocessorGuardedDeferredWindowsDetachLoop => 'deferredRetryLimitPlusOneLeavesOne' ],
+    [
+        PreprocessorGuardedDeferredWindowsDetachLoop => 'incompleteDeferredRetryRetainsOwner',
+        'deferredRetryLimitPlusOneLeavesOne', 'deferredCleanupPreservesExclusiveOwnership'
+    ],
     [
         MacroRedefinedDeferredWindowsLock => 'incompleteDeferredRetryRetainsOwner',
+        'deferredRetryLimitPlusOneLeavesOne', 'deferredCleanupPreservesExclusiveOwnership'
+    ],
+    [
+        GloballyRedefinedDeferredWindowsLock => 'incompleteDeferredRetryRetainsOwner',
         'deferredRetryLimitPlusOneLeavesOne', 'deferredCleanupPreservesExclusiveOwnership'
     ],
     [ ZeroDeferredWindowsBatchLimit        => 'deferredRetryLimitIsPositive' ],

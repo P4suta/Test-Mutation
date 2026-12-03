@@ -774,6 +774,17 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
       qr/terminalCleanupFailureRetainsCustody : Bool := false/,
       'a failed terminal drain cannot leave guardian custody';
 
+    my $blocking_terminal_retry = $capture;
+    $blocking_terminal_retry =~
+      s/Time::HiRes::sleep\(0\.005\);/POSIX::pause();/
+      or die 'missing terminal drain retry backoff';
+    like ProofRules::capture_lean( $blocking_terminal_retry, $tree ),
+      qr/terminalCleanupExitRequiresDrain : Bool := true/,
+      'a blocking retry still reserves the final exit for a successful drain';
+    like ProofRules::capture_lean( $blocking_terminal_retry, $tree ),
+      qr/terminalCleanupFailureRetainsCustody : Bool := false/,
+      'a blocking retry cannot continue terminal cleanup';
+
     for my $case (
         [
             'return ( $signals, $retry )',
@@ -1274,6 +1285,14 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
       qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
       'a redefined deferred retry lock reaches the formal rule';
 
+    my $globally_redefined_lock = $native;
+    $globally_redefined_lock =~
+      s/(static DWORD\ntm_retry_releases\(void\))/#define AcquireSRWLockExclusive(lock) ((void)0)\n$1/
+      or die 'missing deferred retry function';
+    like ProofRules::windows_capture_lean( $capture, $globally_redefined_lock, $xs ),
+      qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
+      'a globally redefined deferred retry lock reaches the formal rule';
+
     my $zero_retry_limit = $native;
     $zero_retry_limit =~ s/#define TM_DEFERRED_RETRY_LIMIT 32/#define TM_DEFERRED_RETRY_LIMIT 0/
       or die 'missing deferred retry batch limit';
@@ -1722,7 +1741,7 @@ subtest 'proofs have independent generated inputs' => sub {
         is $dispatch_count{$variant} || 0, 1, "$variant has one exact checker dispatch";
     }
     for my $variant (
-        qw(UnboundedLostWakeObservation PrecedingUnboundedLostWakeObservation TerminalExitBeforeDescendantDrain BlockingGuardianReleaseRetry PrecedingBlockingGuardianReleaseRetry GuardianReleaseFailureEscapesRetry UnclosedGuardianStatusBeforeRelease BlockingTerminalGuardianRetry SingleAttemptTerminalGuardian TerminalCleanupBreaksBeforeDrain TerminalDrainFailureEscapesRetry DroppedDeferredWindowsRetry DroppedDeferredWindowsRetryHead UnreachableDeferredWindowsDetachLoop UnreachableDeferredWindowsDetachLock EarlyReleasedDeferredWindowsDetachLock PreprocessorGuardedDeferredWindowsDetachLoop MacroRedefinedDeferredWindowsLock UnreachableDeferredWindowsRetrySplice MisplacedDeferredWindowsRetrySplice UnreachableDeferredWindowsRetryAppend)
+        qw(UnboundedLostWakeObservation PrecedingUnboundedLostWakeObservation TerminalExitBeforeDescendantDrain BlockingGuardianReleaseRetry PrecedingBlockingGuardianReleaseRetry GuardianReleaseFailureEscapesRetry UnclosedGuardianStatusBeforeRelease BlockingTerminalGuardianRetry SingleAttemptTerminalGuardian TerminalCleanupBreaksBeforeDrain TerminalDrainFailureEscapesRetry DroppedDeferredWindowsRetry DroppedDeferredWindowsRetryHead UnreachableDeferredWindowsDetachLoop UnreachableDeferredWindowsDetachLock EarlyReleasedDeferredWindowsDetachLock PreprocessorGuardedDeferredWindowsDetachLoop MacroRedefinedDeferredWindowsLock GloballyRedefinedDeferredWindowsLock UnreachableDeferredWindowsRetrySplice MisplacedDeferredWindowsRetrySplice UnreachableDeferredWindowsRetryAppend)
       )
     {
         is $dispatch_count{$variant} || 0, 1, "$variant remains an exact required checker dispatch";

@@ -775,6 +775,16 @@ write_windows_capture_rules(
     $windows_capture_source, $macro_redefined_lock
 );
 
+my $globally_redefined_lock = altered_windows_source(
+    'GloballyRedefinedDeferredWindowsLock', $windows_job_source,
+    "static DWORD\ntm_retry_releases(void)",
+    "#define AcquireSRWLockExclusive(lock) ((void)0)\nstatic DWORD\ntm_retry_releases(void)"
+);
+write_windows_capture_rules(
+    'GloballyRedefinedDeferredWindowsLock',
+    $windows_capture_source, $globally_redefined_lock
+);
+
 for my $case (
     [
         ClearedWindowsPointerBeforeRelease => "if (released)\n            tm_clear_pointer(object, TM_PROCESS);",
