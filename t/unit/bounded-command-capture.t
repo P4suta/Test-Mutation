@@ -1,8 +1,9 @@
 use v5.36;
 use Test2::V0;
-use Cwd        ();
-use File::Temp ();
-use POSIX      ();
+use Cwd          ();
+use File::Temp   ();
+use POSIX        ();
+use Scalar::Util ();
 use lib 't/lib';
 use BoundedCommandCapture qw(capture_command);
 use Capability;
@@ -66,7 +67,7 @@ subtest 'the POSIX adapter forwards the signal observation interval' => sub {
     my %arguments;
     require BoundedProcessCapture;
     no warnings 'redefine';
-    local $BoundedCommandCapture::WINDOWS = 0;    ## no critic (Variables::ProhibitPackageVars)
+    local $BoundedCommandCapture::WINDOWS               = 0;                ## no critic (Variables::ProhibitPackageVars)
     local *BoundedProcessCapture::capture_owned_process = sub (%given) {    ## no critic (Variables::ProtectPrivateVars)
         %arguments = %given;
         return {
@@ -93,14 +94,19 @@ subtest 'the POSIX adapter forwards the signal observation interval' => sub {
 };
 
 subtest 'every adapter rejects an invalid signal observation interval before dispatch' => sub {
-    my @invalid = (
-        [ zero              => 0 ],
-        [ negative          => -0.001 ],
-        [ nonnumeric        => 'immediate' ],
-        [ reference         => [] ],
-        [ 'not a number'    => scalar POSIX::strtod('NaN') ],
-        [ infinity          => scalar POSIX::strtod('Inf') ],
-        [ 'negative infinity' => scalar POSIX::strtod('-Inf') ],
+    my $not_a_number = scalar POSIX::strtod('NaN');
+    my $infinity     = scalar POSIX::strtod('Inf');
+    my @invalid      = (
+        [ zero                         =>  0 ],
+        [ negative                     => -0.001 ],
+        [ nonnumeric                   => 'immediate' ],
+        [ reference                    => [] ],
+        [ 'not a number'               => $not_a_number ],
+        [ infinity                     => $infinity ],
+        [ 'negative infinity'          => scalar POSIX::strtod('-Inf') ],
+        [ 'overflowing numeric string' => '1e9999' ],
+        [ 'dual infinity'              => Scalar::Util::dualvar( $infinity,     '1' ) ],
+        [ 'dual not a number'          => Scalar::Util::dualvar( $not_a_number, '1' ) ],
     );
 
     for my $windows ( 0, 1 ) {
@@ -108,12 +114,12 @@ subtest 'every adapter rejects an invalid signal observation interval before dis
             my ( $label, $interval ) = @$case;
             my @warnings;
             my $dispatches = 0;
-            my $observer = $windows ? undef : sub { return };
+            my $observer   = $windows ? undef : sub { return };
             no warnings 'redefine';
-            local $BoundedCommandCapture::WINDOWS = $windows;    ## no critic (Variables::ProhibitPackageVars)
-            local *BoundedCommandCapture::_capture_posix = sub { ++$dispatches; return };
-            local *BoundedCommandCapture::_capture_windows = sub { ++$dispatches; return };
-            local $SIG{__WARN__} = sub { push @warnings, @_ };
+            local $BoundedCommandCapture::WINDOWS          = $windows;                         ## no critic (Variables::ProhibitPackageVars)
+            local *BoundedCommandCapture::_capture_posix   = sub { ++$dispatches; return };    ## no critic (Variables::ProtectPrivateVars)
+            local *BoundedCommandCapture::_capture_windows = sub { ++$dispatches; return };    ## no critic (Variables::ProtectPrivateVars)
+            local $SIG{__WARN__}                           = sub { push @warnings, @_ };
             like dies {
                 capture_command(
                     command         => [ $^X, '-e', '1' ],
@@ -125,8 +131,8 @@ subtest 'every adapter rejects an invalid signal observation interval before dis
                     signal_interval => $interval,
                 );
             }, qr/positive finite signal observation interval/, "$label is rejected on the selected adapter";
-            is \@warnings, [], "$label produces no numeric warning";
-            is $dispatches, 0, "$label reaches no platform adapter";
+            is \@warnings,  [], "$label produces no numeric warning";
+            is $dispatches, 0,  "$label reaches no platform adapter";
         }
     }
 };

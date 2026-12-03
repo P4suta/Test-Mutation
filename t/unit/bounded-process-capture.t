@@ -1,11 +1,12 @@
 use v5.36;
 use Test2::V0;
-use Config      qw(%Config);
-use Errno       ();
-use File::Temp  ();
-use IO::Select  ();
-use POSIX       ();
-use Time::HiRes ();
+use Config       qw(%Config);
+use Errno        ();
+use File::Temp   ();
+use IO::Select   ();
+use POSIX        ();
+use Scalar::Util ();
+use Time::HiRes  ();
 use lib 't/lib';
 use BoundedProcessCapture qw(capture_owned_process);
 use Capability;
@@ -733,21 +734,26 @@ subtest 'signal observation honors its requested interval' => sub {
 };
 
 subtest 'process capture rejects an invalid signal observation interval before startup' => sub {
-    my @invalid = (
-        [ zero                => 0 ],
-        [ negative            => -0.001 ],
-        [ nonnumeric          => 'immediate' ],
-        [ reference           => [] ],
-        [ 'not a number'      => scalar POSIX::strtod('NaN') ],
-        [ infinity            => scalar POSIX::strtod('Inf') ],
-        [ 'negative infinity' => scalar POSIX::strtod('-Inf') ],
+    my $not_a_number = scalar POSIX::strtod('NaN');
+    my $infinity     = scalar POSIX::strtod('Inf');
+    my @invalid      = (
+        [ zero                         =>  0 ],
+        [ negative                     => -0.001 ],
+        [ nonnumeric                   => 'immediate' ],
+        [ reference                    => [] ],
+        [ 'not a number'               => $not_a_number ],
+        [ infinity                     => $infinity ],
+        [ 'negative infinity'          => scalar POSIX::strtod('-Inf') ],
+        [ 'overflowing numeric string' => '1e9999' ],
+        [ 'dual infinity'              => Scalar::Util::dualvar( $infinity,     '1' ) ],
+        [ 'dual not a number'          => Scalar::Util::dualvar( $not_a_number, '1' ) ],
     );
     for my $case (@invalid) {
         my ( $label, $interval ) = @$case;
         my @warnings;
         my $starts = 0;
         no warnings 'redefine';
-        local *BoundedProcessCapture::_start = sub {
+        local *BoundedProcessCapture::_start = sub {    ## no critic (Variables::ProtectPrivateVars)
             ++$starts;
             die "unexpected capture startup\n";
         };
@@ -762,7 +768,7 @@ subtest 'process capture rejects an invalid signal observation interval before s
             );
         }, qr/positive finite signal observation interval/, "$label is rejected before capture startup";
         is \@warnings, [], "$label produces no numeric warning";
-        is $starts, 0, "$label starts no supervisor";
+        is $starts,    0,  "$label starts no supervisor";
     }
 };
 
