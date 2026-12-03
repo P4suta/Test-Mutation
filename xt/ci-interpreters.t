@@ -16,6 +16,9 @@ my @gate_steps  = @{ $gate->{steps} || [] };
 my ($fast_gate) = grep { ( $_->{name} || q{} ) eq 'fast gate' } $gate->{strategy}{matrix}{include}->@*;
 is $fast_gate->{task}, 'check-hosted-policy',
   'the hosted fast gate leaves runtime and architecture matrices to their dedicated checks';
+my ($discovery_gate) = grep { ( $_->{name} || q{} ) eq 'discovery oracles' } $gate->{strategy}{matrix}{include}->@*;
+is $discovery_gate->{task}, 'check-discovery-oracles',
+  'the discovery oracles have an independent hosted time budget';
 my ($qemu) = grep { ( $_->{uses} || q{} ) =~ m{\Adocker/setup-qemu-action@[0-9a-f]{40}\z} } @gate_steps;
 ok !defined $qemu, 'the hosted fast gate does not repeat the local architecture matrix';
 

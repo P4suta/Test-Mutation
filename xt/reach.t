@@ -176,10 +176,10 @@ my $gate_job      = $workflow->{jobs}{gate};
 my @runners       = @{ $gate_job->{strategy}{matrix}{include} || [] };
 my @groups        = map { [ commands( $tasks, $_->{task} ) ] } @runners;
 my @local         = commands( $tasks, 'check' );
-my @hosted_policy = commands( $tasks, 'check-hosted-policy' );
-is [ map { $_->{task} } @runners ], [qw(check-hosted-policy e2e)],
-  'the hosted gate runs policy and end-to-end checks without repeating the local matrices';
-is scalar( grep { $_ eq $tasks->{'discover-fast'}{run} } @hosted_policy ), 1,
+my @hosted        = map { commands( $tasks, $_->{task} ) } @runners;
+is [ map { $_->{task} } @runners ], [qw(check-hosted-policy check-discovery-oracles e2e)],
+  'the hosted gate separates policy, discovery, and end-to-end checks without repeating local matrices';
+is scalar( grep { $_ eq $tasks->{'discover-fast'}{run} } @hosted ), 1,
   'the hosted policy gate runs the discovery oracle suite exactly once';
 my $author = $tasks->{'test-release-tools'} || {};
 is $author->{tools}, { node => '26.13.1', rust => '1.100.0' }, 'the author tests select their own toolchains';
@@ -203,6 +203,7 @@ for my $runner (@runners) {
 }
 cmp_ok $minutes{e2e}, '>=', 30, 'the end-to-end job on pinned Perl has at least thirty minutes';
 is $minutes{'check-hosted-policy'}, 20, 'the hosted policy gate has twenty minutes';
+is $minutes{'check-discovery-oracles'}, 20, 'the hosted discovery gate has twenty minutes';
 my ($run_group) =
   grep { defined $_->{env}{CHECK_TASK} && $_->{env}{CHECK_TASK} eq '${{ matrix.task }}' } $gate_job->{steps}->@*;
 is $run_group && $run_group->{run}, 'mise run "$CHECK_TASK"', 'each hosted job passes its assigned task as an argument';
