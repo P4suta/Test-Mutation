@@ -58,8 +58,7 @@ sub _native_lex ($source) {
     die 'unsupported native line splicing' if $source =~ /\\(?:\r\n|\n|\r)/;
     die 'unsupported native trigraph' if $source =~ /\?\?[=\/'()!<>-]/;
 
-    my ( $compact, $searchable, $mask ) = ( q{}, q{}, q{} );
-    my @offset;
+    my $mask = q{};
     my @tokens;
     my $length = length $source;
     for ( my $at = 0 ; $at < $length ; ) {
@@ -112,9 +111,6 @@ sub _native_lex ($source) {
             }
             die 'unterminated native literal' if $at > $length || substr( $source, $at - 1, 1 ) ne $quote;
             my $literal = substr $source, $start, $at - $start;
-            $compact    .= $literal;
-            $searchable .= "\0" x length($literal);
-            push @offset, $start .. $at - 1;
             $mask .= $literal =~ s/[^\r\n]/ /gr;
             push @tokens, { text => $literal, start => $start, end => $at, kind => 'literal' };
             next;
@@ -144,17 +140,10 @@ sub _native_lex ($source) {
         die "unsupported native token at offset $at" unless defined $token;
         my $start = $at;
         $at += length($token);
-        $compact    .= $token;
-        $searchable .= $token;
-        $mask       .= $token;
-        push @offset, $start .. $at - 1;
+        $mask .= $token;
         push @tokens, { text => $token, start => $start, end => $at, kind => $kind };
     }
-    return { compact => $compact, searchable => $searchable, offset => \@offset, mask => $mask, tokens => \@tokens };
-}
-
-sub native_compact ($source) {
-    return _native_lex($source)->{compact};
+    return { mask => $mask, tokens => \@tokens };
 }
 
 sub native_token_sequence ($source) {
