@@ -18,10 +18,11 @@ sub _bounded_diagnostic ( $diagnostic, $limit ) {
 sub _capture_posix (%arg) {
     require BoundedProcessCapture;
     return BoundedProcessCapture::capture_owned_process(
-        output_limit => $arg{output_limit},
-        timeout      => $arg{timeout},
-        signal_when  => $arg{signal_when},
-        code         => sub {
+        output_limit    => $arg{output_limit},
+        timeout         => $arg{timeout},
+        signal_when     => $arg{signal_when},
+        signal_interval => $arg{signal_interval},
+        code            => sub {
             chdir $arg{cwd} or die "chdir $arg{cwd}: $!\n";
             my %environment =
               map { defined $arg{environment}{$_} ? ( $_ => $arg{environment}{$_} ) : () } keys $arg{environment}->%*;

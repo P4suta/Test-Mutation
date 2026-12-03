@@ -120,6 +120,7 @@ sub execute ( $self, $project, $temporary, %settings ) {
               ->( { temporary => $temporary, root => $project->root, stdout => $stdout, stderr => $stderr } );
         }
         : undef,
+        signal_interval => $settings{poll},
     );
     die join( "\n", $captured->{cleanup_errors}->@* ) . "\n" if $captured->{cleanup_errors}->@*;
     return {

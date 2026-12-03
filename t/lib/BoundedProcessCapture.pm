@@ -173,10 +173,11 @@ sub _expire_cleanup {
 }
 
 sub _next_wait {
-    my ( $state, $signal_when ) = @_;
-    my $next = defined $state->{cleanup_deadline} ? $state->{cleanup_deadline} : $state->{deadline};
-    my $wait = defined $next                      ? $next - _now()             : undef;
-    $wait = 0.02 if defined $signal_when && ( !defined $wait || $wait > 0.02 );
+    my ( $state, $signal_when, $signal_interval ) = @_;
+    my $next     = defined $state->{cleanup_deadline} ? $state->{cleanup_deadline} : $state->{deadline};
+    my $wait     = defined $next                      ? $next - _now()             : undef;
+    my $interval = defined $signal_interval           ? $signal_interval           : 0.02;
+    $wait = $interval if defined $signal_when && ( !defined $wait || $wait > $interval );
     return $wait;
 }
 
@@ -215,7 +216,7 @@ sub _drain {
 
     while ( $ready->count ) {
         last if _expire_cleanup( $ready, $state, $control );
-        my $wait = _next_wait( $state, $signal_when );
+        my $wait = _next_wait( $state, $signal_when, $control->{signal_interval} );
         if ( defined $wait && $wait <= 0 ) {
             $state->{timed_out} = 1;
             $state->{deadline}  = undef;
@@ -654,10 +655,11 @@ sub _finish {
               = @_;
             $capture->{worker_done} = 1;
         },
-        status_started => sub { $capture->{descendants_drained} = 1 },
-        signal_when    => $arg->{signal_when},
-        signal_root    => sub { _signal_root( $capture, @_ ) },
-        cleanup_errors => $capture->{cleanup_errors},
+        status_started  => sub { $capture->{descendants_drained} = 1 },
+        signal_when     => $arg->{signal_when},
+        signal_interval => $arg->{signal_interval},
+        signal_root     => sub { _signal_root( $capture, @_ ) },
+        cleanup_errors  => $capture->{cleanup_errors},
     };
     my $drained = eval {
         $bytes = _drain( @{$capture}{qw(output errors status_pipe)}, $control );
