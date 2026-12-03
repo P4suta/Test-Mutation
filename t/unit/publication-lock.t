@@ -7,7 +7,7 @@ use Fcntl      qw(LOCK_EX LOCK_NB LOCK_SH);
 use File::Temp ();
 use POSIX      ();
 use Test::Mutation::Report::Publication;
-use BoundedWorkerProtocol qw(await_worker_start run_bounded_workers);
+use BoundedWorkerProtocol qw(await_worker_start bounded_workers_available run_bounded_workers);
 
 if ( @ARGV && $ARGV[0] eq 'writer' ) {
     my $lock  = Test::Mutation::Report::Publication::directory_lock( $ARGV[1], LOCK_EX | LOCK_NB, $ARGV[1] );
@@ -38,27 +38,37 @@ like dies {
     die "staged report failed";
 }, qr/staged report failed/, 'the staged write can fail while holding the lock';
 
-my $worker = run_bounded_workers(
-    workers => [
-        {
-            command => [ $^X, '-It/lib', '-Ilib', '-Iblib/arch', __FILE__, 'writer', $directory ],
-            input   => "release\n",
-        }
-    ],
-    output_limit   => 1_024,
-    timeout        => 30,
-    before_release => sub {
-        ok !take( "$directory/.", LOCK_EX ), 'the other process excludes a second writer';
-        ok !take( $directory,     LOCK_SH ), 'the other process excludes readers';
-    },
-)->[0];
-is $worker->{stdout}, "locked\n", 'a new process can publish after an exception releases the writer';
-is [ $worker->@{qw(exit signal overflowed timed_out cleanup_errors stderr)} ], [ 0, 0, 0, 0, [], q{} ],
-  'the bounded child exits without running Perl destructors';
-ok take( $directory, LOCK_EX ), 'the operating system released the abandoned lock';
-opendir my $dir, $directory or die "open the directory: $!";
-is [ sort readdir $dir ], [qw(. ..)], 'locking leaves no file in the measured directory';
-closedir $dir or die "close the directory: $!";
+subtest 'a bounded process observes publication locks' => sub {
+    if ( $^O eq 'MSWin32' ) {
+        return
+          unless Capability::has(
+            'perl-threads',
+            bounded_workers_available(),
+            'bounded workers require Perl interpreter threads on Windows'
+          );
+    }
+    my $worker = run_bounded_workers(
+        workers => [
+            {
+                command => [ $^X, '-It/lib', '-Ilib', '-Iblib/arch', __FILE__, 'writer', $directory ],
+                input   => "release\n",
+            }
+        ],
+        output_limit   => 1_024,
+        timeout        => 30,
+        before_release => sub {
+            ok !take( "$directory/.", LOCK_EX ), 'the other process excludes a second writer';
+            ok !take( $directory,     LOCK_SH ), 'the other process excludes readers';
+        },
+    )->[0];
+    is $worker->{stdout}, "locked\n", 'a new process can publish after an exception releases the writer';
+    is [ $worker->@{qw(exit signal overflowed timed_out cleanup_errors stderr)} ], [ 0, 0, 0, 0, [], q{} ],
+      'the bounded child exits without running Perl destructors';
+    ok take( $directory, LOCK_EX ), 'the operating system released the abandoned lock';
+    opendir my $dir, $directory or die "open the directory: $!";
+    is [ sort readdir $dir ], [qw(. ..)], 'locking leaves no file in the measured directory';
+    closedir $dir or die "close the directory: $!";
+};
 
 subtest 'a second Perl interpreter retains no Windows report handle' => sub {
     return unless Capability::has( 'windows-native', $^O eq 'MSWin32',     'Windows native handles' );

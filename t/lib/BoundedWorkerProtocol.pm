@@ -11,7 +11,7 @@ use JSON::PP    ();
 use POSIX       ();
 use Time::HiRes ();
 
-our @EXPORT_OK = qw(await_worker_start run_bounded_workers);
+our @EXPORT_OK = qw(await_worker_start bounded_workers_available run_bounded_workers);
 
 my $READY                      = 'TEST_MUTATION_WORKER_READY';
 my $START                      = 'TEST_MUTATION_WORKER_START';
@@ -28,6 +28,10 @@ sub _now {
 
 sub _positive_timeout ($timeout) {
     return defined $timeout && !ref $timeout && $timeout =~ $POSITIVE_TIMEOUT;
+}
+
+sub bounded_workers_available ( $os = $^O, $useithreads = $Config{useithreads} ) {
+    return $os ne 'MSWin32' || $useithreads ? 1 : 0;
 }
 
 sub _write_all ( $handle, $bytes ) {
@@ -319,7 +323,7 @@ sub run_bounded_workers (%given) {
     my $deadline = _now() + $arg->{timeout};
 
     if ( $^O eq 'MSWin32' ) {
-        Carp::croak("bounded worker threads are unavailable\n") if !$Config{useithreads};
+        Carp::croak("bounded worker threads are unavailable\n") if !bounded_workers_available();
         my $threads = _thread_controllers( \@arguments );
         return _release_and_collect(
             sub {
