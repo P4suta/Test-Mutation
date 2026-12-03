@@ -774,10 +774,11 @@ subtest 'bounded process capture supplies independent proof rules' => sub {
       qr/terminalCleanupFailureRetainsCustody : Bool := false/,
       'a failed terminal drain cannot leave guardian custody';
 
-    my $blocking_terminal_retry = $capture;
-    $blocking_terminal_retry =~
-      s/Time::HiRes::sleep\(0\.005\);/POSIX::pause();/
-      or die 'missing terminal drain retry backoff';
+    my $blocking_terminal_retry = ProofRules::replace_in_perl_subroutine(
+        $capture, '_retain_descendant_custody',
+        "last if \$drained;\n        Time::HiRes::sleep(0.005);",
+        "last if \$drained;\n        POSIX::pause();"
+    );
     like ProofRules::capture_lean( $blocking_terminal_retry, $tree ),
       qr/terminalCleanupExitRequiresDrain : Bool := true/,
       'a blocking retry still reserves the final exit for a successful drain';
