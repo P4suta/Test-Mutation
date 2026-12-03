@@ -20,9 +20,14 @@ my $LIMIT                      = 'TEST_MUTATION_WORKER_INPUT_LIMIT';
 my $TIMEOUT                    = 'TEST_MUTATION_WORKER_TIMEOUT';
 my $INTERVAL                   = 0.01;
 my $CONTROLLER_CLEANUP_TIMEOUT = 1;
+my $POSITIVE_TIMEOUT           = qr/\A(?:[1-9][0-9]*(?:[.][0-9]+)?|0[.][0-9]*[1-9][0-9]*)\z/;
 
 sub _now {
     return Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() );
+}
+
+sub _positive_timeout ($timeout) {
+    return defined $timeout && !ref $timeout && $timeout =~ $POSITIVE_TIMEOUT;
 }
 
 sub _write_all ( $handle, $bytes ) {
@@ -77,7 +82,7 @@ sub await_worker_start {
     my $limit   = $ENV{$LIMIT};
     my $timeout = $ENV{$TIMEOUT};
     Carp::croak("a positive worker input limit is required\n") if $limit !~ /\A[1-9][0-9]*\z/;
-    Carp::croak("a positive worker timeout is required\n") if $timeout   !~ /\A(?:[1-9][0-9]*|0[.][0-9]*[1-9][0-9]*)\z/;
+    Carp::croak("a positive worker timeout is required\n")     if !_positive_timeout($timeout);
     _publish( $ready, "ready\n" );
     my $deadline = _now() + $timeout;
 
@@ -286,7 +291,7 @@ sub _validated (%arg) {
     Carp::croak("workers must be a nonempty array\n") if !@{ $arg{workers} };
     _validate_worker($_) for @{ $arg{workers} };
     Carp::croak("a positive output limit is required\n") if !$arg{output_limit} || $arg{output_limit} <= 0;
-    Carp::croak("a positive timeout is required\n")      if !$arg{timeout}      || $arg{timeout} <= 0;
+    Carp::croak("a positive timeout is required\n")      if !_positive_timeout( $arg{timeout} );
     Carp::croak("environment must be a hash\n") if defined $arg{environment} && ref $arg{environment} ne 'HASH';
     Carp::croak("before_release must be code\n")
       if defined $arg{before_release} && ref $arg{before_release} ne 'CODE';

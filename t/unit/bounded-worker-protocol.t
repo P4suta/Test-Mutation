@@ -81,7 +81,7 @@ subtest 'controller and worker accept the same fractional timeout' => sub {
         timeout      => 1.5,
     );
     is $results->[0]{stdout}, "echo\n", 'a timeout above one second crosses the worker protocol';
-    is $results->[0]{exit},   0,         'the worker starts and completes under the fractional deadline';
+    is $results->[0]{exit},   0,        'the worker starts and completes under the fractional deadline';
 };
 
 subtest 'one byte budget bounds output without a record terminator' => sub {
