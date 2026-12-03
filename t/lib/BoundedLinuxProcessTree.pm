@@ -83,8 +83,10 @@ sub _reap_exited {
 }
 
 sub reap_descendants_until {
-    my ($deadline) = @_;
-    my $signals = 0;
+    my ( $deadline, $accumulator ) = @_;
+    die "invalid descendant cleanup signal accumulator\n"
+      if defined $accumulator && ref $accumulator ne 'SCALAR';
+    my $signals = defined $accumulator ? ${$accumulator} : 0;
     while (1) {
         return $signals if _reap_exited($deadline);
         my $children = _children($deadline);
@@ -93,9 +95,11 @@ sub reap_descendants_until {
             _remaining($deadline);
             local $! = 0;
             my $sent = CORE::kill 'KILL', $pid;
-            die "stop captured descendant $pid: $!\n"        if !$sent && $! != Errno::ESRCH();
-            die "capture descendant signal count exceeded\n" if $sent  && $signals >= POSIX::INT_MAX();
-            ++$signals                                       if $sent;
+            die "stop captured descendant $pid: $!\n" if !$sent && $! != Errno::ESRCH();
+            if ($sent) {
+                ++$signals;
+                ${$accumulator} = $signals if defined $accumulator;
+            }
         }
         my $remaining = _remaining($deadline);
         Time::HiRes::sleep( $remaining < 0.005 ? $remaining : 0.005 );

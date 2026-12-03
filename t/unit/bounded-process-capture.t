@@ -91,7 +91,7 @@ subtest 'the supervisor retains custody across a transient descendant cleanup fa
         local *BoundedProcessCapture::adopt_descendants = sub { return 1 };    ## no critic (Variables::ProtectPrivateVars)
         my $attempt = 0;
         local *BoundedProcessCapture::reap_descendants_until = sub {           ## no critic (Variables::ProtectPrivateVars)
-            die "transient descendant observation failure\n" if !$attempt++;
+            die "observe captured descendants\n" if !$attempt++;
             return 0;
         };
         $reported = capture_owned_process(
@@ -102,6 +102,8 @@ subtest 'the supervisor retains custody across a transient descendant cleanup fa
     }
     is $reported->{descendant_cleanup_signals}, 0,
       'the guardian publishes verified drainage after retrying the transient failure';
+    is $reported->{cleanup_errors}, ['capture descendant observation failed before a successful retry'],
+      'the successful retry preserves the first cleanup failure category';
 };
 
 subtest 'the status record commits worker status and cleanup signals together' => sub {
@@ -109,17 +111,18 @@ subtest 'the status record commits worker status and cleanup signals together' =
     my $ready          = IO::Select->new($status);
     my $status_started = 0;
     my $state          = { status_bytes => q{}, tree_owned => 1, status_started => sub { $status_started = 1 } };
-    syswrite $writer, "0\t" or die "write partial worker status: $!\n";
+    syswrite $writer, "0\t2\t" or die "write partial worker status: $!\n";
     is BoundedProcessCapture->can('_capture_status')->( $ready, $status, $state ), 0,
       'a partial record publishes neither value';
-    is $state->{status_bytes}, "0\t", 'the partial record remains private';
-    is $status_started,        1,     'the trusted writer proves descendant drainage with its first status byte';
+    is $state->{status_bytes}, "0\t2\t", 'the partial record remains private';
+    is $status_started,        1,        'the trusted writer proves descendant drainage with its first status byte';
     ok !exists $state->{worker_status},              'the partial record publishes no worker status';
     ok !exists $state->{descendant_cleanup_signals}, 'the partial record publishes no cleanup count';
-    syswrite $writer, "2\n" or die "finish worker status: $!\n";
+    syswrite $writer, "N\n" or die "finish worker status: $!\n";
     is BoundedProcessCapture->can('_capture_status')->( $ready, $status, $state ), 1,
       'the complete record publishes both values';
-    is [ @{$state}{qw(status_bytes worker_status descendant_cleanup_signals)} ], [ "0\t2\n", 0, 2 ],
+    is [ @{$state}{qw(status_bytes worker_status descendant_cleanup_signals descendant_cleanup_retry)} ],
+      [ "0\t2\tN\n", 0, 2, 'N' ],
       'the parser preserves the cleanup signal count';
     close $writer or die "close partial status writer: $!\n";
 };
@@ -138,7 +141,7 @@ subtest 'a worker-only status record cannot claim zero cleanup intervention' => 
 
 subtest 'an unowned status record preserves an unobserved cleanup outcome' => sub {
     pipe my $status, my $writer or die "create unowned status pipe: $!\n";
-    syswrite $writer, "0\tU\n" or die "write unowned worker status: $!\n";
+    syswrite $writer, "0\tU\tN\n" or die "write unowned worker status: $!\n";
     close $writer or die "close unowned status writer: $!\n";
     my $state = { status_bytes => q{}, tree_owned => 0 };
     is BoundedProcessCapture->can('_capture_status')->( IO::Select->new($status), $status, $state ), 1,
@@ -147,7 +150,7 @@ subtest 'an unowned status record preserves an unobserved cleanup outcome' => su
 };
 
 subtest 'status records must match the confirmed custody mode' => sub {
-    for my $case ( [ 1, "0\tU\n" ], [ 0, "0\t0\n" ] ) {
+    for my $case ( [ 1, "0\tU\tN\n" ], [ 0, "0\t0\tN\n" ], [ 0, "0\tU\tO\n" ] ) {
         my ( $tree_owned, $record ) = @$case;
         pipe my $status, my $writer or die "create mismatched status pipe: $!\n";
         syswrite $writer, $record or die "write mismatched worker status: $!\n";

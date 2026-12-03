@@ -105,14 +105,15 @@ sub _capture_read {
 
 sub _decode_status_record {
     my ( $record, $tree_owned ) = @_;
-    my ( $status, $cleanup )    = $record =~ /\A([0-9]+)\t(U|[0-9]+)\n\z/;
+    my ( $status, $cleanup, $retry ) = $record =~ /\A([0-9]+)\t(U|[0-9]+)\t([DNORSX])\n\z/;
     die "invalid captured worker status\n"
       if !defined $status
       || $status > POSIX::INT_MAX()
       || !defined $cleanup
+      || !defined $retry
       || ( $tree_owned  && ( $cleanup eq 'U' || $cleanup > POSIX::INT_MAX() ) )
-      || ( !$tree_owned && $cleanup ne 'U' );
-    return ( 0 + $status, $cleanup eq 'U' ? undef : 0 + $cleanup );
+      || ( !$tree_owned && ( $cleanup ne 'U' || $retry ne 'N' ) );
+    return ( 0 + $status, $cleanup eq 'U' ? undef : 0 + $cleanup, $retry );
 }
 
 sub _capture_status {
@@ -126,7 +127,7 @@ sub _capture_status {
         $started->()                           if $started;
         die "invalid captured worker status\n" if length( $state->{status_bytes} ) > 32;
         return 0                               if $state->{status_bytes} !~ /\n\z/;
-        ( $state->{worker_status}, $state->{descendant_cleanup_signals} ) =
+        ( $state->{worker_status}, $state->{descendant_cleanup_signals}, $state->{descendant_cleanup_retry} ) =
           _decode_status_record( $state->{status_bytes}, $state->{tree_owned} );
     }
     my $complete = defined $state->{worker_status};
@@ -183,7 +184,8 @@ sub _drain_handle {
     my ( $ready, $handle, $state, $control ) = @_;
     if ( fileno($handle) == $state->{status_handle} ) {
         if ( _capture_status( $ready, $handle, $state ) ) {
-            $control->{complete}->( $state->{worker_status}, $state->{descendant_cleanup_signals} );
+            $control->{complete}
+              ->( $state->{worker_status}, $state->{descendant_cleanup_signals}, $state->{descendant_cleanup_retry} );
             _begin_cleanup( $state, $control );
         }
         return;
@@ -230,6 +232,32 @@ sub _drain {
     $state->{bytes}{worker_status}              = $state->{worker_status};
     $state->{bytes}{descendant_cleanup_signals} = $state->{descendant_cleanup_signals};
     return $state->{bytes};
+}
+
+sub _cleanup_retry_code {
+    my ($error) = @_;
+    return 'D' if $error =~ /cleanup deadline expired/;
+    return 'O' if $error =~ /observe captured descendants/;
+    return 'R' if $error =~ /reap captured descendant/;
+    return 'S' if $error =~ /stop captured descendant/;
+    return 'X';
+}
+
+sub _drain_descendants {
+    my ($tree_owned) = @_;
+    return ( undef, 'N' ) if !$tree_owned;
+    my $signals = 0;
+    my $retry   = 'N';
+    while (1) {
+        my $drained = eval {
+            $signals = reap_descendants_until( _now() + $CLEANUP_TIMEOUT, \$signals );
+            1;
+        };
+        return ( $signals, $retry )      if $drained;
+        $retry = _cleanup_retry_code($@) if $retry eq 'N';
+        Time::HiRes::sleep(0.005);
+    }
+    return;
 }
 
 sub _write_record {
@@ -295,17 +323,16 @@ sub _become_supervisor {
     close $child->{ready_writer} or CORE::kill 'KILL', -$$;
     eval { _restore_signals( $child->{signal_mask} ); 1 } or CORE::kill 'KILL', -$$;
     my ( $status, $stopping );
-    my $descendant_cleanup_signals;
-    my $waited = eval {
+    my $supervised = eval {
         ( $status, $stopping ) = _supervise_worker( $worker, $child->{stop} );
-        $descendant_cleanup_signals = reap_descendants_until( _now() + $CLEANUP_TIMEOUT ) if $tree_owned;
         1;
     };
-    CORE::kill 'KILL', -$$ if !$waited;
+    CORE::kill 'KILL', -$$ if !$supervised;
+    my ( $descendant_cleanup_signals, $cleanup_retry ) = _drain_descendants($tree_owned);
     local $SIG{PIPE} = 'IGNORE';
     my $cleanup_record = defined $descendant_cleanup_signals ? $descendant_cleanup_signals : 'U';
-    _write_record( $child->{status_writer}, "$status\t$cleanup_record\n" ) or CORE::kill 'KILL', -$$;
-    close $child->{status_writer} or CORE::kill 'KILL', -$$;
+    _write_record( $child->{status_writer}, "$status\t$cleanup_record\t$cleanup_retry\n" ) or POSIX::_exit(125);
+    close $child->{status_writer}                                                          or POSIX::_exit(125);
     POSIX::_exit(0) if $stopping;
     POSIX::pause() while 1;
     return;
@@ -565,7 +592,8 @@ sub _finish {
         tree_owned => $capture->{tree_owned},
         stop       => sub { _stop($capture) },
         complete   => sub {
-            ( $capture->{worker_status}, $capture->{descendant_cleanup_signals} ) = @_;
+            ( $capture->{worker_status}, $capture->{descendant_cleanup_signals}, $capture->{descendant_cleanup_retry} )
+              = @_;
             $capture->{worker_done} = 1;
         },
         status_started => sub { $capture->{descendants_drained} = 1 },
@@ -599,6 +627,15 @@ sub _finish {
         push @{ $capture->{cleanup_errors} }, 'missing captured worker status';
         die join( "\n", @{ $capture->{cleanup_errors} } ) . "\n";
     }
+    my %retry_error = (
+        D => 'capture descendant cleanup deadline expired before a successful retry',
+        O => 'capture descendant observation failed before a successful retry',
+        R => 'capture descendant reap failed before a successful retry',
+        S => 'capture descendant stop failed before a successful retry',
+        X => 'capture descendant cleanup failed before a successful retry',
+    );
+    push @{ $capture->{cleanup_errors} }, $retry_error{ $capture->{descendant_cleanup_retry} }
+      if defined $capture->{descendant_cleanup_retry} && $capture->{descendant_cleanup_retry} ne 'N';
     my $status = defined $capture->{worker_status} ? $capture->{worker_status} : $supervisor_status;
     die join( "\n", @{ $capture->{cleanup_errors} } ) . "\n" if !defined $status;
     return {

@@ -195,6 +195,13 @@ my $orphaned = File::Temp->new;
 my ( $detached, $detached_error );
 {
     local $SIG{ALRM} = sub { die "descendant capture stalled\n" };
+    my $reap_descendants = \&BoundedProcessCapture::reap_descendants_until;
+    my $attempt          = 0;
+    no warnings 'redefine';
+    local *BoundedProcessCapture::reap_descendants_until = sub {    ## no critic (Variables::ProtectPrivateVars)
+        die "observe captured descendants\n" if !$attempt++;
+        return $reap_descendants->(@_);
+    };
     alarm 3;
     $detached = eval {
         capture_owned_process(
@@ -234,6 +241,10 @@ else {
 if ($detached) {
     is_deeply [ $detached->@{qw(exit signal timed_out)} ], [ 23, 0, 0 ],
       'descendant cleanup preserves the completed root status';
+    is_deeply $detached->{cleanup_errors}, ['capture descendant observation failed before a successful retry'],
+      'the completed retry reports its first cleanup failure category';
+    cmp_ok $detached->{descendant_cleanup_signals}, '>=', 1,
+      'the retry preserves every successful descendant cleanup request';
 }
 for ( 1 .. 100 ) {
     last if !grep { kill 0, $_ } @detached_processes;
