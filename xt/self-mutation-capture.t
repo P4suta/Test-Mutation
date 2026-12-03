@@ -191,8 +191,7 @@ subtest 'explicit relative require statements reach support files from the proje
     write_source( $root, 't/a.t',                 "require './t/lib/ChildCapture.pm';\n" );
     write_source( $root, 't/lib/ChildCapture.pm', "package ChildCapture; open STDERR, '>', \\my \$errors; 1;\n" );
     my $files = SelfMutationCaptureGate::reachable_files( $root, ['t/**/*.t'], [] );
-    is $files, [ 't/a.t', 't/lib/ChildCapture.pm' ],
-      'a project-relative requirement reaches the indexed support file';
+    is $files, [ 't/a.t', 't/lib/ChildCapture.pm' ], 'a project-relative requirement reaches the indexed support file';
     my @found;
     for my $file (@$files) {
         open my $handle, '<:encoding(UTF-8)', "$root/$file" or die "read $file: $!";
