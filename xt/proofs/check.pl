@@ -406,7 +406,10 @@ for my $case (
     [ DroppedDeferredWindowsRetryHead             => 'incompleteDeferredRetryRetainsOwner' ],
     [ UncountedDeferredWindowsBatch               => 'deferredRetryLimitPlusOneLeavesOne' ],
     [ UnreachableDeferredWindowsBatchCount        => 'deferredRetryLimitPlusOneLeavesOne' ],
-    [ UnreachableDeferredWindowsDetachLoop        => 'deferredRetryLimitPlusOneLeavesOne' ],
+    [
+        UnreachableDeferredWindowsDetachLoop => 'deferredRetryLimitPlusOneLeavesOne',
+        'incompleteDeferredRetryRetainsOwner'
+    ],
     [ UnreachableDeferredWindowsDetachLock        => 'deferredRetryLimitPlusOneLeavesOne' ],
     [ EarlyReleasedDeferredWindowsDetachLock      => 'deferredRetryLimitPlusOneLeavesOne' ],
     [ EarlyReturnBeforeDeferredWindowsDetachLock  => 'deferredRetryLimitPlusOneLeavesOne' ],
