@@ -185,6 +185,15 @@ example (limit : Nat) :
 example : cleanupRangeUsesIntMax = true :=
   cleanupRangeMatchesProductionLimit
 
+example : publishedGuardianStep false = .running :=
+  statusGuardianHoldsUntilRelease
+
+example (drained : Bool) (exited : terminalExitStep drained = .released) : drained = true :=
+  successfulTerminalCleanupRequiresDrain drained exited
+
+example : terminalFailureStep = .reaping :=
+  failedTerminalCleanupKeepsCustody
+
 example : guardianRetryStep true false = .reaping :=
   cleanupFailureKeepsGuardianReaping
 
@@ -302,6 +311,9 @@ example : treeStep .statusPublished = .supervisorReaped :=
 #print axioms BoundedProcessCapture.maximumCleanupRecordIsAccepted
 #print axioms BoundedProcessCapture.oversizedCleanupRecordIsRejected
 #print axioms BoundedProcessCapture.cleanupRangeMatchesProductionLimit
+#print axioms BoundedProcessCapture.statusGuardianHoldsUntilRelease
+#print axioms BoundedProcessCapture.successfulTerminalCleanupRequiresDrain
+#print axioms BoundedProcessCapture.failedTerminalCleanupKeepsCustody
 #print axioms BoundedProcessCapture.cleanupFailureKeepsGuardianReaping
 #print axioms BoundedProcessCapture.eventualEchildReleasesGuardian
 #print axioms BoundedProcessCapture.releasedGuardianHasObservedEchild

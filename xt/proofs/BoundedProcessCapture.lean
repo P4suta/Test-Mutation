@@ -405,6 +405,37 @@ inductive GuardianPhase where
   | failed
   deriving DecidableEq
 
+def publishedGuardianStep (releaseObserved : Bool) : GuardianPhase :=
+  if releaseObserved then
+    .released
+  else if guardianWaitsForReleaseAfterStatus then
+    .running
+  else
+    .failed
+
+theorem statusGuardianHoldsUntilRelease : publishedGuardianStep false = .running := by
+  simp [publishedGuardianStep, guardianWaitsForReleaseAfterStatus]
+
+def terminalExitStep (drained : Bool) : GuardianPhase :=
+  if terminalCleanupExitRequiresDrain then
+    if drained then .released else .reaping
+  else
+    .released
+
+theorem successfulTerminalCleanupRequiresDrain
+    (drained : Bool)
+    (exited : terminalExitStep drained = .released) :
+    drained = true := by
+  cases drained with
+  | false => simp [terminalExitStep, terminalCleanupExitRequiresDrain] at exited
+  | true => rfl
+
+def terminalFailureStep : GuardianPhase :=
+  if terminalCleanupFailureRetainsCustody then .reaping else .failed
+
+theorem failedTerminalCleanupKeepsCustody : terminalFailureStep = .reaping := by
+  simp [terminalFailureStep, terminalCleanupFailureRetainsCustody]
+
 def guardianRetryStep (cleanupFailed observedEchild : Bool) : GuardianPhase :=
   if observedEchild then
     .released
