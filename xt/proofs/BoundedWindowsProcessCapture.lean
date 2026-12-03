@@ -354,9 +354,10 @@ theorem completedDeferredRetryReleasesOwner :
   simp [deferredRetryTransition, destructorReleaseTransition, incompleteNativeReleaseState,
     nativeReleaseReport, destructorDefersIncompleteRelease, nativeReleaseReportsOwnership]
 
-theorem deferredRetryLimitPlusOneLeavesOne (limit : Nat) :
-    (limit + 1) - deferredRetryBatchCount (limit + 1) limit = 1 := by
-  simp [deferredRetryBatchCount, deferredRetryBatchIsBounded]
+theorem deferredRetryLimitPlusOneLeavesOne :
+    Nat.succ deferredRetryBatchLimit -
+        deferredRetryBatchCount (Nat.succ deferredRetryBatchLimit) deferredRetryBatchLimit = 1 := by
+  decide
 
 theorem lifecycleBoundariesRetryDeferredCleanup (boundary : LifecycleBoundary) :
     lifecycleRetriesDeferredCleanup boundary = true ∧

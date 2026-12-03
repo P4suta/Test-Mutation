@@ -118,9 +118,10 @@ example :
       { phase := .released, owner := .released, primaryPreserved := true } :=
   completedDeferredRetryReleasesOwner
 
-example (limit : Nat) :
-    (limit + 1) - deferredRetryBatchCount (limit + 1) limit = 1 :=
-  deferredRetryLimitPlusOneLeavesOne limit
+example :
+    Nat.succ deferredRetryBatchLimit -
+        deferredRetryBatchCount (Nat.succ deferredRetryBatchLimit) deferredRetryBatchLimit = 1 :=
+  deferredRetryLimitPlusOneLeavesOne
 
 example (boundary : LifecycleBoundary) :
     lifecycleRetriesDeferredCleanup boundary = true ∧

@@ -1445,7 +1445,9 @@ sub windows_release_rules ($job) {
 sub windows_deferred_release_rules ($job) {
     my ($defer) = $job =~ /staticvoidtm_defer_release\(tm_process\*process\)\{(.*)\}staticDWORDtm_retry_releases/s;
     my ($retry) = $job =~ /staticDWORDtm_retry_releases\(void\)\{(.*)\}staticDWORDtm_standard/s;
-    die 'unknown Windows deferred release owner' unless defined $defer && defined $retry;
+    my ($batch_limit) = $job =~ /#defineTM_DEFERRED_RETRY_LIMIT(\d+)#endif/;
+    die 'unknown Windows deferred release owner'
+      unless defined $defer && defined $retry && defined $batch_limit;
     my ($guard) =
       $defer =~ /(if\((?:process->cleanup_deferred|FALSE)\)\{ReleaseSRWLockExclusive\(&tm_cleanup_lock\);return;\})/;
     die 'unknown Windows deferred release owner'
@@ -1492,6 +1494,7 @@ sub windows_deferred_release_rules ($job) {
         'def deferredOwnerIsUnique : Bool := ' .             ( $unique           ? 'true' : 'false' ),
         'def deferredRetryKeepsIncompleteOwner : Bool := ' . ( $keeps_incomplete ? 'true' : 'false' ),
         'def deferredRetryBatchIsBounded : Bool := ' .       ( $bounded_batch    ? 'true' : 'false' ),
+        'def deferredRetryBatchLimit : Nat := ' . $batch_limit,
     );
 }
 
