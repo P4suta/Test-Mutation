@@ -247,14 +247,16 @@ sub _drain_descendants {
     my ( $tree_owned, $retry ) = @_;
     $retry = 'N' if !defined $retry;
     return ( undef, 'N' ) if !$tree_owned;
-    my $signals = 0;
+    my $signals  = 0;
+    my $deadline = _now() + $CLEANUP_TIMEOUT;
     while (1) {
         my $drained = eval {
-            $signals = reap_descendants_until( _now() + $CLEANUP_TIMEOUT, \$signals );
+            $signals = reap_descendants_until( $deadline, \$signals );
             1;
         };
-        return ( $signals, $retry )      if $drained;
-        $retry = _cleanup_retry_code($@) if $retry eq 'N';
+        return ( $signals, $retry )                         if $drained;
+        $retry = _cleanup_retry_code($@)                    if $retry eq 'N';
+        die "capture descendant cleanup deadline expired\n" if _now() >= $deadline;
         Time::HiRes::sleep(0.005);
     }
     return;
