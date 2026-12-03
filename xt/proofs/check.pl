@@ -2,6 +2,8 @@ use v5.36;
 use Cwd        ();
 use File::Copy ();
 use File::Temp ();
+use lib '.';
+use ProofCounterexampleGate;
 
 my $inputs = Cwd::getcwd();
 my $work   = File::Temp::tempdir( CLEANUP => 1 );
@@ -114,12 +116,12 @@ sub declarations ($path) {
 sub rejects_at ( $variant, $module, $rules, $declaration, $obligations ) {
     $rules->($variant);
     my ( $status, $diagnostic ) = run_lean($module);
-    my @lines      = $diagnostic =~ /^\Q$module\E\.lean:(\d+):\d+: error\b/gm;
-    my %allowed    = map  { $_                            => 1 } @$obligations;
-    my %found      = map  { ( $declaration->{$_} || q{} ) => 1 } @lines;
-    my @unexpected = grep { !$allowed{$_} } keys %found;
+    my @lines = $diagnostic =~ /^\Q$module\E\.lean:(\d+):\d+: error\b/gm;
+    my %found = map { ( $declaration->{$_} || q{} ) => 1 } @lines;
     die "unexpected result for $variant ($status)\n$diagnostic"
-      if $status != ( 1 << 8 ) || !@lines || @unexpected || !$found{ $obligations->[0] };
+      if !ProofCounterexampleGate::valid_rejection(
+        $status, [ keys %found ], $obligations, $obligations
+      );
     say "Rejected $variant at " . join( ', ', sort keys %found );
     return;
 }

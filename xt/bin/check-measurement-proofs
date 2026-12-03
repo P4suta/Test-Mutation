@@ -14,7 +14,8 @@ perl xt/bin/measurement-proof-rules "${inputs}"
 cp xt/proofs/BoundedProcessCapture.lean xt/proofs/BoundedProcessCaptureContracts.lean \
 	xt/proofs/BoundedWindowsProcessCapture.lean xt/proofs/BoundedWindowsProcessCaptureContracts.lean \
 	xt/proofs/CacheVerification.lean xt/proofs/CacheVerificationContracts.lean \
-	xt/proofs/Contracts.lean xt/proofs/Measurement.lean xt/proofs/check.pl "${inputs}"
+	xt/proofs/Contracts.lean xt/proofs/Measurement.lean xt/proofs/check.pl \
+	xt/lib/ProofCounterexampleGate.pm "${inputs}"
 chmod 755 "${inputs}"
 image=$(docker build --quiet --platform "linux/${architecture}" --target "proof-${architecture}" \
 	--file xt/proofs/Dockerfile xt/proofs)
