@@ -1621,7 +1621,7 @@ sub _refresh_invalidated_baseline ( $run, $mutants, $baseline, $cache ) {
     $run->{rechecked_baseline} = $baseline;
     return ( $baseline, $cache, 1 )                   if $baseline->{failures}->@*;
     _begin_in_place( $run, $baseline )                if $run->{guard};
-    $cache = _open_cache( $run, $baseline, $mutants ) if $run->{cache_mismatch};
+    $cache = _open_cache( $run, $baseline, $mutants );
     return ( $baseline, $cache, 0 );
 }
 
