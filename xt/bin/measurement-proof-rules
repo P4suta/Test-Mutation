@@ -857,6 +857,64 @@ my $duplicate_macro = altered_windows_source(
 );
 write_windows_capture_rules( 'DuplicateDeferredWindowsMacro', $windows_capture_source, $duplicate_macro );
 
+my $digraph_batch_limit = altered_windows_source(
+    'DigraphDeferredWindowsBatchLimit',
+    $windows_job_source,
+    '#ifndef TM_DEFERRED_RETRY_LIMIT',
+    "%:define TM_DEFERRED_RETRY_LIMIT 0\n#ifndef TM_DEFERRED_RETRY_LIMIT"
+);
+write_windows_capture_rules( 'DigraphDeferredWindowsBatchLimit', $windows_capture_source, $digraph_batch_limit );
+
+my $c_whitespace_batch_limit = altered_windows_source(
+    'CWhitespaceDeferredWindowsBatchLimit',
+    $windows_job_source,
+    '#ifndef TM_DEFERRED_RETRY_LIMIT',
+    "\f#define TM_DEFERRED_RETRY_LIMIT 0\n#ifndef TM_DEFERRED_RETRY_LIMIT"
+);
+write_windows_capture_rules( 'CWhitespaceDeferredWindowsBatchLimit',
+    $windows_capture_source, $c_whitespace_batch_limit );
+
+for my $case (
+    [ ParenthesizedZeroDeferredWindowsBatchLimit => '(0)' ],
+    [ SuffixedZeroDeferredWindowsBatchLimit      => '0U' ],
+  )
+{
+    my ( $name, $value ) = @$case;
+    my $altered = altered_windows_source(
+        $name, $windows_job_source,
+        '#define TM_DEFERRED_RETRY_LIMIT 32',
+        "#define TM_DEFERRED_RETRY_LIMIT $value"
+    );
+    write_windows_capture_rules( $name, $windows_capture_source, $altered );
+}
+
+my $comment_prefixed_owner_guard = ProofRules::replace_in_native_function(
+    $windows_job_source, 'tm_defer_release(tm_process *process)',
+    '    AcquireSRWLockExclusive(&tm_cleanup_lock);',
+    "    /* disabled owner path */ #if 0\n    AcquireSRWLockExclusive(&tm_cleanup_lock);"
+);
+$comment_prefixed_owner_guard = ProofRules::replace_in_native_function(
+    $comment_prefixed_owner_guard, 'tm_defer_release(tm_process *process)',
+    "    tm_cleanup_pending_tail = process;\n    ReleaseSRWLockExclusive(&tm_cleanup_lock);",
+    "    tm_cleanup_pending_tail = process;\n    ReleaseSRWLockExclusive(&tm_cleanup_lock);\n"
+      . '    /* disabled owner path */ #endif'
+);
+write_windows_capture_rules( 'CommentPrefixedDeferredWindowsOwnerGuard',
+    $windows_capture_source, $comment_prefixed_owner_guard );
+
+my $digraph_owner_scope = ProofRules::replace_in_native_function(
+    $windows_job_source, 'tm_defer_release(tm_process *process)',
+    "    if (!process)\n        return;",
+    "    if (!process)\n        return;\n    if (FALSE) <%"
+);
+$digraph_owner_scope = ProofRules::replace_in_native_function(
+    $digraph_owner_scope, 'tm_defer_release(tm_process *process)',
+    "    tm_cleanup_pending_tail = process;\n    ReleaseSRWLockExclusive(&tm_cleanup_lock);",
+    "    tm_cleanup_pending_tail = process;\n    ReleaseSRWLockExclusive(&tm_cleanup_lock);\n    %>"
+);
+write_windows_capture_rules( 'DigraphExtendedDeferredWindowsOwnerScope',
+    $windows_capture_source, $digraph_owner_scope );
+
 for my $case (
     [
         ClearedWindowsPointerBeforeRelease => "if (released)\n            tm_clear_pointer(object, TM_PROCESS);",

@@ -1472,6 +1472,66 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
       qr/deferredRetryBatchLimitPositive : Bool := false/,
       'a zero deferred retry batch limit reaches the formal rule';
 
+    my $digraph_retry_limit = $native;
+    $digraph_retry_limit =~
+      s/#ifndef TM_DEFERRED_RETRY_LIMIT/%:define TM_DEFERRED_RETRY_LIMIT 0\n#ifndef TM_DEFERRED_RETRY_LIMIT/
+      or die 'missing deferred retry batch guard';
+    like ProofRules::windows_capture_lean( $capture, $digraph_retry_limit, $xs ),
+      qr/deferredRetryBatchLimitPositive : Bool := false/,
+      'a digraph zero deferred retry batch limit reaches the formal rule';
+
+    my $c_whitespace_retry_limit = $native;
+    $c_whitespace_retry_limit =~
+      s/#ifndef TM_DEFERRED_RETRY_LIMIT/\f#define TM_DEFERRED_RETRY_LIMIT 0\n#ifndef TM_DEFERRED_RETRY_LIMIT/
+      or die 'missing deferred retry batch guard';
+    like ProofRules::windows_capture_lean( $capture, $c_whitespace_retry_limit, $xs ),
+      qr/deferredRetryBatchLimitPositive : Bool := false/,
+      'a form-feed-prefixed zero retry limit reaches the formal rule';
+
+    my $parenthesized_retry_limit = $native;
+    $parenthesized_retry_limit =~
+      s/#define TM_DEFERRED_RETRY_LIMIT 32/#define TM_DEFERRED_RETRY_LIMIT (0)/
+      or die 'missing deferred retry batch limit';
+    like ProofRules::windows_capture_lean( $capture, $parenthesized_retry_limit, $xs ),
+      qr/deferredRetryBatchLimitPositive : Bool := false/,
+      'a parenthesized zero deferred retry batch limit reaches the formal rule';
+
+    my $suffixed_retry_limit = $native;
+    $suffixed_retry_limit =~ s/#define TM_DEFERRED_RETRY_LIMIT 32/#define TM_DEFERRED_RETRY_LIMIT 0U/
+      or die 'missing deferred retry batch limit';
+    like ProofRules::windows_capture_lean( $capture, $suffixed_retry_limit, $xs ),
+      qr/deferredRetryBatchLimitPositive : Bool := false/,
+      'a suffixed zero deferred retry batch limit reaches the formal rule';
+
+    my $comment_prefixed_owner_guard = ProofRules::replace_in_native_function(
+        $native, 'tm_defer_release(tm_process *process)',
+        '    AcquireSRWLockExclusive(&tm_cleanup_lock);',
+        "    /* disabled owner path */ #if 0\n    AcquireSRWLockExclusive(&tm_cleanup_lock);"
+    );
+    $comment_prefixed_owner_guard = ProofRules::replace_in_native_function(
+        $comment_prefixed_owner_guard, 'tm_defer_release(tm_process *process)',
+        "    tm_cleanup_pending_tail = process;\n    ReleaseSRWLockExclusive(&tm_cleanup_lock);",
+        "    tm_cleanup_pending_tail = process;\n    ReleaseSRWLockExclusive(&tm_cleanup_lock);\n"
+          . '    /* disabled owner path */ #endif'
+    );
+    like ProofRules::windows_capture_lean( $capture, $comment_prefixed_owner_guard, $xs ),
+      qr/deferredOwnerIsUnique : Bool := false/,
+      'a comment-prefixed preprocessing guard reaches the formal rule';
+
+    my $digraph_owner_scope = ProofRules::replace_in_native_function(
+        $native, 'tm_defer_release(tm_process *process)',
+        "    if (!process)\n        return;",
+        "    if (!process)\n        return;\n    if (FALSE) <%"
+    );
+    $digraph_owner_scope = ProofRules::replace_in_native_function(
+        $digraph_owner_scope, 'tm_defer_release(tm_process *process)',
+        "    tm_cleanup_pending_tail = process;\n    ReleaseSRWLockExclusive(&tm_cleanup_lock);",
+        "    tm_cleanup_pending_tail = process;\n    ReleaseSRWLockExclusive(&tm_cleanup_lock);\n    %>"
+    );
+    like ProofRules::windows_capture_lean( $capture, $digraph_owner_scope, $xs ),
+      qr/deferredOwnerIsUnique : Bool := false/,
+      'a digraph-enclosed deferred owner path reaches the formal rule';
+
     my $early_pointer_clear = $xs;
     $early_pointer_clear =~
       s/if \(released\)\n            tm_clear_pointer\(object, TM_PROCESS\);/if (!released)\n            tm_clear_pointer(object, TM_PROCESS);/
@@ -1897,7 +1957,7 @@ subtest 'proofs have independent generated inputs' => sub {
           "$name remains separate from the other proof models";
     }
     for my $name (
-        qw(BoundedProcessCaptureRules AliasedCaptureObserverSnapshot UnboundedDescendantReapIteration UnboundedDescendantEintrRetry UnboundedDescendantProcRead UnboundedDescendantPidValidation UnboundedDescendantSignalIteration UncountedDescendantCleanupSignal DroppedDescendantCleanupSignalReport ResetCleanupCountAfterReap ResetCleanupCountAfterParse ResetCleanupCountBeforeResult EncodedUnverifiedCleanupAsZero ParsedUnknownCleanupAsZero AcceptedUnknownWithVerifiedCustody AcceptedNumericWithoutVerifiedCustody AcceptedOversizedCleanupRecord DroppedDescendantCleanupAccumulator SingleAttemptDescendantCleanup CleanupFailureExitsGuardian BlockingGuardianReleaseRetry PrecedingBlockingGuardianReleaseRetry UnclosedGuardianStatusBeforeRelease BlockingTerminalGuardianRetry SkippedTerminalDescendantCleanup TerminalExitBeforeDescendantDrain SingleAttemptTerminalGuardian TerminalCleanupBreaksBeforeDrain PrematureGroupStopBeforeRelease PrematureActiveRemoval OverRetainedCaptureRead GrowingCaptureBudget MissedCaptureOverflow RepeatedCaptureSignal UnrearmedCaptureSignal MisplacedCaptureSignalRearm PositiveCaptureGroup UnconfirmedCaptureGroup ReapedCaptureGroup ObservedExitAsActiveCapture LateCaptureRegistration StartupConfirmedChild StartupUnconfirmedGroup UnreapedStartupFailure PrematureSupervisorObservation MissingWorkerStatusStop MissingWorkerStatusChannel PrematureSupervisorReap UnwaitedWorkerStatus ReleasedSupervisorToken ReleaseFlagInitiallyTrue WallClockCaptureDeadline UnboundedCaptureCleanup UnboundedOwnershipHandshake BlockingCaptureReap IndependentStartupReapDeadline IndependentFinishReapDeadline IndependentActiveReapDeadline RegeneratedCapturePhaseDeadline ClosedControlAfterWorkerWait ParentDirectWorkerSignal LatchedFailedStartupStop EarlyEintrReapRetry UnboundedStartupObservation ReleasedWorkerBeforeOwnership MissingCaptureSubreaper BypassedDescendantCleanup StatusBeforeDescendantDrain GroupTargetedDescendantCleanup IncompleteDescendantDrain BlockingDescendantDrain WallClockDescendantDrain UnconfirmedCaptureSubreaper BoundedWindowsProcessCaptureRules OverRetainedWindowsRead GrowingWindowsBudget WallClockWindowsDeadline MissedWindowsOverflowEnd MissedWindowsDeadlineEnd MissedWindowsRootExitEnd UnboundedWindowsStreamCleanup RootOnlyWindowsJobStop MissingExtendedStartupInfo RetrylessWindowsJobStop MissingWindowsCompletionEvent UnboundedWindowsCallbackWait BlockingWindowsOverlappedObservation UnboundedWindowsEventWait PerStreamWindowsReleaseDeadline FreedFailedWindowsUnregister FreedFailedWindowsStreamQuiesce MissingWindowsCaptureSuccessRelease MissingWindowsCaptureFailureRelease ReplacedWindowsCapturePrimaryFailure ClosedPendingWindowsUnregisterEvent ClosedEarlyWindowsUnregisterEvent UnreportedWindowsNativeRelease IgnoredWindowsStopReleaseFailure IgnoredWindowsUnregisterReleaseFailure IgnoredWindowsStreamReleaseFailure ClearedWindowsPointerBeforeRelease UnconditionallyClearedWindowsPointer DroppedDeferredWindowsOwner DroppedDeferredWindowsRetry DroppedDeferredWindowsRetryHead MergedDeferredWindowsRetryElse UncountedDeferredWindowsBatch SplitDeferredWindowsBatchIncrement UnreachableDeferredWindowsBatchCount ZeroDeferredWindowsBatchLimit MissingDeferredWindowsRetryBoundary DuplicateDeferredWindowsOwner ResetDeferredWindowsOwner DroppedDeferredWindowsQueueHead ClobberedWindowsCleanupWarningException InterruptedWindowsCaptureFailure MissingNewPortDeferredRetry MissingLaunchDeferredRetry MissingPortDestroyDeferredRetry UnreachableNewPortDeferredRetry UnreachableLaunchDeferredRetry UnreachablePortDestroyDeferredRetry DroppedWindowsProcessPortOwner BreakawayWindowsJob)
+        qw(BoundedProcessCaptureRules AliasedCaptureObserverSnapshot UnboundedDescendantReapIteration UnboundedDescendantEintrRetry UnboundedDescendantProcRead UnboundedDescendantPidValidation UnboundedDescendantSignalIteration UncountedDescendantCleanupSignal DroppedDescendantCleanupSignalReport ResetCleanupCountAfterReap ResetCleanupCountAfterParse ResetCleanupCountBeforeResult EncodedUnverifiedCleanupAsZero ParsedUnknownCleanupAsZero AcceptedUnknownWithVerifiedCustody AcceptedNumericWithoutVerifiedCustody AcceptedOversizedCleanupRecord DroppedDescendantCleanupAccumulator SingleAttemptDescendantCleanup CleanupFailureExitsGuardian BlockingGuardianReleaseRetry PrecedingBlockingGuardianReleaseRetry UnclosedGuardianStatusBeforeRelease BlockingTerminalGuardianRetry SkippedTerminalDescendantCleanup TerminalExitBeforeDescendantDrain SingleAttemptTerminalGuardian TerminalCleanupBreaksBeforeDrain PrematureGroupStopBeforeRelease PrematureActiveRemoval OverRetainedCaptureRead GrowingCaptureBudget MissedCaptureOverflow RepeatedCaptureSignal UnrearmedCaptureSignal MisplacedCaptureSignalRearm PositiveCaptureGroup UnconfirmedCaptureGroup ReapedCaptureGroup ObservedExitAsActiveCapture LateCaptureRegistration StartupConfirmedChild StartupUnconfirmedGroup UnreapedStartupFailure PrematureSupervisorObservation MissingWorkerStatusStop MissingWorkerStatusChannel PrematureSupervisorReap UnwaitedWorkerStatus ReleasedSupervisorToken ReleaseFlagInitiallyTrue WallClockCaptureDeadline UnboundedCaptureCleanup UnboundedOwnershipHandshake BlockingCaptureReap IndependentStartupReapDeadline IndependentFinishReapDeadline IndependentActiveReapDeadline RegeneratedCapturePhaseDeadline ClosedControlAfterWorkerWait ParentDirectWorkerSignal LatchedFailedStartupStop EarlyEintrReapRetry UnboundedStartupObservation ReleasedWorkerBeforeOwnership MissingCaptureSubreaper BypassedDescendantCleanup StatusBeforeDescendantDrain GroupTargetedDescendantCleanup IncompleteDescendantDrain BlockingDescendantDrain WallClockDescendantDrain UnconfirmedCaptureSubreaper BoundedWindowsProcessCaptureRules OverRetainedWindowsRead GrowingWindowsBudget WallClockWindowsDeadline MissedWindowsOverflowEnd MissedWindowsDeadlineEnd MissedWindowsRootExitEnd UnboundedWindowsStreamCleanup RootOnlyWindowsJobStop MissingExtendedStartupInfo RetrylessWindowsJobStop MissingWindowsCompletionEvent UnboundedWindowsCallbackWait BlockingWindowsOverlappedObservation UnboundedWindowsEventWait PerStreamWindowsReleaseDeadline FreedFailedWindowsUnregister FreedFailedWindowsStreamQuiesce MissingWindowsCaptureSuccessRelease MissingWindowsCaptureFailureRelease ReplacedWindowsCapturePrimaryFailure ClosedPendingWindowsUnregisterEvent ClosedEarlyWindowsUnregisterEvent UnreportedWindowsNativeRelease IgnoredWindowsStopReleaseFailure IgnoredWindowsUnregisterReleaseFailure IgnoredWindowsStreamReleaseFailure ClearedWindowsPointerBeforeRelease UnconditionallyClearedWindowsPointer DroppedDeferredWindowsOwner DroppedDeferredWindowsRetry DroppedDeferredWindowsRetryHead MergedDeferredWindowsRetryElse UncountedDeferredWindowsBatch SplitDeferredWindowsBatchIncrement UnreachableDeferredWindowsBatchCount ZeroDeferredWindowsBatchLimit DigraphDeferredWindowsBatchLimit CWhitespaceDeferredWindowsBatchLimit ParenthesizedZeroDeferredWindowsBatchLimit SuffixedZeroDeferredWindowsBatchLimit CommentPrefixedDeferredWindowsOwnerGuard DigraphExtendedDeferredWindowsOwnerScope MissingDeferredWindowsRetryBoundary DuplicateDeferredWindowsOwner ResetDeferredWindowsOwner DroppedDeferredWindowsQueueHead ClobberedWindowsCleanupWarningException InterruptedWindowsCaptureFailure MissingNewPortDeferredRetry MissingLaunchDeferredRetry MissingPortDestroyDeferredRetry UnreachableNewPortDeferredRetry UnreachableLaunchDeferredRetry UnreachablePortDestroyDeferredRetry DroppedWindowsProcessPortOwner BreakawayWindowsJob)
       )
     {
         my $path = "$directory/$name.lean";
@@ -1941,7 +2001,7 @@ subtest 'proofs have independent generated inputs' => sub {
         is $dispatch_count{$variant} || 0, 1, "$variant has one exact checker dispatch";
     }
     for my $variant (
-        qw(UnboundedLostWakeObservation PrecedingUnboundedLostWakeObservation TerminalExitBeforeDescendantDrain BlockingGuardianReleaseRetry PrecedingBlockingGuardianReleaseRetry GuardianReleaseFailureEscapesRetry UnclosedGuardianStatusBeforeRelease BlockingTerminalGuardianRetry SingleAttemptTerminalGuardian TerminalCleanupBreaksBeforeDrain TerminalDrainFailureEscapesRetry DroppedDeferredWindowsRetry DroppedDeferredWindowsRetryHead MergedDeferredWindowsRetryElse SplitDeferredWindowsBatchIncrement UnreachableDeferredWindowsDetachLoop UnreachableDeferredWindowsDetachLock EarlyReleasedDeferredWindowsDetachLock EarlyReturnBeforeDeferredWindowsDetachLock NestedReturnBeforeDeferredWindowsDetachLock GotoBeforeDeferredWindowsDetachLock InfiniteLoopBeforeDeferredWindowsDetachLock EarlyReturnAfterDeferredWindowsDetachLock DecoyDeferredWindowsDetachUnlock ForgedDeferredWindowsOwnerSkeleton DroppedDetachedWindowsBatch PreprocessorGuardedDeferredWindowsDetachLoop MacroRedefinedDeferredWindowsLock GloballyRedefinedDeferredWindowsLock UnexpectedDeferredWindowsMacro DuplicateDeferredWindowsMacro UnreachableDeferredWindowsRetrySplice EarlyReturnBeforeDeferredWindowsRetrySplice NestedReturnBeforeDeferredWindowsRetrySplice ProcessExitBeforeDeferredWindowsRetrySplice ClobberedDeferredWindowsRetryHead MisplacedDeferredWindowsRetrySplice UnreachableDeferredWindowsRetryAppend)
+        qw(UnboundedLostWakeObservation PrecedingUnboundedLostWakeObservation TerminalExitBeforeDescendantDrain BlockingGuardianReleaseRetry PrecedingBlockingGuardianReleaseRetry GuardianReleaseFailureEscapesRetry UnclosedGuardianStatusBeforeRelease BlockingTerminalGuardianRetry SingleAttemptTerminalGuardian TerminalCleanupBreaksBeforeDrain TerminalDrainFailureEscapesRetry DroppedDeferredWindowsRetry DroppedDeferredWindowsRetryHead MergedDeferredWindowsRetryElse SplitDeferredWindowsBatchIncrement UnreachableDeferredWindowsDetachLoop UnreachableDeferredWindowsDetachLock EarlyReleasedDeferredWindowsDetachLock EarlyReturnBeforeDeferredWindowsDetachLock NestedReturnBeforeDeferredWindowsDetachLock GotoBeforeDeferredWindowsDetachLock InfiniteLoopBeforeDeferredWindowsDetachLock EarlyReturnAfterDeferredWindowsDetachLock DecoyDeferredWindowsDetachUnlock ForgedDeferredWindowsOwnerSkeleton DroppedDetachedWindowsBatch PreprocessorGuardedDeferredWindowsDetachLoop MacroRedefinedDeferredWindowsLock GloballyRedefinedDeferredWindowsLock UnexpectedDeferredWindowsMacro DuplicateDeferredWindowsMacro DigraphDeferredWindowsBatchLimit CWhitespaceDeferredWindowsBatchLimit ParenthesizedZeroDeferredWindowsBatchLimit SuffixedZeroDeferredWindowsBatchLimit CommentPrefixedDeferredWindowsOwnerGuard DigraphExtendedDeferredWindowsOwnerScope UnreachableDeferredWindowsRetrySplice EarlyReturnBeforeDeferredWindowsRetrySplice NestedReturnBeforeDeferredWindowsRetrySplice ProcessExitBeforeDeferredWindowsRetrySplice ClobberedDeferredWindowsRetryHead MisplacedDeferredWindowsRetrySplice UnreachableDeferredWindowsRetryAppend)
       )
     {
         is $dispatch_count{$variant} || 0, 1, "$variant remains an exact required checker dispatch";

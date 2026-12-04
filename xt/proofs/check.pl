@@ -446,6 +446,15 @@ for my $case (
         'deferredRetryLimitPlusOneLeavesOne', 'deferredCleanupPreservesExclusiveOwnership'
     ],
     [ ZeroDeferredWindowsBatchLimit => 'deferredRetryLimitIsPositive' ],
+    [ DigraphDeferredWindowsBatchLimit      => 'deferredRetryLimitIsPositive' ],
+    [ CWhitespaceDeferredWindowsBatchLimit  => 'deferredRetryLimitIsPositive' ],
+    [ ParenthesizedZeroDeferredWindowsBatchLimit => 'deferredRetryLimitIsPositive' ],
+    [ SuffixedZeroDeferredWindowsBatchLimit      => 'deferredRetryLimitIsPositive' ],
+    [
+        CommentPrefixedDeferredWindowsOwnerGuard => 'incompleteDeferredRetryRetainsOwner',
+        'deferredRetryLimitPlusOneLeavesOne', 'deferredCleanupPreservesExclusiveOwnership'
+    ],
+    [ DigraphExtendedDeferredWindowsOwnerScope => 'deferredCleanupPreservesExclusiveOwnership' ],
     [
         MissingDeferredWindowsRetryBoundary => 'lifecycleBoundariesRetryDeferredCleanup',
         'processKeepsPortRetryBoundary'
