@@ -1833,7 +1833,7 @@ XS
     ok lives {
         $typemap_output = windows_xsubpp_output( $typemap_xs, $report );
     }, 'an embedded Windows XS typemap is valid xsubpp input';
-    like $typemap_output // q{}, qr/XS_Test__Mutation__Report__Windows__try_lock.*?PUSHi/s,
+    like $typemap_output // q{}, qr/XS_Test__Mutation__Report__Windows__try_lock.*?sv_setiv/s,
       'the embedded typemap changes generated UV output conversion';
     like $windows_capture_lean->( $capture, $native, $typemap_xs, $report ),
       qr/sourceOwnedTranslationUnitBound : Bool := false/,
