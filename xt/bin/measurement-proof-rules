@@ -1112,6 +1112,16 @@ write_windows_capture_rules( 'EarlyXsExitBeforeWindowsDestructor',
     $windows_capture_source, $windows_job_source, $early_xs_destructor );
 
 for my $case (
+    [ ChangedWindowsNativeReturnType    => "static DWORD\ntm_remaining", "static BOOL\ntm_remaining" ],
+    [ ChangedWindowsNativeStorageClass => "static DWORD\ntm_remaining", "extern DWORD\ntm_remaining" ],
+  )
+{
+    my ( $name, $before, $after ) = @$case;
+    my $altered = altered_windows_source( $name, $windows_job_source, $before, $after );
+    write_windows_capture_rules( $name, $windows_capture_source, $altered );
+}
+
+for my $case (
     [
         MissingExtendedStartupInfo => 'EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT',
         '0 | CREATE_UNICODE_ENVIRONMENT'

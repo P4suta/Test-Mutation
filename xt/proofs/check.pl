@@ -360,6 +360,8 @@ for my $case (
     [ EarlyReturnBeforeWindowsStreamQuiesce      => 'criticalNativeSourceIsBound' ],
     [ EarlyReturnBeforeWindowsNativeRelease      => 'criticalNativeSourceIsBound' ],
     [ EarlyReturnBeforeWindowsProcessSpawn       => 'criticalNativeSourceIsBound' ],
+    [ ChangedWindowsNativeReturnType              => 'criticalNativeSourceIsBound' ],
+    [ ChangedWindowsNativeStorageClass            => 'criticalNativeSourceIsBound' ],
     [ InitExitBeforeNewPortDeferredRetry         => 'criticalXsSourceIsBound' ],
     [ InitExitBeforeLaunchDeferredRetry          => 'criticalXsSourceIsBound' ],
     [ InitExitBeforePortDeferredRetry            => 'criticalXsSourceIsBound' ],
