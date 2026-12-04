@@ -455,6 +455,9 @@ for my $case (
         'deferredRetryLimitPlusOneLeavesOne', 'deferredCleanupPreservesExclusiveOwnership'
     ],
     [ DigraphExtendedDeferredWindowsOwnerScope => 'deferredCleanupPreservesExclusiveOwnership' ],
+    [ XsOverridesDeferredWindowsBatchLimit => 'sourceOwnedTranslationUnitIsBound' ],
+    [ XsRedefinesDeferredWindowsLock        => 'sourceOwnedTranslationUnitIsBound' ],
+    [ XsRedefinesDeferredWindowsRetry       => 'sourceOwnedTranslationUnitIsBound' ],
     [
         MissingDeferredWindowsRetryBoundary => 'lifecycleBoundariesRetryDeferredCleanup',
         'processKeepsPortRetryBoundary'

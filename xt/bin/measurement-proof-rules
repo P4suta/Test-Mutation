@@ -917,6 +917,26 @@ write_windows_capture_rules( 'DigraphExtendedDeferredWindowsOwnerScope',
 
 for my $case (
     [
+        XsOverridesDeferredWindowsBatchLimit => '#include "native/job.h"',
+        "#define TM_DEFERRED_RETRY_LIMIT 0\n#include \"native/job.h\""
+    ],
+    [
+        XsRedefinesDeferredWindowsLock => '#include "native/job.h"',
+        "#define AcquireSRWLockExclusive(lock) ((void)0)\n#include \"native/job.h\""
+    ],
+    [
+        XsRedefinesDeferredWindowsRetry => '#include "native/job.h"',
+        "#include \"native/job.h\"\n#define tm_retry_releases() ERROR_SUCCESS"
+    ],
+  )
+{
+    my ( $name, $before, $after ) = @$case;
+    my $altered = altered_windows_source( $name, $windows_xs_source, $before, $after );
+    write_windows_capture_rules( $name, $windows_capture_source, $windows_job_source, $altered );
+}
+
+for my $case (
+    [
         ClearedWindowsPointerBeforeRelease => "if (released)\n            tm_clear_pointer(object, TM_PROCESS);",
         "if (!released)\n            tm_clear_pointer(object, TM_PROCESS);"
     ],
