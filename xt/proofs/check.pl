@@ -364,21 +364,46 @@ for my $case (
     [ ChangedWindowsNativeStorageClass           => 'criticalNativeSourceIsBound' ],
     [ PrefixedWindowsNativeDeclaration           => 'criticalNativeSourceIsBound' ],
     [ AliasedWindowsNewPort                      => 'sourceOwnedTranslationUnitIsBound' ],
-    [ PodHiddenWindowsProcessModule              => 'sourceOwnedTranslationUnitIsBound' ],
-    [ EarlyWindowsCleanupWarningExit             => 'sourceOwnedTranslationUnitIsBound' ],
-    [ AdditionalWindowsXsInclude                 => 'sourceOwnedTranslationUnitIsBound' ],
-    [ CommandGeneratedWindowsXsInclude           => 'sourceOwnedTranslationUnitIsBound' ],
-    [ RelocatedWindowsXsDirectives               => 'sourceOwnedTranslationUnitIsBound' ],
-    [ EmbeddedWindowsXsTypemap                   => 'sourceOwnedTranslationUnitIsBound' ],
-    [ InitExitBeforeNewPortDeferredRetry         => 'criticalXsSourceIsBound' ],
-    [ InitExitBeforeLaunchDeferredRetry          => 'criticalXsSourceIsBound' ],
-    [ InitExitBeforePortDeferredRetry            => 'criticalXsSourceIsBound' ],
-    [ EarlyXsExitBeforeWindowsEndJob             => 'criticalXsSourceIsBound' ],
-    [ EarlyXsExitBeforeWindowsRelease            => 'criticalXsSourceIsBound' ],
+    [
+        PodHiddenWindowsProcessModule => 'criticalXsSourceIsBound',
+        'sourceOwnedTranslationUnitIsBound'
+    ],
+    [ EarlyWindowsCleanupWarningExit => 'sourceOwnedTranslationUnitIsBound' ],
+    [ AdditionalWindowsXsInclude     => 'sourceOwnedTranslationUnitIsBound' ],
+    [
+        CommandGeneratedWindowsXsInclude => 'criticalXsSourceIsBound',
+        'sourceOwnedTranslationUnitIsBound'
+    ],
+    [
+        RelocatedWindowsXsDirectives => 'criticalXsSourceIsBound',
+        'sourceOwnedTranslationUnitIsBound'
+    ],
+    [ EmbeddedWindowsXsTypemap => 'sourceOwnedTranslationUnitIsBound' ],
+    [
+        InitExitBeforeNewPortDeferredRetry => 'criticalXsSourceIsBound',
+        'sourceOwnedTranslationUnitIsBound'
+    ],
+    [
+        InitExitBeforeLaunchDeferredRetry => 'criticalXsSourceIsBound',
+        'sourceOwnedTranslationUnitIsBound'
+    ],
+    [
+        InitExitBeforePortDeferredRetry => 'criticalXsSourceIsBound',
+        'sourceOwnedTranslationUnitIsBound'
+    ],
+    [
+        EarlyXsExitBeforeWindowsEndJob => 'criticalXsSourceIsBound',
+        'sourceOwnedTranslationUnitIsBound'
+    ],
+    [
+        EarlyXsExitBeforeWindowsRelease => 'criticalXsSourceIsBound',
+        'sourceOwnedTranslationUnitIsBound'
+    ],
     [
         EarlyXsExitBeforeWindowsDestructor => 'criticalXsSourceIsBound',
         'destructorTransfersIncompleteOwner',         'completedDeferredRetryReleasesOwner',
-        'deferredCleanupPreservesExclusiveOwnership', 'processKeepsPortRetryBoundary'
+        'deferredCleanupPreservesExclusiveOwnership', 'processKeepsPortRetryBoundary',
+        'sourceOwnedTranslationUnitIsBound'
     ],
     [
         ShortCircuitedWindowsJobAttribute => 'criticalNativeSourceIsBound',
@@ -456,17 +481,18 @@ for my $case (
     [
         ClearedWindowsPointerBeforeRelease => 'explicitReleaseRetainsPointerOnFailure',
         'captureSuccessReleasesNativeOwner', 'captureFailureReleasesNativeOwner',
-        'criticalXsSourceIsBound'
+        'criticalXsSourceIsBound',           'sourceOwnedTranslationUnitIsBound'
     ],
     [
         UnconditionallyClearedWindowsPointer => 'explicitReleaseRetainsPointerOnFailure',
         'captureSuccessReleasesNativeOwner', 'captureFailureReleasesNativeOwner',
-        'criticalXsSourceIsBound'
+        'criticalXsSourceIsBound',           'sourceOwnedTranslationUnitIsBound'
     ],
     [
         DroppedDeferredWindowsOwner => 'destructorTransfersIncompleteOwner',
         'completedDeferredRetryReleasesOwner', 'deferredCleanupPreservesExclusiveOwnership',
-        'processKeepsPortRetryBoundary',       'criticalXsSourceIsBound'
+        'processKeepsPortRetryBoundary',       'criticalXsSourceIsBound',
+        'sourceOwnedTranslationUnitIsBound'
     ],
     [ DroppedDeferredWindowsRetry          => 'incompleteDeferredRetryRetainsOwner' ],
     [ DroppedDeferredWindowsRetryHead      => 'incompleteDeferredRetryRetainsOwner' ],
@@ -552,7 +578,8 @@ for my $case (
     [ XsRedefinesDeferredWindowsRetry      => 'sourceOwnedTranslationUnitIsBound' ],
     [
         MissingDeferredWindowsRetryBoundary => 'lifecycleBoundariesRetryDeferredCleanup',
-        'processKeepsPortRetryBoundary', 'criticalXsSourceIsBound'
+        'processKeepsPortRetryBoundary', 'criticalXsSourceIsBound',
+        'sourceOwnedTranslationUnitIsBound'
     ],
     [
         DuplicateDeferredWindowsOwner => 'deferredCleanupPreservesExclusiveOwnership',
@@ -572,7 +599,8 @@ for my $case (
     [ UnreachableDeferredWindowsRetryAppend        => 'incompleteDeferredRetryRetainsOwner' ],
     [
         ClobberedWindowsCleanupWarningException => 'cleanupWarningPreservesPrimaryException',
-        'captureFailureReleasesNativeOwner', 'captureFailurePreservesPrimaryError'
+        'captureFailureReleasesNativeOwner', 'captureFailurePreservesPrimaryError',
+        'sourceOwnedTranslationUnitIsBound'
     ],
     [
         InterruptedWindowsCaptureFailure => 'captureFailurePreservesPrimaryError',
@@ -580,29 +608,34 @@ for my $case (
     ],
     [
         MissingNewPortDeferredRetry => 'lifecycleBoundariesRetryDeferredCleanup',
-        'criticalXsSourceIsBound'
+        'criticalXsSourceIsBound', 'sourceOwnedTranslationUnitIsBound'
     ],
     [
         MissingLaunchDeferredRetry => 'lifecycleBoundariesRetryDeferredCleanup',
-        'criticalXsSourceIsBound'
+        'criticalXsSourceIsBound', 'sourceOwnedTranslationUnitIsBound'
     ],
     [
         MissingPortDestroyDeferredRetry => 'lifecycleBoundariesRetryDeferredCleanup',
-        'processKeepsPortRetryBoundary', 'criticalXsSourceIsBound'
+        'processKeepsPortRetryBoundary', 'criticalXsSourceIsBound',
+        'sourceOwnedTranslationUnitIsBound'
     ],
     [
         UnreachableNewPortDeferredRetry => 'lifecycleBoundariesRetryDeferredCleanup',
-        'criticalXsSourceIsBound'
+        'criticalXsSourceIsBound', 'sourceOwnedTranslationUnitIsBound'
     ],
     [
         UnreachableLaunchDeferredRetry => 'lifecycleBoundariesRetryDeferredCleanup',
-        'criticalXsSourceIsBound'
+        'criticalXsSourceIsBound', 'sourceOwnedTranslationUnitIsBound'
     ],
     [
         UnreachablePortDestroyDeferredRetry => 'lifecycleBoundariesRetryDeferredCleanup',
-        'processKeepsPortRetryBoundary', 'criticalXsSourceIsBound'
+        'processKeepsPortRetryBoundary', 'criticalXsSourceIsBound',
+        'sourceOwnedTranslationUnitIsBound'
     ],
-    [ DroppedWindowsProcessPortOwner => 'processKeepsPortRetryBoundary' ],
+    [
+        DroppedWindowsProcessPortOwner => 'processKeepsPortRetryBoundary',
+        'sourceOwnedTranslationUnitIsBound'
+    ],
     [
         BreakawayWindowsJob => 'creationContainsRoot',
         'rootExitUsesWholeJobDrain', 'criticalNativeSourceIsBound'
