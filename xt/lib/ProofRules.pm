@@ -584,11 +584,6 @@ sub replace_in_xs_scope ( $source, $scope, $before, $after ) {
     return _replace_once_in_range( $source, $start, $end, $scope, $before, $after );
 }
 
-sub _xs_scope_source ( $source, $scope ) {
-    my ( $start, $end ) = _xs_scope_range( $source, $scope );
-    return substr $source, $start, $end - $start;
-}
-
 sub _xs_scope_source_if_unique ( $source, $scope ) {
     my @range = _xs_scope_range_if_unique( $source, $scope );
     return unless @range == 2;
@@ -2963,6 +2958,18 @@ sub windows_job_stop_rules ($job) {
     return ( $zero_active, $waits_for_root, $active_retry );
 }
 
+sub _windows_xs_source_rules ( $job_source, $xs_source, $report_source ) {
+    my $xs = _windows_xs_translation_source( $xs_source, $report_source );
+    return ( 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ) unless defined($xs) && eval { _native_lex($xs); 1 };
+    return (
+        windows_source_owned_translation_unit_is_bound( $job_source, $xs ),
+        windows_critical_xs_source_is_bound($xs),
+        windows_cleanup_warning_rule($xs),
+        windows_retry_boundary_rules($xs),
+        windows_process_owner_rules($xs),
+    );
+}
+
 sub windows_native_rules ( $job_source, $xs_source, $report_source ) {
     my $job             = $job_source;
     my $critical_native = windows_critical_native_source_is_bound($job);
@@ -2973,15 +2980,13 @@ sub windows_native_rules ( $job_source, $xs_source, $report_source ) {
         windows_release_rules($job), windows_deferred_release_rules($job_source),
     );
 
-    my $xs              = _windows_xs_translation_source( $xs_source, $report_source );
-    my $lexically_valid = defined($xs) && eval { _native_lex($xs); 1 };
-    my $source_owned = $lexically_valid && windows_source_owned_translation_unit_is_bound( $job_source, $xs );
-    my $critical_xs  = $lexically_valid && windows_critical_xs_source_is_bound($xs);
-    my $warning_preserves_exception = $lexically_valid ? windows_cleanup_warning_rule($xs) : 0;
-    my ( $retry_boundaries, $new_port_retry, $launch_retry, $port_retry ) =
-      $lexically_valid ? windows_retry_boundary_rules($xs) : ( 0, 0, 0, 0 );
-    my ( $explicit_keeps_pointer, $destructor_defers, $process_retains_port ) =
-      $lexically_valid ? windows_process_owner_rules($xs) : ( 0, 0, 0 );
+    my (
+        $source_owned,            $critical_xs,
+        $warning_preserves_exception, $retry_boundaries,
+        $new_port_retry,          $launch_retry,
+        $port_retry,              $explicit_keeps_pointer,
+        $destructor_defers,       $process_retains_port
+    ) = _windows_xs_source_rules( $job_source, $xs_source, $report_source );
     return (
         'def sourceOwnedTranslationUnitBound : Bool := ' . ( $source_owned       ? 'true' : 'false' ),
         'def criticalNativeSourceBound : Bool := ' .       ( $critical_native    ? 'true' : 'false' ),
