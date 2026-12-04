@@ -3122,17 +3122,13 @@ sub windows_observation_rules ( $witness_source, $lease_source, $windows_source,
 }
 
 sub windows_capture_lean (
-    $capture_source,
-    $job_source,
-    $xs_source,
-    $report_source,
-    $witness_source = undef,
-    $lease_source   = undef,
-    $windows_source = undef,
-    $pool_source    = undef,
-    $shim_source    = undef
+    $capture_source, $job_source, $xs_source, $report_source,
+    $xs_baseline_source, $report_baseline_source, $witness_source = undef, $lease_source = undef,
+    $windows_source = undef, $pool_source = undef, $shim_source = undef
   )
 {
+    die 'incomplete Windows XS source baselines'
+      unless defined $xs_baseline_source && defined $report_baseline_source;
     my $capture = PPI::Document->new( \$capture_source ) || die 'cannot parse bounded Windows process capture';
     die 'unknown bounded Windows process capture package'
       unless index( compact($capture), 'packageBoundedWindowsProcessCapture;' ) == 0;

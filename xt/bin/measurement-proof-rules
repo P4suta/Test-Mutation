@@ -1,16 +1,25 @@
 #!perl
 use v5.36;
+use Cwd            ();
+use File::Basename ();
+use File::Spec     ();
 use lib 'lib', 't/lib', 'xt/lib';
 use ProofRules;
 use Test::Mutation::Source ();
 
-my %source                 = ProofRules::sources()->%*;
-my $capture_source         = Test::Mutation::Source::read_bytes('t/lib/BoundedProcessCapture.pm');
-my $capture_tree_source    = Test::Mutation::Source::read_bytes('t/lib/BoundedLinuxProcessTree.pm');
-my $windows_capture_source = Test::Mutation::Source::read_bytes('t/lib/BoundedWindowsProcessCapture.pm');
-my $windows_job_source     = Test::Mutation::Source::read_bytes('native/job.h');
-my $windows_xs_source      = Test::Mutation::Source::read_bytes('native/Mutation.xs.MSWin32');
-my $windows_report_source  = Test::Mutation::Source::read_bytes('native/report.xsi');
+my %source                     = ProofRules::sources()->%*;
+my $capture_source             = Test::Mutation::Source::read_bytes('t/lib/BoundedProcessCapture.pm');
+my $capture_tree_source        = Test::Mutation::Source::read_bytes('t/lib/BoundedLinuxProcessTree.pm');
+my $windows_capture_source     = Test::Mutation::Source::read_bytes('t/lib/BoundedWindowsProcessCapture.pm');
+my $windows_job_source         = Test::Mutation::Source::read_bytes('native/job.h');
+my $windows_xs_source          = Test::Mutation::Source::read_bytes('native/Mutation.xs.MSWin32');
+my $windows_report_source      = Test::Mutation::Source::read_bytes('native/report.xsi');
+my $script_directory           = File::Basename::dirname( Cwd::abs_path(__FILE__) );
+my $windows_baseline_directory = File::Spec->catdir( $script_directory, '..', 'proofs', 'baselines', 'native' );
+my $windows_xs_baseline =
+  Test::Mutation::Source::read_bytes( File::Spec->catfile( $windows_baseline_directory, 'Mutation.xs.MSWin32' ) );
+my $windows_report_baseline =
+  Test::Mutation::Source::read_bytes( File::Spec->catfile( $windows_baseline_directory, 'report.xsi' ) );
 die "usage: measurement-proof-rules DIRECTORY\n" unless @ARGV == 1 && -d $ARGV[0];
 
 sub write_rules ( $name, $source ) {
@@ -37,7 +46,8 @@ sub write_windows_capture_rules (
   )
 {
     my $rules =
-      ProofRules::windows_capture_lean( $capture, $job, $xs, $report, $source{Witness}, $source{'Witness/MarkerLease'},
+      ProofRules::windows_capture_lean( $capture, $job, $xs, $report, $windows_xs_baseline, $windows_report_baseline,
+        $source{Witness}, $source{'Witness/MarkerLease'},
         $source{'Pool/Windows'}, $source{Pool}, $source{Shim} );
     open my $output, '>:encoding(UTF-8)', "$ARGV[0]/$name.lean" or die "create $name: $!";
     print {$output} $rules or die "write $name: $!";
