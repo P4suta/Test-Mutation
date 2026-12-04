@@ -355,8 +355,12 @@ NATIVE
 #define TM_PORT "Test::Mutation::Pool::Windows::Port"
 #define TM_PROCESS "Test::Mutation::Pool::Windows::Process"
 NATIVE
-    return _native_preprocessor_sequence($job) eq _native_preprocessor_sequence($expected_job)
-      && _native_preprocessor_sequence($xs) eq _native_preprocessor_sequence($expected_xs);
+    my $job_sequence = eval { _native_preprocessor_sequence($job) };
+    return 0 unless defined $job_sequence;
+    my $xs_sequence = eval { _native_preprocessor_sequence($xs) };
+    return 0 unless defined $xs_sequence;
+    return $job_sequence eq _native_preprocessor_sequence($expected_job)
+      && $xs_sequence eq _native_preprocessor_sequence($expected_xs);
 }
 
 sub _native_macro_declarations_match ( $source, @expected ) {
@@ -518,18 +522,39 @@ sub _line_match_offsets ( $source, $line ) {
     return @offset;
 }
 
+sub _windows_xs_translation_source ( $xs, $report ) {
+    my $include = 'INCLUDE: report.xsi';
+    my @start   = _line_match_offsets( $xs, $include );
+    return unless @start == 1;
+
+    my $end = $start[0] + length $include;
+    ++$end while $end < length($xs) && substr( $xs, $end, 1 ) =~ /[\t ]/;
+    if ( substr( $xs, $end, 2 ) eq "\r\n" ) {
+        $end += 2;
+    }
+    elsif ( substr( $xs, $end, 1 ) eq "\n" ) {
+        ++$end;
+    }
+    elsif ( $end != length $xs ) {
+        return;
+    }
+    return substr( $xs, 0, $start[0] ) . $report . substr( $xs, $end );
+}
+
 sub _xs_scope_range_if_unique ( $source, $scope ) {
-    my @start = _line_match_offsets( $source, $scope );
+    my $mask = eval { _native_lex($source)->{mask} };
+    return unless defined $mask;
+    my @start = _line_match_offsets( $mask, $scope );
     return unless @start == 1;
     my $end = length $source;
-    pos $source = $start[0] + length($scope);
+    pos $mask = $start[0] + length($scope);
     if ( $scope =~ /\AMODULE\s*=/ ) {
-        $end = $-[0] if $source =~ /^MODULE\s*=/gm;
+        $end = $-[0] if $mask =~ /^MODULE\s*=/gm;
     }
-    elsif ( $source =~ /^([A-Za-z_]\w*\([^\r\n]*\)|MODULE\s*=|INCLUDE:)/gm ) {
+    elsif ( $mask =~ /^([A-Za-z_]\w*\([^\r\n]*\)|MODULE\s*=|INCLUDE:)/gm ) {
         $end = $-[0];
         if ( $1 !~ /\A(?:MODULE\s*=|INCLUDE:)/ ) {
-            my $declaration_start = rindex $source, "\n", $end - 2;
+            my $declaration_start = rindex $mask, "\n", $end - 2;
             return if $declaration_start < 0;
             $end = $declaration_start + 1;
         }
@@ -562,6 +587,12 @@ sub replace_in_xs_scope ( $source, $scope, $before, $after ) {
 sub _xs_scope_source ( $source, $scope ) {
     my ( $start, $end ) = _xs_scope_range( $source, $scope );
     return substr $source, $start, $end - $start;
+}
+
+sub _xs_scope_source_if_unique ( $source, $scope ) {
+    my @range = _xs_scope_range_if_unique( $source, $scope );
+    return unless @range == 2;
+    return substr $source, $range[0], $range[1] - $range[0];
 }
 
 sub subroutine ( $document, $name ) {
@@ -2642,11 +2673,13 @@ sub windows_cleanup_warning_rule ($xs) {
 }
 
 sub windows_retry_boundary_rules ($xs) {
-    my $new_port = _xs_scope_source( $xs, '_new_port()' );
+    my $new_port = _xs_scope_source_if_unique( $xs, '_new_port()' );
     my $launch =
-      _xs_scope_source( $xs, '_launch(port, program, search, command, environment, cwd, witness, relay, input)' );
-    my $port = _xs_scope_source( $xs, 'MODULE = Test::Mutation  PACKAGE = Test::Mutation::Pool::Windows::Port' );
-    die 'unknown Windows deferred retry boundaries' unless defined $new_port && defined $launch && defined $port;
+      _xs_scope_source_if_unique( $xs,
+        '_launch(port, program, search, command, environment, cwd, witness, relay, input)' );
+    my $port =
+      _xs_scope_source_if_unique( $xs, 'MODULE = Test::Mutation  PACKAGE = Test::Mutation::Pool::Windows::Port' );
+    return ( 0, 0, 0, 0 ) unless defined $new_port && defined $launch && defined $port;
     my $new_port_retry =
       _native_token_in_order( $new_port, 'cleanup_error = tm_retry_releases();', 'CreateIoCompletionPort(' )
       && _native_token_contains(
@@ -2674,16 +2707,17 @@ sub windows_retry_boundary_rules ($xs) {
 sub windows_process_owner_rules ($xs) {
     my $process_object = _native_function_body( $xs, 'tm_process_object(tm_process *process, SV *port)' );
     my $process_module =
-      _xs_scope_source( $xs, 'MODULE = Test::Mutation  PACKAGE = Test::Mutation::Pool::Windows::Process' );
-    my $end_job = _xs_scope_source( $process_module, 'end_job(object)' );
+      _xs_scope_source_if_unique( $xs, 'MODULE = Test::Mutation  PACKAGE = Test::Mutation::Pool::Windows::Process' );
+    return ( 0, 0, 0 ) unless defined $process_module;
+    my $end_job = _xs_scope_source_if_unique( $process_module, 'end_job(object)' );
+    return ( 0, 0, 0 ) unless defined $end_job;
     die 'unknown end_job native boundary'
-      unless defined $end_job && _native_token_count( $end_job, 'tm_stop(tm_pointer(object, TM_PROCESS))' ) == 1;
-    my $release = _xs_scope_source( $process_module, 'release(object)' );
-    my $destroy = _xs_scope_source( $process_module, 'DESTROY(object)' );
+      unless _native_token_count( $end_job, 'tm_stop(tm_pointer(object, TM_PROCESS))' ) == 1;
+    my $release = _xs_scope_source_if_unique( $process_module, 'release(object)' );
+    my $destroy = _xs_scope_source_if_unique( $process_module, 'DESTROY(object)' );
+    return ( 0, 0, 0 ) unless defined $release && defined $destroy;
     die 'unknown Windows Process release boundary'
-      unless defined $release
-      && defined $destroy
-      && _native_token_count( $release, 'tm_release(process, &released)' ) == 1
+      unless _native_token_count( $release, 'tm_release(process, &released)' ) == 1
       && _native_token_count( $destroy, 'tm_release(process, &released)' ) == 1;
     my $explicit_keeps_pointer = _native_token_in_order(
         $release,
@@ -2929,11 +2963,9 @@ sub windows_job_stop_rules ($job) {
     return ( $zero_active, $waits_for_root, $active_retry );
 }
 
-sub windows_native_rules ( $job_source, $xs_source ) {
+sub windows_native_rules ( $job_source, $xs_source, $report_source ) {
     my $job             = $job_source;
-    my $source_owned    = windows_source_owned_translation_unit_is_bound( $job_source, $xs_source );
     my $critical_native = windows_critical_native_source_is_bound($job);
-    my $critical_xs     = windows_critical_xs_source_is_bound($xs_source);
     my ( $assigned, $extended, $breakaway_disabled ) = windows_job_creation_rules($job);
     my ( $active, $waits_for_root, $active_retry )   = windows_job_stop_rules($job);
     my @release_rules = (
@@ -2941,10 +2973,15 @@ sub windows_native_rules ( $job_source, $xs_source ) {
         windows_release_rules($job), windows_deferred_release_rules($job_source),
     );
 
-    my $xs                          = $xs_source;
-    my $warning_preserves_exception = windows_cleanup_warning_rule($xs);
-    my ( $retry_boundaries, $new_port_retry, $launch_retry, $port_retry ) = windows_retry_boundary_rules($xs);
-    my ( $explicit_keeps_pointer, $destructor_defers, $process_retains_port ) = windows_process_owner_rules($xs);
+    my $xs              = _windows_xs_translation_source( $xs_source, $report_source );
+    my $lexically_valid = defined($xs) && eval { _native_lex($xs); 1 };
+    my $source_owned = $lexically_valid && windows_source_owned_translation_unit_is_bound( $job_source, $xs );
+    my $critical_xs  = $lexically_valid && windows_critical_xs_source_is_bound($xs);
+    my $warning_preserves_exception = $lexically_valid ? windows_cleanup_warning_rule($xs) : 0;
+    my ( $retry_boundaries, $new_port_retry, $launch_retry, $port_retry ) =
+      $lexically_valid ? windows_retry_boundary_rules($xs) : ( 0, 0, 0, 0 );
+    my ( $explicit_keeps_pointer, $destructor_defers, $process_retains_port ) =
+      $lexically_valid ? windows_process_owner_rules($xs) : ( 0, 0, 0 );
     return (
         'def sourceOwnedTranslationUnitBound : Bool := ' . ( $source_owned       ? 'true' : 'false' ),
         'def criticalNativeSourceBound : Bool := ' .       ( $critical_native    ? 'true' : 'false' ),
@@ -3103,7 +3140,7 @@ sub windows_capture_lean (
         @observation = windows_observation_rules(@sources);
     }
     return join "\n", 'namespace BoundedWindowsProcessCapture', windows_budget_rules($capture),
-      windows_end_rules($capture), windows_native_rules( $job_source, $xs_source ),
+      windows_end_rules($capture), windows_native_rules( $job_source, $xs_source, $report_source ),
       @observation, 'end BoundedWindowsProcessCapture', q{};
 }
 
