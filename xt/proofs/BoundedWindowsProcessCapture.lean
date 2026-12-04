@@ -107,6 +107,9 @@ theorem creationContainsRoot : creationState = .contained := by
 theorem sourceOwnedTranslationUnitIsBound : sourceOwnedTranslationUnitBound = true := by
   simp [sourceOwnedTranslationUnitBound]
 
+theorem criticalNativeSourceIsBound : criticalNativeSourceBound = true := by
+  simp [criticalNativeSourceBound]
+
 inductive JobDrainPhase where
   | running
   | terminationRequested

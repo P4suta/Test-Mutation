@@ -408,15 +408,14 @@ sub _native_macro_integer_value ( $source, $expected ) {
     return $value[0];
 }
 
-sub _native_function_range ( $source, $signature ) {
+sub _native_function_range_if_unique ( $source, $signature ) {
     my $lex    = _native_lex($source);
     my $needle = _native_lex($signature)->{tokens};
     my @match  = _native_token_match_starts( $lex->{tokens}, $needle );
-    die "expected exactly one native function named $signature" unless @match == 1;
+    return unless @match == 1;
     my $last       = $match[0] + $#$needle;
     my $open_index = $last + 1;
-    die "cannot resolve native function body for $signature"
-      if $open_index >= @{ $lex->{tokens} } || $lex->{tokens}[$open_index]{text} ne '{';
+    return if $open_index >= @{ $lex->{tokens} } || $lex->{tokens}[$open_index]{text} ne '{';
     my $depth = 1;
     my $close_index = $open_index + 1;
     for ( ; $close_index < @{ $lex->{tokens} } && $depth ; ++$close_index ) {
@@ -424,14 +423,26 @@ sub _native_function_range ( $source, $signature ) {
         ++$depth if $token eq '{';
         --$depth if $token eq '}';
     }
-    die "unterminated native function body for $signature" if $depth;
+    return if $depth;
     --$close_index;
     return ( $lex->{tokens}[$open_index]{end}, $lex->{tokens}[$close_index]{start} );
+}
+
+sub _native_function_range ( $source, $signature ) {
+    my @range = _native_function_range_if_unique( $source, $signature );
+    die "expected exactly one complete native function named $signature" unless @range == 2;
+    return @range;
 }
 
 sub _native_function_body ( $source, $signature ) {
     my ( $start, $end ) = _native_function_range( $source, $signature );
     return substr $source, $start, $end - $start;
+}
+
+sub _native_function_matches ( $source, $signature, $expected ) {
+    my @range = _native_function_range_if_unique( $source, $signature );
+    return 0 unless @range == 2;
+    return _native_tokens_equal( substr( $source, $range[0], $range[1] - $range[0] ), $expected );
 }
 
 sub replace_in_native_function ( $source, $signature, $before, $after ) {
@@ -1950,6 +1961,260 @@ sub windows_end_rules ($capture) {
     );
 }
 
+sub windows_critical_native_source_is_bound ($job) {
+    my @function = (
+        [
+            'tm_remaining(ULONGLONG started)',
+            <<'NATIVE'
+ULONGLONG elapsed = GetTickCount64() - started;
+return elapsed >= TM_STOP_TIMEOUT_MILLISECONDS ? 0 : TM_STOP_TIMEOUT_MILLISECONDS - (DWORD)elapsed;
+NATIVE
+        ],
+        [
+            'tm_stop_started(tm_process *process, ULONGLONG started)',
+            <<'NATIVE'
+JOBOBJECT_BASIC_ACCOUNTING_INFORMATION accounting;
+DWORD waited;
+if (!process->root || process->stopped)
+    return ERROR_SUCCESS;
+if (!TerminateJobObject(process->job, 1))
+    return GetLastError();
+waited = WaitForSingleObject(process->root, tm_remaining(started));
+if (waited == WAIT_FAILED)
+    return GetLastError();
+if (waited == WAIT_TIMEOUT)
+    return ERROR_TIMEOUT;
+if (waited != WAIT_OBJECT_0)
+    return ERROR_GEN_FAILURE;
+for (;;) {
+    if (!QueryInformationJobObject(process->job, JobObjectBasicAccountingInformation,
+                                   &accounting, sizeof(accounting), NULL))
+        return GetLastError();
+    if (!accounting.ActiveProcesses) {
+        process->stopped = TRUE;
+        return ERROR_SUCCESS;
+    }
+    if (!tm_remaining(started))
+        return ERROR_TIMEOUT;
+    Sleep(1);
+}
+NATIVE
+        ],
+        [
+            'tm_quiesce(tm_stream *stream, ULONGLONG started)',
+            <<'NATIVE'
+DWORD size, error, waited;
+if (!stream->pending)
+    return ERROR_SUCCESS;
+if (!CancelIoEx(stream->pipe, &stream->read)) {
+    error = GetLastError();
+    if (error != ERROR_NOT_FOUND)
+        return error;
+}
+waited = WaitForSingleObject(stream->read.hEvent, tm_remaining(started));
+if (waited == WAIT_FAILED)
+    return GetLastError();
+if (waited == WAIT_TIMEOUT)
+    return ERROR_TIMEOUT;
+if (waited != WAIT_OBJECT_0)
+    return ERROR_GEN_FAILURE;
+if (!GetOverlappedResult(stream->pipe, &stream->read, &size, FALSE)) {
+    error = GetLastError();
+    stream->pending = FALSE;
+    if (error != ERROR_OPERATION_ABORTED && error != ERROR_BROKEN_PIPE && error != ERROR_PIPE_NOT_CONNECTED)
+        return error;
+}
+stream->pending = FALSE;
+return ERROR_SUCCESS;
+NATIVE
+        ],
+        [
+            'tm_unregister(tm_process *process, ULONGLONG started)',
+            <<'NATIVE'
+DWORD error, waited;
+if (!process->root_wait)
+    return ERROR_SUCCESS;
+if (!process->unregister_event) {
+    process->unregister_event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!process->unregister_event)
+        return GetLastError();
+    if (!UnregisterWaitEx(process->root_wait, process->unregister_event)) {
+        error = GetLastError();
+        if (error != ERROR_IO_PENDING) {
+            tm_close(process->unregister_event);
+            process->unregister_event = NULL;
+            return error;
+        }
+    }
+}
+waited = WaitForSingleObject(process->unregister_event, tm_remaining(started));
+if (waited == WAIT_FAILED)
+    return GetLastError();
+if (waited == WAIT_TIMEOUT)
+    return ERROR_TIMEOUT;
+if (waited != WAIT_OBJECT_0)
+    return ERROR_GEN_FAILURE;
+tm_close(process->unregister_event);
+process->unregister_event = NULL;
+process->root_wait = NULL;
+return ERROR_SUCCESS;
+NATIVE
+        ],
+        [
+            'tm_release_started(tm_process *process, BOOL *released, ULONGLONG started)',
+            <<'NATIVE'
+DWORD error = ERROR_SUCCESS;
+DWORD current;
+BOOL quiescent = TRUE;
+size_t i;
+*released = FALSE;
+if (!process) {
+    *released = TRUE;
+    return ERROR_SUCCESS;
+}
+current = tm_stop_started(process, started);
+if (current) {
+    error = current;
+    quiescent = FALSE;
+}
+current = tm_unregister(process, started);
+if (current) {
+    if (!error)
+        error = current;
+    quiescent = FALSE;
+}
+for (i = 0; i < 2; ++i) {
+    current = tm_quiesce(&process->streams[i], started);
+    if (current) {
+        if (!error)
+            error = current;
+        quiescent = FALSE;
+    }
+}
+if (!quiescent)
+    return error;
+for (i = 0; i < 2; ++i) {
+    tm_stream *stream = &process->streams[i];
+    current = tm_release_handle(&stream->pipe);
+    if (current && !error)
+        error = current;
+    current = tm_release_handle(&stream->read.hEvent);
+    if (current && !error)
+        error = current;
+}
+current = tm_release_handle(&process->root);
+if (current && !error)
+    error = current;
+current = tm_release_handle(&process->job);
+if (current && !error)
+    error = current;
+current = tm_release_handle(&process->port);
+if (current && !error)
+    error = current;
+if (error)
+    return error;
+if (!HeapFree(GetProcessHeap(), 0, process))
+    return GetLastError();
+*released = TRUE;
+return error;
+NATIVE
+        ],
+        [
+            'tm_spawn(tm_process *process, HANDLE port, WCHAR *program, WCHAR *search, WCHAR *command, WCHAR *environment, WCHAR *cwd, HANDLE witness, BOOL relay, const char *input, size_t input_length, BOOL *command_failed)',
+            <<'NATIVE'
+STARTUPINFOEXW startup = {0};
+PROCESS_INFORMATION child = {0};
+JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {0};
+SECURITY_ATTRIBUTES inherit = {sizeof(SECURITY_ATTRIBUTES), NULL, TRUE};
+HANDLE handles[4] = {NULL, NULL, NULL, witness};
+SIZE_T attribute_size = 0;
+BOOL attributes_ready = FALSE;
+WCHAR *application = NULL;
+DWORD error = ERROR_SUCCESS;
+size_t i;
+
+if (!DuplicateHandle(GetCurrentProcess(), port, GetCurrentProcess(), &process->port, 0, FALSE,
+                     DUPLICATE_SAME_ACCESS))
+    return GetLastError();
+process->job = CreateJobObjectW(NULL, NULL);
+if (!process->job)
+    return GetLastError();
+limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+if (!SetInformationJobObject(process->job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
+    return GetLastError();
+if (relay) {
+    for (i = 0; i < 3; ++i) {
+        error = tm_standard(i, &handles[i], &inherit);
+        if (error)
+            goto done;
+    }
+} else {
+    error = tm_input(&handles[0], &inherit, input, input_length);
+    if (error)
+        goto done;
+    for (i = 0; i < 2; ++i) {
+        error = tm_pipe(process, &process->streams[i], &handles[i + 1], &inherit);
+        if (error)
+            goto done;
+    }
+}
+InitializeProcThreadAttributeList(NULL, 2, 0, &attribute_size);
+startup.lpAttributeList = HeapAlloc(GetProcessHeap(), 0, attribute_size);
+if (!startup.lpAttributeList) {
+    error = ERROR_NOT_ENOUGH_MEMORY;
+    goto done;
+}
+if (!InitializeProcThreadAttributeList(startup.lpAttributeList, 2, 0, &attribute_size)) {
+    error = GetLastError();
+    goto done;
+}
+attributes_ready = TRUE;
+if (!UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                               handles, (witness ? 4 : 3) * sizeof(HANDLE), NULL, NULL)
+    || !UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+                                  &process->job, sizeof(HANDLE), NULL, NULL)) {
+    error = GetLastError();
+    goto done;
+}
+startup.StartupInfo.cb = sizeof(startup);
+startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+startup.StartupInfo.hStdInput = handles[0];
+startup.StartupInfo.hStdOutput = handles[1];
+startup.StartupInfo.hStdError = handles[2];
+error = tm_application(program, search, &application);
+if (error) {
+    *command_failed = TRUE;
+    goto done;
+}
+if (!CreateProcessW(application, command, NULL, NULL, TRUE,
+                    EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | (relay ? 0 : CREATE_NEW_PROCESS_GROUP),
+                    environment, cwd, &startup.StartupInfo, &child)) {
+    error = GetLastError();
+    *command_failed = TRUE;
+    goto done;
+}
+process->root = child.hProcess;
+process->pid = child.dwProcessId;
+tm_close(child.hThread);
+if (!RegisterWaitForSingleObject(&process->root_wait, process->root, tm_root_exited, process->port,
+                                 INFINITE, WT_EXECUTEONLYONCE))
+    error = GetLastError();
+done:
+if (application)
+    HeapFree(GetProcessHeap(), 0, application);
+if (attributes_ready)
+    DeleteProcThreadAttributeList(startup.lpAttributeList);
+if (startup.lpAttributeList)
+    HeapFree(GetProcessHeap(), 0, startup.lpAttributeList);
+for (i = 0; i < 3; ++i)
+    tm_close(handles[i]);
+return error;
+NATIVE
+        ],
+    );
+    return !grep { !_native_function_matches( $job, @$_ ) } @function;
+}
+
 sub windows_quiesce_rules ($job) {
     my $remaining = _native_function_body( $job, 'tm_remaining(ULONGLONG started)' );
     die 'unknown Windows release deadline'
@@ -2374,6 +2639,10 @@ sub windows_process_owner_rules ($xs) {
 }
 
 sub windows_job_creation_rules ($job) {
+    my $spawn = _native_function_body(
+        $job,
+        'tm_spawn(tm_process *process, HANDLE port, WCHAR *program, WCHAR *search, WCHAR *command, WCHAR *environment, WCHAR *cwd, HANDLE witness, BOOL relay, const char *input, size_t input_length, BOOL *command_failed)'
+    );
     die 'unknown Windows Job assignment at creation'
       unless _native_token_count( $job, 'PROC_THREAD_ATTRIBUTE_JOB_LIST' ) == 1
       && _native_token_in_order(
@@ -2384,11 +2653,27 @@ sub windows_job_creation_rules ($job) {
         'CreateProcessW('
       );
     die 'unknown Windows process creation flags'
-      unless _native_token_in_order( $job, 'CreateProcessW(application, command, NULL, NULL, TRUE,',
+      unless _native_token_in_order( $spawn, 'CreateProcessW(application, command, NULL, NULL, TRUE,',
         'environment, cwd,' );
-    my $extended           = _native_token_contains( $job,  'EXTENDED_STARTUPINFO_PRESENT' );
-    my $breakaway_disabled = !_native_token_contains( $job, 'CREATE_BREAKAWAY_FROM_JOB' );
-    return ( $extended, $breakaway_disabled );
+    my $job_attribute = <<'NATIVE';
+if (!UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                               handles, (witness ? 4 : 3) * sizeof(HANDLE), NULL, NULL)
+    || !UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+                                  &process->job, sizeof(HANDLE), NULL, NULL)) {
+    error = GetLastError();
+    goto done;
+}
+NATIVE
+    my @flags = grep { _native_token_contains( $spawn, $_ ) } (
+        'EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | (relay ? 0 : CREATE_NEW_PROCESS_GROUP)',
+        '0 | CREATE_UNICODE_ENVIRONMENT | (relay ? 0 : CREATE_NEW_PROCESS_GROUP)',
+        'EXTENDED_STARTUPINFO_PRESENT | CREATE_BREAKAWAY_FROM_JOB | CREATE_UNICODE_ENVIRONMENT | (relay ? 0 : CREATE_NEW_PROCESS_GROUP)'
+    );
+    die 'unknown Windows process creation flags' unless @flags == 1;
+    my $assigned           = _native_token_count( $spawn, $job_attribute ) == 1;
+    my $extended           = _native_token_contains( $flags[0], 'EXTENDED_STARTUPINFO_PRESENT' );
+    my $breakaway_disabled = !_native_token_contains( $flags[0], 'CREATE_BREAKAWAY_FROM_JOB' );
+    return ( $assigned, $extended, $breakaway_disabled );
 }
 
 sub windows_job_stop_rules ($job) {
@@ -2432,7 +2717,8 @@ sub windows_job_stop_rules ($job) {
 sub windows_native_rules ( $job_source, $xs_source ) {
     my $job = $job_source;
     my $source_owned = windows_source_owned_translation_unit_is_bound( $job_source, $xs_source );
-    my ( $extended, $breakaway_disabled ) = windows_job_creation_rules($job);
+    my $critical_native = windows_critical_native_source_is_bound($job);
+    my ( $assigned, $extended, $breakaway_disabled ) = windows_job_creation_rules($job);
     my ( $active, $waits_for_root, $active_retry ) = windows_job_stop_rules($job);
     my @release_rules = (
         windows_quiesce_rules($job), windows_unregister_rules($job),
@@ -2445,7 +2731,8 @@ sub windows_native_rules ( $job_source, $xs_source ) {
     my ( $explicit_keeps_pointer, $destructor_defers, $process_retains_port ) = windows_process_owner_rules($xs);
     return (
         'def sourceOwnedTranslationUnitBound : Bool := ' . ( $source_owned ? 'true' : 'false' ),
-        'def jobAssignedAtCreation : Bool := true',
+        'def criticalNativeSourceBound : Bool := ' .       ( $critical_native ? 'true' : 'false' ),
+        'def jobAssignedAtCreation : Bool := ' .           ( $assigned        ? 'true' : 'false' ),
         'def extendedStartupInfoPresent : Bool := ' . ( $extended           ? 'true' : 'false' ),
         'def jobBreakawayDisabled : Bool := ' .       ( $breakaway_disabled ? 'true' : 'false' ),
         'def endJobCallsNativeStop : Bool := true',
