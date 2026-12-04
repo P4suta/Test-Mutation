@@ -544,6 +544,66 @@ write_windows_capture_rules( 'RootOnlyWindowsJobStop', $windows_capture_source, 
 
 for my $case (
     [
+        EarlyReturnBeforeWindowsRemainingDeadline => 'tm_remaining(ULONGLONG started)',
+        '    ULONGLONG elapsed = GetTickCount64() - started;',
+        "    if (started == 0)\n        return ERROR_TIMEOUT;\n    ULONGLONG elapsed = GetTickCount64() - started;"
+    ],
+    [
+        EarlyReturnBeforeWindowsJobStop => 'tm_stop_started(tm_process *process, ULONGLONG started)',
+        '    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION accounting;',
+        "    if (started == 0)\n        return ERROR_TIMEOUT;\n    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION accounting;"
+    ],
+    [
+        EarlyReturnBeforeWindowsCallbackUnregister => 'tm_unregister(tm_process *process, ULONGLONG started)',
+        '    DWORD error, waited;',
+        "    if (started == 0)\n        return ERROR_TIMEOUT;\n    DWORD error, waited;"
+    ],
+    [
+        EarlyReturnBeforeWindowsStreamQuiesce => 'tm_quiesce(tm_stream *stream, ULONGLONG started)',
+        '    DWORD size, error, waited;',
+        "    if (started == 0)\n        return ERROR_TIMEOUT;\n    DWORD size, error, waited;"
+    ],
+    [
+        EarlyReturnBeforeWindowsNativeRelease =>
+          'tm_release_started(tm_process *process, BOOL *released, ULONGLONG started)',
+        '    DWORD error = ERROR_SUCCESS;',
+        "    if (started == 0)\n        return ERROR_TIMEOUT;\n    DWORD error = ERROR_SUCCESS;"
+    ],
+    [
+        EarlyReturnBeforeWindowsProcessSpawn =>
+          'tm_spawn(tm_process *process, HANDLE port, WCHAR *program, WCHAR *search, WCHAR *command, WCHAR *environment, WCHAR *cwd, HANDLE witness, BOOL relay, const char *input, size_t input_length, BOOL *command_failed)',
+        '    STARTUPINFOEXW startup = {0};',
+        "    if (relay)\n        return ERROR_ACCESS_DENIED;\n    STARTUPINFOEXW startup = {0};"
+    ],
+  )
+{
+    my ( $name, $scope, $before, $after ) = @$case;
+    my $altered = altered_windows_scope( $name, $windows_job_source, $scope, $before, $after );
+    write_windows_capture_rules( $name, $windows_capture_source, $altered );
+}
+
+my $short_circuited_job_attribute = altered_windows_scope(
+    'ShortCircuitedWindowsJobAttribute', $windows_job_source,
+    'tm_spawn(tm_process *process, HANDLE port, WCHAR *program, WCHAR *search, WCHAR *command, WCHAR *environment, WCHAR *cwd, HANDLE witness, BOOL relay, const char *input, size_t input_length, BOOL *command_failed)',
+    '        || !UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST,',
+    "        || TRUE\n        || !UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST,"
+);
+write_windows_capture_rules( 'ShortCircuitedWindowsJobAttribute',
+    $windows_capture_source, $short_circuited_job_attribute );
+
+my $decoy_extended_startup = altered_windows_scope(
+    'DecoyExtendedWindowsStartupFlag', $windows_job_source,
+    'tm_spawn(tm_process *process, HANDLE port, WCHAR *program, WCHAR *search, WCHAR *command, WCHAR *environment, WCHAR *cwd, HANDLE witness, BOOL relay, const char *input, size_t input_length, BOOL *command_failed)',
+    "    if (!CreateProcessW(application, command, NULL, NULL, TRUE,\n"
+      . '                        EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT',
+    "    (void)EXTENDED_STARTUPINFO_PRESENT;\n"
+      . "    if (!CreateProcessW(application, command, NULL, NULL, TRUE,\n"
+      . '                        0 | CREATE_UNICODE_ENVIRONMENT'
+);
+write_windows_capture_rules( 'DecoyExtendedWindowsStartupFlag', $windows_capture_source, $decoy_extended_startup );
+
+for my $case (
+    [
         UncountedObservationMarker => 'Witness/MarkerLease',
         '++$self->owners->{ $self->path };', '$self->owners->{ $self->path } = 1;'
     ],

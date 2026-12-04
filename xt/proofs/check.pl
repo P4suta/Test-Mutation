@@ -348,6 +348,20 @@ for my $case (
     [ UnboundedWindowsStreamCleanup        => 'jobEndBoundsStreamDrain' ],
     [ RootOnlyWindowsJobStop               => 'zeroActiveCompletesDrain',     'rootExitUsesWholeJobDrain' ],
     [ MissingExtendedStartupInfo           => 'creationContainsRoot',         'rootExitUsesWholeJobDrain' ],
+    [ EarlyReturnBeforeWindowsRemainingDeadline => 'criticalNativeSourceIsBound' ],
+    [ EarlyReturnBeforeWindowsJobStop           => 'criticalNativeSourceIsBound' ],
+    [ EarlyReturnBeforeWindowsCallbackUnregister => 'criticalNativeSourceIsBound' ],
+    [ EarlyReturnBeforeWindowsStreamQuiesce      => 'criticalNativeSourceIsBound' ],
+    [ EarlyReturnBeforeWindowsNativeRelease      => 'criticalNativeSourceIsBound' ],
+    [ EarlyReturnBeforeWindowsProcessSpawn       => 'criticalNativeSourceIsBound' ],
+    [
+        ShortCircuitedWindowsJobAttribute => 'criticalNativeSourceIsBound',
+        'creationContainsRoot', 'rootExitUsesWholeJobDrain'
+    ],
+    [
+        DecoyExtendedWindowsStartupFlag => 'criticalNativeSourceIsBound',
+        'creationContainsRoot', 'rootExitUsesWholeJobDrain'
+    ],
     [ RetrylessWindowsJobStop              => 'activeDescendantsRetry',       'rootExitUsesWholeJobDrain' ],
     [ MissingWindowsCompletionEvent        => 'nativeReleaseWaitsAreBounded', 'callbackCompletionAdvancesRelease' ],
     [ UnboundedWindowsCallbackWait         => 'nativeReleaseWaitsAreBounded', 'callbackCompletionAdvancesRelease' ],
