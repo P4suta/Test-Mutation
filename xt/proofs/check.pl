@@ -339,17 +339,17 @@ for my $case (
 
 my $windows_capture_declaration = declarations('BoundedWindowsProcessCapture.lean');
 for my $case (
-    [ OverRetainedWindowsRead              => 'readConservesSharedBudget' ],
-    [ GrowingWindowsBudget                 => 'readConservesSharedBudget' ],
-    [ WallClockWindowsDeadline             => 'deadlineUsesMonotonicTime' ],
-    [ MissedWindowsOverflowEnd             => 'outputLimitRequestsJobEnd' ],
-    [ MissedWindowsDeadlineEnd             => 'deadlineRequestsJobEnd' ],
-    [ MissedWindowsRootExitEnd             => 'rootExitRequestsJobEnd', 'rootExitUsesWholeJobDrain' ],
-    [ UnboundedWindowsStreamCleanup        => 'jobEndBoundsStreamDrain' ],
-    [ RootOnlyWindowsJobStop               => 'zeroActiveCompletesDrain',     'rootExitUsesWholeJobDrain' ],
-    [ MissingExtendedStartupInfo           => 'creationContainsRoot',         'rootExitUsesWholeJobDrain' ],
-    [ EarlyReturnBeforeWindowsRemainingDeadline => 'criticalNativeSourceIsBound' ],
-    [ EarlyReturnBeforeWindowsJobStop           => 'criticalNativeSourceIsBound' ],
+    [ OverRetainedWindowsRead                    => 'readConservesSharedBudget' ],
+    [ GrowingWindowsBudget                       => 'readConservesSharedBudget' ],
+    [ WallClockWindowsDeadline                   => 'deadlineUsesMonotonicTime' ],
+    [ MissedWindowsOverflowEnd                   => 'outputLimitRequestsJobEnd' ],
+    [ MissedWindowsDeadlineEnd                   => 'deadlineRequestsJobEnd' ],
+    [ MissedWindowsRootExitEnd                   => 'rootExitRequestsJobEnd', 'rootExitUsesWholeJobDrain' ],
+    [ UnboundedWindowsStreamCleanup              => 'jobEndBoundsStreamDrain' ],
+    [ RootOnlyWindowsJobStop                     => 'zeroActiveCompletesDrain', 'rootExitUsesWholeJobDrain' ],
+    [ MissingExtendedStartupInfo                 => 'creationContainsRoot',     'rootExitUsesWholeJobDrain' ],
+    [ EarlyReturnBeforeWindowsRemainingDeadline  => 'criticalNativeSourceIsBound' ],
+    [ EarlyReturnBeforeWindowsJobStop            => 'criticalNativeSourceIsBound' ],
     [ EarlyReturnBeforeWindowsCallbackUnregister => 'criticalNativeSourceIsBound' ],
     [ EarlyReturnBeforeWindowsStreamQuiesce      => 'criticalNativeSourceIsBound' ],
     [ EarlyReturnBeforeWindowsNativeRelease      => 'criticalNativeSourceIsBound' ],
@@ -465,9 +465,9 @@ for my $case (
         DuplicateDeferredWindowsMacro => 'incompleteDeferredRetryRetainsOwner',
         'deferredRetryLimitPlusOneLeavesOne', 'deferredCleanupPreservesExclusiveOwnership'
     ],
-    [ ZeroDeferredWindowsBatchLimit => 'deferredRetryLimitIsPositive' ],
-    [ DigraphDeferredWindowsBatchLimit      => 'deferredRetryLimitIsPositive' ],
-    [ CWhitespaceDeferredWindowsBatchLimit  => 'deferredRetryLimitIsPositive' ],
+    [ ZeroDeferredWindowsBatchLimit              => 'deferredRetryLimitIsPositive' ],
+    [ DigraphDeferredWindowsBatchLimit           => 'deferredRetryLimitIsPositive' ],
+    [ CWhitespaceDeferredWindowsBatchLimit       => 'deferredRetryLimitIsPositive' ],
     [ ParenthesizedZeroDeferredWindowsBatchLimit => 'deferredRetryLimitIsPositive' ],
     [ SuffixedZeroDeferredWindowsBatchLimit      => 'deferredRetryLimitIsPositive' ],
     [
@@ -475,9 +475,9 @@ for my $case (
         'deferredRetryLimitPlusOneLeavesOne', 'deferredCleanupPreservesExclusiveOwnership'
     ],
     [ DigraphExtendedDeferredWindowsOwnerScope => 'deferredCleanupPreservesExclusiveOwnership' ],
-    [ XsOverridesDeferredWindowsBatchLimit => 'sourceOwnedTranslationUnitIsBound' ],
-    [ XsRedefinesDeferredWindowsLock        => 'sourceOwnedTranslationUnitIsBound' ],
-    [ XsRedefinesDeferredWindowsRetry       => 'sourceOwnedTranslationUnitIsBound' ],
+    [ XsOverridesDeferredWindowsBatchLimit     => 'sourceOwnedTranslationUnitIsBound' ],
+    [ XsRedefinesDeferredWindowsLock           => 'sourceOwnedTranslationUnitIsBound' ],
+    [ XsRedefinesDeferredWindowsRetry          => 'sourceOwnedTranslationUnitIsBound' ],
     [
         MissingDeferredWindowsRetryBoundary => 'lifecycleBoundariesRetryDeferredCleanup',
         'processKeepsPortRetryBoundary'

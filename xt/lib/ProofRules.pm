@@ -235,8 +235,9 @@ sub _native_direct_control_range ( $source, $header, $expected_depth ) {
     my $at         = $range[0][0];
     my $open_index = $range[0][3];
     return unless $lex->{tokens}[$open_index]{text} eq '{';
-    my $depth = 1;
+    my $depth       = 1;
     my $close_index = $open_index + 1;
+
     for ( ; $close_index < @{ $lex->{tokens} } && $depth ; ++$close_index ) {
         my $token = $lex->{tokens}[$close_index]{text};
         ++$depth if $token eq '{';
@@ -301,8 +302,8 @@ sub _native_preprocessor_directives ($source) {
     my @directive;
     for my $index ( 0 .. $#$tokens ) {
         next unless $tokens->[$index]{text} eq '#';
-        my $hash = $tokens->[$index]{start};
-        my $line = rindex $mask, "\n", $hash - 1;
+        my $hash     = $tokens->[$index]{start};
+        my $line     = rindex $mask, "\n", $hash - 1;
         my $carriage = rindex $mask, "\r", $hash - 1;
         $line = $carriage if $carriage > $line;
         ++$line;
@@ -310,7 +311,7 @@ sub _native_preprocessor_directives ($source) {
         next if $index && $tokens->[ $index - 1 ]{end} > $line;
         my $end = index $mask, "\n", $hash;
         my $cr  = index $mask, "\r", $hash;
-        $end = $cr if $cr >= 0 && ( $end < 0 || $cr < $end );
+        $end = $cr           if $cr >= 0 && ( $end < 0 || $cr < $end );
         $end = length($mask) if $end < 0;
         my @token =
           map { $_->{text} }
@@ -401,7 +402,7 @@ sub _native_macro_integer_value ( $source, $expected ) {
             $literal =~ /\A0[xX][0-9A-Fa-f]+\z/ ? hex($literal)
           : $literal =~ /\A0[0-7]*\z/           ? oct($literal)
           : $literal =~ /\A[1-9][0-9]*\z/       ? 0 + $literal
-          :                                          undef;
+          :                                       undef;
         push @value, $value if defined $value;
     }
     return unless @value == 1;
@@ -416,8 +417,9 @@ sub _native_function_range_if_unique ( $source, $signature ) {
     my $last       = $match[0] + $#$needle;
     my $open_index = $last + 1;
     return if $open_index >= @{ $lex->{tokens} } || $lex->{tokens}[$open_index]{text} ne '{';
-    my $depth = 1;
+    my $depth       = 1;
     my $close_index = $open_index + 1;
+
     for ( ; $close_index < @{ $lex->{tokens} } && $depth ; ++$close_index ) {
         my $token = $lex->{tokens}[$close_index]{text};
         ++$depth if $token eq '{';
@@ -2388,10 +2390,8 @@ sub windows_deferred_owner_is_unique ( $defer, $retry, $guard ) {
     return
          _native_token_contains( $guard, 'process->cleanup_deferred' )
       && _native_fragment_has_direct_path( $defer, $guard, 0 )
-      && _native_fragment_has_direct_path(
-        $defer,
-        'tm_cleanup_pending_tail = process; ReleaseSRWLockExclusive(&tm_cleanup_lock);', 0
-      )
+      && _native_fragment_has_direct_path( $defer,
+        'tm_cleanup_pending_tail = process; ReleaseSRWLockExclusive(&tm_cleanup_lock);', 0 )
       && _native_token_count( $defer, 'process->cleanup_deferred = TRUE;' ) == 1
       && _native_token_count( $defer, 'process->cleanup_deferred = FALSE;' ) == 0
       && _native_token_count( $retry, 'process->cleanup_deferred = FALSE;' ) == 0
@@ -2538,7 +2538,7 @@ sub windows_deferred_release_rules ($job_source) {
          _native_preprocessor_path_is_resolved($defer_source)
       && _native_preprocessor_path_is_resolved($retry_source)
       && _native_macro_declarations_match( $job_source, qw(TM_STOP_TIMEOUT_MILLISECONDS TM_DEFERRED_RETRY_LIMIT) );
-    my $batch_limit = _native_macro_integer_value( $job_source, 'TM_DEFERRED_RETRY_LIMIT' );
+    my $batch_limit       = _native_macro_integer_value( $job_source, 'TM_DEFERRED_RETRY_LIMIT' );
     my $batch_limit_known = defined $batch_limit;
     $batch_limit = 0 unless $batch_limit_known;
     die 'unknown Windows deferred release owner'
@@ -2661,23 +2661,17 @@ sub windows_process_owner_rules ($xs) {
 }
 
 sub windows_critical_xs_source_is_bound ($xs) {
-    my @windows_range = _xs_scope_range_if_unique(
-        $xs,
-        'MODULE = Test::Mutation  PACKAGE = Test::Mutation::Pool::Windows'
-    );
-    my @process_range = _xs_scope_range_if_unique(
-        $xs,
-        'MODULE = Test::Mutation  PACKAGE = Test::Mutation::Pool::Windows::Process'
-    );
-    my @port_range = _xs_scope_range_if_unique(
-        $xs,
-        'MODULE = Test::Mutation  PACKAGE = Test::Mutation::Pool::Windows::Port'
-    );
+    my @windows_range =
+      _xs_scope_range_if_unique( $xs, 'MODULE = Test::Mutation  PACKAGE = Test::Mutation::Pool::Windows' );
+    my @process_range =
+      _xs_scope_range_if_unique( $xs, 'MODULE = Test::Mutation  PACKAGE = Test::Mutation::Pool::Windows::Process' );
+    my @port_range =
+      _xs_scope_range_if_unique( $xs, 'MODULE = Test::Mutation  PACKAGE = Test::Mutation::Pool::Windows::Port' );
     return 0 unless @windows_range == 2 && @process_range == 2 && @port_range == 2;
 
-    my $windows = substr $xs, $windows_range[0], $windows_range[1] - $windows_range[0];
-    my $process = substr $xs, $process_range[0], $process_range[1] - $process_range[0];
-    my $port    = substr $xs, $port_range[0],    $port_range[1] - $port_range[0];
+    my $windows  = substr $xs, $windows_range[0], $windows_range[1] - $windows_range[0];
+    my $process  = substr $xs, $process_range[0], $process_range[1] - $process_range[0];
+    my $port     = substr $xs, $port_range[0],    $port_range[1] - $port_range[0];
     my $new_port = <<'XS';
 SV *
 _new_port()
@@ -2804,11 +2798,8 @@ DESTROY(object)
             tm_cleanup_warning("Deferred test job", cleanup_error);
 XS
     return _xs_scope_matches( $windows, '_new_port()', $new_port )
-      && _xs_scope_matches(
-        $windows,
-        '_launch(port, program, search, command, environment, cwd, witness, relay, input)',
-        $launch
-      )
+      && _xs_scope_matches( $windows,
+        '_launch(port, program, search, command, environment, cwd, witness, relay, input)', $launch )
       && _xs_scope_matches( $process, 'end_job(object)', $end_job )
       && _xs_scope_matches( $process, 'release(object)', $release )
       && _xs_scope_matches( $process, 'DESTROY(object)', $process_destroy )
@@ -2816,8 +2807,7 @@ XS
 }
 
 sub windows_job_creation_rules ($job) {
-    my $spawn = _native_function_body(
-        $job,
+    my $spawn = _native_function_body( $job,
         'tm_spawn(tm_process *process, HANDLE port, WCHAR *program, WCHAR *search, WCHAR *command, WCHAR *environment, WCHAR *cwd, HANDLE witness, BOOL relay, const char *input, size_t input_length, BOOL *command_failed)'
     );
     die 'unknown Windows Job assignment at creation'
@@ -2848,7 +2838,7 @@ NATIVE
     );
     die 'unknown Windows process creation flags' unless @flags == 1;
     my $assigned           = _native_token_count( $spawn, $job_attribute ) == 1;
-    my $extended           = _native_token_contains( $flags[0], 'EXTENDED_STARTUPINFO_PRESENT' );
+    my $extended           = _native_token_contains( $flags[0],  'EXTENDED_STARTUPINFO_PRESENT' );
     my $breakaway_disabled = !_native_token_contains( $flags[0], 'CREATE_BREAKAWAY_FROM_JOB' );
     return ( $assigned, $extended, $breakaway_disabled );
 }
@@ -2892,12 +2882,12 @@ sub windows_job_stop_rules ($job) {
 }
 
 sub windows_native_rules ( $job_source, $xs_source ) {
-    my $job = $job_source;
-    my $source_owned = windows_source_owned_translation_unit_is_bound( $job_source, $xs_source );
+    my $job             = $job_source;
+    my $source_owned    = windows_source_owned_translation_unit_is_bound( $job_source, $xs_source );
     my $critical_native = windows_critical_native_source_is_bound($job);
     my $critical_xs     = windows_critical_xs_source_is_bound($xs_source);
     my ( $assigned, $extended, $breakaway_disabled ) = windows_job_creation_rules($job);
-    my ( $active, $waits_for_root, $active_retry ) = windows_job_stop_rules($job);
+    my ( $active, $waits_for_root, $active_retry )   = windows_job_stop_rules($job);
     my @release_rules = (
         windows_quiesce_rules($job), windows_unregister_rules($job),
         windows_release_rules($job), windows_deferred_release_rules($job_source),
@@ -2908,12 +2898,12 @@ sub windows_native_rules ( $job_source, $xs_source ) {
     my ( $retry_boundaries, $new_port_retry, $launch_retry, $port_retry ) = windows_retry_boundary_rules($xs);
     my ( $explicit_keeps_pointer, $destructor_defers, $process_retains_port ) = windows_process_owner_rules($xs);
     return (
-        'def sourceOwnedTranslationUnitBound : Bool := ' . ( $source_owned ? 'true' : 'false' ),
-        'def criticalNativeSourceBound : Bool := ' .       ( $critical_native ? 'true' : 'false' ),
-        'def criticalXsSourceBound : Bool := ' .           ( $critical_xs     ? 'true' : 'false' ),
-        'def jobAssignedAtCreation : Bool := ' .           ( $assigned        ? 'true' : 'false' ),
-        'def extendedStartupInfoPresent : Bool := ' . ( $extended           ? 'true' : 'false' ),
-        'def jobBreakawayDisabled : Bool := ' .       ( $breakaway_disabled ? 'true' : 'false' ),
+        'def sourceOwnedTranslationUnitBound : Bool := ' . ( $source_owned       ? 'true' : 'false' ),
+        'def criticalNativeSourceBound : Bool := ' .       ( $critical_native    ? 'true' : 'false' ),
+        'def criticalXsSourceBound : Bool := ' .           ( $critical_xs        ? 'true' : 'false' ),
+        'def jobAssignedAtCreation : Bool := ' .           ( $assigned           ? 'true' : 'false' ),
+        'def extendedStartupInfoPresent : Bool := ' .      ( $extended           ? 'true' : 'false' ),
+        'def jobBreakawayDisabled : Bool := ' .            ( $breakaway_disabled ? 'true' : 'false' ),
         'def endJobCallsNativeStop : Bool := true',
         'def stopTerminatesJob : Bool := true',
         'def stopWaitsForRoot : Bool := ' .                         ( $waits_for_root              ? 'true' : 'false' ),

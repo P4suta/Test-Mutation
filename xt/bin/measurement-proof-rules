@@ -583,7 +583,8 @@ for my $case (
 }
 
 my $short_circuited_job_attribute = altered_windows_scope(
-    'ShortCircuitedWindowsJobAttribute', $windows_job_source,
+    'ShortCircuitedWindowsJobAttribute',
+    $windows_job_source,
     'tm_spawn(tm_process *process, HANDLE port, WCHAR *program, WCHAR *search, WCHAR *command, WCHAR *environment, WCHAR *cwd, HANDLE witness, BOOL relay, const char *input, size_t input_length, BOOL *command_failed)',
     '        || !UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST,',
     "        || TRUE\n        || !UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST,"
@@ -592,7 +593,8 @@ write_windows_capture_rules( 'ShortCircuitedWindowsJobAttribute',
     $windows_capture_source, $short_circuited_job_attribute );
 
 my $decoy_extended_startup = altered_windows_scope(
-    'DecoyExtendedWindowsStartupFlag', $windows_job_source,
+    'DecoyExtendedWindowsStartupFlag',
+    $windows_job_source,
     'tm_spawn(tm_process *process, HANDLE port, WCHAR *program, WCHAR *search, WCHAR *command, WCHAR *environment, WCHAR *cwd, HANDLE witness, BOOL relay, const char *input, size_t input_length, BOOL *command_failed)',
     "    if (!CreateProcessW(application, command, NULL, NULL, TRUE,\n"
       . '                        EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT',
@@ -934,10 +936,8 @@ my $c_whitespace_batch_limit = altered_windows_source(
 write_windows_capture_rules( 'CWhitespaceDeferredWindowsBatchLimit',
     $windows_capture_source, $c_whitespace_batch_limit );
 
-for my $case (
-    [ ParenthesizedZeroDeferredWindowsBatchLimit => '(0)' ],
-    [ SuffixedZeroDeferredWindowsBatchLimit      => '0U' ],
-  )
+for my $case ( [ ParenthesizedZeroDeferredWindowsBatchLimit => '(0)' ],
+    [ SuffixedZeroDeferredWindowsBatchLimit => '0U' ], )
 {
     my ( $name, $value ) = @$case;
     my $altered = altered_windows_source(
@@ -949,12 +949,14 @@ for my $case (
 }
 
 my $comment_prefixed_owner_guard = ProofRules::replace_in_native_function(
-    $windows_job_source, 'tm_defer_release(tm_process *process)',
+    $windows_job_source,
+    'tm_defer_release(tm_process *process)',
     '    AcquireSRWLockExclusive(&tm_cleanup_lock);',
     "    /* disabled owner path */ #if 0\n    AcquireSRWLockExclusive(&tm_cleanup_lock);"
 );
 $comment_prefixed_owner_guard = ProofRules::replace_in_native_function(
-    $comment_prefixed_owner_guard, 'tm_defer_release(tm_process *process)',
+    $comment_prefixed_owner_guard,
+    'tm_defer_release(tm_process *process)',
     "    tm_cleanup_pending_tail = process;\n    ReleaseSRWLockExclusive(&tm_cleanup_lock);",
     "    tm_cleanup_pending_tail = process;\n    ReleaseSRWLockExclusive(&tm_cleanup_lock);\n"
       . '    /* disabled owner path */ #endif'
@@ -963,12 +965,14 @@ write_windows_capture_rules( 'CommentPrefixedDeferredWindowsOwnerGuard',
     $windows_capture_source, $comment_prefixed_owner_guard );
 
 my $digraph_owner_scope = altered_windows_source(
-    'DigraphExtendedDeferredWindowsOwnerScope', $windows_job_source,
+    'DigraphExtendedDeferredWindowsOwnerScope',
+    $windows_job_source,
     "    if (!process)\n        return;",
     "    if (!process)\n        return;\n    if (FALSE) <%"
 );
 $digraph_owner_scope = altered_windows_source(
-    'DigraphExtendedDeferredWindowsOwnerScope', $digraph_owner_scope,
+    'DigraphExtendedDeferredWindowsOwnerScope',
+    $digraph_owner_scope,
     "    tm_cleanup_pending_tail = process;\n    ReleaseSRWLockExclusive(&tm_cleanup_lock);",
     "    tm_cleanup_pending_tail = process;\n    ReleaseSRWLockExclusive(&tm_cleanup_lock);\n    %>"
 );
@@ -1068,15 +1072,17 @@ for my $case (
 }
 
 for my $case (
-    [ InitExitBeforeNewPortDeferredRetry => '_new_port()', '    CODE:', "    INIT:\n        XSRETURN_UNDEF;\n    CODE:" ],
+    [
+        InitExitBeforeNewPortDeferredRetry => '_new_port()',
+        '    CODE:', "    INIT:\n        XSRETURN_UNDEF;\n    CODE:"
+    ],
     [
         InitExitBeforeLaunchDeferredRetry =>
           '_launch(port, program, search, command, environment, cwd, witness, relay, input)',
         '    PPCODE:', "    INIT:\n        XSRETURN_EMPTY;\n    PPCODE:"
     ],
     [
-        InitExitBeforePortDeferredRetry =>
-          'MODULE = Test::Mutation  PACKAGE = Test::Mutation::Pool::Windows::Port',
+        InitExitBeforePortDeferredRetry => 'MODULE = Test::Mutation  PACKAGE = Test::Mutation::Pool::Windows::Port',
         '    CODE:', "    INIT:\n        XSRETURN_EMPTY;\n    CODE:"
     ],
     [
@@ -1095,7 +1101,8 @@ for my $case (
 }
 
 my $early_xs_destructor = altered_windows_source(
-    'EarlyXsExitBeforeWindowsDestructor', $windows_xs_source,
+    'EarlyXsExitBeforeWindowsDestructor',
+    $windows_xs_source,
     "    CODE:\n        process = tm_pointer(object, TM_PROCESS);\n"
       . "        error = tm_release(process, &released);\n        if (!released)",
     "    CODE:\n        process = tm_pointer(object, TM_PROCESS);\n"

@@ -1246,8 +1246,7 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
             "    if (started == 0)\n        return ERROR_TIMEOUT;\n    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION accounting;"
         ],
         [
-            EarlyReturnBeforeWindowsCallbackUnregister =>
-              'tm_unregister(tm_process *process, ULONGLONG started)',
+            EarlyReturnBeforeWindowsCallbackUnregister => 'tm_unregister(tm_process *process, ULONGLONG started)',
             '    DWORD error, waited;',
             "    if (started == 0)\n        return ERROR_TIMEOUT;\n    DWORD error, waited;"
         ],
@@ -1283,8 +1282,7 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
         '        || !UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST,',
         "        || TRUE\n        || !UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST,"
     );
-    my $short_circuited_rules =
-      ProofRules::windows_capture_lean( $capture, $short_circuited_job_attribute, $xs );
+    my $short_circuited_rules = ProofRules::windows_capture_lean( $capture, $short_circuited_job_attribute, $xs );
     like $short_circuited_rules, qr/jobAssignedAtCreation : Bool := false/,
       'a short-circuited Job attribute reaches the creation rule';
     like $short_circuited_rules, qr/criticalNativeSourceBound : Bool := false/,
@@ -1560,8 +1558,7 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
       'a form-feed-prefixed zero retry limit reaches the formal rule';
 
     my $parenthesized_retry_limit = $native;
-    $parenthesized_retry_limit =~
-      s/#define TM_DEFERRED_RETRY_LIMIT 32/#define TM_DEFERRED_RETRY_LIMIT (0)/
+    $parenthesized_retry_limit =~ s/#define TM_DEFERRED_RETRY_LIMIT 32/#define TM_DEFERRED_RETRY_LIMIT (0)/
       or die 'missing deferred retry batch limit';
     like ProofRules::windows_capture_lean( $capture, $parenthesized_retry_limit, $xs ),
       qr/deferredRetryBatchLimitPositive : Bool := false/,
@@ -1575,12 +1572,14 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
       'a suffixed zero deferred retry batch limit reaches the formal rule';
 
     my $comment_prefixed_owner_guard = ProofRules::replace_in_native_function(
-        $native, 'tm_defer_release(tm_process *process)',
+        $native,
+        'tm_defer_release(tm_process *process)',
         '    AcquireSRWLockExclusive(&tm_cleanup_lock);',
         "    /* disabled owner path */ #if 0\n    AcquireSRWLockExclusive(&tm_cleanup_lock);"
     );
     $comment_prefixed_owner_guard = ProofRules::replace_in_native_function(
-        $comment_prefixed_owner_guard, 'tm_defer_release(tm_process *process)',
+        $comment_prefixed_owner_guard,
+        'tm_defer_release(tm_process *process)',
         "    tm_cleanup_pending_tail = process;\n    ReleaseSRWLockExclusive(&tm_cleanup_lock);",
         "    tm_cleanup_pending_tail = process;\n    ReleaseSRWLockExclusive(&tm_cleanup_lock);\n"
           . '    /* disabled owner path */ #endif'
@@ -1624,15 +1623,17 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
     }
 
     for my $case (
-        [ InitExitBeforeNewPortDeferredRetry => '_new_port()', '    CODE:', "    INIT:\n        XSRETURN_UNDEF;\n    CODE:" ],
+        [
+            InitExitBeforeNewPortDeferredRetry => '_new_port()',
+            '    CODE:', "    INIT:\n        XSRETURN_UNDEF;\n    CODE:"
+        ],
         [
             InitExitBeforeLaunchDeferredRetry =>
               '_launch(port, program, search, command, environment, cwd, witness, relay, input)',
             '    PPCODE:', "    INIT:\n        XSRETURN_EMPTY;\n    PPCODE:"
         ],
         [
-            InitExitBeforePortDeferredRetry =>
-              'MODULE = Test::Mutation  PACKAGE = Test::Mutation::Pool::Windows::Port',
+            InitExitBeforePortDeferredRetry => 'MODULE = Test::Mutation  PACKAGE = Test::Mutation::Pool::Windows::Port',
             '    CODE:', "    INIT:\n        XSRETURN_EMPTY;\n    CODE:"
         ],
         [
