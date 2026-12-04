@@ -2958,19 +2958,23 @@ sub windows_job_stop_rules ($job) {
     return ( $zero_active, $waits_for_root, $active_retry );
 }
 
-sub _windows_xs_source_rules ( $job_source, $xs_source, $report_source ) {
+sub _windows_xs_sources_are_bound ( $xs_source, $report_source, $xs_baseline_source, $report_baseline_source ) {
+    return $xs_source eq $xs_baseline_source && $report_source eq $report_baseline_source;
+}
+
+sub _windows_xs_source_rules ( $job_source, $xs_source, $report_source, $xs_baseline_source, $report_baseline_source ) {
+    my $raw_sources_bound =
+      _windows_xs_sources_are_bound( $xs_source, $report_source, $xs_baseline_source, $report_baseline_source );
     my $xs = _windows_xs_translation_source( $xs_source, $report_source );
     return ( 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ) unless defined($xs) && eval { _native_lex($xs); 1 };
     return (
-        windows_source_owned_translation_unit_is_bound( $job_source, $xs ),
-        windows_critical_xs_source_is_bound($xs),
-        windows_cleanup_warning_rule($xs),
-        windows_retry_boundary_rules($xs),
-        windows_process_owner_rules($xs),
+        $raw_sources_bound && windows_source_owned_translation_unit_is_bound( $job_source, $xs ),
+        windows_critical_xs_source_is_bound($xs), windows_cleanup_warning_rule($xs),
+        windows_retry_boundary_rules($xs),        windows_process_owner_rules($xs),
     );
 }
 
-sub windows_native_rules ( $job_source, $xs_source, $report_source ) {
+sub windows_native_rules ( $job_source, $xs_source, $report_source, $xs_baseline_source, $report_baseline_source ) {
     my $job             = $job_source;
     my $critical_native = windows_critical_native_source_is_bound($job);
     my ( $assigned, $extended, $breakaway_disabled ) = windows_job_creation_rules($job);
@@ -2984,7 +2988,9 @@ sub windows_native_rules ( $job_source, $xs_source, $report_source ) {
         $source_owned,      $critical_xs,  $warning_preserves_exception, $retry_boundaries,
         $new_port_retry,    $launch_retry, $port_retry,                  $explicit_keeps_pointer,
         $destructor_defers, $process_retains_port
-    ) = _windows_xs_source_rules( $job_source, $xs_source, $report_source );
+      )
+      = _windows_xs_source_rules( $job_source, $xs_source, $report_source,
+        $xs_baseline_source, $report_baseline_source );
     return (
         'def sourceOwnedTranslationUnitBound : Bool := ' . ( $source_owned       ? 'true' : 'false' ),
         'def criticalNativeSourceBound : Bool := ' .       ( $critical_native    ? 'true' : 'false' ),
@@ -3139,7 +3145,8 @@ sub windows_capture_lean (
         @observation = windows_observation_rules(@sources);
     }
     return join "\n", 'namespace BoundedWindowsProcessCapture', windows_budget_rules($capture),
-      windows_end_rules($capture), windows_native_rules( $job_source, $xs_source, $report_source ),
+      windows_end_rules($capture),
+      windows_native_rules( $job_source, $xs_source, $report_source, $xs_baseline_source, $report_baseline_source ),
       @observation, 'end BoundedWindowsProcessCapture', q{};
 }
 
