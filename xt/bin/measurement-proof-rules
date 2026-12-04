@@ -902,13 +902,13 @@ $comment_prefixed_owner_guard = ProofRules::replace_in_native_function(
 write_windows_capture_rules( 'CommentPrefixedDeferredWindowsOwnerGuard',
     $windows_capture_source, $comment_prefixed_owner_guard );
 
-my $digraph_owner_scope = ProofRules::replace_in_native_function(
-    $windows_job_source, 'tm_defer_release(tm_process *process)',
+my $digraph_owner_scope = altered_windows_source(
+    'DigraphExtendedDeferredWindowsOwnerScope', $windows_job_source,
     "    if (!process)\n        return;",
     "    if (!process)\n        return;\n    if (FALSE) <%"
 );
-$digraph_owner_scope = ProofRules::replace_in_native_function(
-    $digraph_owner_scope, 'tm_defer_release(tm_process *process)',
+$digraph_owner_scope = altered_windows_source(
+    'DigraphExtendedDeferredWindowsOwnerScope', $digraph_owner_scope,
     "    tm_cleanup_pending_tail = process;\n    ReleaseSRWLockExclusive(&tm_cleanup_lock);",
     "    tm_cleanup_pending_tail = process;\n    ReleaseSRWLockExclusive(&tm_cleanup_lock);\n    %>"
 );

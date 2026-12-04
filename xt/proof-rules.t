@@ -1518,16 +1518,13 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
       qr/deferredOwnerIsUnique : Bool := false/,
       'a comment-prefixed preprocessing guard reaches the formal rule';
 
-    my $digraph_owner_scope = ProofRules::replace_in_native_function(
-        $native, 'tm_defer_release(tm_process *process)',
-        "    if (!process)\n        return;",
-        "    if (!process)\n        return;\n    if (FALSE) <%"
-    );
-    $digraph_owner_scope = ProofRules::replace_in_native_function(
-        $digraph_owner_scope, 'tm_defer_release(tm_process *process)',
-        "    tm_cleanup_pending_tail = process;\n    ReleaseSRWLockExclusive(&tm_cleanup_lock);",
-        "    tm_cleanup_pending_tail = process;\n    ReleaseSRWLockExclusive(&tm_cleanup_lock);\n    %>"
-    );
+    my $digraph_owner_scope = $native;
+    $digraph_owner_scope =~
+      s/    if \(!process\)\n        return;/    if (!process)\n        return;\n    if (FALSE) <%/
+      or die 'missing deferred owner entry';
+    $digraph_owner_scope =~
+      s/    tm_cleanup_pending_tail = process;\n    ReleaseSRWLockExclusive\(&tm_cleanup_lock\);/    tm_cleanup_pending_tail = process;\n    ReleaseSRWLockExclusive(&tm_cleanup_lock);\n    %>/
+      or die 'missing deferred owner exit';
     like ProofRules::windows_capture_lean( $capture, $digraph_owner_scope, $xs ),
       qr/deferredOwnerIsUnique : Bool := false/,
       'a digraph-enclosed deferred owner path reaches the formal rule';
