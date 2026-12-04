@@ -3082,7 +3082,10 @@ sub windows_observation_rules ( $witness_source, $lease_source, $windows_source,
 }
 
 sub windows_capture_lean (
-    $capture_source, $job_source, $xs_source,
+    $capture_source,
+    $job_source,
+    $xs_source,
+    $report_source,
     $witness_source = undef,
     $lease_source   = undef,
     $windows_source = undef,

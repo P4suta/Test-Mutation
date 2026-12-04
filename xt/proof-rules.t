@@ -1050,7 +1050,8 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
     my $capture       = Test::Mutation::Source::read_bytes('t/lib/BoundedWindowsProcessCapture.pm');
     my $native        = Test::Mutation::Source::read_bytes('native/job.h');
     my $xs            = Test::Mutation::Source::read_bytes('native/Mutation.xs.MSWin32');
-    my $windows_rules = ProofRules::windows_capture_lean( $capture, $native, $xs );
+    my $report        = Test::Mutation::Source::read_bytes('native/report.xsi');
+    my $windows_rules = ProofRules::windows_capture_lean( $capture, $native, $xs, $report );
 
     like $windows_rules, qr/namespace BoundedWindowsProcessCapture/, 'the Windows boundary has a separate namespace';
     like $windows_rules,
@@ -1224,14 +1225,15 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
         my ( $changed_capture, $changed_native ) = ( $capture, $native );
         my $changed = $source eq 'perl' ? \$changed_capture : \$changed_native;
         $$changed =~ s/\Q$before\E/$after/ or die "missing Windows capture decision: $before";
-        like ProofRules::windows_capture_lean( $changed_capture, $changed_native, $xs ), $model,
+        like ProofRules::windows_capture_lean( $changed_capture, $changed_native, $xs, $report ), $model,
           'a changed Windows decision reaches the formal rule';
     }
 
     my $unassigned = $native;
     $unassigned =~ s/PROC_THREAD_ATTRIBUTE_JOB_LIST/PROC_THREAD_ATTRIBUTE_HANDLE_LIST/
       or die 'missing Windows Job assignment';
-    like dies { ProofRules::windows_capture_lean( $capture, $unassigned, $xs ) }, qr/Job assignment at creation/,
+    like dies { ProofRules::windows_capture_lean( $capture, $unassigned, $xs, $report ) },
+      qr/Job assignment at creation/,
       'creation without the Job attribute is rejected';
 
     for my $case (
@@ -1271,13 +1273,13 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
     {
         my ( $name, $signature, $before, $after ) = @$case;
         my $changed = ProofRules::replace_in_native_function( $native, $signature, $before, $after );
-        like ProofRules::windows_capture_lean( $capture, $changed, $xs ),
+        like ProofRules::windows_capture_lean( $capture, $changed, $xs, $report ),
           qr/criticalNativeSourceBound : Bool := false/,
           "$name reaches the critical native source rule";
     }
 
     for my $case (
-        [ ChangedWindowsNativeReturnType    => "static DWORD\ntm_remaining", "static BOOL\ntm_remaining" ],
+        [ ChangedWindowsNativeReturnType   => "static DWORD\ntm_remaining", "static BOOL\ntm_remaining" ],
         [ ChangedWindowsNativeStorageClass => "static DWORD\ntm_remaining", "extern DWORD\ntm_remaining" ],
         [
             PrefixedWindowsNativeDeclaration => "static DWORD\ntm_remaining",
@@ -1288,7 +1290,7 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
         my ( $name, $before, $after ) = @$case;
         my $changed = $native;
         $changed =~ s/\Q$before\E/$after/ or die "missing native function declaration for $name";
-        like ProofRules::windows_capture_lean( $capture, $changed, $xs ),
+        like ProofRules::windows_capture_lean( $capture, $changed, $xs, $report ),
           qr/criticalNativeSourceBound : Bool := false/,
           "$name reaches the complete native source rule";
     }
@@ -1299,7 +1301,8 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
         '        || !UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST,',
         "        || TRUE\n        || !UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST,"
     );
-    my $short_circuited_rules = ProofRules::windows_capture_lean( $capture, $short_circuited_job_attribute, $xs );
+    my $short_circuited_rules =
+      ProofRules::windows_capture_lean( $capture, $short_circuited_job_attribute, $xs, $report );
     like $short_circuited_rules, qr/jobAssignedAtCreation : Bool := false/,
       'a short-circuited Job attribute reaches the creation rule';
     like $short_circuited_rules, qr/criticalNativeSourceBound : Bool := false/,
@@ -1314,7 +1317,7 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
           . "    if (!CreateProcessW(application, command, NULL, NULL, TRUE,\n"
           . '                        0 | CREATE_UNICODE_ENVIRONMENT'
     );
-    my $decoy_extended_rules = ProofRules::windows_capture_lean( $capture, $decoy_extended_startup, $xs );
+    my $decoy_extended_rules = ProofRules::windows_capture_lean( $capture, $decoy_extended_startup, $xs, $report );
     like $decoy_extended_rules, qr/extendedStartupInfoPresent : Bool := false/,
       'a decoy extended-startup flag cannot satisfy the creation rule';
     like $decoy_extended_rules, qr/criticalNativeSourceBound : Bool := false/,
@@ -1323,7 +1326,8 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
     my $unlinked = $xs;
     $unlinked =~ s/error = tm_stop\(tm_pointer\(object, TM_PROCESS\)\);/error = ERROR_SUCCESS;/
       or die 'missing end_job native boundary';
-    like dies { ProofRules::windows_capture_lean( $capture, $native, $unlinked ) }, qr/end_job native boundary/,
+    like dies { ProofRules::windows_capture_lean( $capture, $native, $unlinked, $report ) },
+      qr/end_job native boundary/,
       'the Perl end_job method remains linked to whole-Job cleanup';
 
     my $unreported_release = $native;
@@ -1332,7 +1336,7 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
     my $released_at        = index $unreported_release, '*released = TRUE;',                      $free_at;
     die 'missing native release ownership result' if $release_start < 0 || $free_at < 0 || $released_at < 0;
     substr $unreported_release, $released_at, length('*released = TRUE;'), '*released = FALSE;';
-    like ProofRules::windows_capture_lean( $capture, $unreported_release, $xs ),
+    like ProofRules::windows_capture_lean( $capture, $unreported_release, $xs, $report ),
       qr/nativeReleaseReportsOwnership : Bool := false/,
       'release that frees storage without reporting completion reaches the formal rule';
 
@@ -1343,7 +1347,7 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
     die 'missing callback timeout' if $unregister < 0 || $timeout_at < 0;
     substr $closed_event, $timeout_at, length($timeout),
       "if (waited == WAIT_TIMEOUT) {\n        tm_close(process->unregister_event);\n        return ERROR_TIMEOUT;\n    }";
-    like ProofRules::windows_capture_lean( $capture, $closed_event, $xs ),
+    like ProofRules::windows_capture_lean( $capture, $closed_event, $xs, $report ),
       qr/unregisterEventSurvivesIncompleteWait : Bool := false/,
       'closing an unsignaled unregister event reaches the formal rule';
 
@@ -1351,7 +1355,7 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
     $early_closed_event =~ s/waited = WaitForSingleObject\(process->unregister_event, tm_remaining\(started\)\);/
       tm_close(process->unregister_event);\n    waited = WaitForSingleObject(process->unregister_event, tm_remaining(started));/
       or die 'missing callback completion wait';
-    like ProofRules::windows_capture_lean( $capture, $early_closed_event, $xs ),
+    like ProofRules::windows_capture_lean( $capture, $early_closed_event, $xs, $report ),
       qr/unregisterEventSurvivesIncompleteWait : Bool := false/,
       'closing the unregister event before its wait reaches the formal rule';
 
@@ -1367,7 +1371,7 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
         my $guard   = index $ignored, 'if (current) {', $start;
         die "missing release failure guard for $name" if $start < 0 || $guard < 0;
         substr $ignored, $guard, length('if (current) {'), 'if (FALSE) {';
-        like ProofRules::windows_capture_lean( $capture, $ignored, $xs ),
+        like ProofRules::windows_capture_lean( $capture, $ignored, $xs, $report ),
           qr/quiesceFailureRetainsStorage : Bool := false/,
           "$name reaches the formal rule";
     }
@@ -1375,40 +1379,40 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
     my $dropped_retry = $native;
     $dropped_retry =~ s/retry_tail = process;/retry_tail = NULL;/
       or die 'missing deferred cleanup retention';
-    like ProofRules::windows_capture_lean( $capture, $dropped_retry, $xs ),
+    like ProofRules::windows_capture_lean( $capture, $dropped_retry, $xs, $report ),
       qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
       'dropping an incomplete deferred owner reaches the formal rule';
 
     my $dropped_retry_head = $native;
     $dropped_retry_head =~ s/retry = process;/retry = NULL;/
       or die 'missing deferred retry head assignment';
-    like ProofRules::windows_capture_lean( $capture, $dropped_retry_head, $xs ),
+    like ProofRules::windows_capture_lean( $capture, $dropped_retry_head, $xs, $report ),
       qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
       'dropping the first incomplete deferred owner reaches the formal rule';
 
     my $merged_retry_else = ProofRules::build_merged_windows_retry_else($native);
-    like ProofRules::windows_capture_lean( $capture, $merged_retry_else, $xs ),
+    like ProofRules::windows_capture_lean( $capture, $merged_retry_else, $xs, $report ),
       qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
       'an independent elseretry assignment cannot satisfy the retry else branch';
 
     my $uncounted_retry = $native;
     $uncounted_retry =~ s/\+\+count;/count += 0;/
       or die 'missing deferred retry batch increment';
-    like ProofRules::windows_capture_lean( $capture, $uncounted_retry, $xs ),
+    like ProofRules::windows_capture_lean( $capture, $uncounted_retry, $xs, $report ),
       qr/deferredRetryBatchIsBounded : Bool := false/,
       'an uncounted deferred retry reaches the formal rule';
 
     my $split_retry_increment = $native;
     $split_retry_increment =~ s/\+\+count;/+ +count;/
       or die 'missing deferred retry batch increment';
-    like ProofRules::windows_capture_lean( $capture, $split_retry_increment, $xs ),
+    like ProofRules::windows_capture_lean( $capture, $split_retry_increment, $xs, $report ),
       qr/deferredRetryBatchIsBounded : Bool := false/,
       'two addition tokens cannot satisfy the deferred retry increment';
 
     my $unreachable_retry_count = $native;
     $unreachable_retry_count =~ s/\+\+count;/if (FALSE) ++count;/
       or die 'missing deferred retry batch increment';
-    like ProofRules::windows_capture_lean( $capture, $unreachable_retry_count, $xs ),
+    like ProofRules::windows_capture_lean( $capture, $unreachable_retry_count, $xs, $report ),
       qr/deferredRetryBatchIsBounded : Bool := false/,
       'an unreachable deferred retry count reaches the formal rule';
 
@@ -1416,7 +1420,7 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
     $unreachable_detach_loop =~
       s/(while \(tm_cleanup_pending && count < TM_DEFERRED_RETRY_LIMIT\) \{)/if (FALSE)\n        $1/
       or die 'missing deferred retry detach loop';
-    like ProofRules::windows_capture_lean( $capture, $unreachable_detach_loop, $xs ),
+    like ProofRules::windows_capture_lean( $capture, $unreachable_detach_loop, $xs, $report ),
       qr/deferredRetryBatchIsBounded : Bool := false/,
       'an unreachable deferred detach loop reaches the formal rule';
 
@@ -1424,7 +1428,7 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
     $unreachable_detach_lock =~
       s/(size_t count = 0;\n\n    )(AcquireSRWLockExclusive\(&tm_cleanup_lock\);)/$1if (FALSE)\n        $2/
       or die 'missing deferred retry detach lock';
-    like ProofRules::windows_capture_lean( $capture, $unreachable_detach_lock, $xs ),
+    like ProofRules::windows_capture_lean( $capture, $unreachable_detach_lock, $xs, $report ),
       qr/deferredRetryBatchIsBounded : Bool := false/,
       'an unreachable deferred detach lock reaches the formal rule';
 
@@ -1432,21 +1436,21 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
     $early_released_detach_lock =~
       s/(size_t count = 0;\n\n    AcquireSRWLockExclusive\(&tm_cleanup_lock\);)/$1\n    ReleaseSRWLockExclusive(&tm_cleanup_lock);/
       or die 'missing deferred retry detach lock';
-    like ProofRules::windows_capture_lean( $capture, $early_released_detach_lock, $xs ),
+    like ProofRules::windows_capture_lean( $capture, $early_released_detach_lock, $xs, $report ),
       qr/deferredRetryBatchIsBounded : Bool := false/,
       'an early deferred detach unlock reaches the formal rule';
 
     my $early_return_before_detach = $native;
     $early_return_before_detach =~ s/(size_t count = 0;)/$1\n    return error;/
       or die 'missing deferred retry counter';
-    like ProofRules::windows_capture_lean( $capture, $early_return_before_detach, $xs ),
+    like ProofRules::windows_capture_lean( $capture, $early_return_before_detach, $xs, $report ),
       qr/deferredRetryBatchIsBounded : Bool := false/,
       'an early return before the deferred detach lock reaches the formal rule';
 
     my $nested_return_before_detach = $native;
     $nested_return_before_detach =~ s/(size_t count = 0;)/$1\n    if (count == 0) { return error; }/
       or die 'missing deferred retry counter';
-    like ProofRules::windows_capture_lean( $capture, $nested_return_before_detach, $xs ),
+    like ProofRules::windows_capture_lean( $capture, $nested_return_before_detach, $xs, $report ),
       qr/deferredRetryBatchIsBounded : Bool := false/,
       'a nested return before the deferred detach lock reaches the formal rule';
 
@@ -1460,17 +1464,17 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
         '    return error;',
         "retry_done:\n    return error;"
     );
-    like ProofRules::windows_capture_lean( $capture, $goto_before_detach, $xs ),
+    like ProofRules::windows_capture_lean( $capture, $goto_before_detach, $xs, $report ),
       qr/deferredRetryBatchIsBounded : Bool := false/,
       'a goto before the deferred detach lock reaches the formal rule';
-    like ProofRules::windows_capture_lean( $capture, $goto_before_detach, $xs ),
+    like ProofRules::windows_capture_lean( $capture, $goto_before_detach, $xs, $report ),
       qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
       'a goto around deferred retry processing reaches the formal rule';
 
     my $infinite_loop_before_detach = $native;
     $infinite_loop_before_detach =~ s/(size_t count = 0;)/$1\n    for (;;) { }/
       or die 'missing deferred retry counter';
-    like ProofRules::windows_capture_lean( $capture, $infinite_loop_before_detach, $xs ),
+    like ProofRules::windows_capture_lean( $capture, $infinite_loop_before_detach, $xs, $report ),
       qr/deferredRetryBatchIsBounded : Bool := false/,
       'an infinite loop before the deferred detach lock reaches the formal rule';
 
@@ -1478,7 +1482,7 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
     $early_return_after_detach =~
       s/(    ReleaseSRWLockExclusive\(&tm_cleanup_lock\);\n\n)(    process = batch;)/$1    return error;\n\n$2/
       or die 'missing deferred retry detach boundary';
-    like ProofRules::windows_capture_lean( $capture, $early_return_after_detach, $xs ),
+    like ProofRules::windows_capture_lean( $capture, $early_return_after_detach, $xs, $report ),
       qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
       'an early return after the deferred detach lock reaches the formal rule';
 
@@ -1486,7 +1490,7 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
     $decoy_detach_unlock =~
       s/(    ReleaseSRWLockExclusive\(&tm_cleanup_lock\);\n\n)(    process = batch;)/$1    return error;\n    ReleaseSRWLockExclusive(&tm_cleanup_lock);\n\n$2/
       or die 'missing deferred retry detach boundary';
-    like ProofRules::windows_capture_lean( $capture, $decoy_detach_unlock, $xs ),
+    like ProofRules::windows_capture_lean( $capture, $decoy_detach_unlock, $xs, $report ),
       qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
       'an unreachable decoy detach unlock reaches the formal rule';
 
@@ -1501,14 +1505,14 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
     like $forged_owner_skeleton,
       qr/    return error;\n    __TM_OWNER_DETACH__ReleaseSRWLockExclusive\(&tm_cleanup_lock\);\n    process = batch;\n    __TM_PROCESS_RETRY____TM_RETRY_SPLICE__returnerror;/,
       'the forged tail ends with one combined identifier expression';
-    like ProofRules::windows_capture_lean( $capture, $forged_owner_skeleton, $xs ),
+    like ProofRules::windows_capture_lean( $capture, $forged_owner_skeleton, $xs, $report ),
       qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
       'source-authored skeleton markers cannot hide an early return';
 
     my $dropped_detached_batch = $native;
     $dropped_detached_batch =~ s/process = batch;/process = NULL;/
       or die 'missing detached deferred retry batch';
-    like ProofRules::windows_capture_lean( $capture, $dropped_detached_batch, $xs ),
+    like ProofRules::windows_capture_lean( $capture, $dropped_detached_batch, $xs, $report ),
       qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
       'a dropped detached retry batch reaches the formal rule';
 
@@ -1518,14 +1522,14 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
       or die 'missing deferred retry detach loop';
     $preprocessor_guarded_detach =~ s/(    \}\n    ReleaseSRWLockExclusive\(&tm_cleanup_lock\);)/$1\n#endif/
       or die 'missing deferred retry detach boundary';
-    like ProofRules::windows_capture_lean( $capture, $preprocessor_guarded_detach, $xs ),
+    like ProofRules::windows_capture_lean( $capture, $preprocessor_guarded_detach, $xs, $report ),
       qr/deferredRetryBatchIsBounded : Bool := false/,
       'a preprocessor-guarded deferred detach loop reaches the formal rule';
 
     my $macro_redefined_lock = $native;
     $macro_redefined_lock =~ s/(    size_t count = 0;)/$1\n#define AcquireSRWLockExclusive(lock) ((void)0)\n    ;/
       or die 'missing deferred retry counter';
-    like ProofRules::windows_capture_lean( $capture, $macro_redefined_lock, $xs ),
+    like ProofRules::windows_capture_lean( $capture, $macro_redefined_lock, $xs, $report ),
       qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
       'a redefined deferred retry lock reaches the formal rule';
 
@@ -1533,28 +1537,28 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
     $globally_redefined_lock =~
       s/(static DWORD\ntm_retry_releases\(void\))/#define AcquireSRWLockExclusive(lock) ((void)0)\n$1/
       or die 'missing deferred retry function';
-    like ProofRules::windows_capture_lean( $capture, $globally_redefined_lock, $xs ),
+    like ProofRules::windows_capture_lean( $capture, $globally_redefined_lock, $xs, $report ),
       qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
       'a globally redefined deferred retry lock reaches the formal rule';
 
     my $unexpected_macro = $native;
     $unexpected_macro =~ s/(static DWORD\ntm_retry_releases\(void\))/#define retry NULL\n$1/
       or die 'missing deferred retry function';
-    like ProofRules::windows_capture_lean( $capture, $unexpected_macro, $xs ),
+    like ProofRules::windows_capture_lean( $capture, $unexpected_macro, $xs, $report ),
       qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
       'an unexpected source macro reaches the formal rule';
 
     my $duplicate_macro = $native;
     $duplicate_macro =~ s/(static DWORD\ntm_retry_releases\(void\))/#define TM_DEFERRED_RETRY_LIMIT 0\n$1/
       or die 'missing deferred retry function';
-    like ProofRules::windows_capture_lean( $capture, $duplicate_macro, $xs ),
+    like ProofRules::windows_capture_lean( $capture, $duplicate_macro, $xs, $report ),
       qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
       'a duplicate source macro reaches the formal rule';
 
     my $zero_retry_limit = $native;
     $zero_retry_limit =~ s/#define TM_DEFERRED_RETRY_LIMIT 32/#define TM_DEFERRED_RETRY_LIMIT 0/
       or die 'missing deferred retry batch limit';
-    like ProofRules::windows_capture_lean( $capture, $zero_retry_limit, $xs ),
+    like ProofRules::windows_capture_lean( $capture, $zero_retry_limit, $xs, $report ),
       qr/deferredRetryBatchLimitPositive : Bool := false/,
       'a zero deferred retry batch limit reaches the formal rule';
 
@@ -1562,7 +1566,7 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
     $digraph_retry_limit =~
       s/#ifndef TM_DEFERRED_RETRY_LIMIT/%:define TM_DEFERRED_RETRY_LIMIT 0\n#ifndef TM_DEFERRED_RETRY_LIMIT/
       or die 'missing deferred retry batch guard';
-    like ProofRules::windows_capture_lean( $capture, $digraph_retry_limit, $xs ),
+    like ProofRules::windows_capture_lean( $capture, $digraph_retry_limit, $xs, $report ),
       qr/deferredRetryBatchLimitPositive : Bool := false/,
       'a digraph zero deferred retry batch limit reaches the formal rule';
 
@@ -1570,21 +1574,21 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
     $c_whitespace_retry_limit =~
       s/#ifndef TM_DEFERRED_RETRY_LIMIT/\f#define TM_DEFERRED_RETRY_LIMIT 0\n#ifndef TM_DEFERRED_RETRY_LIMIT/
       or die 'missing deferred retry batch guard';
-    like ProofRules::windows_capture_lean( $capture, $c_whitespace_retry_limit, $xs ),
+    like ProofRules::windows_capture_lean( $capture, $c_whitespace_retry_limit, $xs, $report ),
       qr/deferredRetryBatchLimitPositive : Bool := false/,
       'a form-feed-prefixed zero retry limit reaches the formal rule';
 
     my $parenthesized_retry_limit = $native;
     $parenthesized_retry_limit =~ s/#define TM_DEFERRED_RETRY_LIMIT 32/#define TM_DEFERRED_RETRY_LIMIT (0)/
       or die 'missing deferred retry batch limit';
-    like ProofRules::windows_capture_lean( $capture, $parenthesized_retry_limit, $xs ),
+    like ProofRules::windows_capture_lean( $capture, $parenthesized_retry_limit, $xs, $report ),
       qr/deferredRetryBatchLimitPositive : Bool := false/,
       'a parenthesized zero deferred retry batch limit reaches the formal rule';
 
     my $suffixed_retry_limit = $native;
     $suffixed_retry_limit =~ s/#define TM_DEFERRED_RETRY_LIMIT 32/#define TM_DEFERRED_RETRY_LIMIT 0U/
       or die 'missing deferred retry batch limit';
-    like ProofRules::windows_capture_lean( $capture, $suffixed_retry_limit, $xs ),
+    like ProofRules::windows_capture_lean( $capture, $suffixed_retry_limit, $xs, $report ),
       qr/deferredRetryBatchLimitPositive : Bool := false/,
       'a suffixed zero deferred retry batch limit reaches the formal rule';
 
@@ -1601,7 +1605,7 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
         "    tm_cleanup_pending_tail = process;\n    ReleaseSRWLockExclusive(&tm_cleanup_lock);\n"
           . '    /* disabled owner path */ #endif'
     );
-    like ProofRules::windows_capture_lean( $capture, $comment_prefixed_owner_guard, $xs ),
+    like ProofRules::windows_capture_lean( $capture, $comment_prefixed_owner_guard, $xs, $report ),
       qr/deferredOwnerIsUnique : Bool := false/,
       'a comment-prefixed preprocessing guard reaches the formal rule';
 
@@ -1612,7 +1616,7 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
     $digraph_owner_scope =~
       s/    tm_cleanup_pending_tail = process;\n    ReleaseSRWLockExclusive\(&tm_cleanup_lock\);/    tm_cleanup_pending_tail = process;\n    ReleaseSRWLockExclusive(&tm_cleanup_lock);\n    %>/
       or die 'missing deferred owner exit';
-    like ProofRules::windows_capture_lean( $capture, $digraph_owner_scope, $xs ),
+    like ProofRules::windows_capture_lean( $capture, $digraph_owner_scope, $xs, $report ),
       qr/deferredOwnerIsUnique : Bool := false/,
       'a digraph-enclosed deferred owner path reaches the formal rule';
 
@@ -1634,7 +1638,7 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
         my ( $name, $before, $after ) = @$case;
         my $changed = $xs;
         $changed =~ s/\Q$before\E/$after/ or die "missing native Job include for $name";
-        like ProofRules::windows_capture_lean( $capture, $native, $changed ),
+        like ProofRules::windows_capture_lean( $capture, $native, $changed, $report ),
           qr/sourceOwnedTranslationUnitBound : Bool := false/,
           "$name reaches the source-owned translation-unit rule";
     }
@@ -1665,7 +1669,7 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
     {
         my ( $name, $scope, $before, $after ) = @$case;
         my $changed = ProofRules::replace_in_xs_scope( $xs, $scope, $before, $after );
-        like ProofRules::windows_capture_lean( $capture, $native, $changed ),
+        like ProofRules::windows_capture_lean( $capture, $native, $changed, $report ),
           qr/criticalXsSourceBound : Bool := false/,
           "$name reaches the critical XS source rule";
     }
@@ -1674,7 +1678,7 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
     $early_xs_destructor =~
       s/(    CODE:\n        process = tm_pointer\(object, TM_PROCESS\);\n        error = tm_release\(process, &released\);\n        if \(!released\))/$1\n            XSRETURN_EMPTY;/
       or die 'missing Windows Process destructor boundary';
-    like ProofRules::windows_capture_lean( $capture, $native, $early_xs_destructor ),
+    like ProofRules::windows_capture_lean( $capture, $native, $early_xs_destructor, $report ),
       qr/criticalXsSourceBound : Bool := false/,
       'EarlyXsExitBeforeWindowsDestructor reaches the critical XS source rule';
 
@@ -1682,7 +1686,7 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
     $early_pointer_clear =~
       s/if \(released\)\n            tm_clear_pointer\(object, TM_PROCESS\);/if (!released)\n            tm_clear_pointer(object, TM_PROCESS);/
       or die 'missing explicit release pointer guard';
-    like ProofRules::windows_capture_lean( $capture, $native, $early_pointer_clear ),
+    like ProofRules::windows_capture_lean( $capture, $native, $early_pointer_clear, $report ),
       qr/explicitReleaseKeepsPointerUntilReleased : Bool := false/,
       'clearing the pointer before release reaches the formal rule';
 
@@ -1690,7 +1694,7 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
     $unconditional_pointer_clear =~
       s/if \(released\)\n            tm_clear_pointer\(object, TM_PROCESS\);/if (released)\n            tm_clear_pointer(object, TM_PROCESS);\n        tm_clear_pointer(object, TM_PROCESS);/
       or die 'missing guarded pointer clear';
-    like ProofRules::windows_capture_lean( $capture, $native, $unconditional_pointer_clear ),
+    like ProofRules::windows_capture_lean( $capture, $native, $unconditional_pointer_clear, $report ),
       qr/explicitReleaseKeepsPointerUntilReleased : Bool := false/,
       'an unconditional pointer clear reaches the formal rule';
 
@@ -1698,14 +1702,14 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
     $dropped_owner =~
       s/if \(!released\)\n            tm_defer_release\(process\);/if (released)\n            tm_defer_release(process);/
       or die 'missing destructor deferred owner';
-    like ProofRules::windows_capture_lean( $capture, $native, $dropped_owner ),
+    like ProofRules::windows_capture_lean( $capture, $native, $dropped_owner, $report ),
       qr/destructorDefersIncompleteRelease : Bool := false/,
       'destruction without a deferred owner reaches the formal rule';
 
     my $duplicate_owner = $native;
     $duplicate_owner =~ s/if \(process->cleanup_deferred\)/if (FALSE)/
       or die 'missing deferred ownership guard';
-    like ProofRules::windows_capture_lean( $capture, $duplicate_owner, $xs ),
+    like ProofRules::windows_capture_lean( $capture, $duplicate_owner, $xs, $report ),
       qr/deferredOwnerIsUnique : Bool := false/,
       'duplicate deferred ownership reaches the formal rule';
 
@@ -1713,7 +1717,7 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
     $reset_owner =~
       s/process->cleanup_deferred = TRUE;/process->cleanup_deferred = TRUE;\n    process->cleanup_deferred = FALSE;/
       or die 'missing deferred ownership assignment';
-    like ProofRules::windows_capture_lean( $capture, $reset_owner, $xs ),
+    like ProofRules::windows_capture_lean( $capture, $reset_owner, $xs, $report ),
       qr/deferredOwnerIsUnique : Bool := false/,
       'resetting deferred ownership reaches the formal rule';
 
@@ -1721,70 +1725,70 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
     $dropped_queue_head =~
       s/tm_cleanup_pending_tail = retry_tail;/tm_cleanup_pending_tail = retry_tail;\n        tm_cleanup_pending = NULL;/
       or die 'missing deferred queue append';
-    like ProofRules::windows_capture_lean( $capture, $dropped_queue_head, $xs ),
+    like ProofRules::windows_capture_lean( $capture, $dropped_queue_head, $xs, $report ),
       qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
       'dropping the deferred queue head reaches the formal rule';
 
     my $unreachable_retry_splice = $native;
     $unreachable_retry_splice =~ s/(if \(retry\) \{)/if (FALSE)\n        $1/
       or die 'missing deferred retry queue splice';
-    like ProofRules::windows_capture_lean( $capture, $unreachable_retry_splice, $xs ),
+    like ProofRules::windows_capture_lean( $capture, $unreachable_retry_splice, $xs, $report ),
       qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
       'an unreachable deferred retry splice reaches the formal rule';
 
     my $early_return_before_retry_splice = $native;
     $early_return_before_retry_splice =~ s/(    if \(retry\) \{)/    return error;\n\n$1/
       or die 'missing deferred retry queue splice';
-    like ProofRules::windows_capture_lean( $capture, $early_return_before_retry_splice, $xs ),
+    like ProofRules::windows_capture_lean( $capture, $early_return_before_retry_splice, $xs, $report ),
       qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
       'an early return before the deferred retry splice reaches the formal rule';
 
     my $nested_return_before_retry_splice = $native;
     $nested_return_before_retry_splice =~ s/(    if \(retry\) \{)/    if (error) { return error; }\n\n$1/
       or die 'missing deferred retry queue splice';
-    like ProofRules::windows_capture_lean( $capture, $nested_return_before_retry_splice, $xs ),
+    like ProofRules::windows_capture_lean( $capture, $nested_return_before_retry_splice, $xs, $report ),
       qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
       'a nested return before the deferred retry splice reaches the formal rule';
 
     my $process_exit_before_retry_splice = $native;
     $process_exit_before_retry_splice =~ s/(    if \(retry\) \{)/    ExitProcess(error);\n\n$1/
       or die 'missing deferred retry queue splice';
-    like ProofRules::windows_capture_lean( $capture, $process_exit_before_retry_splice, $xs ),
+    like ProofRules::windows_capture_lean( $capture, $process_exit_before_retry_splice, $xs, $report ),
       qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
       'a process exit before the deferred retry splice reaches the formal rule';
 
     my $clobbered_retry_before_splice = $native;
     $clobbered_retry_before_splice =~ s/(    if \(retry\) \{)/    retry = NULL;\n\n$1/
       or die 'missing deferred retry queue splice';
-    like ProofRules::windows_capture_lean( $capture, $clobbered_retry_before_splice, $xs ),
+    like ProofRules::windows_capture_lean( $capture, $clobbered_retry_before_splice, $xs, $report ),
       qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
       'a clobbered retry head before the deferred splice reaches the formal rule';
 
     my $misplaced_retry_splice = $native;
     $misplaced_retry_splice =~ s/(if \(retry\) \{)/$1\n    }\n    if (TRUE) {/
       or die 'missing deferred retry queue splice';
-    like ProofRules::windows_capture_lean( $capture, $misplaced_retry_splice, $xs ),
+    like ProofRules::windows_capture_lean( $capture, $misplaced_retry_splice, $xs, $report ),
       qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
       'a retry splice outside its retry guard reaches the formal rule';
 
     my $unreachable_retry_append = $native;
     $unreachable_retry_append =~ s/(if \(!released\) \{)/if (FALSE)\n        $1/
       or die 'missing failed deferred retry append';
-    like ProofRules::windows_capture_lean( $capture, $unreachable_retry_append, $xs ),
+    like ProofRules::windows_capture_lean( $capture, $unreachable_retry_append, $xs, $report ),
       qr/deferredRetryKeepsIncompleteOwner : Bool := false/,
       'an unreachable failed retry append reaches the formal rule';
 
     my $clobbered_exception = $xs;
     $clobbered_exception =~ s/PerlIO_printf\(Perl_error_log,/warn(/
       or die 'missing nonthrowing cleanup diagnostic';
-    like ProofRules::windows_capture_lean( $capture, $native, $clobbered_exception ),
+    like ProofRules::windows_capture_lean( $capture, $native, $clobbered_exception, $report ),
       qr/cleanupWarningPreservesException : Bool := false/,
       'cleanup warning exception loss reaches the formal rule';
 
     my $dropped_port_owner = $xs;
     $dropped_port_owner =~ s/av_push\(owner, newSVsv\(port\)\);/av_push(owner, newSV(0));/
       or die 'missing process port owner';
-    like ProofRules::windows_capture_lean( $capture, $native, $dropped_port_owner ),
+    like ProofRules::windows_capture_lean( $capture, $native, $dropped_port_owner, $report ),
       qr/processRetainsPortCleanupBoundary : Bool := false/,
       'dropping the process port owner reaches the formal rule';
 
@@ -1806,7 +1810,7 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
         my $retry   = index $changed, 'cleanup_error = tm_retry_releases();', $start;
         die "missing deferred retry at $boundary" if $start < 0 || $retry < 0;
         substr $changed, $retry, length('cleanup_error = tm_retry_releases();'), 'cleanup_error = ERROR_SUCCESS;';
-        like ProofRules::windows_capture_lean( $capture, $native, $changed ), qr/\Q$rule\E : Bool := false/,
+        like ProofRules::windows_capture_lean( $capture, $native, $changed, $report ), qr/\Q$rule\E : Bool := false/,
           'a missing lifecycle retry reaches the formal rule';
     }
 
@@ -1829,14 +1833,14 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
         die "missing deferred retry at $boundary" if $start < 0 || $retry < 0;
         substr $changed, $retry, length('cleanup_error = tm_retry_releases();'),
           'if (FALSE) { cleanup_error = tm_retry_releases(); }';
-        like ProofRules::windows_capture_lean( $capture, $native, $changed ), qr/\Q$rule\E : Bool := false/,
+        like ProofRules::windows_capture_lean( $capture, $native, $changed, $report ), qr/\Q$rule\E : Bool := false/,
           'an unreachable lifecycle retry reaches the formal rule';
     }
 
     my $interrupted_primary = $capture;
     $interrupted_primary =~ s/Carp::croak\(\$primary\);/die "cleanup interrupted"; Carp::croak(\$primary);/
       or die 'missing primary capture failure';
-    like ProofRules::windows_capture_lean( $interrupted_primary, $native, $xs ),
+    like ProofRules::windows_capture_lean( $interrupted_primary, $native, $xs, $report ),
       qr/captureFailurePreservesPrimary : Bool := false/,
       'a throw before the primary capture failure reaches the formal rule';
 };

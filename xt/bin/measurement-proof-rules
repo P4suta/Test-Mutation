@@ -10,6 +10,7 @@ my $capture_tree_source    = Test::Mutation::Source::read_bytes('t/lib/BoundedLi
 my $windows_capture_source = Test::Mutation::Source::read_bytes('t/lib/BoundedWindowsProcessCapture.pm');
 my $windows_job_source     = Test::Mutation::Source::read_bytes('native/job.h');
 my $windows_xs_source      = Test::Mutation::Source::read_bytes('native/Mutation.xs.MSWin32');
+my $windows_report_source  = Test::Mutation::Source::read_bytes('native/report.xsi');
 die "usage: measurement-proof-rules DIRECTORY\n" unless @ARGV == 1 && -d $ARGV[0];
 
 sub write_rules ( $name, $source ) {
@@ -28,8 +29,15 @@ sub write_capture_rules ( $name, $source, $tree = $capture_tree_source ) {
     return;
 }
 
-sub write_windows_capture_rules ( $name, $capture, $job = $windows_job_source, $xs = $windows_xs_source ) {
-    my $rules = ProofRules::windows_capture_lean( $capture, $job, $xs, $source{Witness}, $source{'Witness/MarkerLease'},
+sub write_windows_capture_rules (
+    $name, $capture,
+    $job    = $windows_job_source,
+    $xs     = $windows_xs_source,
+    $report = $windows_report_source
+  )
+{
+    my $rules =
+      ProofRules::windows_capture_lean( $capture, $job, $xs, $report, $source{Witness}, $source{'Witness/MarkerLease'},
         $source{'Pool/Windows'}, $source{Pool}, $source{Shim} );
     open my $output, '>:encoding(UTF-8)', "$ARGV[0]/$name.lean" or die "create $name: $!";
     print {$output} $rules or die "write $name: $!";
