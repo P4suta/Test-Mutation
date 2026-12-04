@@ -443,9 +443,31 @@ sub _native_function_body ( $source, $signature ) {
 }
 
 sub _native_function_matches ( $source, $signature, $expected ) {
-    my @range = _native_function_range_if_unique( $source, $signature );
-    return 0 unless @range == 2;
-    return _native_tokens_equal( substr( $source, $range[0], $range[1] - $range[0] ), $expected );
+    my $source_tokens    = _native_lex($source)->{tokens};
+    my $signature_tokens = _native_lex($signature)->{tokens};
+    my $expected_tokens  = _native_lex($expected)->{tokens};
+    my @source_match     = _native_token_match_starts( $source_tokens, $signature_tokens );
+    my @expected_match   = _native_token_match_starts( $expected_tokens, $signature_tokens );
+    my @range            = _native_function_range_if_unique( $source, $signature );
+    return 0 unless @source_match == 1 && @expected_match == 1 && @range == 2;
+
+    my $start = $source_match[0] - $expected_match[0];
+    return 0 if $start < 0 || $start + @$expected_tokens > @$source_tokens;
+    my $depth = 0;
+    if ($start) {
+        for my $index ( 0 .. $start - 1 ) {
+            my $token = $source_tokens->[$index]{text};
+            ++$depth if $token eq '{';
+            --$depth if $token eq '}';
+            return 0 if $depth < 0;
+        }
+    }
+    return 0 if $depth || ( $start && $source_tokens->[ $start - 1 ]{text} !~ /\A[;}]\z/ );
+    for my $offset ( 0 .. $#$expected_tokens ) {
+        return 0 if $source_tokens->[ $start + $offset ]{text} ne $expected_tokens->[$offset]{text};
+    }
+    my $last = $source_tokens->[ $start + $#$expected_tokens ];
+    return $last->{text} eq '}' && $last->{start} == $range[1];
 }
 
 sub replace_in_native_function ( $source, $signature, $before, $after ) {
@@ -1991,13 +2013,20 @@ sub windows_critical_native_source_is_bound ($job) {
         [
             'tm_remaining(ULONGLONG started)',
             <<'NATIVE'
+static DWORD
+tm_remaining(ULONGLONG started)
+{
 ULONGLONG elapsed = GetTickCount64() - started;
 return elapsed >= TM_STOP_TIMEOUT_MILLISECONDS ? 0 : TM_STOP_TIMEOUT_MILLISECONDS - (DWORD)elapsed;
+}
 NATIVE
         ],
         [
             'tm_stop_started(tm_process *process, ULONGLONG started)',
             <<'NATIVE'
+static DWORD
+tm_stop_started(tm_process *process, ULONGLONG started)
+{
 JOBOBJECT_BASIC_ACCOUNTING_INFORMATION accounting;
 DWORD waited;
 if (!process->root || process->stopped)
@@ -2023,11 +2052,15 @@ for (;;) {
         return ERROR_TIMEOUT;
     Sleep(1);
 }
+}
 NATIVE
         ],
         [
             'tm_quiesce(tm_stream *stream, ULONGLONG started)',
             <<'NATIVE'
+static DWORD
+tm_quiesce(tm_stream *stream, ULONGLONG started)
+{
 DWORD size, error, waited;
 if (!stream->pending)
     return ERROR_SUCCESS;
@@ -2051,11 +2084,15 @@ if (!GetOverlappedResult(stream->pipe, &stream->read, &size, FALSE)) {
 }
 stream->pending = FALSE;
 return ERROR_SUCCESS;
+}
 NATIVE
         ],
         [
             'tm_unregister(tm_process *process, ULONGLONG started)',
             <<'NATIVE'
+static DWORD
+tm_unregister(tm_process *process, ULONGLONG started)
+{
 DWORD error, waited;
 if (!process->root_wait)
     return ERROR_SUCCESS;
@@ -2083,11 +2120,15 @@ tm_close(process->unregister_event);
 process->unregister_event = NULL;
 process->root_wait = NULL;
 return ERROR_SUCCESS;
+}
 NATIVE
         ],
         [
             'tm_release_started(tm_process *process, BOOL *released, ULONGLONG started)',
             <<'NATIVE'
+static DWORD
+tm_release_started(tm_process *process, BOOL *released, ULONGLONG started)
+{
 DWORD error = ERROR_SUCCESS;
 DWORD current;
 BOOL quiescent = TRUE;
@@ -2142,11 +2183,16 @@ if (!HeapFree(GetProcessHeap(), 0, process))
     return GetLastError();
 *released = TRUE;
 return error;
+}
 NATIVE
         ],
         [
             'tm_spawn(tm_process *process, HANDLE port, WCHAR *program, WCHAR *search, WCHAR *command, WCHAR *environment, WCHAR *cwd, HANDLE witness, BOOL relay, const char *input, size_t input_length, BOOL *command_failed)',
             <<'NATIVE'
+static DWORD
+tm_spawn(tm_process *process, HANDLE port, WCHAR *program, WCHAR *search, WCHAR *command, WCHAR *environment, WCHAR *cwd,
+         HANDLE witness, BOOL relay, const char *input, size_t input_length, BOOL *command_failed)
+{
 STARTUPINFOEXW startup = {0};
 PROCESS_INFORMATION child = {0};
 JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {0};
@@ -2234,6 +2280,7 @@ if (startup.lpAttributeList)
 for (i = 0; i < 3; ++i)
     tm_close(handles[i]);
 return error;
+}
 NATIVE
         ],
     );
