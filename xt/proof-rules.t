@@ -1706,6 +1706,10 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
     my $critical_entry = index $generated_xs, 'XS_Test__Mutation__Pool__Windows__new_port';
     my $comment_close  = index $generated_xs, '#define TM_CLOSE_XS_COMMENT */';
     my $report_entry   = index $generated_xs, 'XS_Test__Mutation__Report__Windows__open_marker';
+    my $first_comment_close = index $generated_xs, '*/', $comment_open + 2;
+    my $intended_close      = index $generated_xs, '*/', $comment_close;
+    is $first_comment_close, $intended_close,
+      'the intended report close is the first close after the distinctive open';
     ok $comment_open >= 0
       && $comment_open < $critical_entry
       && $critical_entry < $comment_close
