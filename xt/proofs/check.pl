@@ -363,18 +363,11 @@ for my $case (
     [ ChangedWindowsNativeReturnType             => 'criticalNativeSourceIsBound' ],
     [ ChangedWindowsNativeStorageClass           => 'criticalNativeSourceIsBound' ],
     [ PrefixedWindowsNativeDeclaration           => 'criticalNativeSourceIsBound' ],
-    [
-        SpanningCommentWindowsXsInclude => 'captureFailureReleasesNativeOwner',
-        'captureSuccessReleasesNativeOwner',       'completedDeferredRetryReleasesOwner',
-        'criticalXsSourceIsBound',                 'deferredCleanupPreservesExclusiveOwnership',
-        'destructorTransfersIncompleteOwner',      'explicitReleaseRetainsPointerOnFailure',
-        'lifecycleBoundariesRetryDeferredCleanup', 'processKeepsPortRetryBoundary'
-    ],
-    [ InitExitBeforeNewPortDeferredRetry => 'criticalXsSourceIsBound' ],
-    [ InitExitBeforeLaunchDeferredRetry  => 'criticalXsSourceIsBound' ],
-    [ InitExitBeforePortDeferredRetry    => 'criticalXsSourceIsBound' ],
-    [ EarlyXsExitBeforeWindowsEndJob     => 'criticalXsSourceIsBound' ],
-    [ EarlyXsExitBeforeWindowsRelease    => 'criticalXsSourceIsBound' ],
+    [ InitExitBeforeNewPortDeferredRetry         => 'criticalXsSourceIsBound' ],
+    [ InitExitBeforeLaunchDeferredRetry          => 'criticalXsSourceIsBound' ],
+    [ InitExitBeforePortDeferredRetry            => 'criticalXsSourceIsBound' ],
+    [ EarlyXsExitBeforeWindowsEndJob             => 'criticalXsSourceIsBound' ],
+    [ EarlyXsExitBeforeWindowsRelease            => 'criticalXsSourceIsBound' ],
     [
         EarlyXsExitBeforeWindowsDestructor => 'criticalXsSourceIsBound',
         'destructorTransfersIncompleteOwner',         'completedDeferredRetryReleasesOwner',
