@@ -15,7 +15,8 @@ Discovery::Tier::announce();
 my $engine = Discovery::Engine->new;
 my $bench  = Discovery::Faults::bench();
 my $small  = Discovery::Faults::bench(20);
-my $rights = Capability::has( 'unprivileged', $> != 0, 'a fault of rights needs a user without every right' );
+my $rights = Capability::has( 'unprivileged',    $> != 0, 'a fault of rights needs a user without every right' );
+my $posix  = Capability::has( 'posix-processes', $^O ne 'MSWin32', 'signal fault injection sends POSIX signals' );
 
 subtest 'the check of a fault rejects each way to end badly' => sub {
     my $found = sub ( $run, @fault ) {
@@ -98,19 +99,21 @@ my @signals = Discovery::Tier::cases(
         [ 'QUIT', 'the mutants' ],
     ],
 );
-for my $case (@signals) {
-    my ( $tier,    $plan )     = $case->@*;
-    my ( $signal,  $moment )   = $plan->@*;
-    my ( $project, @settings ) = @{ $stage{$moment} || [$bench] };
-    met(
-        $tier,
-        "$signal during $moment",
-        Discovery::Faults::signalled( $engine, $project, $signal, $moment, @settings )
-    );
-}
-for my $case ( Discovery::Tier::cases( [ 'TERM', 'QUIT' ], [ 'INT', 'HUP', 'PIPE' ] ) ) {
-    my ( $tier, $signal ) = $case->@*;
-    met( $tier, "$signal twice", Discovery::Faults::signalled_twice( $engine, $bench, $signal ) );
+if ($posix) {
+    for my $case (@signals) {
+        my ( $tier,    $plan )     = $case->@*;
+        my ( $signal,  $moment )   = $plan->@*;
+        my ( $project, @settings ) = @{ $stage{$moment} || [$bench] };
+        met(
+            $tier,
+            "$signal during $moment",
+            Discovery::Faults::signalled( $engine, $project, $signal, $moment, @settings )
+        );
+    }
+    for my $case ( Discovery::Tier::cases( [ 'TERM', 'QUIT' ], [ 'INT', 'HUP', 'PIPE' ] ) ) {
+        my ( $tier, $signal ) = $case->@*;
+        met( $tier, "$signal twice", Discovery::Faults::signalled_twice( $engine, $bench, $signal ) );
+    }
 }
 for my $case ( Discovery::Tier::cases( [ 'mutant', 'phase:release' ], [ 'analyzed', 'baseline' ] ) ) {
     my ( $tier, $event ) = $case->@*;
@@ -131,6 +134,7 @@ Discovery::Tier::report( 'faults', \%found );
 is [ Discovery::Faults::moments() ],
   [ 'the analysis', 'the cache digest', 'the copy', 'the mutants', 'the removal of the copies', 'the unmodified run' ],
   'the moments of a run that a signal can meet';
-Gate::checked( 'faults', scalar keys %ran, at_least => $rights ? 15 : 11 );
+my $minimum = ( $posix ? 11 : 2 ) + ( $rights ? 4 : 0 );
+Gate::checked( 'faults', scalar keys %ran, at_least => $minimum );
 
 done_testing;

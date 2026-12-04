@@ -1,4 +1,4 @@
-# Verify shard results, prepared work, and POSIX process ownership
+# Verify shard results, prepared work, capture signals, and POSIX process ownership
 
 Run `mise run setup`, then `mise run proofs`.
 The command reads the Perl source, checks the theorems with Lean 4.34.1, and replays them with the kernel.
@@ -24,6 +24,39 @@ For any sequence of admissions, retries, confirmations, publications, and interr
 Two simultaneous confirmations reach the bound for two jobs.
 Native tests measure process lifetime, the behavior of the filesystem, and recovery after interruption.
 
+## Cache verification
+
+Cached runs select consecutive windows from a sorted identifier ring.
+For a stable inventory and generation, the windows cover every identifier within one rotation.
+The store reads reusable verdicts and their generation from one SQLite transaction snapshot.
+Verification start rechecks the snapshot generation before sampling or publishing an event.
+Changed content sends every cached verdict to a cache-free queue.
+An interrupted verification reuses its pending sequence, token, generation, and identifiers.
+Agreement requires one observation for every selected identifier and a matching pending token and generation.
+A duplicate, unknown, missing, or mismatching observation prevents cached verdict publication.
+A mismatch invalidates the verdicts, baseline, build command, and pending sample in one immediate transaction.
+A late mismatch for the same generation dominates an earlier agreement.
+A stale result leaves replacement content unchanged.
+Rollback restores the prior logical state.
+An interrupted transaction publishes no partial state.
+
+The source rules bind the generation to canonical verdict, baseline, and build bytes read with the reusable verdicts.
+They also bind snapshot checks, token identity, pending-state checks, immediate transactions, atomic invalidation, rollback, observation validation, and cache-free retry to the Lean transition model.
+The checker rejects counterexamples for split snapshots, cross-generation starts, ignored stale starts, incomplete agreement, delayed mismatch, stale completion, split invalidation, and failed rollback.
+
+The model treats generation digests and verification tokens as opaque identities.
+Digest equality assumes collision resistance.
+SQLite transaction isolation, rollback, and durability remain implementation properties checked by integration tests rather than proved by Lean.
+
+## Bounded capture signals
+
+The capture helper treats a reported signal as an edge-triggered request.
+It records the request before delivery and suppresses the same signal while the observation remains active.
+An undefined observation clears the latch and permits a later request.
+The source check binds the observation, latch, delivery order, and shared drain state to the model.
+The Lean model proves one delivery for a stable observation and a new delivery after clearing.
+Counterexamples that repeat a stable request or fail to clear the latch must fail the corresponding theorem.
+
 ## POSIX process ownership
 
 The driver sends termination requests over a private socket.
@@ -42,6 +75,14 @@ The numeric proof bounds positive targets and their negated process groups using
 The model assumes POSIX session creation and process group membership as reported by the kernel.
 The supervisor is the sole reaper of its command.
 The controller reads the command result from the socket.
+Descriptor readiness is advisory, so the supervisor reads its event descriptors without blocking.
+An interrupted or stale readiness result with no data returns to exact child observation.
+Each readiness wait has a finite bound, so a lost self-pipe wake also returns to direct-child observation.
+The source rule requires nonblocking descriptor flags and retries interrupted flag operations.
+`EAGAIN` represents unavailable data, while a zero-byte read marks a closed descriptor.
+The Lean state model proves that false readiness returns to observation rather than a blocked state.
+It also proves that a lost wake returns to observation within the source-bound wait.
+Counterexamples remove the nonblocking boundary or the finite wait and must fail their corresponding theorem.
 When another thread reaps children of the controller, the wait proof establishes the numeric bounds of the PID.
 Tests exercise real sockets and workspace leases.
 Substitutes for process calls check external reaping and reject invalid targets without sending signals.
@@ -59,7 +100,7 @@ Procfs may omit a child during concurrent exits.
 Successful cleanup requires `waitid(P_ALL)` to report `ECHILD` regardless of the candidate list.
 A wait error or cleanup deadline can prevent a successful result.
 Linux tests observe a private socket held by a child in a separate process group or by a double-forked daemon.
-They require EOF when the pool reports task completion and when an interruption returns control to its caller.
+They require the socket to close after task completion and after an interruption returns control.
 [Linux procfs child listing](https://man7.org/linux/man-pages/man5/proc_tid_children.5.html)
 
 The checker tests a reversed shard predicate, an extra admission at capacity, and a lower bound that admits process 1.

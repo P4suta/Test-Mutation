@@ -6,9 +6,11 @@ use File::Find  ();
 use File::Path  ();
 use File::Temp  ();
 use Exporter 'import';
+use lib 't/lib';
 use Test2::API              qw(context);
 use Test::Mutation          ();
 use Test::Mutation::Signals ();
+use BoundedCommandCapture   qw(capture_command);
 
 our @EXPORT_OK =
   qw(copy_of interrupt_on_marker leftovers ran ran_from run_fixture tree_digest statuses with_driver_shims write_file);
@@ -35,8 +37,10 @@ sub interrupt_on_marker ( $path, $run ) {
     return $run->();
 }
 
-my $LIBRARY = Cwd::abs_path('lib');
-my $COMMAND = Cwd::abs_path('bin') . '/mutation';
+my $LIBRARY      = Cwd::abs_path('lib');
+my $COMMAND      = Cwd::abs_path('bin') . '/mutation';
+my $OUTPUT_LIMIT = 4 * 1024 * 1024;
+my $TIMEOUT      = 300;
 
 sub _names ( $directory, $pattern ) {
     opendir my $handle, $directory or return;
@@ -84,27 +88,17 @@ sub with_driver_shims ($driver) {
 }
 
 sub _spawn ( $library, $root, $temporary, @arguments ) {
-    my $output = File::Temp->new;
-    my $errors = File::Temp->new;
-    my $pid    = fork;
-    die "fork: $!" if !defined $pid;
-    if ( !$pid ) {
-        chdir $root or die "chdir $root: $!";
-        local $ENV{TMPDIR} = $temporary;
-        open STDIN,  '<', '/dev/null'       or die "stdin: $!";
-        open STDOUT, '>', $output->filename or die "stdout: $!";
-        open STDERR, '>', $errors->filename or die "stderr: $!";
-        with_driver_shims(
-            sub (@switches) { exec {$^X} $^X, "-I$library", @switches, $COMMAND, @arguments or die "exec: $!" } );
-    }
-    waitpid $pid, 0;
-    my $read = sub ($file) {
-        open my $handle, '<', $file->filename or die "read: $!";
-        local $/ = undef;
-        my $text = readline $handle;
-        return defined $text ? $text : q{};
-    };
-    return { exit => $? >> 8, stdout => $read->($output), stderr => $read->($errors) };
+    return with_driver_shims(
+        sub (@switches) {
+            return capture_command(
+                command      => [ $^X, "-I$library", @switches, $COMMAND, @arguments ],
+                cwd          => $root,
+                environment  => { %ENV, TMPDIR => $temporary },
+                output_limit => $OUTPUT_LIMIT,
+                timeout      => $TIMEOUT,
+            );
+        }
+    );
 }
 
 # A test states the exit status it expects, so a command that crashed never reads as one that printed nothing.
@@ -113,14 +107,20 @@ sub ran ( $exit, $root, @arguments ) {
 }
 
 sub ran_from ( $library, $exit, $root, @arguments ) {
-    my $temporary = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
-    my @known     = leftovers( $temporary, $root )->@*;
-    my $run       = _spawn( $library, $root, $temporary, @arguments );
-    my $context   = context();
+    my $temporary  = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my @known      = leftovers( $temporary, $root )->@*;
+    my $run        = _spawn( $library, $root, $temporary, @arguments );
+    my $context    = context();
+    my @diagnostic = ( "the exit status is $run->{exit}", $run->{stderr} );
+    push @diagnostic, "the terminating signal is $run->{signal}" if $run->{signal};
+    push @diagnostic, 'the combined output exceeded its limit'   if $run->{overflowed};
+    push @diagnostic, 'the process exceeded its deadline'        if $run->{timed_out};
+    push @diagnostic, map { "cleanup: $_" } $run->{cleanup_errors}->@*;
+    my $contained = !$run->{signal} && !$run->{overflowed} && !$run->{timed_out} && !$run->{cleanup_errors}->@*;
     $context->ok(
-        $run->{exit} == $exit ? 1 : 0,
+        $run->{exit} == $exit && $contained ? 1 : 0,
         "mutation @arguments exits with status $exit",
-        [ "the exit status is $run->{exit}", $run->{stderr} ]
+        \@diagnostic,
     );
     $context->release;
     _left_ok( "mutation @arguments", leftovers( $temporary, $root, @known ), undef );

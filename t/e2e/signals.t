@@ -1,19 +1,24 @@
 use v5.36;
 use Test2::V0;
-use Cwd         ();
-use File::Temp  ();
-use Time::HiRes ();
-use lib 't/e2e/lib';
+use Cwd        ();
+use File::Temp ();
+use lib 't/e2e/lib', 't/lib';
+use BoundedProcessCapture qw(capture_owned_process);
+use Capability;
 use Fixture qw(copy_of leftovers ran run_fixture);
 use Test::Mutation::Settings;
 use Test::Mutation::Runner;
 use Test::Mutation::Signals;
 
+Capability::need( 'posix-processes', $^O ne 'MSWin32', 'the cases deliver POSIX signals to a running tool' );
+
 # A signal ends the work of a run wherever it meets the run, and the run releases what it holds on the way.
 # The cases of interrupt.t send a signal while a test runs, and these cases meet the steps around the tests.
 
-my $library = Cwd::abs_path('lib');
-my $command = Cwd::abs_path('bin') . '/mutation';
+my $library      = Cwd::abs_path('lib');
+my $command      = Cwd::abs_path('bin') . '/mutation';
+my $OUTPUT_LIMIT = 4 * 1024 * 1024;
+my $TIMEOUT      = 30;
 
 # What ends a piece of code that a signal waits for: the name of the signal, the text of another error, or nothing.
 sub ended_by ( $signal, $code ) {
@@ -49,43 +54,32 @@ subtest 'a signal ends a run in the project before its first test' => sub {
     ok !-e "$root/.mutation", 'and it leaves no work directory';
 };
 
-sub wait_for ($condition) {
-    for ( 1 .. 100 ) {
-        return 1 if $condition->();
-        Time::HiRes::sleep(0.05);
-    }
-    return 0;
-}
-
-sub text_of ($path) {
-    open my $handle, '<', $path or return q{};
-    local $/ = undef;
-    my $text = readline $handle;
-    return defined $text ? $text : q{};
-}
-
 subtest 'a signal for the tool ends exec with its status when the command has ended' => sub {
     my $root = copy_of('calc');
     my ($identifier) = ran( 0, $root, 'list' )->{stdout} =~ /\A([0-9a-f]{12})  /;
     my ( $scratch, $temporary ) = map { Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) ) } 1 .. 2;
     my $script = 'open my $out, q{>}, $ARGV[0] or die; close $out; select undef, undef, undef, 1; exit 7';
 
-    my $pid = fork;
-    die "fork: $!" if !defined $pid;
-    if ( !$pid ) {
-        chdir $root or die "chdir: $!";
-        local $ENV{TMPDIR} = $temporary;
-        open STDIN,  '<', '/dev/null'           or die "stdin: $!";
-        open STDOUT, '>', "$scratch/stdout.txt" or die "stdout: $!";
-        open STDERR, '>', "$scratch/stderr.txt" or die "stderr: $!";
-        exec {$^X} $^X, "-I$library", $command, 'exec', $identifier, q{--}, $^X, '-e', $script, "$scratch/started"
-          or die "exec: $!";
-    }
-    ok wait_for( sub { -e "$scratch/started" } ), 'the command of exec runs';
-    kill 'TERM', $pid;
-    waitpid $pid, 0;
-    is [ $? >> 8, $? & 127 ],          [ 143, 0 ], 'the tool ends with the status of the signal';
-    is text_of("$scratch/stderr.txt"), "mutation: interrupted by SIGTERM\n", 'and with its line';
+    my $observed;
+    my $run = capture_owned_process(
+        output_limit => $OUTPUT_LIMIT,
+        timeout      => $TIMEOUT,
+        signal_when  => sub {
+            return if $observed || !-e "$scratch/started";
+            $observed = 1;
+            return 'TERM';
+        },
+        code => sub {
+            chdir $root or die "chdir: $!";
+            local $ENV{TMPDIR} = $temporary;
+            exec {$^X} $^X, "-I$library", $command, 'exec', $identifier, q{--}, $^X, '-e', $script, "$scratch/started"
+              or die "exec: $!";
+        },
+    );
+    ok $observed, 'the command of exec runs before the signal';
+    is [ $run->@{qw(exit signal overflowed timed_out cleanup_errors)} ], [ 143, 0, 0, 0, [] ],
+      'the contained tool ends cleanly with the status of the signal';
+    is $run->{stderr}, "mutation: interrupted by SIGTERM\n", 'and with its line';
     unlink "$scratch/started" or die "unlink: $!";
     is leftovers( $temporary, $root ), [], 'and it leaves no work directory';
 };

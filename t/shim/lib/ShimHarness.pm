@@ -6,12 +6,15 @@ use Cwd        ();
 use File::Path ();
 use File::Temp ();
 use Exporter 'import';
+use lib 't/lib';
 
 our @EXPORT_OK =
   qw(project write_file write_spec run_perl run_bare run_command need has records all_records lib_dir record_files);
 
 # t/lib/Capability.pm lists the same names for the tests of the driver.
-my %CAPABILITY = map { $_ => 1 } qw(toolchain file-symlinks);
+my %CAPABILITY   = map { $_ => 1 } qw(toolchain file-symlinks posix-processes windows-native);
+my $OUTPUT_LIMIT = 4 * 1024 * 1024;
+my $TIMEOUT      = 300;
 
 sub lib_dir { return Cwd::abs_path('lib') }
 
@@ -77,8 +80,7 @@ sub run_perl {
     $extra{PERL5OPT} = join q{ }, grep { defined && length } $ENV{PERL5OPT}, $extra{PERL5OPT};
     $extra{PERL5LIB} = join $Config{path_sep}, grep { defined && length } $extra{PERL5LIB}, $ENV{PERL5LIB};
     my %given  = ( %ENV, %extra, OUTER_HOOKS => scalar grep { ref } @INC );
-    my $result = _run( $run{root}, $run{root}, \%given, [ $^X, _outer_switches(), @{ $run{args} } ] );
-    delete $result->{signal};
+    my $result = _run( $run{root}, \%given, [ $^X, _outer_switches(), @{ $run{args} } ] );
     return $result;
 }
 
@@ -94,48 +96,93 @@ sub run_command {
     %given = ( %given, %{ $run{env} || {} } );
     delete @given{ grep { !defined $given{$_} } keys %given };
     my $cwd = defined $run{cwd} ? $run{cwd} : $run{root};
-    return _run( $run{root}, $cwd, \%given, $run{command} );
+    return _run( $cwd, \%given, $run{command} );
 }
 
 sub _run {
-    my ( $root, $cwd, $environment, $command ) = @_;
+    my ( $cwd, $environment, $command ) = @_;
     return _run_windows( $cwd, $environment, $command ) if $^O eq 'MSWin32';
-    my $out    = "$root/stdout.txt";
-    my $err    = "$root/stderr.txt";
-    my $status = _run_posix( $cwd, $environment, $command, $out, $err );
-    return { status => $status >> 8, signal => $status & 127, stdout => _slurp($out), stderr => _slurp($err) };
+    return _run_posix( $cwd, $environment, $command );
+}
+
+sub capture_owned_process {
+    my (@arguments) = @_;
+    require BoundedProcessCapture;
+    return BoundedProcessCapture::capture_owned_process(@arguments);
+}
+
+sub _contained_result {
+    my ( $command, $result ) = @_;
+    my @failures;
+    push @failures, "terminated by signal $result->{signal}" if $result->{signal};
+    push @failures, 'output limit exceeded'                  if $result->{overflowed};
+    push @failures, 'time limit exceeded'                    if $result->{timed_out};
+    push @failures, "descendant cleanup required $result->{descendant_cleanup_signals} signal requests"
+      if defined $result->{descendant_cleanup_signals} && $result->{descendant_cleanup_signals} > 0;
+    push @failures, map { "cleanup failed: $_" } @{ $result->{cleanup_errors} };
+    die "$command->[0] was not contained: " . join( '; ', @failures ) . "\n" if @failures;
+    return {
+        status => $result->{exit},
+        signal => $result->{signal},
+        stdout => $result->{stdout},
+        stderr => $result->{stderr},
+    };
 }
 
 sub _run_posix {
-    my ( $cwd, $environment, $command, $out, $err ) = @_;
-    my $pid = fork;
-    die "fork: $!" unless defined $pid;
-    if ( !$pid ) {
-        chdir $cwd or die "chdir $cwd: $!";
-        %ENV = %{$environment};    ## no critic (Variables::RequireLocalizedPunctuationVars)
-        open STDOUT, '>', $out or die "stdout: $!";
-        open STDERR, '>', $err or die "stderr: $!";
-        {
-            # The message below names the command that cannot start, once.
-            no warnings 'exec';
-            exec { $command->[0] } @{$command};
-        }
-        print {*STDERR} "exec $command->[0]: $!\n" or 1;
-        require POSIX;
-        POSIX::_exit(127);
-    }
-    waitpid( $pid, 0 ) == $pid or die "wait for $command->[0]: $!";
-    return $?;
+    my ( $cwd, $environment, $command ) = @_;
+    my $result = capture_owned_process(
+        output_limit => $OUTPUT_LIMIT,
+        timeout      => $TIMEOUT,
+        code         => sub {
+            chdir $cwd or die "chdir $cwd: $!";
+            %ENV = %{$environment};    ## no critic (Variables::RequireLocalizedPunctuationVars)
+            {
+                # The message below names the command that cannot start, once.
+                no warnings 'exec';
+                exec { $command->[0] } @{$command};
+            }
+            print {*STDERR} "exec $command->[0]: $!\n" or 1;
+            return 127;
+        },
+    );
+    return _contained_result( $command, $result );
 }
 
 sub _run_windows {
     my ( $cwd, $environment, $command ) = @_;
-    require Test::Mutation::Pool;
-    local %ENV = %{$environment};
-    my $result = Test::Mutation::Pool::capture( $command, $cwd );
-    my ( $stdout, $stderr ) = @$result{qw(output errors)};
-    s/\r\n/\n/g for $stdout, $stderr;
-    return { status => $result->{exit}, signal => $result->{signal}, stdout => $stdout, stderr => $stderr };
+    require BoundedWindowsProcessCapture;
+    my %variables = map { $_ => undef } keys %ENV;
+    @variables{ keys %{$environment} } = values %{$environment};
+    my ( $result, $error );
+    my $completed = eval {
+        $result = BoundedWindowsProcessCapture::capture_windows_process(
+            command      => $command,
+            cwd          => $cwd,
+            env          => \%variables,
+            output_limit => $OUTPUT_LIMIT,
+            timeout      => $TIMEOUT,
+        );
+        1;
+    };
+    $error = $@ if !$completed;
+    if ( !$completed ) {
+        die $error if !BoundedWindowsProcessCapture::is_launch_failure($error);
+        my $message = "$error";
+        $message =~ s/\n\z//;
+        $result = {
+            exit       => 127,
+            stdout     => q{},
+            stderr     => "mutation: cannot start $command->[0]: $message\n",
+            overflowed => 0,
+            timed_out  => 0,
+        };
+    }
+    $result->{signal}                     = 0;
+    $result->{descendant_cleanup_signals} = undef;
+    $result->{cleanup_errors}             = [];
+    s/\r\n/\n/g for @{$result}{qw(stdout stderr)};
+    return _contained_result( $command, $result );
 }
 
 sub run_bare {

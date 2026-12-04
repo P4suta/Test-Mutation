@@ -23,6 +23,7 @@ test("only protected main proposals and authentic merged drafts reach their own 
 	assert.match(prepare.if, /pull_request\.merged/);
 	assert.match(prepare.if, /head\.repo\.full_name == github\.repository/);
 	assert.match(prepare.if, /refs\/heads\/main/);
+	assert.match(prepare.if, /github\.ref_protected == true/);
 	for (const step of prepare.steps.filter((step) => step.uses))
 		assert.match(step.uses, /@[a-f0-9]{40}$/);
 	const doppler = prepare.steps.find((s) => s.id === "credentials");

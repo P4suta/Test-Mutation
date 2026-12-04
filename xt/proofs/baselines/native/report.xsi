@@ -1,0 +1,80 @@
+MODULE = Test::Mutation  PACKAGE = Test::Mutation::Report::Windows
+
+UV
+_open_marker(path, write, create)
+        SV *path
+        int write
+        int create
+    PREINIT:
+        HANDLE file;
+        const WCHAR *filename;
+        DWORD error;
+        BY_HANDLE_FILE_INFORMATION info;
+    CODE:
+        filename = (const WCHAR *)SvPVbyte_nolen(path);
+        file = CreateFileW(filename,
+            GENERIC_READ | (write ? GENERIC_WRITE : 0),
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            NULL, create ? CREATE_NEW : OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+        if (file == INVALID_HANDLE_VALUE) {
+            error = GetLastError();
+            if (error == ERROR_ACCESS_DENIED && GetFileAttributesW(filename) != INVALID_FILE_ATTRIBUTES)
+                error = ERROR_ALREADY_EXISTS;
+            if (create && error != ERROR_FILE_EXISTS && error != ERROR_ALREADY_EXISTS) {
+                SetLastError(error);
+                XSRETURN_UNDEF;
+            }
+            RETVAL = 0;
+        } else if (GetFileType(file) != FILE_TYPE_DISK ||
+            !GetFileInformationByHandle(file, &info) ||
+            (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) ||
+            info.nNumberOfLinks != 1) {
+            CloseHandle(file);
+            RETVAL = 0;
+        } else {
+            RETVAL = PTR2UV(file);
+        }
+    OUTPUT:
+        RETVAL
+
+SV *
+_directory_id(handle)
+        UV handle
+    PREINIT:
+        HANDLE directory;
+        BY_HANDLE_FILE_INFORMATION info;
+        FILE_ID_INFO id;
+    CODE:
+        directory = INT2PTR(HANDLE, handle);
+        if (!GetFileInformationByHandle(directory, &info))
+            XSRETURN_UNDEF;
+        if (!(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+            SetLastError(ERROR_DIRECTORY);
+            XSRETURN_UNDEF;
+        }
+        tm_file_id(directory, &info, &id);
+        RETVAL = newSVpvn((const char *)&id, sizeof(id));
+    OUTPUT:
+        RETVAL
+
+UV
+_try_lock(name, exclusive)
+        const char *name
+        int exclusive
+    PREINIT:
+        HANDLE object;
+        DWORD error;
+    CODE:
+        SetLastError(ERROR_SUCCESS);
+        object = exclusive ? CreateMutexA(NULL, FALSE, name) : CreateEventA(NULL, TRUE, FALSE, name);
+        error = GetLastError();
+        if (!object && error != ERROR_INVALID_HANDLE)
+            XSRETURN_UNDEF;
+        if (object && exclusive && error == ERROR_ALREADY_EXISTS) {
+            CloseHandle(object);
+            object = NULL;
+        }
+        RETVAL = PTR2UV(object);
+    OUTPUT:
+        RETVAL

@@ -36,11 +36,8 @@ sub _exists ($pattern) {
     return scalar @found;
 }
 
-sub _holds ( $path, $pattern ) {
-    open my $handle, '<', $path or return 0;
-    my $text = do { local $/ = undef; readline $handle };
-    close $handle or return 0;
-    return defined $text && $text =~ $pattern ? 1 : 0;
+sub _holds ( $text, $pattern ) {
+    return $text =~ $pattern ? 1 : 0;
 }
 
 # The lines that the tool writes when it has analyzed the sources, passed the unmodified run, and finished a mutant.
@@ -50,8 +47,8 @@ my $MEASURED = qr/^discovery-measured-mutant$/m;
 # Each deadline marks the next phase that the signal must precede.
 my %MOMENT = (
     'the copy' => {
-        reached => sub ($at) { return _exists("$at->{temporary}/mutation-*/tree/*/data/filler-*") },
-        before  => qr/^discovery-phase baseline$/m,
+        reached => sub ($at) { return _holds( $at->{stderr}, qr/^discovery-event copy_started$/m ) },
+        before  => qr/^discovery-event copy_finished$/m,
     },
     'the analysis' => {
         reached => sub ($at) { return _holds( $at->{stderr}, qr/^discovery-phase analyze$/m ) },
@@ -90,8 +87,8 @@ sub signalled ( $engine, $bench, $signal, $moment, %settings ) {
         poll   => 0.001,
         during => sub ($at) {
             return if $sent || !$spec->{reached}->($at);
-            $sent = kill $signal, $at->{pid};
-            return;
+            $sent = 1;
+            return $signal;
         },
     );
     my $late = $spec->{before} && $run->{stderr} =~ $spec->{before};
@@ -115,23 +112,36 @@ sub digest_bench () {
     return $bench;
 }
 
+sub repeated_signal_request ( $state, $signal, $mutants, $removal ) {
+    if ( !$state->{first} ) {
+        return if !$mutants;
+        $state->{first} = 1;
+        return $signal;
+    }
+    if ( !$state->{rearmed} ) {
+        $state->{rearmed} = 1;
+        return;
+    }
+    return if $state->{again} || !$removal;
+    $state->{again} = 1;
+    return $signal;
+}
+
 # A signal during the mutants, and another one when the tool removes its copies after the first.
 sub signalled_twice ( $engine, $bench, $signal ) {
-    my ( $first, $again ) = ( 0, 0 );
+    my %state;
     my $run = _observed( $engine, $bench )->run(
         $bench->{project},
         poll   => 0.001,
         during => sub ($at) {
-            if ( !$first ) {
-                $first = kill $signal, $at->{pid} if $MOMENT{'the mutants'}{reached}->($at);
-            }
-            elsif ( !$again ) {
-                $again = kill $signal, $at->{pid} if $MOMENT{'the removal of the copies'}{reached}->($at);
-            }
-            return;
+            return repeated_signal_request(
+                \%state, $signal,
+                $MOMENT{'the mutants'}{reached}->($at),
+                $MOMENT{'the removal of the copies'}{reached}->($at),
+            );
         },
     );
-    return ( "the signal $signal never met the removal of the copies",                            0 ) if !$again;
+    return ( "the signal $signal never met the removal of the copies",                            0 ) if !$state{again};
     return ( _found( "$signal again during the removal of the copies", $run, signal => $signal ), 1 );
 }
 
@@ -149,6 +159,7 @@ my $run = \&Test::Mutation::Runner::run;
                 $listener->( $event, $data );
                 my $name = $event eq 'phase' ? "phase:$data->{name}" : $event;
                 print STDERR "discovery-phase $data->{name}\n" if $event eq 'phase';
+                print STDERR "discovery-event $event\n" if $event eq 'copy_started' || $event eq 'copy_finished';
                 print STDERR "discovery-measured-mutant\n" if $event eq 'mutant';
                 die "the listener dies\n" if defined $ENV{DISCOVERY_DIES_AT} && $name eq $ENV{DISCOVERY_DIES_AT};
                 return;

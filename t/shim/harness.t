@@ -2,14 +2,106 @@ use strict;
 use warnings;
 use Test::More;
 use Cwd ();
-use lib 't/shim/lib';
-use ShimHarness qw(project write_file run_bare run_command);
+use lib 't/shim/lib', 't/lib';
+use ShimHarness qw(project write_file run_bare run_command run_perl has);
 
 # The experiments observe the interpreter itself, so their helper keeps the modules of the environment out of a probe.
 # A test that needs a tool of the platform goes through the helper too, which fails where a job requires the tool.
 
 my $root    = project();
 my $harness = Cwd::abs_path('t/shim/lib');
+
+sub capture_result {
+    my (%result) = @_;
+    no warnings qw(once redefine);
+    local *ShimHarness::capture_owned_process = sub {
+        return {
+            exit                       => 0,
+            signal                     => 0,
+            stdout                     => 'captured output',
+            stderr                     => 'captured error',
+            overflowed                 => 0,
+            timed_out                  => 0,
+            descendant_cleanup_signals => 0,
+            cleanup_errors             => [],
+            %result,
+        };
+    };
+    my ( $run, $error );
+    eval {
+        $run = run_command( root => $root, command => [ $^X, '-e', 'print q{uncaptured}; exit 3' ] );
+        1;
+    } or $error = $@;
+    return ( $run, $error );
+}
+
+subtest 'the POSIX harness rejects containment failures' => sub {
+    has( 'posix-processes', $^O ne 'MSWin32', 'the POSIX harness owns a process group', 1 ) or return;
+    my ($captured) = capture_result( exit => 7 );
+    is_deeply [ @{$captured}{qw(status signal stdout stderr)} ], [ 7, 0, 'captured output', 'captured error' ],
+      'a contained nonzero exit keeps the command result';
+    ok !exists $captured->{descendant_cleanup_signals},
+      'the contained command result consumes verified cleanup evidence';
+
+    my ( undef, $signal ) = capture_result( signal => 9 );
+    like $signal, qr/terminated by signal 9/, 'a signal is a containment failure';
+    my ( undef, $overflow ) = capture_result( overflowed => 1 );
+    like $overflow, qr/output limit exceeded/, 'an output overflow is a containment failure';
+    my ( undef, $timeout ) = capture_result( timed_out => 1 );
+    like $timeout, qr/time limit exceeded/, 'a timeout is a containment failure';
+    my ( undef, $cleanup ) = capture_result( cleanup_errors => ['close failed'] );
+    like $cleanup, qr/cleanup failed: close failed/, 'a cleanup error is a containment failure';
+    my ( undef, $descendant ) = capture_result( descendant_cleanup_signals => 2 );
+    like $descendant, qr/descendant cleanup required 2 signal requests/,
+      'outer descendant cleanup is a containment failure';
+    my ($unobserved) = capture_result( descendant_cleanup_signals => undef );
+    ok !exists $unobserved->{descendant_cleanup_signals},
+      'the contained command result consumes unknown cleanup evidence';
+};
+
+subtest 'the Windows harness uses its test-owned boundary' => sub {
+    has( 'windows-native', $^O eq 'MSWin32', 'the Windows harness requires native Windows', 1 ) or return;
+    require BoundedWindowsProcessCapture;
+    require Test::Mutation::Pool;
+    no warnings qw(once redefine);
+    local *Test::Mutation::Pool::capture                         = sub { die "mutable production capture used\n" };
+    local *BoundedWindowsProcessCapture::capture_windows_process = sub {
+        return {
+            exit       => 7,
+            stdout     => "captured output\r\n",
+            stderr     => "captured error\r\n",
+            overflowed => 0,
+            timed_out  => 0,
+        };
+    };
+    my $run = ShimHarness::_run_windows( $root, { ONLY => 'value' }, [ 'perl.exe', '-e', '1' ] );    ## no critic (Subroutines::ProtectPrivateSubs)
+    is_deeply [ @{$run}{qw(status signal stdout stderr)} ],
+      [ 7, 0, "captured output\n", "captured error\n" ],
+      'the unchanged Windows helper supplies the normalized command result';
+    ok !exists $run->{descendant_cleanup_signals}, 'the Windows command result preserves the contained-result boundary';
+
+    local *BoundedWindowsProcessCapture::capture_windows_process = sub {
+        return { exit => 9, stdout => q{}, stderr => q{}, overflowed => 1, timed_out => 0 };
+    };
+    my $error;
+    eval { ShimHarness::_run_windows( $root, {}, ['noisy.exe'] ); 1 }                                ## no critic (Subroutines::ProtectPrivateSubs)
+      or $error = $@;
+    like $error, qr/output limit exceeded/, 'the Windows harness rejects output beyond its test-owned limit';
+
+    local *BoundedWindowsProcessCapture::capture_windows_process = sub {
+        die BoundedWindowsProcessCapture::LaunchFailure->new(2);
+    };
+    my $missing = ShimHarness::_run_windows( $root, {}, ['missing.exe'] );                           ## no critic (Subroutines::ProtectPrivateSubs)
+    is $missing->{status}, 127, 'the Windows harness maps a launch failure to command-not-found';
+
+    local *BoundedWindowsProcessCapture::capture_windows_process = sub {
+        die "Windows capture cleanup failed\n";
+    };
+    $error = undef;
+    eval { ShimHarness::_run_windows( $root, {}, ['perl.exe'] ); 1 }                                 ## no critic (Subroutines::ProtectPrivateSubs)
+      or $error = $@;
+    like $error, qr/\AWindows capture cleanup failed/, 'the Windows harness propagates a capture failure';
+};
 
 write_file( "$root/environment.pl", <<'PERL' );
 print join q{,}, map { defined $ENV{$_} ? $ENV{$_} : 'none' } qw(PERL5OPT PERL5LIB KEPT ADDED);
@@ -25,6 +117,7 @@ PERL
     is $bare->{stderr}, "a diagnostic\n",       'the standard error of a probe is kept';
     is $bare->{status}, 3,                      'the exit status of a probe is kept';
     is $bare->{signal}, 0,                      'a probe that exits ended by no signal';
+    is run_perl( root => $root, args => ['environment.pl'] )->{signal}, 0, 'a shim probe keeps its clean signal state';
 
     my $cleared = run_bare( root => $root, clear => 1, env => { ADDED => 'added' }, args => ['environment.pl'] );
     is $cleared->{stdout}, 'none,none,none,added', 'a probe with a cleared environment gets the named variables alone';
@@ -77,7 +170,9 @@ if ( $^O eq 'MSWin32' ) {
 }
 else {
     write_file( "$root/signal.pl", "kill 'KILL', \$\$;\nsleep 5;\n" );
-    is run_bare( root => $root, args => ['signal.pl'] )->{signal}, 9, 'the signal that ended a probe is kept';
+    my $error;
+    eval { run_bare( root => $root, args => ['signal.pl'] ); 1 } or $error = $@;
+    like $error, qr/terminated by signal 9/, 'the signal that ended a probe is rejected';
 }
 
 mkdir "$root/elsewhere" or die "mkdir: $!";

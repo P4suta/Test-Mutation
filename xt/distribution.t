@@ -29,16 +29,28 @@ subtest 'the gate rejects an archive that holds build output' => sub {
       'installed dependencies, build output, repository data, and logs are named';
 };
 
-subtest 'the native process tests can install their dependency from the lock' => sub {
+subtest 'native dependencies are declared in their installation phase and locked' => sub {
     for my $platform (qw(MSWin32 linux)) {
         my $spec = do { local $^O = $platform; Module::CPANfile->load('cpanfile')->prereq_specs };
+        is $spec->{runtime}{requires}{'DateTime::TimeZone::Local::Win32'},
+          $platform eq 'MSWin32' ? '2.06' : undef,
+          "only the Windows runtime requests native time-zone discovery on $platform";
+        ok !exists $spec->{test}{requires}{'DateTime::TimeZone::Local::Win32'},
+          "the $platform tests do not own the runtime dependency";
         is exists $spec->{test}{requires}{'Win32::Process'} ? 1 : 0, $platform eq 'MSWin32' ? 1 : 0,
           "only Windows tests request the process module on $platform";
         ok !exists $spec->{runtime}{requires}{'Win32::Process'}, "the $platform driver has no test-only dependency";
     }
     my $snapshot = Carton::Snapshot->new( path => 'cpanfile.snapshot' );
     $snapshot->load;
-    ok $snapshot->find('Win32::Process'), 'the native test dependency has a locked distribution';
+    for my $module (
+        'DateTime::TimeZone::Local::Win32', 'Win32::TieRegistry',
+        'Win32::WinError',                  'Win32API::Registry',
+        'Win32::Process',
+      )
+    {
+        ok $snapshot->find($module), "$module has a locked distribution";
+    }
 };
 
 my $root    = Cwd::getcwd();
@@ -156,7 +168,7 @@ my $prefix = 'Test-Mutation-' . Test::Mutation->VERSION;
 my %packed = map { $_ => 1 } Archive::Tar->list_archive("$scratch/$prefix.tar.gz");
 my @wanted = qw(
   Makefile.PL cpanfile META.json native/Mutation.xs.MSWin32 native/job.h native/report.xsi .perlcriticrc .perltidyrc README.md Changes LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES.md bin/mutation
-  lib/Test/Mutation.pm lib/Test/Mutation/Shim.pm lib/Test/Mutation/Report/resources/mutation-test-elements.js
+  lib/Test/Mutation.pm lib/Test/Mutation/Shim.pm lib/Test/Mutation/Witness/MarkerLease.pm lib/Test/Mutation/Report/resources/mutation-test-elements.js
   t/unit/tap.t t/shim/serve.t t/fixtures/calc/lib/Calc.pm
   t/e2e/confirm-detectors.t xt/bin/check-installed-driver xt/bin/confirm-self-measurement xt/lib/SelfMeasurement.pm
 );

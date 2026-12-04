@@ -1,5 +1,10 @@
 enable = ["bitwise", "close-removal", "early-exit"]
-test-exclude = ["t/fixtures/**"]
+test-exclude = [
+  "t/fixtures/**",
+  "t/discovery/process-registration.t",
+  "t/isolation/bounded-process-capture.t",
+  "t/unit/bounded-process-capture.t",
+]
 source = [
   "lib/**/*.pm",
   "bin/mutation",

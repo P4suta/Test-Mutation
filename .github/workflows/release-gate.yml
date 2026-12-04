@@ -122,7 +122,7 @@ jobs:
           test ! -L "$archive"
           digest=$(sha256sum -- "$archive")
           printf 'archive=%s\nsha256=%s\nbuild_attempt=%s\n' "$archive" "${digest%% *}" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-      - run: mise run verify-install
+      - run: mise run verify-install-linux
         env:
           TEST_MUTATION_DISTRIBUTION: ${{ steps.tested.outputs.archive }}
       - name: Upload the installed CPAN archive
@@ -136,8 +136,8 @@ jobs:
           retention-days: 30
 
   macos:
-    name: macOS distribution
-    needs: candidate
+    name: Install the Linux distribution on native macOS
+    needs: [candidate, release]
     runs-on: macos-15
     timeout-minutes: 90
     steps:
@@ -149,10 +149,22 @@ jobs:
         with:
           cache: false
       - run: mise run setup
-      - run: mise run dist
-      - run: mise run verify-install
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.release.outputs.artifact_id }}
+          path: distribution
+          digest-mismatch: error
+      - name: Verify and install the candidate in a clean prefix
         env:
-          TEST_MUTATION_DISTRIBUTION: Test-Mutation-${{ needs.candidate.outputs.version }}.tar.gz
+          VERSION: ${{ needs.candidate.outputs.version }}
+          SHA256: ${{ needs.release.outputs.archive_sha256 }}
+        run: |
+          archive="distribution/Test-Mutation-$VERSION.tar.gz"
+          test -f "$archive"
+          test ! -L "$archive"
+          digest=$(shasum -a 256 "$archive")
+          test "${digest%% *}" = "$SHA256"
+          TEST_MUTATION_DISTRIBUTION="$archive" mise run verify-install
 
   windows:
     name: Install the Linux distribution on native Windows

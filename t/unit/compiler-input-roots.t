@@ -11,8 +11,9 @@ use Test::Mutation::Workspace;
 my $directory = File::Temp::tempdir( CLEANUP => 1 );
 my @observed  = ( 'C:/project/lib/Source.pm', 'C:\work\tmp\input', 'C:/project/link', 'C:\project-extra\Settings' );
 write_file( "$directory/inputs", join( "\n", ( map { unpack 'H*', $_ } @observed ), '.', q{} ) );
-my $workspace = Test::Mutation::Workspace->new( directory => 'C:/work/tmp', _lock => File::Temp->new );
-my $run       = { project => 'C:/project', workspace => $workspace };
+my $workspace =
+  Test::Mutation::Workspace->new( directory => 'C:/work/tmp', _lock => File::Temp->new( DIR => $directory ) );
+my $run = { project => 'C:/project', workspace => $workspace };
 {
     local $^O              = 'MSWin32';
     local @File::Spec::ISA = ('File::Spec::Win32');

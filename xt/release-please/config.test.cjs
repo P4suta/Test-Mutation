@@ -36,6 +36,7 @@ test("upstream accepts one stable Perl distribution with an initial version and 
 	assert.equal(unit.forceTag, true);
 	assert.match(versions["."], /^\d+\.\d+\.\d+$/);
 	assert.match(config["bootstrap-sha"], /^[a-f0-9]{40}$/);
+	assert.ok(config["commit-search-depth"] > 500);
 });
 
 for (const published of ["0.0.0", "0.1.0"]) {
@@ -43,6 +44,11 @@ for (const published of ["0.0.0", "0.1.0"]) {
 		const base = read("release-please-config.json")["bootstrap-sha"];
 		const added = "lib/Test/Mutation/Report.pm";
 		const commits = [
+			...Array.from({ length: 501 }, (_, index) => ({
+				sha: index.toString(16).padStart(40, "a"),
+				message: "chore: retain fine-grained history",
+				files: [],
+			})),
 			{
 				sha: "1".repeat(40),
 				message: "fix: show the report",
@@ -66,7 +72,8 @@ for (const published of ["0.0.0", "0.1.0"]) {
 				parsedContent: "0.001\n    - Measure Perl modules.\n",
 			}),
 			findFilesByGlobAndRef: () => commits.flatMap((commit) => commit.files),
-			mergeCommitIterator: () => commits,
+			mergeCommitIterator: (_branch, { maxResults }) =>
+				commits.slice(0, maxResults),
 			releaseIterator: () =>
 				published === "0.0.0" ? [] : [{ tagName: "v0.1.0", sha: base }],
 			tagIterator: () => [],

@@ -2,7 +2,8 @@ use strict;
 use warnings;
 use Test::More;
 use lib 't/shim/lib';
-use ShimHarness qw(lib_dir project run_bare write_file);
+use ShimHarness          qw(lib_dir project run_bare write_file);
+use Test::Mutation::Shim ();
 
 my $root   = project();
 my $script = lib_dir() . '/Test/Mutation/Shim.pm';
@@ -96,6 +97,71 @@ PERL
     is $run->{stderr}, q{}, 'a rejected write uses the ordinary lookup protocol';
 };
 
+subtest 'a native marker requires one complete bounded read and a successful close' => sub {
+    my $identity = Test::Mutation::Shim->can('_native_marker_identity');
+    my $valid    = write_file( "$root/valid-marker", '7-101' );
+    my $empty    = write_file( "$root/empty-marker", q{} );
+    my $full     = write_file( "$root/full-marker",  '7-101' . ( 'x' x 123 ) );
+    is $identity->($valid), '7-101', 'a closed marker containing one identity is accepted';
+    is $identity->($empty), undef,   'an empty marker supplies no identity';
+    is $identity->($full),  undef,   'a marker at the read bound supplies no identity';
+
+    my @warnings;
+    my $missing;
+    {
+        local $SIG{__WARN__} = sub { push @warnings, @_ };
+        $missing = $identity->("$root/missing-marker");
+    }
+    is $missing, undef, 'an unavailable marker supplies no identity';
+    is_deeply \@warnings, [], 'an unavailable marker starts no read or close';
+
+    {
+        no warnings 'redefine';
+        my $reads = 0;
+        local *Test::Mutation::Shim::_native_marker_read = sub {    ## no critic (Subroutines::ProtectPrivateSubs Variables::ProtectPrivateVars)
+            $reads++;
+            return;
+        };
+        is $identity->($valid), undef, 'a failed first read supplies no identity';
+        is $reads,              1,     'a failed first read starts no lookahead read';
+    }
+    {
+        no warnings 'redefine';
+        my $reads = 0;
+        local *Test::Mutation::Shim::_native_marker_read = sub {    ## no critic (Subroutines::ProtectPrivateSubs Variables::ProtectPrivateVars)
+            my ( undef, $buffer ) = @_;
+            $reads++;
+            ${$buffer} = '7-101' if $reads == 1;
+            return 0;
+        };
+        is $identity->($valid), undef, 'a zero-byte first read rejects bytes left in its buffer';
+        is $reads,              2,     'a zero-byte first read receives one end-of-file check';
+    }
+    {
+        no warnings 'redefine';
+        my $reads = 0;
+        local *Test::Mutation::Shim::_native_marker_read = sub {    ## no critic (Subroutines::ProtectPrivateSubs Variables::ProtectPrivateVars)
+            my ( undef, $buffer ) = @_;
+            $reads++;
+            if ( $reads == 1 ) {
+                ${$buffer} = '7-101';
+                return 5;
+            }
+            return;
+        };
+        is $identity->($valid), undef, 'a failed lookahead read supplies no identity';
+        is $reads,              2,     'a short first read receives one lookahead read';
+    }
+    {
+        no warnings 'redefine';
+        local *Test::Mutation::Shim::_native_marker_close = sub {    ## no critic (Subroutines::ProtectPrivateSubs Variables::ProtectPrivateVars)
+            CORE::close( $_[0] );
+            return 0;
+        };
+        is $identity->($valid), undef, 'a marker that fails to close supplies no identity';
+    }
+};
+
 subtest 'the native command associates replies with one inherited recording directory' => sub {
     write_file( "$root/HandleFixture.pm", <<'PERL' );
 package HandleFixture;
@@ -108,6 +174,13 @@ BEGIN {
         my $closed = CORE::closedir($_[0]);
         $closed_hints = $closed if caller eq 'Test::Mutation::Shim';
         return $closed;
+    };
+    *CORE::GLOBAL::readdir = sub (*) {
+        if ( wantarray && caller eq 'Test::Mutation::Shim' ) {
+            my @entries = CORE::readdir( $_[0] );
+            return sort @entries;
+        }
+        return CORE::readdir( $_[0] );
     };
     *CORE::GLOBAL::stat = sub (;$) {
         my ($file) = @_;
@@ -155,21 +228,38 @@ PERL
         mkdir "$root/$directory" or die "create $directory: $!";
     }
     write_file( "$root/file", 'ordinary file' );
-    write_file( "$root/records/handle-$_", q{} ) for 0, 1;
+    my %identity = (
+        first        => '7-101',
+        second       => '7-102',
+        unregistered => '7-103',
+        file         => '7-104',
+        zero         => '7-0',
+        pipe         => '7-101',
+        stale        => '7-101',
+    );
     my @cases = ( [ 'first,first', '7-101' ], [ 'first,second', undef ], [ 'stale,pipe', undef ], );
     for my $invalid (qw(pipe stale file zero unregistered)) {
         push @cases, [ "$invalid,first", '7-101' ], [ "first,$invalid", '7-101' ];
     }
+    push @cases, [ 'first,first', undef,   [ '7-102',     '7-102' ],     'reused marker numbers' ];
+    push @cases, [ 'first,first', undef,   [ 'malformed', 'malformed' ], 'malformed marker identities' ];
+    push @cases, [ 'first,first', '7-101', [ 'malformed', '7-101' ],     'an invalid marker before a valid marker' ];
+    push @cases, [ 'first,first', '7-101', [ '7-102',     '7-101' ],     'a mismatched marker before a valid marker' ];
+    my $sequence = 0;
     for my $case (@cases) {
-        my ( $roles, $wanted ) = @$case;
-        my $reply = "$root/reply-$roles";
+        my ( $roles, $wanted, $markers, $label ) = @$case;
+        my @roles = split /,/, $roles;
+        $markers ||= [ map { $identity{$_} } @roles ];
+        write_file( "$root/records/handle-$_", $markers->[$_] ) for 0, 1;
+        my $reply = "$root/reply-" . $sequence++;
         my $run   = run_bare(
             root => $root,
             env  => { CANDIDATE_HANDLES => $roles },
             args => [ "-I$root", '-MHandleFixture', $script, '--native-record-directory', "$root/records", $reply ]
         );
-        is $run->{status}, defined($wanted) ? 0 : 1, "$roles gives the expected resolver status" or diag $run->{stderr};
-        is scalar reply_bytes($reply), $wanted,      "$roles publishes only an unambiguous registered directory";
+        $label ||= $roles;
+        is $run->{status}, defined($wanted) ? 0 : 1, "$label gives the expected resolver status" or diag $run->{stderr};
+        is scalar reply_bytes($reply), $wanted,      "$label publishes only an unambiguous registered directory";
     }
 };
 

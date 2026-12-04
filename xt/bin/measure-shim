@@ -1,11 +1,10 @@
 #!perl
 use v5.36;
 use Cwd        ();
-use File::Copy ();
-use File::Path ();
 use File::Temp ();
 use lib 'lib', 'xt/lib';
 use SelfMeasurement;
+use ShimMeasurement;
 use Test::Mutation::CLI;
 use Test::Mutation::Select;
 use Test::Mutation::Settings;
@@ -19,11 +18,7 @@ die "$perl reports $version, expected Perl $family\n" unless $version =~ /\A\Q$f
 
 my $root   = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
 my $source = 'lib/Test/Mutation/Shim.pm';
-File::Path::make_path( "$root/lib/Test/Mutation/Windows", "$root/t" );
-for my $file ( $source, 'lib/Test/Mutation/CompilerInputs.pm', 'lib/Test/Mutation/Windows/LexicalPath.pm' ) {
-    File::Copy::copy( $file, "$root/$file" ) or die "copy $file: $!\n";
-}
-system( 'cp', '-R', 't/shim', "$root/t/shim" ) == 0 or die "copy the shim tests: $?\n";
+ShimMeasurement::copy_fixture($root);
 
 my $config = Test::Mutation::Settings::of_call( { root => q{.} } );
 open my $settings, '>', "$root/mutation.toml" or die "write shim settings: $!\n";

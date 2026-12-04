@@ -1,9 +1,9 @@
 package Matrix;
 use v5.36;
-use Digest::SHA ();
-use Encode      ();
-use File::Temp  ();
-use POSIX       ();
+use Digest::SHA           ();
+use Encode                ();
+use File::Temp            ();
+use BoundedProcessCapture qw(capture_owned_process);
 use Oracle;
 use Snippets;
 
@@ -125,21 +125,29 @@ sub observed ( $texts, $rows ) {
         close $handle                                        or die "close $path: $!\n";
         push @paths, $path;
     }
-    my $pid = open my $from, q{-|};
-    die "fork: $!\n" if !defined $pid;
-    if ( !$pid ) {
-        alarm $SECONDS;
-        for my $index ( 0 .. $#paths ) {
-            my $loaded = eval { require $paths[$index]; 1 };
-            my $seen   = $loaded ? _observed( "Matrix::V$index", $rows ) : undef;
-            print defined $seen ? unpack( 'H*', $seen ) : q{-}, "\n" or POSIX::_exit(1);
-        }
-
-        # The child leaves without the END blocks of the test, so it writes out its buffer itself.
-        POSIX::_exit( close STDOUT ? 0 : 1 );
-    }
-    my @lines = readline $from;
-    die "the child that runs the snippets ended badly\n" if !close $from || @lines != @paths;
+    my $expected_bytes = @paths * 164 * @$rows;
+    my $result         = capture_owned_process(
+        output_limit => $expected_bytes,
+        timeout      => $SECONDS,
+        code         => sub {
+            for my $index ( 0 .. $#paths ) {
+                my $loaded = eval { require $paths[$index]; 1 };
+                my $seen   = $loaded ? _observed( "Matrix::V$index", $rows ) : undef;
+                print defined $seen ? unpack( 'H*', $seen ) : q{-}, "\n" or die "write matrix observation: $!\n";
+            }
+            return 0;
+        },
+    );
+    my @failures;
+    push @failures, "exit $result->{exit}"     if $result->{exit};
+    push @failures, "signal $result->{signal}" if $result->{signal};
+    push @failures, 'output limit'             if $result->{overflowed};
+    push @failures, 'time limit'               if $result->{timed_out};
+    push @failures, map { "cleanup: $_" } $result->{cleanup_errors}->@*;
+    die 'the child that runs the snippets escaped containment: ' . join( ', ', @failures ) . "\n$result->{stderr}"
+      if @failures;
+    my @lines = split /(?<=\n)/, $result->{stdout};
+    die "the child that runs the snippets returned the wrong number of rows\n" if @lines != @paths;
     chomp @lines;
     return [ map { $_ eq q{-} ? undef : pack 'H*', $_ } @lines ];
 }

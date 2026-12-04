@@ -20,6 +20,7 @@ BEGIN {
 }
 
 use lib 't/e2e/lib', 't/lib';
+use BoundedOutput;
 use Fixture qw(copy_of leftovers run_fixture with_driver_shims);
 use Test::Mutation::CLI;
 use Test::Mutation::Settings;
@@ -62,18 +63,23 @@ like dies {
 is leftovers( File::Temp::tempdir( CLEANUP => 1 ), $root ), [], 'and the command leaves no work directory';
 
 sub command (@arguments) {
-    my $here = Cwd::getcwd();
-    my ( $output, $errors ) = ( q{}, q{} );
+    my $here    = Cwd::getcwd();
+    my $capture = BoundedOutput->new( limit => 4_194_304 );
+    my ( $output, $errors ) = $capture->handles;
     chdir $root or die "chdir: $!";
-    my $status = do {
-        local *STDOUT;    ## no critic (Variables::RequireInitializationForLocalVars)
-        local *STDERR;    ## no critic (Variables::RequireInitializationForLocalVars)
-        open STDOUT, '>', \$output or die "stdout: $!";
-        open STDERR, '>', \$errors or die "stderr: $!";
-        with_driver_shims( sub { Test::Mutation::CLI::main(@arguments) } );
+    my ( $status, $error );
+    my $ran = eval {
+        $status = do {
+            local *STDOUT = $output;
+            local *STDERR = $errors;
+            with_driver_shims( sub { Test::Mutation::CLI::main(@arguments) } );
+        };
+        1;
     };
+    $error = $@ if !$ran;
     chdir $here or die "chdir: $!";
-    return ( $status, $errors, $output );
+    die $error if !$ran;
+    return ( $status, $capture->stderr, $capture->stdout );
 }
 
 for my $part ( 1, 2 ) {

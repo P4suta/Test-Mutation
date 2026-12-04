@@ -1,7 +1,8 @@
 use v5.36;
 use Test2::V0;
 use Cwd ();
-use lib 't/e2e/lib';
+use lib 't/e2e/lib', 't/lib';
+use BoundedOutput;
 use Fixture qw(copy_of);
 use Test::Mutation::CLI;
 use Test::Mutation::Error;
@@ -13,20 +14,25 @@ use Test::Mutation::Runner;
 my $root = copy_of('calc');
 
 sub command ( $failure, @arguments ) {
-    my $here = Cwd::getcwd();
-    my ( $output, $errors ) = ( q{}, q{} );
+    my $here    = Cwd::getcwd();
+    my $capture = BoundedOutput->new( limit => 4_194_304 );
+    my ( $output, $errors ) = $capture->handles;
     chdir $root or die "chdir: $!";
-    my $status = do {
-        no warnings 'redefine';
-        local *Test::Mutation::Select::resolve = $failure;
-        local *STDOUT;    ## no critic (Variables::RequireInitializationForLocalVars)
-        local *STDERR;    ## no critic (Variables::RequireInitializationForLocalVars)
-        open STDOUT, '>', \$output or die "stdout: $!";
-        open STDERR, '>', \$errors or die "stderr: $!";
-        Test::Mutation::CLI::main(@arguments);
+    my ( $status, $error );
+    my $ran = eval {
+        $status = do {
+            no warnings 'redefine';
+            local *Test::Mutation::Select::resolve = $failure;
+            local *STDOUT                          = $output;
+            local *STDERR                          = $errors;
+            Test::Mutation::CLI::main(@arguments);
+        };
+        1;
     };
+    $error = $@ if !$ran;
     chdir $here or die "chdir: $!";
-    return [ $status, $errors, $output ];
+    die $error if !$ran;
+    return [ $status, $capture->stderr, $capture->stdout ];
 }
 
 is command( sub { die 'the analysis broke' }, 'list' ), [ 6, "mutation: internal error: the analysis broke\n", q{} ],

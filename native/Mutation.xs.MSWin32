@@ -95,18 +95,45 @@ tm_private_directory(const WCHAR *parent, const WCHAR *path)
     return ERROR_SUCCESS;
 }
 
+static SV *
+tm_pointer_value(SV *object, const char *type)
+{
+    SV *referent;
+    SV **value;
+    if (!sv_derived_from(object, type) || !SvROK(object))
+        croak("Expected %s", type);
+    referent = SvRV(object);
+    if (SvTYPE(referent) != SVt_PVAV)
+        return referent;
+    value = av_fetch((AV *)referent, 0, FALSE);
+    if (!value)
+        croak("Missing native pointer for %s", type);
+    return *value;
+}
+
 static void *
 tm_pointer(SV *object, const char *type)
 {
-    if (!sv_derived_from(object, type) || !SvROK(object))
-        croak("Expected %s", type);
-    return INT2PTR(void *, SvIV(SvRV(object)));
+    return INT2PTR(void *, SvIV(tm_pointer_value(object, type)));
+}
+
+static void
+tm_clear_pointer(SV *object, const char *type)
+{
+    sv_setiv(tm_pointer_value(object, type), 0);
 }
 
 static void
 tm_error(const char *operation, DWORD error)
 {
     croak("%s failed with Windows error %lu", operation, (unsigned long)error);
+}
+
+static void
+tm_cleanup_warning(const char *operation, DWORD error)
+{
+    PerlIO_printf(Perl_error_log, "%s cleanup failed with Windows error %lu\n",
+                  operation, (unsigned long)error);
 }
 
 static void
@@ -147,6 +174,15 @@ tm_file_snapshot(HANDLE file)
 #define TM_PORT "Test::Mutation::Pool::Windows::Port"
 #define TM_PROCESS "Test::Mutation::Pool::Windows::Process"
 
+static SV *
+tm_process_object(tm_process *process, SV *port)
+{
+    AV *owner = newAV();
+    av_push(owner, newSViv(PTR2IV(process)));
+    av_push(owner, newSVsv(port));
+    return sv_bless(newRV_noinc((SV *)owner), gv_stashpv(TM_PROCESS, GV_ADD));
+}
+
 MODULE = Test::Mutation  PACKAGE = Test::Mutation::Pool::Windows
 
 PROTOTYPES: DISABLE
@@ -155,7 +191,11 @@ SV *
 _new_port()
     PREINIT:
         HANDLE port;
+        DWORD cleanup_error;
     CODE:
+        cleanup_error = tm_retry_releases();
+        if (cleanup_error)
+            tm_cleanup_warning("Deferred test job", cleanup_error);
         port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, 1);
         if (!port)
             tm_error("CreateIoCompletionPort", GetLastError());
@@ -187,7 +227,7 @@ _wait(port, milliseconds)
         }
 
 void
-_launch(port, program, search, command, environment, cwd, witness, relay = 0)
+_launch(port, program, search, command, environment, cwd, witness, relay, input)
         SV *port
         SV *program
         SV *search
@@ -196,29 +236,43 @@ _launch(port, program, search, command, environment, cwd, witness, relay = 0)
         SV *cwd
         UV witness
         int relay
+        SV *input
     PREINIT:
         tm_process *process;
         HANDLE handle;
         DWORD error;
+        DWORD cleanup_error;
+        BOOL released;
+        STRLEN input_length = 0;
+        char *input_bytes = NULL;
         BOOL command_failed = FALSE;
     PPCODE:
+        cleanup_error = tm_retry_releases();
+        if (cleanup_error)
+            tm_cleanup_warning("Deferred test job", cleanup_error);
         handle = tm_pointer(port, TM_PORT);
+        if (SvOK(input))
+            input_bytes = SvPVbyte(input, input_length);
         process = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*process));
         if (!process)
             tm_error("HeapAlloc", ERROR_NOT_ENOUGH_MEMORY);
         error = tm_spawn(process, handle, (WCHAR *)SvPVbyte_nolen(program), (WCHAR *)SvPVbyte_nolen(search),
                          (WCHAR *)SvPVbyte_nolen(command),
                          (WCHAR *)SvPVbyte_nolen(environment), (WCHAR *)SvPVbyte_nolen(cwd),
-                         INT2PTR(HANDLE, witness), relay, &command_failed);
+                         INT2PTR(HANDLE, witness), relay, input_bytes, input_length, &command_failed);
         if (error) {
-            tm_release(process);
+            cleanup_error = tm_release(process, &released);
+            if (!released)
+                tm_defer_release(process);
+            if (cleanup_error)
+                tm_cleanup_warning("Starting test job", cleanup_error);
             if (!command_failed)
                 tm_error("Starting test job", error);
             PostQueuedCompletionStatus(handle, 0, 0, NULL);
             XPUSHs(&PL_sv_undef);
             mXPUSHu(error);
         } else {
-            XPUSHs(sv_2mortal(sv_setref_pv(newSV(0), TM_PROCESS, process)));
+            XPUSHs(sv_2mortal(tm_process_object(process, port)));
             mXPUSHu(process->pid);
         }
 
@@ -300,20 +354,49 @@ end_job(object)
             tm_error("Ending test job", error);
 
 void
+release(object)
+        SV *object
+    PREINIT:
+        tm_process *process;
+        DWORD error;
+        BOOL released;
+    CODE:
+        process = tm_pointer(object, TM_PROCESS);
+        error = tm_release(process, &released);
+        if (released)
+            tm_clear_pointer(object, TM_PROCESS);
+        if (error)
+            tm_error("Releasing test job", error);
+
+void
 DESTROY(object)
         SV *object
+    PREINIT:
+        tm_process *process;
+        DWORD error;
+        BOOL released;
     CODE:
-        tm_release(tm_pointer(object, TM_PROCESS));
-        sv_setiv(SvRV(object), 0);
+        process = tm_pointer(object, TM_PROCESS);
+        error = tm_release(process, &released);
+        if (!released)
+            tm_defer_release(process);
+        tm_clear_pointer(object, TM_PROCESS);
+        if (error)
+            tm_cleanup_warning("Releasing test job", error);
 
 MODULE = Test::Mutation  PACKAGE = Test::Mutation::Pool::Windows::Port
 
 void
 DESTROY(object)
         SV *object
+    PREINIT:
+        DWORD cleanup_error;
     CODE:
         tm_close(tm_pointer(object, TM_PORT));
         sv_setiv(SvRV(object), 0);
+        cleanup_error = tm_retry_releases();
+        if (cleanup_error)
+            tm_cleanup_warning("Deferred test job", cleanup_error);
 
 INCLUDE: report.xsi
 

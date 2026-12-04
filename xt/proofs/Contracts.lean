@@ -2,6 +2,24 @@ import Measurement
 
 open Measurement
 
+example (point : α) (runs : List (CoverageWitness α)) :
+    compactCoverage runs point = true ↔ ∃ run ∈ runs, run point = true :=
+  compactCoverageMembership point runs
+
+example (left right : CoverageWitness α) :
+    coverageMerge left right = coverageMerge right left :=
+  coverageMergeCommutative left right
+
+example (left middle right : CoverageWitness α) :
+    coverageMerge (coverageMerge left middle) right = coverageMerge left (coverageMerge middle right) :=
+  coverageMergeAssociative left middle right
+
+example (witness : CoverageWitness α) : coverageMerge witness witness = witness :=
+  coverageMergeIdempotent witness
+
+example (runs : List α) : compactedRunCount runs ≤ 1 :=
+  compactedRunCountBound runs
+
 example (observations : List α) (width : Nat) (positive : 0 < width)
     (conclude : List α → β) :
     conclude (interleave observations.length width (shard observations width)) =
@@ -21,6 +39,12 @@ example : Reachable 2 ⟨0, 2⟩ := twoConfirmations
 example (pid limit : Int) (valid : child pid limit) :
     2 ≤ waitTarget pid ∧ waitTarget pid ≤ limit ∧ -limit ≤ groupTarget pid ∧ groupTarget pid ≤ -2 :=
   specificProcessTargets pid limit valid
+
+example : afterFalseReadiness = .observing :=
+  falseReadinessRetriesObservation
+
+example : afterLostWake = .observing :=
+  lostWakeRetriesObservationWithinBound
 
 example (pid limit : Int) (request : SignalRequest) :
     signalTarget (.controller pid) request limit = none ∧
@@ -62,6 +86,8 @@ example (error noChild : Int) (nonzero : noChild ≠ 0) (listing : List Int) :
 #print axioms Measurement.preparedBound
 #print axioms Measurement.twoConfirmations
 #print axioms Measurement.specificProcessTargets
+#print axioms Measurement.falseReadinessRetriesObservation
+#print axioms Measurement.lostWakeRetriesObservationWithinBound
 #print axioms Measurement.passiveProcessTargets
 #print axioms Measurement.ownedGroupTarget
 #print axioms Measurement.unreapedCommandTarget
@@ -69,3 +95,8 @@ example (error noChild : Int) (nonzero : noChild ≠ 0) (listing : List Int) :
 #print axioms Measurement.liveCommandFallback
 #print axioms Measurement.confirmedAdoptedChild
 #print axioms Measurement.exhaustedChildWait
+#print axioms Measurement.compactCoverageMembership
+#print axioms Measurement.coverageMergeCommutative
+#print axioms Measurement.coverageMergeAssociative
+#print axioms Measurement.coverageMergeIdempotent
+#print axioms Measurement.compactedRunCountBound

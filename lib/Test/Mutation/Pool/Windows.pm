@@ -4,8 +4,9 @@ use parent 'IO::Select';
 use Encode                 ();
 use File::Spec::Win32      ();
 use POSIX                  ();
+use Scalar::Util           ();
 use XSLoader               ();
-use Types::Standard        qw(ArrayRef Bool Dict HashRef InstanceOf Int Maybe Optional Str Tuple Undef);
+use Types::Standard        qw(ArrayRef Bool Dict HashRef InstanceOf Int Maybe Optional Ref Str Tuple Undef);
 use Types::Common::Numeric qw(PositiveInt PositiveOrZeroNum);
 use Type::Params           qw(signature_for);
 use Test::Mutation::Witness;
@@ -25,7 +26,7 @@ signature_for selector => ( positional => [], returns => InstanceOf [__PACKAGE__
 
 sub selector () {
     XSLoader::load( 'Test::Mutation', $VERSION ) unless __PACKAGE__->can('_new_port');
-    return bless { port => _new_port(), streams => 0 }, __PACKAGE__;
+    return bless { observations => {}, port => _new_port(), streams => 0 }, __PACKAGE__;
 }
 
 signature_for can_read => ( method => 1, positional => [PositiveOrZeroNum], returns => Undef );
@@ -88,14 +89,28 @@ sub _launch_task ( $self, $task, $relay ) {
     my $path   = join q{;}, map { File::Spec::Win32->rel2abs( $_, $cwd ) } $cwd, split /;/, $search;
     my ( $owner, $witness ) =
       $task->{observation} ? Test::Mutation::Witness::native_handle( $task->{observation}{directory} ) : ( undef, 0 );
-    return [
-        _launch(
-            $self->{port}, _wide($program), _wide($path),
-            _wide( command_line( \@command ) ),
-            _wide( $block . "\0" ),
-            _wide($cwd), $witness, $relay
-        )
-    ];
+    my ( $process, $code ) = _launch(
+        $self->{port}, _wide($program), _wide($path),
+        _wide( command_line( \@command ) ),
+        _wide( $block . "\0" ),
+        _wide($cwd), $witness, $relay, undef
+    );
+
+    if ($owner) {
+        if ($process) { $self->{observations}{ Scalar::Util::refaddr($process) } = $owner }
+        else          { Test::Mutation::Witness::release_native_handle($owner) }
+    }
+    return [ $process, $code ];
+}
+
+signature_for release_observation => ( method => InstanceOf [__PACKAGE__], positional => [Ref], returns => Undef );
+
+sub release_observation ( $self, $process ) {
+    my $address = Scalar::Util::refaddr($process);
+    my $owner   = $self->{observations}{$address};
+    Test::Mutation::Witness::release_native_handle($owner) if $owner;
+    delete $self->{observations}{$address};
+    return;
 }
 
 sub _wide ($text) {
@@ -157,5 +172,9 @@ The pool reads the completed operations from each process.
 =head2 count
 
 Returns the number of open streams plus the completion port.
+
+=head2 release_observation
+
+Releases the inherited directory handle after its native job and captured streams finish.
 
 =cut

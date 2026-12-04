@@ -36,29 +36,31 @@ run = "prove -l xt/perl-files.t"
 
 [tasks.test]
 description = "Run the unit, assumption, and contract tests, and the fast subset of the mutant quality harness"
-run = "prove -lr t/unit t/assumptions t/contract t/discovery"
+run = "sh xt/bin/run-in-private-container prove -lr t/unit t/assumptions t/contract t/discovery"
 
 [tasks.test-shim]
 description = "Run the shim tests"
-run = "prove -l t/shim"
+run = "sh xt/bin/run-in-private-container prove -l t/shim"
 
 [tasks.e2e]
 description = "Run the end-to-end tests"
-run = "prove -l t/e2e"
+run = "sh xt/bin/run-in-private-container prove -l t/e2e"
 
 [tasks.gate]
 description = "Run the structural gates over the library"
-run = "prove -l xt"
+depends = ["test", "test-shim", "discover-fast"]
+run = "sh xt/bin/run-in-private-container prove -l xt"
 
 [tasks.discover-fast]
 description = "Compare runs of the engine with independent oracles, each axis value once"
-# The files run side by side: each one works in scratch directories of its own.
-run = "prove -l -j4 xt/discovery"
+# Each file owns the campaign resources until its engine deadline has finished.
+depends = ["test"]
+run = "sh xt/bin/run-in-private-container prove -l xt/discovery"
 
 [tasks.discover]
 description = "Compare runs of the engine with independent oracles over every seed and every product of the axes"
 env = { DISCOVERY_TIER = "full" }
-run = "prove -l -j4 xt/discovery"
+run = "sh xt/bin/run-in-private-container prove -l -j4 xt/discovery"
 
 [tasks.mutation]
 description = "Measure the committed Test::Mutation source in a private Linux container"
@@ -112,6 +114,10 @@ run = [
 description = "Check the shard and scheduler proofs and their counterexamples with Lean"
 run = "sh xt/bin/check-measurement-proofs"
 
+[tasks.capture-isolation]
+description = "Verify owned process-group termination in a private PID namespace"
+run = "sh xt/bin/check-capture-isolation prove -l t/isolation"
+
 [tasks.record-release-check]
 description = "Run the local release gate and record its result on the candidate commit"
 run = "sh xt/bin/record-release-check"
@@ -144,7 +150,7 @@ run = '''
     fi
   }
   check_checkout
-  mise run check
+  TEST_MUTATION_REQUIRE=git,class,second-perl,processor-count,unprivileged,toolchain,linux-subreaper mise run check
   check_checkout
   mise run check-ci-interpreters
   check_checkout
@@ -152,7 +158,7 @@ run = '''
 
 [tasks.coverage]
 description = "Measure statement and branch coverage against the release floors"
-run = "perl xt/bin/measure-coverage"
+run = "sh xt/bin/run-in-private-container perl xt/bin/measure-coverage"
 
 [tasks.realworld]
 description = "Run the tool on real distributions inside a container and judge every record"
@@ -171,8 +177,12 @@ description = "Pack the distribution archive"
 run = ["perl Makefile.PL", "perl xt/bin/distribution-manifest", "make dist"]
 
 [tasks.verify-install]
-description = "Install the distribution archive in an empty prefix and confirm a repaired test gap"
+description = "Install the distribution archive natively in an empty prefix and confirm a repaired test gap"
 run = "prove -lv xt/install"
+
+[tasks.verify-install-linux]
+description = "Install the distribution archive in a private Linux container and confirm a repaired test gap"
+run = "sh xt/bin/run-in-private-container prove -lv xt/install"
 
 [tasks.audit]
 description = "Check the locked dependencies against the CPAN security advisories"
@@ -200,9 +210,24 @@ run = [
   "prove -l xt/release-publish",
 ]
 
+[tasks.campaign-architectures]
+description = "Build hosted gate tools on every supported container architecture"
+run = "sh xt/bin/check-campaign-architectures"
+
+[tasks.check-discovery-oracles]
+description = "Run the discovery oracle suite without the local component dependency"
+run = "sh xt/bin/run-in-private-container prove -l xt/discovery"
+
+[tasks.check-hosted-policy]
+description = "Run hosted policy checks without repeating the runtime or architecture matrices"
+depends = ["capture-isolation", "audit", "secrets", "test-release-tools"]
+run = "sh xt/bin/run-in-private-container prove -l xt"
+
 [tasks.check-components]
 description = "Run component tests, discovery, structural checks, and audits"
 depends = [
+  "campaign-architectures",
+  "capture-isolation",
   "test",
   "test-shim",
   "gate",
@@ -214,4 +239,4 @@ depends = [
 
 [tasks.check]
 description = "Run every fast gate"
-depends = ["check-components", "e2e"]
+run = ["mise run check-components", "mise run e2e"]

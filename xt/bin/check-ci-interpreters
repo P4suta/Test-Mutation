@@ -4,12 +4,21 @@ use CPAN::Meta::YAML ();
 use Cwd              ();
 use File::Temp       ();
 
+die "usage: $0 [driver|shim PERL_SERIES]\n" unless @ARGV == 0 || @ARGV == 2;
+my ( $selected_kind, $selected_version ) = @ARGV;
+if ( defined $selected_kind ) {
+    die "invalid interpreter kind: $selected_kind\n" unless $selected_kind eq 'driver' || $selected_kind eq 'shim';
+    die "invalid Perl series: $selected_version\n"   unless $selected_version =~ /\A5[.]\d+\z/;
+}
+
 my $jobs    = CPAN::Meta::YAML->read('.github/workflows/check.yml')->[0]{jobs};
 my $scratch = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
 my $bundle  = "$scratch/candidate.bundle";
 system( 'git', 'bundle', 'create', $bundle, 'HEAD' ) == 0 or die "bundle the candidate commit\n";
 
+my $selected_cases = 0;
 for my $kind (qw(driver shim)) {
+    next if defined $selected_kind && $kind ne $selected_kind;
     my $job    = $jobs->{$kind};
     my $matrix = $job->{strategy}{matrix};
     my $step   = $job->{steps}[-1];
@@ -18,11 +27,14 @@ for my $kind (qw(driver shim)) {
       ? $matrix->{include}->@*
       : map { +{ perl => $_, 'require' => $step->{env}{TEST_MUTATION_REQUIRE} } } $matrix->{perl}->@*;
     die "no $kind interpreters in check.yml\n" unless @cases;
-    my @command = split q{ }, $step->{run};
+    my @command = split q{ }, $step->{env}{CHECK_COMMAND} || $step->{run};
     die "expected a prove invocation for $kind\n" unless grep { $_ eq 'prove' } @command;
+
     for my $case (@cases) {
         my $version = $case->{perl};
         die "invalid Perl series: $version\n" unless $version =~ /\A5[.]\d+\z/;
+        next if defined $selected_version && $version ne $selected_version;
+        $selected_cases++;
         my $base = 'perl' . ( $version =~ s/[.]//gr );
         say "Checking the $kind on Perl $version";
         open my $build, q{-|}, 'docker', 'build', '--quiet', '--platform', 'linux/amd64', '--target', "check-$kind",
@@ -45,6 +57,8 @@ for my $kind (qw(driver shim)) {
             '--mount',
             "type=bind,source=$bundle,target=/candidate.bundle,readonly",
             '--env',
+            'TEST_MUTATION_CAPTURE_ISOLATED=1',
+            '--env',
             "TEST_MUTATION_REQUIRE=$case->{require}",
             $image,
             @command
@@ -52,3 +66,4 @@ for my $kind (qw(driver shim)) {
           or die "the $kind tests failed on Perl $version\n";
     }
 }
+die "the selected interpreter is absent from check.yml\n" if defined $selected_kind && !$selected_cases;

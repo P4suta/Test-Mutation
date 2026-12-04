@@ -1,6 +1,7 @@
 use v5.36;
 use Test2::V0;
 use Config            qw(%Config);
+use Encode            ();
 use File::Spec::Win32 ();
 use File::Temp        ();
 use lib 't/lib';
@@ -70,6 +71,17 @@ subtest 'a Windows project keeps its full native name when resolving work paths'
       'a relative work path remains inside the named project';
 };
 
+subtest 'a Windows trace package survives native path decoding' => sub {
+    my $characters = "C:/caf\N{LATIN SMALL LETTER E WITH ACUTE}/work";
+    my $native     = Encode::encode( 'cp1252', $characters );
+    no warnings qw(once redefine);    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+    local $^O              = 'MSWin32';
+    local $INC{'Win32.pm'} = __FILE__;
+    local *Win32::GetACP   = sub { return 1252 };
+    is Test::Mutation::Witness::trace_package($native), Test::Mutation::Witness::trace_package($characters),
+      'the generated resolver keeps one identity before and after a Windows process boundary';
+};
+
 subtest 'generated Windows probes load the same private path module' => sub {
     my $workspace = Test::Mutation::Workspace::acquire($root);
     my $run       = { workspace => $workspace };
@@ -135,6 +147,32 @@ PERL
     my $native = pack( 'H*', '835c' );
     is [ split /\n/, $result->{stdout} ], [ "C:/source/$native.pm", "C:/source/$native.pm", $helper ],
       'both probes preserve the filename and load the exact workspace file';
+};
+
+subtest 'the standalone trace keeps its package with CRLF source' => sub {
+    my $served = project();
+    my $source = Test::Mutation::Source::read_bytes('lib/Test/Mutation/Shim.pm');
+    $source =~ s/\r?\n/\r\n/g;
+    write_file( "$served/Test/Mutation/Shim.pm", $source );
+    my $workspace = Test::Mutation::Workspace::acquire($root);
+    my $run       = { workspace => $workspace };
+    {
+        local @INC = ( $served, @INC );
+        Test::Mutation::Runner::_prepare_work($run);
+    }
+    my $package = Test::Mutation::Witness::trace_package( $run->{work} );
+    like Test::Mutation::Source::read_bytes("$run->{work}/trace.pl"), qr/^package \Q$package\E;\r?$/m,
+      'the standalone resolver declares its path-bound package';
+    ok $workspace->release(0), 'the workspace is releasable after generating the trace';
+};
+
+subtest 'standalone shim text rejects a missing generated package' => sub {
+    my $lived = eval {
+        Test::Mutation::Runner::_standalone_shim_text( "package Other;\n1;\n", 'Test::Mutation::Trace', 1 );
+        1;
+    };
+    ok !$lived, 'a malformed generated shim stops standalone preparation';
+    like $@, qr/cannot prepare the shim for generation 1/, 'the failure identifies the unprepared generation';
 };
 
 subtest 'compilation retains the selected interpreter, file and working tree' => sub {

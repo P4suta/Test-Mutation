@@ -48,6 +48,7 @@ subtest 'the release call verifies the selected source without a publication cre
     like $gate->{if}, qr{github[.]ref_protected},            'publication requires branch protection';
     is $job->{needs},       'verify', 'the publishing job depends on all candidate checks';
     is $job->{environment}, 'cpan',   'only the publisher receives the publication environment';
+    cmp_ok $job->{'timeout-minutes'}, '>=', 120, 'the publisher can wait for the CPAN Index';
 };
 
 subtest 'publication rejects a mismatched source or distribution artifact' => sub {
@@ -85,7 +86,10 @@ subtest 'only a newly reserved submission can send the Perl archive' => sub {
       'only preflight and submission receive the upload token';
     is $steps{credential}{with}{ 'inject-env-vars' }, 'false',
       'the secret provider does not export tokens into later steps';
-    like $steps{reconcile}{run}, qr/pause reconcile/, 'recovery checks the public bytes';
+    like $steps{reconcile}{run},  qr/pause reconcile/, 'recovery checks the public bytes';
+    like $steps{reconcile}{name}, qr/CPAN Index/,      'recovery waits for the main package index';
+    like $steps{reconcile}{run}, qr/attempt<=90.*?sleep 60/s,
+      'the read-only reconciliation allows the index ninety minutes to converge';
     like $steps{finish}{run}, qr/draft finish/,
       'the release controller rechecks the registry before making the release public';
 };

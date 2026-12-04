@@ -2,7 +2,8 @@ use v5.36;
 use Test2::V0;
 use Cwd        ();
 use File::Temp ();
-use lib 't/e2e/lib';
+use lib 't/e2e/lib', 't/lib';
+use BoundedCommandCapture        qw(capture_command);
 use Fixture                      qw(ran with_driver_shims write_file);
 use Test::Mutation::Report::Json ();
 use Test::Mutation::Source       ();
@@ -12,6 +13,8 @@ my $project = "$scratch/project";
 my $script  = Cwd::abs_path('xt/bin') . '/confirm-self-measurement';
 my $report  = "$project/mutation-report/mutation.json";
 my $last_log;
+my $OUTPUT_LIMIT = 4 * 1024 * 1024;
+my $TIMEOUT      = 300;
 
 sub result () {
     return Test::Mutation::Report::Json::parse( Test::Mutation::Source::read_bytes($report) );
@@ -23,19 +26,25 @@ sub addition ($measurement) {
 }
 
 sub confirm (@hints) {
-    my $child = open my $output, q{-|};
-    die "start the measurement: $!" unless defined $child;
-    if ( !$child ) {
-        chdir $project or die "enter $project: $!";
-        open STDERR, '>&', \*STDOUT or die "capture the measurement diagnostic: $!";
-        with_driver_shims(
-            sub (@switches) { exec {$^X} $^X, @switches, $script, @hints or die "run the measurement: $!" } );
-    }
-    $last_log = do { local $/ = undef; readline $output };
-    close $output;
-    my $status = $?;
-    die "the measurement ended on a signal: $status" if $status & 127;
-    return $status >> 8;
+    my $result = with_driver_shims(
+        sub (@switches) {
+            return capture_command(
+                command      => [ $^X, @switches, $script, @hints ],
+                cwd          => $project,
+                environment  => {%ENV},
+                output_limit => $OUTPUT_LIMIT,
+                timeout      => $TIMEOUT,
+            );
+        }
+    );
+    my @failures;
+    push @failures, "signal $result->{signal}" if $result->{signal};
+    push @failures, 'output limit'             if $result->{overflowed};
+    push @failures, 'time limit'               if $result->{timed_out};
+    push @failures, map { "cleanup: $_" } $result->{cleanup_errors}->@*;
+    die 'the measurement escaped containment: ' . join( ', ', @failures ) . "\n" if @failures;
+    $last_log = $result->{stdout} . $result->{stderr};
+    return $result->{exit};
 }
 
 write_file( "$project/mutation.toml", "jobs = 1\n" );

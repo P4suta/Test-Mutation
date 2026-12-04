@@ -20,8 +20,15 @@ fn execute(command: &mut Command, input: &[u8]) -> Result<Output> {
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("Cannot start {executable}: {e}"))?;
-    let write = child.stdin.take().unwrap().write_all(input);
-    let output = child.wait_with_output().map_err(|e| e.to_string())?;
+    let mut stdin = child.stdin.take().unwrap();
+    let (output, write) = std::thread::scope(|scope| {
+        let writer = scope.spawn(move || stdin.write_all(input));
+        let output = child.wait_with_output().map_err(|e| e.to_string())?;
+        let write = writer
+            .join()
+            .map_err(|_| format!("Cannot write to {executable}: writer panicked"))?;
+        Ok::<_, String>((output, write))
+    })?;
     if !output.status.success() {
         return Err(format!("{executable} failed ({})", output.status));
     }
@@ -46,6 +53,7 @@ fn sha256(bytes: &[u8]) -> Result<String> {
 
 struct Archive {
     filename: String,
+    version: String,
     digest: String,
     bytes: Vec<u8>,
 }
@@ -79,6 +87,7 @@ impl Archive {
         }
         Ok(Self {
             filename: filename.to_owned(),
+            version: version.to_owned(),
             digest,
             bytes,
         })
@@ -141,14 +150,15 @@ fn request(protocol: &str, url: &str) -> Result<Response> {
 
 enum Outcome {
     Complete(String),
-    Missing,
+    MissingArchive,
+    MissingIndex,
 }
 
-fn reconcile(cpan: &str, protocol: &str, archive: &Archive) -> Result<Outcome> {
+fn reconcile_archive(cpan: &str, protocol: &str, archive: &Archive) -> Result<Outcome> {
     let url = format!("{cpan}/authors/id/Y/YA/YASUNOBU/{}", archive.filename);
     let response = request(protocol, &url)?;
     match response.status {
-        404 => Ok(Outcome::Missing),
+        404 => Ok(Outcome::MissingArchive),
         200 if response.body.len() == archive.bytes.len()
             && sha256(&response.body)? == archive.digest =>
         {
@@ -161,6 +171,82 @@ fn reconcile(cpan: &str, protocol: &str, archive: &Archive) -> Result<Outcome> {
             "Published archive at {url} differs from the candidate"
         )),
         status => Err(format!("Archive lookup returned HTTP {status}")),
+    }
+}
+
+fn package_index_matches(bytes: &[u8], archive: &Archive) -> Result<bool> {
+    let unpacked = execute(
+        tool("/usr/bin/gzip").args(["--decompress", "--stdout"]),
+        bytes,
+    )?;
+    let text = std::str::from_utf8(&unpacked.stdout)
+        .map_err(|_| "The main package index is not UTF-8".to_owned())?;
+    let mut lines = text.lines();
+    let mut header = Vec::new();
+    let mut separated = false;
+    for line in lines.by_ref() {
+        if line.trim().is_empty() {
+            separated = true;
+            break;
+        }
+        header.push(line);
+    }
+    let field_is = |name: &str, value: &str| {
+        header.iter().any(|line| {
+            line.split_once(':')
+                .is_some_and(|(key, actual)| key == name && actual.trim() == value)
+        })
+    };
+    if !separated
+        || !field_is("File", "02packages.details.txt")
+        || !field_is("Columns", "package name, version, path")
+    {
+        return Err("The main package index has an invalid header".into());
+    }
+    let mut main_package = None;
+    for line in lines.filter(|line| !line.trim().is_empty()) {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        if fields.len() != 3 {
+            return Err("The main package index has an invalid package row".into());
+        }
+        if fields[0] == "Test::Mutation" {
+            if main_package.replace((fields[1], fields[2])).is_some() {
+                return Err("The main package index contains duplicate package rows".into());
+            }
+        }
+    }
+    let expected_path = format!("Y/YA/YASUNOBU/{}", archive.filename);
+    Ok(matches!(
+        main_package,
+        Some((version, path)) if version == archive.version && path == expected_path
+    ))
+}
+
+fn reconcile_main_package_index(cpan: &str, protocol: &str, archive: &Archive) -> Result<Outcome> {
+    let url = format!("{cpan}/modules/02packages.details.txt.gz");
+    let response = request(protocol, &url)?;
+    match response.status {
+        404 => Ok(Outcome::MissingIndex),
+        200 if package_index_matches(&response.body, archive)? => Ok(Outcome::Complete(format!(
+            "Verified Test::Mutation {} in 02packages.details.txt",
+            archive.version
+        ))),
+        200 => Ok(Outcome::MissingIndex),
+        status => Err(format!("Main package index lookup returned HTTP {status}")),
+    }
+}
+
+fn reconcile(cpan: &str, protocol: &str, archive: &Archive) -> Result<Outcome> {
+    match reconcile_archive(cpan, protocol, archive)? {
+        Outcome::Complete(archive_message) => {
+            match reconcile_main_package_index(cpan, protocol, archive)? {
+                Outcome::Complete(package_message) => Ok(Outcome::Complete(format!(
+                    "{archive_message}. {package_message}"
+                ))),
+                outcome => Ok(outcome),
+            }
+        }
+        outcome => Ok(outcome),
     }
 }
 
@@ -235,8 +321,13 @@ pub(crate) fn run(pause: &str, cpan: &str, metacpan: &str, protocol: &str) -> Ex
         }),
         [command, path, digest] if command == "reconcile" || command == "publish" => {
             Archive::read(path, digest).and_then(|archive| {
-                match (command.as_str(), reconcile(cpan, protocol, &archive)?) {
-                    ("publish", Outcome::Missing) => submit(pause, metacpan, protocol, &archive),
+                match (
+                    command.as_str(),
+                    reconcile(cpan, protocol, &archive)?,
+                ) {
+                    ("publish", Outcome::MissingArchive) => {
+                        submit(pause, metacpan, protocol, &archive)
+                    }
                     (_, outcome) => Ok(outcome),
                 }
             })
@@ -248,8 +339,12 @@ pub(crate) fn run(pause: &str, cpan: &str, metacpan: &str, protocol: &str) -> Ex
             println!("{message}");
             ExitCode::SUCCESS
         }
-        Ok(Outcome::Missing) => {
+        Ok(Outcome::MissingArchive) => {
             eprintln!("The author archive is not visible on CPAN");
+            ExitCode::from(3)
+        }
+        Ok(Outcome::MissingIndex) => {
+            eprintln!("The main package is not indexed on CPAN");
             ExitCode::from(3)
         }
         Err(error) => {

@@ -3,14 +3,19 @@ use v5.36;
 use Digest::SHA            ();
 use Encode                 ();
 use Fcntl                  ();
+use Hash::Util::FieldHash  qw(fieldhash);
 use POSIX                  ();
-use Types::Standard        qw(FileHandle Int Maybe Str StrMatch Tuple);
+use Types::Standard        qw(FileHandle Int Maybe Str StrMatch Tuple Undef);
 use Types::Common::Numeric qw(PositiveOrZeroInt PositiveInt);
 use Type::Params           qw(signature_for);
 use Test::Mutation::Error;
 use Test::Mutation::Tree;
+use Test::Mutation::Witness::MarkerLease;
 
 our $VERSION = '0.001';
+
+fieldhash my %HANDLE_LEASE;
+my %MARKER_OWNERS;
 
 signature_for insert =>
   ( positional => [ Str, PositiveOrZeroInt, PositiveInt, PositiveOrZeroInt, Str, PositiveInt ], returns => Str );
@@ -35,6 +40,14 @@ sub insert ( $text, $offset, $generation, $index, $records, $descriptor ) {
 
 sub _path_bytes ($path) {
     return utf8::is_utf8($path) ? Encode::encode_utf8($path) : $path;
+}
+
+sub _identity_bytes ($path) {
+    if ( $^O eq 'MSWin32' ) {
+        require Test::Mutation::Windows::Path;
+        $path = Test::Mutation::Windows::Path::characters($path);
+    }
+    return _path_bytes($path);
 }
 
 sub _literal ($path) {
@@ -156,7 +169,7 @@ sub trace ($arg) {
 signature_for trace_package => ( positional => [Str], returns => Str );
 
 sub trace_package ($work) {
-    return 'Test::Mutation::Shim::Trace_' . Digest::SHA::sha256_hex( _path_bytes($work) );
+    return 'Test::Mutation::Shim::Trace_' . Digest::SHA::sha256_hex( _identity_bytes($work) );
 }
 
 signature_for reserve => ( positional => [Str], returns => FileHandle );
@@ -221,12 +234,35 @@ sub native_handle ($directory) {
     my $inherit = Win32API::File::HANDLE_FLAG_INHERIT();
     Win32API::File::SetHandleInformation( $native, $inherit, $inherit )
       or Test::Mutation::Error::raise( 'test-streams-unset', reason => "$^E" );
-    my $work = Test::Mutation::Tree::parent( Test::Mutation::Tree::parent($directory) );
-    my $hint = "$work/records/handle-$native";
-    sysopen my $marker, $hint, Fcntl::O_WRONLY() | Fcntl::O_CREAT(), oct '600'
+    my @identity = stat $handle;
+    Test::Mutation::Error::raise( 'test-streams-unset', reason => 'the directory handle has no stable identity' )
+      unless @identity && $identity[1];
+    my $published = join '-', @identity[ 0, 1 ];
+    my $work      = Test::Mutation::Tree::parent( Test::Mutation::Tree::parent($directory) );
+    my $hint      = "$work/records/handle-$native";
+    my $lease;
+    sysopen my $marker, $hint, Fcntl::O_WRONLY() | Fcntl::O_CREAT() | Fcntl::O_TRUNC(), oct '600'
       or Test::Mutation::Error::raise( 'file-unwritable', path => $hint, reason => "$!" );
+    $lease = Test::Mutation::Witness::MarkerLease->new( path => $hint, owners => \%MARKER_OWNERS );
+    my $written = syswrite $marker, $published, length $published;
+    Test::Mutation::Error::raise(
+        'file-unwritable',
+        path   => $hint,
+        reason => defined $written ? "wrote $written of " . length($published) . ' bytes' : "$!"
+    ) unless defined $written && $written == length $published;
     close $marker or Test::Mutation::Error::raise( 'file-unclosable', path => $hint, reason => "$!" );
+    $HANDLE_LEASE{$handle} = $lease;
     return wantarray ? ( $handle, $native ) : $handle;
+}
+
+signature_for release_native_handle => ( positional => [FileHandle], returns => Undef );
+
+sub release_native_handle ($handle) {
+    my $lease = $HANDLE_LEASE{$handle};
+    return unless $lease;
+    $lease->release;
+    delete $HANDLE_LEASE{$handle};
+    return;
 }
 
 1;
@@ -269,7 +305,12 @@ A descendant that clears its environment can still identify its test by the devi
 =head2 native_handle
 
 Opens the directory of a Windows test and returns its Perl filehandle and inheritable native handle.
-The pool passes the native handle to the new process and keeps the Perl filehandle until process creation completes.
+The pool passes the native handle to the new process and keeps the Perl filehandle until the native job and its descendants complete.
 A scalar caller receives the Perl filehandle.
+
+=head2 release_native_handle
+
+Invalidates the marker before releasing its native directory handle.
+An unsuccessful removal leaves the marker owned for a checked retry.
 
 =cut

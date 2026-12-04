@@ -2,6 +2,7 @@ package World;
 use v5.36;
 use Cwd        ();
 use File::Spec ();
+use BoundedOutput;
 use Test::Mutation::CLI;
 
 my $PROCESSORS = 4;
@@ -28,10 +29,11 @@ sub facts (%fact) {
 # One observation of a command line: the plan, and what the command prints and returns when it runs.
 # `run` names the plans that the observation carries out: every plan, or the ones that start no analysis and no test.
 sub observe ( $argv, %fact ) {
-    my $run = delete $fact{run} || 'all';
-    my ( $out, $err ) = ( q{}, q{} );
-    open my $out_handle, '>:encoding(UTF-8)', \$out or die "out: $!";
-    open my $err_handle, '>:encoding(UTF-8)', \$err or die "err: $!";
+    my $run     = delete $fact{run} || 'all';
+    my $capture = BoundedOutput->new( limit => 4_194_304 );
+    my ( $out_handle, $err_handle ) = $capture->handles;
+    binmode $out_handle, ':encoding(UTF-8)' or die "out: $!";
+    binmode $err_handle, ':encoding(UTF-8)' or die "err: $!";
     my $world = { facts(%fact), out => $out_handle, err => $err_handle };
     my ( @warnings, $exit );
     local $SIG{__WARN__} = sub ($text) { push @warnings, $text };
@@ -50,8 +52,8 @@ sub observe ( $argv, %fact ) {
         plan     => $plan,
         died     => $died,
         exit     => $exit,
-        stdout   => $out,
-        stderr   => $err,
+        stdout   => $capture->stdout,
+        stderr   => $capture->stderr,
         warnings => \@warnings,
     };
 }

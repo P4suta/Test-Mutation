@@ -7,10 +7,21 @@ use TOML::Tiny       ();
 use lib 't/lib', 't/e2e/lib';
 use Fixture qw(write_file);
 use Gate;
+use Library;
 use Test::Mutation::Source ();
 
-my $workflow = CPAN::Meta::YAML->read('.github/workflows/check.yml')->[0];
-my $windows  = $workflow->{jobs}{windows} || {};
+my $workflow    = CPAN::Meta::YAML->read('.github/workflows/check.yml')->[0];
+my $gate        = $workflow->{jobs}{gate} || {};
+my @gate_steps  = @{ $gate->{steps} || [] };
+my ($fast_gate) = grep { ( $_->{name} || q{} ) eq 'fast gate' } $gate->{strategy}{matrix}{include}->@*;
+is $fast_gate->{task}, 'check-hosted-policy',
+  'the hosted fast gate leaves runtime and architecture matrices to their dedicated checks';
+my ($discovery_gate) = grep { ( $_->{name} || q{} ) eq 'discovery oracles' } $gate->{strategy}{matrix}{include}->@*;
+is $discovery_gate->{task}, 'check-discovery-oracles', 'the discovery oracles have an independent hosted time budget';
+my ($qemu) = grep { ( $_->{uses} || q{} ) =~ m{\Adocker/setup-qemu-action@[0-9a-f]{40}\z} } @gate_steps;
+ok !defined $qemu, 'the hosted fast gate does not repeat the local architecture matrix';
+
+my $windows = $workflow->{jobs}{windows} || {};
 is $windows->{'runs-on'}, 'windows-2025', 'the installed Windows driver runs on a native host';
 my @windows_steps = @{ $windows->{steps} || [] };
 ok scalar( grep { ( $_->{with}{distribution} || q{} ) eq 'strawberry' } @windows_steps ),
@@ -18,11 +29,32 @@ ok scalar( grep { ( $_->{with}{distribution} || q{} ) eq 'strawberry' } @windows
 my $smoke = join "\n", map { $_->{run} || q{} } @windows_steps;
 like $smoke, qr/\bgmake install\b/,                      'the Windows smoke installs its compiled driver';
 like $smoke, qr{\bperl xt/bin/check-installed-driver\b}, 'the installed command and API run the consumer example';
+like $smoke, qr/\bgmake test TEST_FILES=/,               'the Windows smoke runs focused source tests';
+
+my @native = grep {
+    Test::Mutation::Source::read_bytes($_) =~ /Capability::(?:need|has)\(\s*(?:'windows-native'|"windows-native")/
+} Library::tests('t')->@*;
+Gate::checked( 'native Windows tests', scalar @native, at_least => 1 );
+for my $test ( @native,
+    qw(t/unit/bounded-windows-process-policy.t t/unit/bounded-command-capture.t t/shim/harness.t t/shim/load-state.t) )
+{
+    like $smoke, qr/\Q$test\E/, "the Windows smoke includes $test";
+}
 my $tasks = TOML::Tiny::from_toml( Test::Mutation::Source::read_bytes('mise.toml') )->{tasks};
 is $tasks->{'check-ci-interpreters'}{run}, 'perl xt/bin/check-ci-interpreters',
   'the interpreter checks are available locally';
 ok scalar( grep { $_ eq 'mise run check-ci-interpreters' } $tasks->{'release-compatibility'}{run}->@* ),
   'recording a release includes the interpreter matrix';
+
+my $driver            = $workflow->{jobs}{driver} || {};
+my $driver_step       = $driver->{steps}[-1]      || {};
+my ($driver_checkout) = grep { ( $_->{uses} || q{} ) =~ m{\Aactions/checkout@} } $driver->{steps}->@*;
+is $driver_checkout->{with}{'fetch-depth'}, 0, 'the hosted driver bundle includes every commit object';
+is $driver_step->{run}, 'perl xt/bin/check-ci-interpreters driver "$CHECK_PERL"',
+  'the hosted driver uses the isolated interpreter runner';
+is $driver_step->{env}{CHECK_COMMAND},
+  'perl -S prove -lr -j2 t/unit t/shim t/assumptions t/contract t/discovery t/e2e',
+  'the hosted driver supplies the command that runs inside the private PID namespace';
 
 my $scratch = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
 my $docker  = write_file( "$scratch/docker", <<'SH' );
@@ -58,11 +90,21 @@ for my $case (@cases) {
     ok scalar( grep { $_ eq "check-$kind" } @$build ),      'select the driver or shim dependencies';
     is $run->[0], 'run', 'execute the built image';
     ok scalar( grep { $_ eq '--init' } @$run ), 'reap orphaned test processes as a hosted runner does';
-    ok scalar( grep { $_ eq "TEST_MUTATION_REQUIRE=$require" } @$run ), 'require every hosted capability';
-    my $script    = $workflow->{jobs}{$kind}{steps}[-1]{run};
+    ok scalar( grep { $_ eq 'TEST_MUTATION_CAPTURE_ISOLATED=1' } @$run ), 'declare the private PID namespace';
+    ok scalar( grep { $_ eq "TEST_MUTATION_REQUIRE=$require" } @$run ),   'require every hosted capability';
+    my $step      = $workflow->{jobs}{$kind}{steps}[-1];
+    my $script    = $step->{env}{CHECK_COMMAND} || $step->{run};
     my @arguments = split q{ }, $script;
     is [ @$run[ -@arguments .. -1 ] ], \@arguments, 'run the hosted test command';
 }
+write_file( $ENV{CHECK_LOG}, q{} );
+is system( $^X, 'xt/bin/check-ci-interpreters', 'driver', '5.42' ), 0,
+  'one hosted interpreter can use the same isolated runner';
+my @selected = map { [ split /\t/ ] } split /\n/, Test::Mutation::Source::read_bytes( $ENV{CHECK_LOG} );
+is scalar @selected, 2, 'the filtered runner builds and runs only the selected interpreter';
+ok scalar( grep { $_ eq 'CHECK_PERL=perl542' } $selected[0]->@* ), 'the filtered runner builds the selected Perl';
+ok scalar( grep { $_ eq 'TEST_MUTATION_CAPTURE_ISOLATED=1' } $selected[1]->@* ),
+  'the filtered runner declares the private PID namespace';
 subtest 'the matrix rejects a failing interpreter' => sub {
     local $ENV{CHECK_EXIT} = 9;
     write_file( $ENV{CHECK_LOG}, q{} );

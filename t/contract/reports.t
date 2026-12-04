@@ -82,7 +82,7 @@ subtest 'the report publisher stages files in their CP932 directory' => sub {
 };
 
 subtest 'the staging file opens beside a report in a CP932 directory' => sub {
-    my $root      = File::Temp::tempdir( 'mutation-report-XXXXXX', DIR => '.', CLEANUP => 1 );
+    my $root      = File::Temp::tempdir( 'mutation-report-XXXXXX', TMPDIR => 1, CLEANUP => 1 );
     my $name      = pack 'H*', 'c2835c';
     my $directory = "$root/$name";
     mkdir $directory or die "create report directory: $!";

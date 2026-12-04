@@ -1,9 +1,25 @@
 #!perl
 use v5.36;
+use Cwd            ();
+use File::Basename ();
+use File::Spec     ();
 use lib 'lib', 't/lib', 'xt/lib';
 use ProofRules;
+use Test::Mutation::Source ();
 
-my %source = ProofRules::sources()->%*;
+my %source                     = ProofRules::sources()->%*;
+my $capture_source             = Test::Mutation::Source::read_bytes('t/lib/BoundedProcessCapture.pm');
+my $capture_tree_source        = Test::Mutation::Source::read_bytes('t/lib/BoundedLinuxProcessTree.pm');
+my $windows_capture_source     = Test::Mutation::Source::read_bytes('t/lib/BoundedWindowsProcessCapture.pm');
+my $windows_job_source         = Test::Mutation::Source::read_bytes('native/job.h');
+my $windows_xs_source          = Test::Mutation::Source::read_bytes('native/Mutation.xs.MSWin32');
+my $windows_report_source      = Test::Mutation::Source::read_bytes('native/report.xsi');
+my $script_directory           = File::Basename::dirname( Cwd::abs_path(__FILE__) );
+my $windows_baseline_directory = File::Spec->catdir( $script_directory, '..', 'proofs', 'baselines', 'native' );
+my $windows_xs_baseline =
+  Test::Mutation::Source::read_bytes( File::Spec->catfile( $windows_baseline_directory, 'Mutation.xs.MSWin32' ) );
+my $windows_report_baseline =
+  Test::Mutation::Source::read_bytes( File::Spec->catfile( $windows_baseline_directory, 'report.xsi' ) );
 die "usage: measurement-proof-rules DIRECTORY\n" unless @ARGV == 1 && -d $ARGV[0];
 
 sub write_rules ( $name, $source ) {
@@ -14,10 +30,104 @@ sub write_rules ( $name, $source ) {
     return;
 }
 
+sub write_capture_rules ( $name, $source, $tree = $capture_tree_source ) {
+    my $rules = ProofRules::capture_lean( $source, $tree );
+    open my $output, '>:encoding(UTF-8)', "$ARGV[0]/$name.lean" or die "create $name: $!";
+    print {$output} $rules or die "write $name: $!";
+    close $output          or die "close $name: $!";
+    return;
+}
+
+sub write_windows_capture_rules (
+    $name, $capture,
+    $job    = $windows_job_source,
+    $xs     = $windows_xs_source,
+    $report = $windows_report_source
+  )
+{
+    my $rules =
+      ProofRules::windows_capture_lean( $capture, $job, $xs, $report, $windows_xs_baseline, $windows_report_baseline,
+        $source{Witness}, $source{'Witness/MarkerLease'},
+        $source{'Pool/Windows'}, $source{Pool}, $source{Shim} );
+    open my $output, '>:encoding(UTF-8)', "$ARGV[0]/$name.lean" or die "create $name: $!";
+    print {$output} $rules or die "write $name: $!";
+    close $output          or die "close $name: $!";
+    return;
+}
+
+sub write_cache_rules ( $name, $store, $runner ) {
+    my $rules = ProofRules::cache_verification_lean( $store, $runner );
+    open my $output, '>:encoding(UTF-8)', "$ARGV[0]/$name.lean" or die "create $name: $!";
+    print {$output} $rules or die "write $name: $!";
+    close $output          or die "close $name: $!";
+    return;
+}
+
+sub altered_capture ( $name, $before, $after, $scope = undef ) {
+    return ProofRules::replace_in_perl_subroutine( $capture_source, $scope, $before, $after ) if defined $scope;
+    my $altered = $capture_source;
+    my $count   = $altered =~ s/\Q$before\E/$after/g;
+    die "expected one capture source change for $name" unless $count == 1;
+    return $altered;
+}
+
+sub altered_capture_tree ( $name, $before, $after ) {
+    my $altered = $capture_tree_source;
+    my $changed = $altered =~ s/\Q$before\E/$after/;
+    die "expected capture tree source change for $name" unless $changed;
+    return $altered;
+}
+
+sub altered_capture_tree_scope ( $name, $scope, $before, $after ) {
+    my $altered = $capture_tree_source;
+    my $start   = index $altered, "sub $scope {";
+    my $at      = index $altered, $before, $start;
+    die "expected scoped capture tree source change for $name" if $start < 0 || $at < 0;
+    substr $altered, $at, length($before), $after;
+    return $altered;
+}
+
+sub misplaced_capture_signal_rearm () {
+    my $altered       = $capture_source;
+    my $rearm         = 'delete $state->{requested_signal};';
+    my $request_start = index( $altered, 'sub _signal_requested {' );
+    my $rearm_at      = index $altered, $rearm, $request_start;
+    die 'expected signal rearm' if $request_start < 0 || $rearm_at < 0;
+    substr $altered, $rearm_at, length($rearm), q{};
+    my $undefined_return = "        return 0;\n    }";
+    my $return_at        = index $altered, $undefined_return, $request_start;
+    die 'expected undefined signal return' if $return_at < 0;
+    substr $altered, $return_at, length($undefined_return), "$undefined_return\n    $rearm";
+    return $altered;
+}
+
+sub altered_windows_source ( $name, $source, $before, $after ) {
+    my $altered = $source;
+    my $changed = $altered =~ s/\Q$before\E/$after/g;
+    die "expected one Windows source change for $name" unless $changed == 1;
+    return $altered;
+}
+
+sub altered_windows_scope ( $name, $source, $scope, $before, $after ) {
+    return index( $source, 'MODULE = ' ) >= 0
+      ? ProofRules::replace_in_xs_scope( $source, $scope, $before, $after )
+      : ProofRules::replace_in_native_function( $source, $scope, $before, $after );
+}
+
 write_rules( 'Rules', \%source );
 for my $case (
-    [ WrongShard      => 'Select',     '$_ % $parts ==',                    '$_ % $parts !=' ],
-    [ ExtraJob        => 'Runner',     'keys %unfinished >=',               'keys %unfinished >' ],
+    [ WrongShard            => 'Select',     '$_ % $parts ==',        '$_ % $parts !=' ],
+    [ ExtraJob              => 'Runner',     'keys %unfinished >=',   'keys %unfinished >' ],
+    [ BlockingReadinessRead => 'Pool/Posix', '_nonblocking($handle)', 'defined fileno($handle)' ],
+    [
+        UnboundedLostWakeObservation => 'Pool/Posix',
+        '$events->can_read($CHILD_OBSERVATION_INTERVAL)', '$events->can_read'
+    ],
+    [
+        PrecedingUnboundedLostWakeObservation => 'Pool/Posix',
+        '$events->can_read($CHILD_OBSERVATION_INTERVAL)',
+        '$events->can_read(); $events->can_read($CHILD_OBSERVATION_INTERVAL)'
+    ],
     [ ReservedPid     => 'Types',      'IntRange [ 2,',                     'IntRange [ 1,' ],
     [ ForeignGroup    => 'Pool/Posix', 'getpgrp(0) == $pid',                'getpgrp(0) != $pid' ],
     [ ForeignSession  => 'Pool/Posix', '$session == $$',                    '$session != $$' ],
@@ -36,4 +146,1120 @@ for my $case (
     my $count   = $altered{$module} =~ s/\Q$before\E/$after/g;
     die "expected one source change for $name in $module" unless $count == 1;
     write_rules( $name, \%altered );
+}
+
+write_cache_rules( 'CacheVerificationRules', @source{qw(Store Runner)} );
+for my $case (
+    [
+        UnboundedRotationSequence => 'Store',
+        'my $offset = ( ( ( $sequence - 1 ) % $count ) * $take ) % $count;',
+        'my $offset = ( ( $sequence - 1 ) * $take ) % $count;'
+    ],
+    [ GenerationWithoutOriginals => 'Store', 'qw(verdict original)', 'qw(verdict)' ],
+    [
+        SplitVerificationSnapshot => 'Store',
+        "records => _stored( \$db, 'verdict', \$ids )", 'records => load( $path, $ids )'
+    ],
+    [
+        CrossGenerationVerificationBegin => 'Store',
+        '$generation ne $expected_generation', '$generation eq $expected_generation'
+    ],
+    [
+        DeferredVerificationTransaction => 'Store',
+        'sqlite_use_immediate_transaction => 1,', 'sqlite_use_immediate_transaction => 0,'
+    ],
+    [
+        ReplayAcrossGeneration => 'Store',
+        '$pending->{generation} eq $generation', '$pending->{generation} ne $generation'
+    ],
+    [
+        TokenWithoutGeneration => 'Store',
+        "Key::digest( 'cache verification token', \$inventory, \$generation, \$sequence )",
+        "Key::digest( 'cache verification token', \$inventory, \$sequence )"
+    ],
+    [
+        AgreementWithoutToken => 'Store',
+        '$state->{pending}{token} ne $verification->{token}', '$state->{pending}{token} eq $verification->{token}'
+    ],
+    [
+        MismatchAcrossGeneration => 'Store',
+        '_cache_generation($db) ne $verification->{generation}',
+        '_cache_generation($db) eq $verification->{generation}'
+    ],
+    [
+        SplitMismatchInvalidation => 'Store',
+        '_update( $db, {}, [], {}, { build => [], tests => {}, reset => 1 } );',
+        '_update( $db, {}, undef, {}, undef );'
+    ],
+    [ FailedRollbackRetainsWrites => 'Store', '$db->rollback', '$db->ping' ],
+    [
+        InterruptedCompletion => 'Runner',
+        'return $observations if $run->{interrupted};', 'return $observations if 0;'
+    ],
+    [ DuplicateObservationAccepted => 'Runner', '$valid = 0 if $seen{$id}++;', '$seen{$id}++;' ],
+    [ PartialAgreement             => 'Runner', '$valid && !keys %remaining',  '$valid || !keys %remaining' ],
+    [
+        DelayedPartialMismatch => 'Runner',
+        'if ( defined $changed_id ) {', 'if ( defined $changed_id && $outcome->{complete} ) {'
+    ],
+    [ IgnoredStaleSnapshotStart  => 'Runner', 'if ( !$verification ) {', 'if ($verification) {' ],
+    [ IgnoredAgreementCompletion => 'Runner', 'if ( !$completed ) {',    'if ($completed) {' ],
+    [
+        StaleCompletionKeepsCache => 'Runner',
+        '$run->{cache_mismatch} || $run->{cache_retry} || $interrupted',
+        '$run->{cache_mismatch} || $interrupted'
+    ],
+  )
+{
+    my ( $name, $module, $before, $after ) = @$case;
+    my ( $store, $runner ) = @source{qw(Store Runner)};
+    my $altered = $module eq 'Store' ? \$store : \$runner;
+    my $count   = $$altered =~ s/\Q$before\E/$after/g;
+    die "expected one cache source change for $name in $module" unless $count == 1;
+    write_cache_rules( $name, $store, $runner );
+}
+
+write_capture_rules( 'BoundedProcessCaptureRules', $capture_source );
+for my $case (
+    [
+        OverRetainedCaptureRead => 'length($chunk) < $state->{remaining}',
+        'length($chunk) > $state->{remaining}'
+    ],
+    [ GrowingCaptureBudget  => '$state->{remaining} -= $kept', '$state->{remaining} += $kept' ],
+    [ MissedCaptureOverflow => 'length($chunk) > $kept',       'length($chunk) < $kept' ],
+    [
+        RepeatedCaptureSignal =>
+          'return 0 if defined $state->{requested_signal} && $state->{requested_signal} eq $signal;',
+        'return 0 if 0;', '_signal_requested'
+    ],
+    [
+        UnrearmedCaptureSignal => 'delete $state->{requested_signal};',
+        '$state->{requested_signal} = $signal;', '_signal_requested'
+    ],
+    [ PositiveCaptureGroup => 'return -$pid;', 'return $pid;' ],
+    [
+        UnconfirmedCaptureGroup => '!$ready || $reaped',
+        '$ready || $reaped',
+        '_owned_group_target'
+    ],
+    [ ReapedCaptureGroup => '!$ready || $reaped', '!$ready || !$reaped', '_owned_group_target' ],
+    [
+        ObservedExitAsActiveCapture => 'return 1 if !$waited;',
+        'return 1 if $waited == $capture->{pid};', '_observe_child'
+    ],
+    [ StartupConfirmedChild   => '? _owned_group_target', '? _owned_child_target', '_startup_target' ],
+    [ StartupUnconfirmedGroup => ': _owned_child_target', ': _owned_group_target', '_startup_target' ],
+    [
+        UnreapedStartupFailure => 'my $waited = eval { _reap_until( $capture, $deadline ); 1 };',
+        'my $waited = 1;', '_abort_start'
+    ],
+    [
+        PrematureSupervisorObservation => 'return if $capture->{stopped};',
+        'return if $capture->{stopped}; return if !_observe_child($capture);', '_stop'
+    ],
+    [
+        MissingWorkerStatusStop => '$control->{complete}'
+          . "\n              "
+          . '->( $state->{worker_status}, $state->{descendant_cleanup_signals}, $state->{descendant_cleanup_retry} );',
+        '$state->{worker_status} = undef;', '_drain_handle'
+    ],
+    [
+        MissingWorkerStatusChannel => 'IO::Select->new( $output, $errors, $status )',
+        'IO::Select->new( $output, $errors )', '_drain'
+    ],
+    [
+        PrematureSupervisorReap => 'my $drained = eval {',
+        '$capture->{supervisor_status} = _wait_child( $capture->{pid} ); my $drained = eval {', '_finish'
+    ],
+    [
+        UnwaitedWorkerStatus => 'my $waited = waitpid $pid, POSIX::WNOHANG();',
+        'my $waited = $pid;', '_supervise_worker'
+    ],
+    [
+        ReleasedSupervisorToken => 'my $released = eval { _await_supervisor_release( $child->{stop} ); 1 };',
+        'my $released = 1;', '_become_supervisor'
+    ],
+    [
+        WallClockCaptureDeadline => 'Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() )',
+        'Time::HiRes::time()', '_now'
+    ],
+    [
+        UnboundedCaptureCleanup =>
+          '$control->{cleanup_deadline} = _now() + $CLEANUP_TIMEOUT if !defined $control->{cleanup_deadline};',
+        '$control->{cleanup_deadline} = undef if !defined $control->{cleanup_deadline};', '_begin_cleanup'
+    ],
+    [
+        UnboundedOwnershipHandshake => 'my @readable = $select->can_read($remaining);',
+        'my @readable = $select->can_read;', '_confirm_owned'
+    ],
+    [ BlockingCaptureReap => 'waitpid $pid, POSIX::WNOHANG()', 'waitpid $pid, 0', '_wait_child_until' ],
+    [
+        IndependentStartupReapDeadline => '_reap_until( $capture, $deadline )',
+        '_reap_until( $capture, _now() + $CLEANUP_TIMEOUT )', '_abort_start'
+    ],
+    [
+        IndependentFinishReapDeadline => '_reap_until( $capture, $cleanup_deadline )',
+        '_reap_until( $capture, _now() + $CLEANUP_TIMEOUT )', '_finish'
+    ],
+    [
+        IndependentActiveReapDeadline => '_reap_until( $capture, $deadline )',
+        '_reap_until( $capture, _now() + $CLEANUP_TIMEOUT )', '_cleanup_active'
+    ],
+    [
+        RegeneratedCapturePhaseDeadline => 'deadline   => $deadline,',
+        'deadline   => _now() + $arg->{timeout},', '_finish'
+    ],
+    [
+        ClosedControlAfterWorkerWait => 'return ( $?, $stopping );',
+        'close $stop; return ( $?, $stopping );', '_supervise_worker'
+    ],
+    [
+        ReleaseFlagInitiallyTrue => 'my $stopping       = 0;',
+        'my $stopping       = 1;', '_supervise_worker'
+    ],
+    [
+        ParentDirectWorkerSignal => '_write_record( $capture->{stop_writer}, $record )',
+        '$DELIVER->( $signal, $capture->{root_pid} )', '_signal_root'
+    ],
+    [
+        LatchedFailedStartupStop => '$capture->{stopped} = 1 if $sent || $! == Errno::ESRCH();',
+        '$capture->{stopped} = 1;', '_stop_starting'
+    ],
+    [
+        EarlyEintrReapRetry =>
+          "die \"wait for capture child: \$!\\n\" if \$waited < 0 && !\$interrupted;\n        my \$remaining = \$deadline - _now();\n        die \"capture cleanup deadline expired\\n\" if \$remaining <= 0;\n        next                                     if \$interrupted;",
+        "die \"wait for capture child: \$!\\n\" if \$waited < 0 && !\$interrupted;\n        next                                     if \$interrupted;\n        my \$remaining = \$deadline - _now();\n        die \"capture cleanup deadline expired\\n\" if \$remaining <= 0;",
+        '_wait_child_until'
+    ],
+    [
+        UnboundedStartupObservation => '_observe_child( $capture, $deadline )',
+        '_observe_child($capture)', '_startup_target'
+    ],
+    [
+        ReleasedWorkerBeforeOwnership => "_write_record( \$start_writer, 'G' )",
+        '1', '_start'
+    ],
+    [
+        MissingCaptureSubreaper => 'my $tree_owned = adopt_descendants();',
+        'my $tree_owned = 0;', '_become_supervisor'
+    ],
+    [
+        BypassedDescendantCleanup => '$tree_owned,',
+        '0,',
+        '_become_supervisor'
+    ],
+    [
+        StatusBeforeDescendantDrain =>
+          'my ( $descendant_cleanup_signals, $cleanup_retry ) = _complete_descendant_cleanup(',
+        '_write_record( $child->{status_writer}, "$status\\tU\\tX\\n" ); '
+          . 'my ( $descendant_cleanup_signals, $cleanup_retry ) = _complete_descendant_cleanup(',
+        '_become_supervisor'
+    ],
+    [
+        DroppedDescendantCleanupSignalReport => 'descendant_cleanup_signals => $capture->{descendant_cleanup_signals},',
+        q{}, '_finish'
+    ],
+    [
+        ResetCleanupCountAfterReap => '$signals = reap_descendants_until( $deadline, \$signals );',
+        'reap_descendants_until( $deadline, \$signals ); $signals = 0;',
+        '_drain_descendants'
+    ],
+    [
+        ResetCleanupCountAfterParse => "return ( 0 + \$status, \$cleanup eq 'U' ? undef : 0 + \$cleanup, \$retry );",
+        "return ( 0 + \$status, \$cleanup eq 'U' ? undef : 0, \$retry );",
+        '_decode_status_record'
+    ],
+    [
+        ResetCleanupCountBeforeResult => 'descendant_cleanup_signals => $capture->{descendant_cleanup_signals},',
+        'descendant_cleanup_signals => 0,', '_finish'
+    ],
+    [
+        EncodedUnverifiedCleanupAsZero => "defined \$descendant_cleanup_signals ? \$descendant_cleanup_signals : 'U'",
+        'defined $descendant_cleanup_signals ? $descendant_cleanup_signals : 0',
+        '_become_supervisor'
+    ],
+    [
+        ParsedUnknownCleanupAsZero => "return ( 0 + \$status, \$cleanup eq 'U' ? undef : 0 + \$cleanup, \$retry );",
+        "return ( 0 + \$status, \$cleanup eq 'U' ? 0 : 0 + \$cleanup, \$retry );",
+        '_decode_status_record'
+    ],
+    [
+        AcceptedUnknownWithVerifiedCustody => "\$cleanup eq 'U' || \$cleanup > POSIX::INT_MAX()",
+        "\$cleanup ne 'U' && \$cleanup > POSIX::INT_MAX()",
+        '_decode_status_record'
+    ],
+    [
+        AcceptedNumericWithoutVerifiedCustody => "( \$cleanup ne 'U' || \$retry ne 'N' )",
+        "( \$retry ne 'N' )",
+        '_decode_status_record'
+    ],
+    [
+        AcceptedOversizedCleanupRecord => "\$cleanup eq 'U' || \$cleanup > POSIX::INT_MAX()",
+        "\$cleanup eq 'U' || \$cleanup <= POSIX::INT_MAX()",
+        '_decode_status_record'
+    ],
+    [
+        DroppedDescendantCleanupAccumulator => 'reap_descendants_until( $deadline, \$signals )',
+        'reap_descendants_until( $deadline )',
+        '_drain_descendants'
+    ],
+    [
+        SingleAttemptDescendantCleanup => 'while (1) {',
+        'if (1) {', '_drain_descendants'
+    ],
+    [
+        CleanupFailureExitsGuardian => "last if \$drained;\n        Time::HiRes::sleep(0.005);",
+        "last if \$drained;\n        POSIX::_exit(125);", '_retain_descendant_custody'
+    ],
+    [
+        BlockingGuardianReleaseRetry => 'Time::HiRes::sleep(0.005) if !$released;',
+        'POSIX::pause() while !$released;', '_retain_descendant_custody'
+    ],
+    [
+        PrecedingBlockingGuardianReleaseRetry => 'Time::HiRes::sleep(0.005) if !$released;',
+        'POSIX::pause(); Time::HiRes::sleep(0.005) if !$released;', '_retain_descendant_custody'
+    ],
+    [
+        GuardianReleaseFailureEscapesRetry => '$released = eval { _await_supervisor_release($stop); 1 };',
+        "\$released = eval { _await_supervisor_release(\$stop); 1 };\n            last unless \$released;",
+        '_retain_descendant_custody'
+    ],
+    [
+        UnclosedGuardianStatusBeforeRelease => 'close $status_writer;',
+        'defined fileno $status_writer;', '_retain_descendant_custody'
+    ],
+    [
+        BlockingTerminalGuardianRetry => "last if \$drained;\n        Time::HiRes::sleep(0.005);",
+        "last if \$drained;\n        POSIX::pause();", '_retain_descendant_custody'
+    ],
+    [
+        TerminalExitBeforeDescendantDrain => 'POSIX::_exit(0);',
+        'POSIX::_exit(125) unless $drained; POSIX::_exit(0);', '_retain_descendant_custody'
+    ],
+    [
+        SingleAttemptTerminalGuardian => 'while (1) {',
+        'if (1) {', '_retain_descendant_custody'
+    ],
+    [
+        TerminalCleanupBreaksBeforeDrain => 'last if $drained;',
+        'last if !$drained;', '_retain_descendant_custody'
+    ],
+    [
+        TerminalDrainFailureEscapesRetry => 'last if $drained;',
+        "last unless \$drained;\n        last if \$drained;", '_retain_descendant_custody'
+    ],
+    [
+        SkippedTerminalDescendantCleanup => "my \$drained = eval { _drain_descendants( 1, 'X' ); 1 };",
+        'my $drained = 1;', '_retain_descendant_custody'
+    ],
+    [
+        PrematureGroupStopBeforeRelease => '$capture->{tree_owned} && !$capture->{descendants_drained}',
+        '$capture->{tree_owned} && 0',
+        '_stop'
+    ],
+    [
+        PrematureActiveRemoval => 'delete $ACTIVE{$pid} if _active_releasable($capture);',
+        'delete $ACTIVE{$pid};', '_cleanup_active'
+    ],
+  )
+{
+    my ( $name, $before, $after, $scope ) = @$case;
+    write_capture_rules( $name, altered_capture( $name, $before, $after, $scope ) );
+}
+
+write_capture_rules( 'MisplacedCaptureSignalRearm', misplaced_capture_signal_rearm() );
+
+my $aliased_observer = $capture_source;
+my $snapshot_copy    = 'my ( $stdout, $stderr ) = @{$bytes}{qw(stdout stderr)};';
+$aliased_observer =~ s/\Q$snapshot_copy\E// or die 'expected observer snapshot copy';
+my $snapshot_call = '$observe->( $stdout, $stderr )';
+my $aliased_call  = '$observe->( @{$bytes}{qw(stdout stderr)} )';
+$aliased_observer =~ s/\Q$snapshot_call\E/$aliased_call/
+  or die 'expected observer snapshot call';
+write_capture_rules( 'AliasedCaptureObserverSnapshot', $aliased_observer );
+
+my $late_registration = $capture_source;
+my $registration      = '$ACTIVE{$pid} = { owner => $$, capture => $capture };';
+$late_registration =~ s/\Q$registration\E// or die 'expected startup registration';
+my $registration_start = index( $late_registration, 'sub _start {' );
+my $registration_at    = index $late_registration, '_restore_start_signals($capture);', $registration_start;
+die 'expected startup signal restoration' if $registration_start < 0 || $registration_at < 0;
+substr $late_registration, $registration_at, length('_restore_start_signals($capture);'),
+  "_restore_start_signals(\$capture); $registration";
+write_capture_rules( 'LateCaptureRegistration', $late_registration );
+
+for my $case (
+    [ UnboundedDescendantReapIteration   => '_reap_exited' ],
+    [ UnboundedDescendantProcRead        => '_read_proc' ],
+    [ UnboundedDescendantPidValidation   => '_children' ],
+    [ UnboundedDescendantSignalIteration => 'reap_descendants_until' ],
+  )
+{
+    my ( $name, $scope ) = @$case;
+    write_capture_rules( $name, $capture_source,
+        altered_capture_tree_scope( $name, $scope, '_remaining($deadline);', q{} ) );
+}
+
+my $unbounded_eintr = altered_capture_tree_scope(
+    'UnboundedDescendantEintrRetry',              '_reap_exited',
+    'my $waited = waitpid -1, POSIX::WNOHANG();', 'RETRY: my $waited = waitpid -1, POSIX::WNOHANG();'
+);
+my $eintr_retry = 'next                                 if $waited < 0 && $! == Errno::EINTR();';
+$unbounded_eintr =~ s/\Q$eintr_retry\E/goto RETRY                           if \$waited < 0 && \$! == Errno::EINTR();/
+  or die 'expected descendant EINTR retry';
+write_capture_rules( 'UnboundedDescendantEintrRetry', $capture_source, $unbounded_eintr );
+
+for my $case (
+    [ GroupTargetedDescendantCleanup => "CORE::kill 'KILL', \$pid",     "CORE::kill 'KILL', -\$pid" ],
+    [ IncompleteDescendantDrain      => '$! == Errno::ECHILD()',        '$! == Errno::EINTR()' ],
+    [ BlockingDescendantDrain        => 'waitpid -1, POSIX::WNOHANG()', 'waitpid -1, 0' ],
+    [
+        WallClockDescendantDrain => 'Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() )',
+        'Time::HiRes::time()'
+    ],
+    [ UnconfirmedCaptureSubreaper => "unpack( 'i', \$active ) == 1", "unpack( 'i', \$active ) != 1" ],
+    [
+        UncountedDescendantCleanupSignal => '++$signals;',
+        '$signals += 0;'
+    ],
+  )
+{
+    my ( $name, $before, $after ) = @$case;
+    write_capture_rules( $name, $capture_source, altered_capture_tree( $name, $before, $after ) );
+}
+
+write_windows_capture_rules( 'BoundedWindowsProcessCaptureRules', $windows_capture_source );
+for my $case (
+    [ OverRetainedWindowsRead => 'length($chunk) < $state->{remaining}', 'length($chunk) > $state->{remaining}' ],
+    [ GrowingWindowsBudget    => '$state->{remaining} -= $kept',         '$state->{remaining} += $kept' ],
+    [
+        WallClockWindowsDeadline => 'Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() )',
+        'Time::HiRes::time()'
+    ],
+    [ MissedWindowsOverflowEnd => '$state->{overflowed} ||', '!$state->{overflowed} ||' ],
+    [
+        MissedWindowsDeadlineEnd => '$state->{overflowed} || $remaining <= 0',
+        '$state->{overflowed} || $remaining > 0'
+    ],
+    [ MissedWindowsRootExitEnd => 'defined $exit && !$ended_job', '!defined $exit && !$ended_job' ],
+    [
+        UnboundedWindowsStreamCleanup => '_cleanup_wait( $remaining, $cleanup_deadline )',
+        '$remaining'
+    ],
+  )
+{
+    my ( $name, $before, $after ) = @$case;
+    my $altered = altered_windows_source( $name, $windows_capture_source, $before, $after );
+    write_windows_capture_rules( $name, $altered );
+}
+
+my $root_only_job = altered_windows_source(
+    'RootOnlyWindowsJobStop', $windows_job_source,
+    'if (!accounting.ActiveProcesses)',
+    'if (accounting.ActiveProcesses)'
+);
+write_windows_capture_rules( 'RootOnlyWindowsJobStop', $windows_capture_source, $root_only_job );
+
+for my $case (
+    [
+        EarlyReturnBeforeWindowsRemainingDeadline => 'tm_remaining(ULONGLONG started)',
+        '    ULONGLONG elapsed = GetTickCount64() - started;',
+        "    if (started == 0)\n        return ERROR_TIMEOUT;\n    ULONGLONG elapsed = GetTickCount64() - started;"
+    ],
+    [
+        EarlyReturnBeforeWindowsJobStop => 'tm_stop_started(tm_process *process, ULONGLONG started)',
+        '    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION accounting;',
+        "    if (started == 0)\n        return ERROR_TIMEOUT;\n    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION accounting;"
+    ],
+    [
+        EarlyReturnBeforeWindowsCallbackUnregister => 'tm_unregister(tm_process *process, ULONGLONG started)',
+        '    DWORD error, waited;',
+        "    if (started == 0)\n        return ERROR_TIMEOUT;\n    DWORD error, waited;"
+    ],
+    [
+        EarlyReturnBeforeWindowsStreamQuiesce => 'tm_quiesce(tm_stream *stream, ULONGLONG started)',
+        '    DWORD size, error, waited;',
+        "    if (started == 0)\n        return ERROR_TIMEOUT;\n    DWORD size, error, waited;"
+    ],
+    [
+        EarlyReturnBeforeWindowsNativeRelease =>
+          'tm_release_started(tm_process *process, BOOL *released, ULONGLONG started)',
+        '    DWORD error = ERROR_SUCCESS;',
+        "    if (started == 0)\n        return ERROR_TIMEOUT;\n    DWORD error = ERROR_SUCCESS;"
+    ],
+    [
+        EarlyReturnBeforeWindowsProcessSpawn =>
+          'tm_spawn(tm_process *process, HANDLE port, WCHAR *program, WCHAR *search, WCHAR *command, WCHAR *environment, WCHAR *cwd, HANDLE witness, BOOL relay, const char *input, size_t input_length, BOOL *command_failed)',
+        '    STARTUPINFOEXW startup = {0};',
+        "    if (relay)\n        return ERROR_ACCESS_DENIED;\n    STARTUPINFOEXW startup = {0};"
+    ],
+  )
+{
+    my ( $name, $scope, $before, $after ) = @$case;
+    my $altered = altered_windows_scope( $name, $windows_job_source, $scope, $before, $after );
+    write_windows_capture_rules( $name, $windows_capture_source, $altered );
+}
+
+my $short_circuited_job_attribute = altered_windows_scope(
+    'ShortCircuitedWindowsJobAttribute',
+    $windows_job_source,
+    'tm_spawn(tm_process *process, HANDLE port, WCHAR *program, WCHAR *search, WCHAR *command, WCHAR *environment, WCHAR *cwd, HANDLE witness, BOOL relay, const char *input, size_t input_length, BOOL *command_failed)',
+    '        || !UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST,',
+    "        || TRUE\n        || !UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST,"
+);
+write_windows_capture_rules( 'ShortCircuitedWindowsJobAttribute',
+    $windows_capture_source, $short_circuited_job_attribute );
+
+my $decoy_extended_startup = altered_windows_scope(
+    'DecoyExtendedWindowsStartupFlag',
+    $windows_job_source,
+    'tm_spawn(tm_process *process, HANDLE port, WCHAR *program, WCHAR *search, WCHAR *command, WCHAR *environment, WCHAR *cwd, HANDLE witness, BOOL relay, const char *input, size_t input_length, BOOL *command_failed)',
+    "    if (!CreateProcessW(application, command, NULL, NULL, TRUE,\n"
+      . '                        EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT',
+    "    (void)EXTENDED_STARTUPINFO_PRESENT;\n"
+      . "    if (!CreateProcessW(application, command, NULL, NULL, TRUE,\n"
+      . '                        0 | CREATE_UNICODE_ENVIRONMENT'
+);
+write_windows_capture_rules( 'DecoyExtendedWindowsStartupFlag', $windows_capture_source, $decoy_extended_startup );
+
+for my $case (
+    [
+        UncountedObservationMarker => 'Witness/MarkerLease',
+        '++$self->owners->{ $self->path };', '$self->owners->{ $self->path } = 1;'
+    ],
+    [
+        LeakedObservationMarker => 'Witness/MarkerLease',
+        'my $removed = unlink $path;', 'my $removed = 0;'
+    ],
+    [
+        UncheckedObservationRelease => 'Witness/MarkerLease',
+        '$self->_release(1);', '$self->_release(0);'
+    ],
+    [
+        FailedMarkerRemovalDropsLease => 'Witness/MarkerLease',
+        "Test::Mutation::Error::raise( 'file-unremovable', path => \$path, reason => \$reason ) if \$checked;",
+        '$self->_released(1) if $checked;'
+    ],
+    [
+        UncheckedFailureLeavesGhostOwner => 'Witness/MarkerLease',
+        "    Test::Mutation::Error::raise( 'file-unremovable', path => \$path, reason => \$reason ) if \$checked;\n    delete \$owners->{\$path};\n    \$self->_released(1);",
+        "    Test::Mutation::Error::raise( 'file-unremovable', path => \$path, reason => \$reason ) if \$checked;\n    return;"
+    ],
+    [ MissingMarkerDestructorFallback => 'Witness/MarkerLease', '$self->_release(0);', 'return;' ],
+    [
+        FailedPublicationLeavesMarker => 'Witness',
+        'close $marker or Test::Mutation::Error::raise', '1 or Test::Mutation::Error::raise'
+    ],
+    [
+        DroppedObservationLease => 'Pool/Windows',
+        'if ($process) { $self->{observations}{ Scalar::Util::refaddr($process) } = $owner }',
+        'if ($process) { return [ $process, $code ] }'
+    ],
+    [
+        LeakedFailedLaunchObservation => 'Pool/Windows',
+        'else          { Test::Mutation::Witness::release_native_handle($owner) }',
+        'else          { return [ $process, $code ] }'
+    ],
+    [
+        DroppedHandleLeaseBeforeRelease => 'Witness',
+        "    \$lease->release;\n    delete \$HANDLE_LEASE{\$handle};",
+        "    delete \$HANDLE_LEASE{\$handle};\n    \$lease->release;"
+    ],
+    [
+        DroppedObservationOwnerBeforeRelease => 'Pool/Windows',
+        "    Test::Mutation::Witness::release_native_handle(\$owner) if \$owner;\n    delete \$self->{observations}{\$address};",
+        "    delete \$self->{observations}{\$address};\n    Test::Mutation::Witness::release_native_handle(\$owner) if \$owner;"
+    ],
+    [
+        ObservationStateChangedBeforeRelease => 'Pool',
+        "        \$pool->{windows}->release_observation(\$job) if \$job;\n        \$pool->{windows}{streams} -= \$slot->{open};",
+        "        \$pool->{windows}{streams} -= \$slot->{open};\n        \$pool->{windows}->release_observation(\$job) if \$job;"
+    ],
+    [
+        MissingObservationRelease => 'Pool',
+        '$pool->{windows}->release_observation($job) if $job;',
+        '1 if $job;'
+    ],
+    [
+        UnboundMarkerIdentity => 'Witness',
+        'my @identity = stat $handle;',
+        'my @identity = stat $directory;'
+    ],
+    [
+        UnvalidatedMarkerIdentity => 'Shim',
+        'next unless $key eq $expected;',
+        '1 if $key eq $expected;'
+    ],
+  )
+{
+    my ( $name, $module, $before, $after ) = @$case;
+    my $original = $source{$module};
+    $source{$module} =~ s/\Q$before\E/$after/ or die "expected Windows observation change for $name";
+    write_windows_capture_rules( $name, $windows_capture_source );
+    $source{$module} = $original;
+}
+
+for my $case (
+    [
+        MissingWindowsCaptureSuccessRelease => "\$process->release;\n    return {",
+        'return {'
+    ],
+    [
+        MissingWindowsCaptureFailureRelease => 'my $released = eval { $process->release; 1 };',
+        'my $released = 1;'
+    ],
+    [
+        ReplacedWindowsCapturePrimaryFailure => 'Carp::croak($primary);',
+        'Carp::croak(join q{}, @cleanup_errors);'
+    ],
+    [
+        InterruptedWindowsCaptureFailure => 'Carp::croak($primary);',
+        'die "cleanup interrupted"; Carp::croak($primary);'
+    ],
+  )
+{
+    my ( $name, $before, $after ) = @$case;
+    my $altered = altered_windows_source( $name, $windows_capture_source, $before, $after );
+    write_windows_capture_rules( $name, $altered );
+}
+
+for my $case (
+    [
+        ClosedPendingWindowsUnregisterEvent => "if (waited == WAIT_TIMEOUT)\n        return ERROR_TIMEOUT;",
+        "if (waited == WAIT_TIMEOUT) {\n        tm_close(process->unregister_event);\n        return ERROR_TIMEOUT;\n    }",
+        'tm_unregister(tm_process *process, ULONGLONG started)'
+    ],
+    [
+        ClosedEarlyWindowsUnregisterEvent =>
+          'waited = WaitForSingleObject(process->unregister_event, tm_remaining(started));',
+        "tm_close(process->unregister_event);\n    waited = WaitForSingleObject(process->unregister_event, tm_remaining(started));",
+        'tm_unregister(tm_process *process, ULONGLONG started)'
+    ],
+    [
+        IgnoredWindowsStopReleaseFailure => "current = tm_stop_started(process, started);\n    if (current) {",
+        "current = tm_stop_started(process, started);\n    if (FALSE) {",
+        'tm_release_started(tm_process *process, BOOL *released, ULONGLONG started)'
+    ],
+    [
+        IgnoredWindowsUnregisterReleaseFailure => "current = tm_unregister(process, started);\n    if (current) {",
+        "current = tm_unregister(process, started);\n    if (FALSE) {",
+        'tm_release_started(tm_process *process, BOOL *released, ULONGLONG started)'
+    ],
+    [
+        IgnoredWindowsStreamReleaseFailure =>
+          "current = tm_quiesce(&process->streams[i], started);\n        if (current) {",
+        "current = tm_quiesce(&process->streams[i], started);\n        if (FALSE) {",
+        'tm_release_started(tm_process *process, BOOL *released, ULONGLONG started)'
+    ],
+    [
+        UnreportedWindowsNativeRelease =>
+          "if (!HeapFree(GetProcessHeap(), 0, process))\n        return GetLastError();\n    *released = TRUE;",
+        "if (!HeapFree(GetProcessHeap(), 0, process))\n        return GetLastError();\n    *released = FALSE;",
+        'tm_release_started(tm_process *process, BOOL *released, ULONGLONG started)'
+    ],
+    [
+        DroppedDeferredWindowsRetry => 'retry_tail = process;',
+        'retry_tail = NULL;', 'tm_retry_releases(void)'
+    ],
+    [
+        DroppedDeferredWindowsRetryHead => 'retry = process;',
+        'retry = NULL;', 'tm_retry_releases(void)'
+    ],
+    [
+        UncountedDeferredWindowsBatch => '++count;',
+        'count += 0;', 'tm_retry_releases(void)'
+    ],
+    [
+        SplitDeferredWindowsBatchIncrement => '++count;',
+        '+ +count;', 'tm_retry_releases(void)'
+    ],
+    [
+        UnreachableDeferredWindowsBatchCount => '++count;',
+        'if (FALSE) ++count;', 'tm_retry_releases(void)'
+    ],
+    [
+        UnreachableDeferredWindowsDetachLoop => 'while (tm_cleanup_pending && count < TM_DEFERRED_RETRY_LIMIT) {',
+        "if (FALSE)\n        while (tm_cleanup_pending && count < TM_DEFERRED_RETRY_LIMIT) {",
+        'tm_retry_releases(void)'
+    ],
+    [
+        UnreachableDeferredWindowsDetachLock => "size_t count = 0;\n\n    AcquireSRWLockExclusive(&tm_cleanup_lock);",
+        "size_t count = 0;\n\n    if (FALSE)\n        AcquireSRWLockExclusive(&tm_cleanup_lock);",
+        'tm_retry_releases(void)'
+    ],
+    [
+        EarlyReleasedDeferredWindowsDetachLock => "size_t count = 0;\n\n    AcquireSRWLockExclusive(&tm_cleanup_lock);",
+        "size_t count = 0;\n\n    AcquireSRWLockExclusive(&tm_cleanup_lock);\n    ReleaseSRWLockExclusive(&tm_cleanup_lock);",
+        'tm_retry_releases(void)'
+    ],
+    [
+        EarlyReturnBeforeDeferredWindowsDetachLock => 'size_t count = 0;',
+        "size_t count = 0;\n    return error;", 'tm_retry_releases(void)'
+    ],
+    [
+        NestedReturnBeforeDeferredWindowsDetachLock => 'size_t count = 0;',
+        "size_t count = 0;\n    if (count == 0) { return error; }", 'tm_retry_releases(void)'
+    ],
+    [
+        InfiniteLoopBeforeDeferredWindowsDetachLock => 'size_t count = 0;',
+        "size_t count = 0;\n    for (;;) { }", 'tm_retry_releases(void)'
+    ],
+    [
+        EarlyReturnAfterDeferredWindowsDetachLock =>
+          "    ReleaseSRWLockExclusive(&tm_cleanup_lock);\n\n    process = batch;",
+        "    ReleaseSRWLockExclusive(&tm_cleanup_lock);\n\n    return error;\n\n    process = batch;",
+        'tm_retry_releases(void)'
+    ],
+    [
+        DecoyDeferredWindowsDetachUnlock => "    ReleaseSRWLockExclusive(&tm_cleanup_lock);\n\n    process = batch;",
+        "    ReleaseSRWLockExclusive(&tm_cleanup_lock);\n    return error;\n"
+          . "    ReleaseSRWLockExclusive(&tm_cleanup_lock);\n\n    process = batch;",
+        'tm_retry_releases(void)'
+    ],
+    [
+        DroppedDetachedWindowsBatch => 'process = batch;',
+        'process = NULL;', 'tm_retry_releases(void)'
+    ],
+    [
+        ZeroDeferredWindowsBatchLimit => '#define TM_DEFERRED_RETRY_LIMIT 32',
+        '#define TM_DEFERRED_RETRY_LIMIT 0'
+    ],
+    [
+        DuplicateDeferredWindowsOwner => 'if (process->cleanup_deferred)',
+        'if (FALSE)', 'tm_defer_release(tm_process *process)'
+    ],
+    [
+        ResetDeferredWindowsOwner => 'process->cleanup_deferred = TRUE;',
+        "process->cleanup_deferred = TRUE;\n    process->cleanup_deferred = FALSE;",
+        'tm_defer_release(tm_process *process)'
+    ],
+    [
+        DroppedDeferredWindowsQueueHead => 'tm_cleanup_pending_tail = retry_tail;',
+        "tm_cleanup_pending_tail = retry_tail;\n        tm_cleanup_pending = NULL;", 'tm_retry_releases(void)'
+    ],
+    [
+        UnreachableDeferredWindowsRetrySplice => 'if (retry) {',
+        "if (FALSE)\n        if (retry) {", 'tm_retry_releases(void)'
+    ],
+    [
+        EarlyReturnBeforeDeferredWindowsRetrySplice => '    if (retry) {',
+        "    return error;\n\n    if (retry) {", 'tm_retry_releases(void)'
+    ],
+    [
+        NestedReturnBeforeDeferredWindowsRetrySplice => '    if (retry) {',
+        "    if (error) { return error; }\n\n    if (retry) {", 'tm_retry_releases(void)'
+    ],
+    [
+        ProcessExitBeforeDeferredWindowsRetrySplice => '    if (retry) {',
+        "    ExitProcess(error);\n\n    if (retry) {", 'tm_retry_releases(void)'
+    ],
+    [
+        ClobberedDeferredWindowsRetryHead => '    if (retry) {',
+        "    retry = NULL;\n\n    if (retry) {", 'tm_retry_releases(void)'
+    ],
+    [
+        MisplacedDeferredWindowsRetrySplice => 'if (retry) {',
+        "if (retry) {\n    }\n    if (TRUE) {", 'tm_retry_releases(void)'
+    ],
+    [
+        UnreachableDeferredWindowsRetryAppend => 'if (!released) {',
+        "if (FALSE)\n        if (!released) {", 'tm_retry_releases(void)'
+    ],
+  )
+{
+    my ( $name, $before, $after, $scope ) = @$case;
+    my $altered =
+      defined $scope
+      ? altered_windows_scope( $name, $windows_job_source, $scope, $before, $after )
+      : altered_windows_source( $name, $windows_job_source, $before, $after );
+    write_windows_capture_rules( $name, $windows_capture_source, $altered );
+}
+
+write_windows_capture_rules( 'ForgedDeferredWindowsOwnerSkeleton',
+    $windows_capture_source, ProofRules::build_forged_windows_owner_skeleton($windows_job_source) );
+write_windows_capture_rules( 'MergedDeferredWindowsRetryElse',
+    $windows_capture_source, ProofRules::build_merged_windows_retry_else($windows_job_source) );
+
+my $goto_before_detach = ProofRules::replace_in_native_function(
+    $windows_job_source, 'tm_retry_releases(void)',
+    '    size_t count = 0;',
+    "    size_t count = 0;\n    if (count == 0) goto retry_done;"
+);
+$goto_before_detach = ProofRules::replace_in_native_function(
+    $goto_before_detach, 'tm_retry_releases(void)',
+    '    return error;',
+    "retry_done:\n    return error;"
+);
+write_windows_capture_rules( 'GotoBeforeDeferredWindowsDetachLock', $windows_capture_source, $goto_before_detach );
+
+my $preprocessor_guarded_detach = ProofRules::replace_in_native_function(
+    $windows_job_source, 'tm_retry_releases(void)',
+    '    while (tm_cleanup_pending && count < TM_DEFERRED_RETRY_LIMIT) {',
+    "#if 0\n    while (tm_cleanup_pending && count < TM_DEFERRED_RETRY_LIMIT) {"
+);
+$preprocessor_guarded_detach = ProofRules::replace_in_native_function(
+    $preprocessor_guarded_detach, 'tm_retry_releases(void)',
+    "    }\n    ReleaseSRWLockExclusive(&tm_cleanup_lock);",
+    "    }\n    ReleaseSRWLockExclusive(&tm_cleanup_lock);\n#endif"
+);
+write_windows_capture_rules( 'PreprocessorGuardedDeferredWindowsDetachLoop',
+    $windows_capture_source, $preprocessor_guarded_detach );
+
+my $macro_redefined_lock = ProofRules::replace_in_native_function(
+    $windows_job_source, 'tm_retry_releases(void)',
+    '    size_t count = 0;',
+    "    size_t count = 0;\n#define AcquireSRWLockExclusive(lock) ((void)0)\n    ;"
+);
+write_windows_capture_rules( 'MacroRedefinedDeferredWindowsLock', $windows_capture_source, $macro_redefined_lock );
+
+my $globally_redefined_lock = altered_windows_source(
+    'GloballyRedefinedDeferredWindowsLock',
+    $windows_job_source,
+    "static DWORD\ntm_retry_releases(void)",
+    "#define AcquireSRWLockExclusive(lock) ((void)0)\nstatic DWORD\ntm_retry_releases(void)"
+);
+write_windows_capture_rules( 'GloballyRedefinedDeferredWindowsLock',
+    $windows_capture_source, $globally_redefined_lock );
+
+my $unexpected_macro = altered_windows_source(
+    'UnexpectedDeferredWindowsMacro',
+    $windows_job_source,
+    "static DWORD\ntm_retry_releases(void)",
+    "#define retry NULL\nstatic DWORD\ntm_retry_releases(void)"
+);
+write_windows_capture_rules( 'UnexpectedDeferredWindowsMacro', $windows_capture_source, $unexpected_macro );
+
+my $duplicate_macro = altered_windows_source(
+    'DuplicateDeferredWindowsMacro',
+    $windows_job_source,
+    "static DWORD\ntm_retry_releases(void)",
+    "#define TM_DEFERRED_RETRY_LIMIT 0\nstatic DWORD\ntm_retry_releases(void)"
+);
+write_windows_capture_rules( 'DuplicateDeferredWindowsMacro', $windows_capture_source, $duplicate_macro );
+
+my $digraph_batch_limit = altered_windows_source(
+    'DigraphDeferredWindowsBatchLimit',
+    $windows_job_source,
+    '#ifndef TM_DEFERRED_RETRY_LIMIT',
+    "%:define TM_DEFERRED_RETRY_LIMIT 0\n#ifndef TM_DEFERRED_RETRY_LIMIT"
+);
+write_windows_capture_rules( 'DigraphDeferredWindowsBatchLimit', $windows_capture_source, $digraph_batch_limit );
+
+my $c_whitespace_batch_limit = altered_windows_source(
+    'CWhitespaceDeferredWindowsBatchLimit',
+    $windows_job_source,
+    '#ifndef TM_DEFERRED_RETRY_LIMIT',
+    "\f#define TM_DEFERRED_RETRY_LIMIT 0\n#ifndef TM_DEFERRED_RETRY_LIMIT"
+);
+write_windows_capture_rules( 'CWhitespaceDeferredWindowsBatchLimit',
+    $windows_capture_source, $c_whitespace_batch_limit );
+
+for my $case ( [ ParenthesizedZeroDeferredWindowsBatchLimit => '(0)' ],
+    [ SuffixedZeroDeferredWindowsBatchLimit => '0U' ], )
+{
+    my ( $name, $value ) = @$case;
+    my $altered = altered_windows_source(
+        $name, $windows_job_source,
+        '#define TM_DEFERRED_RETRY_LIMIT 32',
+        "#define TM_DEFERRED_RETRY_LIMIT $value"
+    );
+    write_windows_capture_rules( $name, $windows_capture_source, $altered );
+}
+
+my $comment_prefixed_owner_guard = ProofRules::replace_in_native_function(
+    $windows_job_source,
+    'tm_defer_release(tm_process *process)',
+    '    AcquireSRWLockExclusive(&tm_cleanup_lock);',
+    "    /* disabled owner path */ #if 0\n    AcquireSRWLockExclusive(&tm_cleanup_lock);"
+);
+$comment_prefixed_owner_guard = ProofRules::replace_in_native_function(
+    $comment_prefixed_owner_guard,
+    'tm_defer_release(tm_process *process)',
+    "    tm_cleanup_pending_tail = process;\n    ReleaseSRWLockExclusive(&tm_cleanup_lock);",
+    "    tm_cleanup_pending_tail = process;\n    ReleaseSRWLockExclusive(&tm_cleanup_lock);\n"
+      . '    /* disabled owner path */ #endif'
+);
+write_windows_capture_rules( 'CommentPrefixedDeferredWindowsOwnerGuard',
+    $windows_capture_source, $comment_prefixed_owner_guard );
+
+my $digraph_owner_scope = altered_windows_source(
+    'DigraphExtendedDeferredWindowsOwnerScope',
+    $windows_job_source,
+    "    if (!process)\n        return;",
+    "    if (!process)\n        return;\n    if (FALSE) <%"
+);
+$digraph_owner_scope = altered_windows_source(
+    'DigraphExtendedDeferredWindowsOwnerScope',
+    $digraph_owner_scope,
+    "    tm_cleanup_pending_tail = process;\n    ReleaseSRWLockExclusive(&tm_cleanup_lock);",
+    "    tm_cleanup_pending_tail = process;\n    ReleaseSRWLockExclusive(&tm_cleanup_lock);\n    %>"
+);
+write_windows_capture_rules( 'DigraphExtendedDeferredWindowsOwnerScope',
+    $windows_capture_source, $digraph_owner_scope );
+
+for my $case (
+    [
+        XsOverridesDeferredWindowsBatchLimit => '#include "native/job.h"',
+        "#define TM_DEFERRED_RETRY_LIMIT 0\n#include \"native/job.h\""
+    ],
+    [
+        XsRedefinesDeferredWindowsLock => '#include "native/job.h"',
+        "#define AcquireSRWLockExclusive(lock) ((void)0)\n#include \"native/job.h\""
+    ],
+    [
+        XsRedefinesDeferredWindowsRetry => '#include "native/job.h"',
+        "#include \"native/job.h\"\n#define tm_retry_releases() ERROR_SUCCESS"
+    ],
+  )
+{
+    my ( $name, $before, $after ) = @$case;
+    my $altered = altered_windows_source( $name, $windows_xs_source, $before, $after );
+    write_windows_capture_rules( $name, $windows_capture_source, $windows_job_source, $altered );
+}
+
+for my $case (
+    [
+        ClearedWindowsPointerBeforeRelease => "if (released)\n            tm_clear_pointer(object, TM_PROCESS);",
+        "if (!released)\n            tm_clear_pointer(object, TM_PROCESS);"
+    ],
+    [
+        UnconditionallyClearedWindowsPointer => "if (released)\n            tm_clear_pointer(object, TM_PROCESS);",
+        "if (released)\n            tm_clear_pointer(object, TM_PROCESS);\n        tm_clear_pointer(object, TM_PROCESS);"
+    ],
+    [
+        DroppedDeferredWindowsOwner => "if (!released)\n            tm_defer_release(process);",
+        "if (released)\n            tm_defer_release(process);"
+    ],
+    [
+        ClobberedWindowsCleanupWarningException => 'PerlIO_printf(Perl_error_log,',
+        'warn('
+    ],
+    [
+        DroppedWindowsProcessPortOwner => 'av_push(owner, newSVsv(port));',
+        'av_push(owner, newSV(0));'
+    ],
+  )
+{
+    my ( $name, $before, $after ) = @$case;
+    my $altered = altered_windows_source( $name, $windows_xs_source, $before, $after );
+    write_windows_capture_rules( $name, $windows_capture_source, $windows_job_source, $altered );
+}
+
+my $missing_retries = $windows_xs_source;
+my $removed_retries = $missing_retries =~ s/cleanup_error = tm_retry_releases\(\);/cleanup_error = ERROR_SUCCESS;/g;
+die 'expected every Windows deferred retry boundary' unless $removed_retries == 3;
+write_windows_capture_rules( 'MissingDeferredWindowsRetryBoundary',
+    $windows_capture_source, $windows_job_source, $missing_retries );
+
+for my $case (
+    [ MissingNewPortDeferredRetry => '_new_port()' ],
+    [
+        MissingLaunchDeferredRetry =>
+          '_launch(port, program, search, command, environment, cwd, witness, relay, input)'
+    ],
+    [ MissingPortDestroyDeferredRetry => 'MODULE = Test::Mutation  PACKAGE = Test::Mutation::Pool::Windows::Port' ],
+  )
+{
+    my ( $name, $scope ) = @$case;
+    my $altered = altered_windows_scope(
+        $name, $windows_xs_source, $scope,
+        'cleanup_error = tm_retry_releases();',
+        'cleanup_error = ERROR_SUCCESS;'
+    );
+    write_windows_capture_rules( $name, $windows_capture_source, $windows_job_source, $altered );
+}
+
+for my $case (
+    [ UnreachableNewPortDeferredRetry => '_new_port()' ],
+    [
+        UnreachableLaunchDeferredRetry =>
+          '_launch(port, program, search, command, environment, cwd, witness, relay, input)'
+    ],
+    [
+        UnreachablePortDestroyDeferredRetry => 'MODULE = Test::Mutation  PACKAGE = Test::Mutation::Pool::Windows::Port'
+    ],
+  )
+{
+    my ( $name, $scope ) = @$case;
+    my $altered = altered_windows_scope(
+        $name, $windows_xs_source, $scope,
+        'cleanup_error = tm_retry_releases();',
+        'if (FALSE) { cleanup_error = tm_retry_releases(); }'
+    );
+    write_windows_capture_rules( $name, $windows_capture_source, $windows_job_source, $altered );
+}
+
+for my $case (
+    [
+        InitExitBeforeNewPortDeferredRetry => '_new_port()',
+        '    CODE:', "    INIT:\n        XSRETURN_UNDEF;\n    CODE:"
+    ],
+    [
+        InitExitBeforeLaunchDeferredRetry =>
+          '_launch(port, program, search, command, environment, cwd, witness, relay, input)',
+        '    PPCODE:', "    INIT:\n        XSRETURN_EMPTY;\n    PPCODE:"
+    ],
+    [
+        InitExitBeforePortDeferredRetry => 'MODULE = Test::Mutation  PACKAGE = Test::Mutation::Pool::Windows::Port',
+        '    CODE:', "    INIT:\n        XSRETURN_EMPTY;\n    CODE:"
+    ],
+    [
+        EarlyXsExitBeforeWindowsEndJob => 'end_job(object)',
+        '    CODE:', "    CODE:\n        XSRETURN_EMPTY;"
+    ],
+    [
+        EarlyXsExitBeforeWindowsRelease => 'release(object)',
+        '    CODE:', "    CODE:\n        XSRETURN_EMPTY;"
+    ],
+  )
+{
+    my ( $name, $scope, $before, $after ) = @$case;
+    my $altered = altered_windows_scope( $name, $windows_xs_source, $scope, $before, $after );
+    write_windows_capture_rules( $name, $windows_capture_source, $windows_job_source, $altered );
+}
+
+my $early_xs_destructor = altered_windows_source(
+    'EarlyXsExitBeforeWindowsDestructor',
+    $windows_xs_source,
+    "    CODE:\n        process = tm_pointer(object, TM_PROCESS);\n"
+      . "        error = tm_release(process, &released);\n        if (!released)",
+    "    CODE:\n        process = tm_pointer(object, TM_PROCESS);\n"
+      . "        error = tm_release(process, &released);\n        if (!released)\n            XSRETURN_EMPTY;"
+);
+write_windows_capture_rules( 'EarlyXsExitBeforeWindowsDestructor',
+    $windows_capture_source, $windows_job_source, $early_xs_destructor );
+
+my $aliased_windows_new_port = altered_windows_source(
+    'AliasedWindowsNewPort',
+    $windows_xs_source,
+    "    ALIAS:\n        Test::Mutation::Pool::Windows::Port::CLONE_SKIP = 1",
+    "    ALIAS:\n        Test::Mutation::Pool::Windows::Port::CLONE_SKIP = 1\n"
+      . "        Test::Mutation::Pool::Windows::_new_port = 2"
+);
+write_windows_capture_rules( 'AliasedWindowsNewPort',
+    $windows_capture_source, $windows_job_source, $aliased_windows_new_port );
+
+my $pod_hidden_windows_process_module = altered_windows_source(
+    'PodHiddenWindowsProcessModule',
+    $windows_xs_source,
+    'MODULE = Test::Mutation  PACKAGE = Test::Mutation::Pool::Windows::Process',
+    "=pod\nMODULE = Test::Mutation  PACKAGE = Test::Mutation::Pool::Windows::Process\n=cut"
+);
+write_windows_capture_rules( 'PodHiddenWindowsProcessModule',
+    $windows_capture_source, $windows_job_source, $pod_hidden_windows_process_module );
+
+my $early_windows_cleanup_warning_exit = ProofRules::replace_in_native_function(
+    $windows_xs_source,
+    'tm_cleanup_warning(const char *operation, DWORD error)',
+    '    PerlIO_printf',
+    "    croak(\"Escaped cleanup warning\");\n    PerlIO_printf"
+);
+write_windows_capture_rules( 'EarlyWindowsCleanupWarningExit',
+    $windows_capture_source, $windows_job_source, $early_windows_cleanup_warning_exit );
+
+my $additional_windows_xs_include = altered_windows_source(
+    'AdditionalWindowsXsInclude', $windows_xs_source,
+    'INCLUDE: report.xsi',
+    "INCLUDE: attacker.xsi\nINCLUDE: report.xsi"
+);
+write_windows_capture_rules( 'AdditionalWindowsXsInclude',
+    $windows_capture_source, $windows_job_source, $additional_windows_xs_include );
+
+my $command_generated_windows_xs_include = altered_windows_source(
+    'CommandGeneratedWindowsXsInclude',
+    $windows_xs_source,
+    'INCLUDE: report.xsi',
+    "INCLUDE_COMMAND: perl attacker.pl\nINCLUDE: report.xsi"
+);
+write_windows_capture_rules( 'CommandGeneratedWindowsXsInclude',
+    $windows_capture_source, $windows_job_source, $command_generated_windows_xs_include );
+
+my $windows_ownership_directives = <<'NATIVE';
+#define TM_PORT "Test::Mutation::Pool::Windows::Port"
+#define TM_PROCESS "Test::Mutation::Pool::Windows::Process"
+NATIVE
+my $relocated_windows_xs_directives =
+  altered_windows_source( 'RelocatedWindowsXsDirectives', $windows_xs_source, $windows_ownership_directives, q{} );
+write_windows_capture_rules(
+    'RelocatedWindowsXsDirectives',
+    $windows_capture_source, $windows_job_source,
+    $relocated_windows_xs_directives,
+    $windows_ownership_directives . $windows_report_source
+);
+
+my $embedded_windows_xs_typemap = altered_windows_source(
+    'EmbeddedWindowsXsTypemap',
+    $windows_xs_source,
+    'PROTOTYPES: DISABLE',
+    <<'XS'
+PROTOTYPES: DISABLE
+
+TYPEMAP: <<TM_AUDIT_TYPEMAP
+TYPEMAP
+UV T_IV
+TM_AUDIT_TYPEMAP
+XS
+);
+write_windows_capture_rules( 'EmbeddedWindowsXsTypemap',
+    $windows_capture_source, $windows_job_source, $embedded_windows_xs_typemap );
+
+for my $case (
+    [ ChangedWindowsNativeReturnType   => "static DWORD\ntm_remaining", "static BOOL\ntm_remaining" ],
+    [ ChangedWindowsNativeStorageClass => "static DWORD\ntm_remaining", "extern DWORD\ntm_remaining" ],
+    [
+        PrefixedWindowsNativeDeclaration => "static DWORD\ntm_remaining",
+        "__declspec(noinline) static DWORD\ntm_remaining"
+    ],
+  )
+{
+    my ( $name, $before, $after ) = @$case;
+    my $altered = altered_windows_source( $name, $windows_job_source, $before, $after );
+    write_windows_capture_rules( $name, $windows_capture_source, $altered );
+}
+
+for my $case (
+    [
+        MissingExtendedStartupInfo => 'EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT',
+        '0 | CREATE_UNICODE_ENVIRONMENT'
+    ],
+    [ RetrylessWindowsJobStop => 'Sleep(1);', 'return ERROR_BUSY;' ],
+    [
+        MissingWindowsCompletionEvent => 'UnregisterWaitEx(process->root_wait, process->unregister_event)',
+        'UnregisterWaitEx(process->root_wait, INVALID_HANDLE_VALUE)'
+    ],
+    [
+        UnboundedWindowsCallbackWait => 'WaitForSingleObject(process->unregister_event, tm_remaining(started))',
+        'WaitForSingleObject(process->unregister_event, INFINITE)'
+    ],
+    [
+        BlockingWindowsOverlappedObservation => 'GetOverlappedResult(stream->pipe, &stream->read, &size, FALSE)',
+        'GetOverlappedResult(stream->pipe, &stream->read, &size, TRUE)'
+    ],
+    [
+        UnboundedWindowsEventWait => 'WaitForSingleObject(stream->read.hEvent, tm_remaining(started))',
+        'WaitForSingleObject(stream->read.hEvent, INFINITE)'
+    ],
+    [
+        PerStreamWindowsReleaseDeadline => 'tm_quiesce(&process->streams[i], started)',
+        'tm_quiesce(&process->streams[i], GetTickCount64())'
+    ],
+    [
+        FreedFailedWindowsUnregister =>
+          "current = tm_unregister(process, started);\n    if (current) {\n        if (!error)\n            error = current;",
+        "current = tm_unregister(process, started);\n    if (current) {\n        HeapFree(GetProcessHeap(), 0, process);\n        if (!error)\n            error = current;"
+    ],
+    [
+        FreedFailedWindowsStreamQuiesce =>
+          "current = tm_quiesce(&process->streams[i], started);\n        if (current) {\n            if (!error)\n                error = current;",
+        "current = tm_quiesce(&process->streams[i], started);\n        if (current) {\n            HeapFree(GetProcessHeap(), 0, process);\n            if (!error)\n                error = current;"
+    ],
+    [
+        BreakawayWindowsJob => 'EXTENDED_STARTUPINFO_PRESENT |',
+        'EXTENDED_STARTUPINFO_PRESENT | CREATE_BREAKAWAY_FROM_JOB |'
+    ],
+  )
+{
+    my ( $name, $before, $after ) = @$case;
+    my $altered = altered_windows_source( $name, $windows_job_source, $before, $after );
+    write_windows_capture_rules( $name, $windows_capture_source, $altered );
 }

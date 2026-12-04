@@ -6,15 +6,18 @@ date: 2026-11-29
 
 ## Context
 
-A reaped child's PID can identify another process.
-A file listing includes processes that opened a lease without locking it.
+A reaped PID can identify another process.
+A file listing can include an unlocked lease.
 
 ## Decision
 
 Start each POSIX task under a supervisor that leads a dedicated session.
 The supervisor receives requests through a private socket and signals its own group.
-Keep workspaces until their original leases can be locked exclusively.
-Report a failed measurement if cleanup cannot verify the lease.
+Read reported descriptors without blocking and retry child observation after `EAGAIN`.
+Keep signal wake writes nonblocking.
+Bound every readiness wait and reobserve the direct child after the bound.
+Keep each workspace until the original lease accepts an exclusive lock.
+Fail the measurement when cleanup can't verify the lease.
 [Superseded descendant lookup](own-every-temporary-file-in-one-workspace-outside-the-project.md)
 
 ## Alternatives
@@ -26,11 +29,13 @@ Process handles also require evidence of task membership.
 
 ## Consequences
 
-Each POSIX task starts one additional process.
-A descendant outside the group can retain the workspace until it releases the lease.
+Each POSIX task starts one extra process.
+An escaped descendant can keep its workspace lease.
 
 ## Confirmation
 
-Check normal exit, timeout, cancellation, a reaped supervisor, and an escaped lease holder.
-Model the signal target and the supervisor lifetime in Lean.
+Check exit, timeout, cancellation, reaping, and an escaped lease holder.
+Model signal targets and supervisor lifetime in Lean.
+Inject false readiness for both descriptors and reject a blocking-read Lean counterexample.
+Reject an unbounded lost-wake wait in the Lean counterexample campaign.
 Revisit when supported systems provide stable task handles.

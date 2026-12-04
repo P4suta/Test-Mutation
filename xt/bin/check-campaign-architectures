@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+
+root=$(git rev-parse --show-toplevel)
+cd "${root}"
+
+for platform in linux/amd64 linux/arm64; do
+	docker build --quiet --platform "${platform}" --target campaign --file xt/realworld/Dockerfile .
+done

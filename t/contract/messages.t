@@ -59,6 +59,8 @@ BEGIN {
 }
 
 use lib 't/contract/lib', 't/e2e/lib', 't/lib';
+use BoundedCommandCapture qw(capture_command);
+use BoundedProcessCapture qw(capture_owned_process);
 use Capability;
 use Gate;
 use Invariants;
@@ -201,21 +203,36 @@ sub pooled (%task) {
 
 # A test that fails before it has its own streams writes to standard error of the driver, which is the one of this file.
 sub on_standard_error ($code) {
-    open my $saved, '>&', \*STDERR              or die "save: $!";
-    open STDERR,    '>',  "$scratch/driver.err" or die "redirect: $!";
-    $code->();
-    open STDERR, '>&', $saved or die "restore: $!";
-    return Sources::slurp("$scratch/driver.err");
+    my $result = capture_owned_process(
+        output_limit => 4 * 1024 * 1024,
+        timeout      => 30,
+        code         => sub {
+            $code->();
+            return 0;
+        },
+    );
+    die "driver capture failed\n"
+      if $result->{signal} || $result->{overflowed} || $result->{timed_out} || $result->{cleanup_errors}->@*;
+    return $result->{stderr};
 }
 
 # A process of its own that loads the shim with a specification, and what it writes.
 sub shim_says ( $spec, $before ) {
     local $ENV{TEST_MUTATION_SPEC} = $spec;
-    my $code = "$before open STDERR, '>&', \\*STDOUT; require Test::Mutation::Shim; Test::Mutation::Shim->import;";
-    open my $output, q{-|}, $^X, '-Ilib', '-e', $code or die "start: $!";
-    my $text = do { local $/ = undef; readline $output };
-    CORE::close($output);
-    return defined $text ? $text : q{};
+    my $code   = "$before open STDERR, '>&', \\*STDOUT; require Test::Mutation::Shim; Test::Mutation::Shim->import;";
+    my $result = capture_command(
+        command      => [ $^X, '-Ilib', '-e', $code ],
+        environment  => {%ENV},
+        output_limit => 4 * 1024 * 1024,
+        timeout      => 30,
+    );
+    my @failures;
+    push @failures, "signal $result->{signal}" if $result->{signal};
+    push @failures, 'output limit'             if $result->{overflowed};
+    push @failures, 'time limit'               if $result->{timed_out};
+    push @failures, map { "cleanup: $_" } $result->{cleanup_errors}->@*;
+    die 'shim probe escaped containment: ' . join( ', ', @failures ) . "\n" if @failures;
+    return $result->{stdout} . $result->{stderr};
 }
 
 subtest 'invalid generated code identifies the mutant and its source' => sub {
@@ -465,13 +482,17 @@ subtest 'POSIX stream and wait failures report their system cause' => sub {
     local $failing{close} = 1;
     pooled();
 }
-heard( 'test-directory-closed', on_standard_error( sub { pooled( cwd => "$scratch/absent" ) } ) );
-{
-    # The child of the pool inherits the replaced function, so its standard streams stay those of this file.
-    no warnings 'redefine';
-    local *POSIX::dup2 = sub (@) { $! = 9; return };    ## no critic (Variables::RequireLocalizedPunctuationVars)
-    heard( 'test-streams-unset', on_standard_error( sub { pooled() } ) );
-}
+subtest 'POSIX driver stream failures reach standard error' => sub {
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'the faults replace POSIX stream operations' ) or return;
+    heard( 'test-directory-closed', on_standard_error( sub { pooled( cwd => "$scratch/absent" ) } ) );
+    {
+        # The child of the pool inherits the replaced function, so its standard streams stay those of this file.
+        no warnings 'redefine';
+        local *POSIX::dup2 = sub (@) { $! = 9; return };    ## no critic (Variables::RequireLocalizedPunctuationVars)
+        heard( 'test-streams-unset', on_standard_error( sub { pooled() } ) );
+    }
+    pass 'both POSIX driver stream messages were observed';
+};
 heard( 'command-unstartable', pooled( command => ["$scratch/no-such-program"] ) );
 
 # The defects of the tool: an error without a type, a message with other values, a shim without its lines, and a verdict.
@@ -683,9 +704,11 @@ like raised( sub { measured( { %builder_files, 'Build.PL' => "die qq{broken buil
       'exec identifies both the unchanged generated product and the selected source';
 }
 
-my @unsaid = unsaid( \@catalog, \%said );
+my %inapplicable = $^O eq 'MSWin32' ? map { $_ => 1 } qw(test-directory-closed test-streams-unset) : ();
+my @applicable   = grep                   { !$inapplicable{$_} } @catalog;
+my @unsaid       = unsaid( \@applicable, \%said );
 Gate::findings( 'contract-message-messages', [ map { "no case produces the message $_" } @unsaid ] );
-Gate::checked( 'messages of the catalog',       scalar @catalog,    at_least => 86 );
-Gate::checked( 'messages that a case produces', @catalog - @unsaid, at_least => 86 );
+Gate::checked( 'messages of the catalog',                  scalar @catalog,       at_least => 86 );
+Gate::checked( 'applicable messages that a case produces', @applicable - @unsaid, at_least => scalar @applicable );
 
 done_testing;

@@ -389,6 +389,20 @@ sub _release ( $run, $job ) {
     return;
 }
 
+sub _retire_baseline_references ($run) {
+    my $free     = delete $run->{free}     || {};
+    my $controls = delete $run->{controls} || {};
+    my @roots;
+    push @roots, map { $_->{root} } @$_ for values %$free;
+    push @roots, map { $_->{root} } grep { defined $_->{root} } values %$controls;
+    push @roots, delete $run->{pristine};
+    my %seen;
+    _discard( grep { defined && !$seen{$_}++ } @roots );
+    $run->{free}     = {};
+    $run->{controls} = {};
+    return;
+}
+
 # A test may leave a directory without any right, and such a leftover must not end the run.
 sub _discard (@paths) {
     for my $path (@paths) {
@@ -809,11 +823,16 @@ sub _prepare_work ($run) {
     _spew( "$work/shim/Test/Mutation/Shim/G$generation.pm", $shim );
 
     # A standalone target can load its own module under the name used for the preloaded shim.
-    $shim =~ s/^ \Qpackage Test::Mutation::Shim::G$generation;\E $/package $trace;/mx;
-    _spew( "$work/trace.pl",                                                $shim );
+    _spew( "$work/trace.pl", _standalone_shim_text( $shim, $trace, $generation ) );
     _spew( "$work/compiler/B/Test/Mutation/CompilerInputs/G$generation.pm", $compiler );
     $run->{generation} = $generation;
     return;
+}
+
+sub _standalone_shim_text ( $text, $package, $generation ) {
+    $text =~ s{ ^ \Qpackage Test::Mutation::Shim::G$generation;\E (?=\r?$) }{package $package;}mx
+      or die Test::Mutation::Message::text_of( 'shim-unprepared', generation => $generation ) . "\n";
+    return $text;
 }
 
 signature_for shim_text => ( positional => [Str], returns => Str );
@@ -1521,9 +1540,52 @@ sub _measurement_jobs ( $run, $mutants, $baseline, $cache, $entries ) {
     };
 }
 
+sub _retry_cache ($run) {
+    $run->{cache_retry}    = 1;
+    $run->{reused}         = 0;
+    $run->{code_of_mutant} = {};
+    return;
+}
+
+sub _verification_outcome ( $sample, $observations, $entries ) {
+    my %expected  = map { $_ => 1 } @$sample;
+    my %remaining = %expected;
+    my %seen;
+    my $valid = keys(%expected) == @$sample;
+    my $changed_id;
+    for my $observation (@$observations) {
+        my $mutant = $observation->{mutant};
+        if ( !$mutant ) {
+            $valid = 0;
+            next;
+        }
+        my $id = $mutant->id;
+        if ( !$expected{$id} || !$entries->{$id} ) {
+            $valid = 0;
+            next;
+        }
+        $valid = 0 if $seen{$id}++;
+        delete $remaining{$id};
+        my $cached  = $entries->{$id};
+        my $changed = grep {
+            my ( $before, $after ) = ( $cached->{$_}, $observation->{$_} );
+            defined $before ? !defined $after || $before ne $after : defined $after;
+        } qw(status reason by);
+        $changed_id //= $id if $changed;
+    }
+    return { changed_id => $changed_id, complete => $valid && !keys %remaining };
+}
+
 sub _check_reused ( $run, $cache, $baseline, $entries ) {
-    my @hits   = grep { defined $entries->{$_} && !$entries->{$_}{mutant}->suppressed } sort keys %$entries;
-    my $sample = Test::Mutation::Store::sample( \@hits, join q{/}, $$, Time::HiRes::time() );
+    my @hits = grep { defined $entries->{$_} && !$entries->{$_}{mutant}->suppressed } sort keys %$entries;
+    my $verification =
+      Test::Mutation::Store::begin_verification( $cache->{path}, \@hits, $cache->{generation} );
+    if ( !$verification ) {
+        _retry_cache($run);
+        return;
+    }
+    my $sample = $verification->{ids};
+    $run->{listener}->( 'cache_verification_started', { token => $verification->{token}, mutants => [@$sample] } );
     my $observations;
     {
         local $run->{listener} = sub { return };
@@ -1533,23 +1595,39 @@ sub _check_reused ( $run, $cache, $baseline, $entries ) {
     }
     $run->{stats}{verifications} += scalar @$observations;
     return $observations if $run->{interrupted};
-    for my $fresh (@$observations) {
-        my $id      = $fresh->{mutant}->id;
-        my $cached  = $entries->{$id};
-        my $changed = grep {
-            my ( $before, $after ) = ( $cached->{$_}, $fresh->{$_} );
-            defined $before ? !defined $after || $before ne $after : defined $after;
-        } qw(status reason by);
-        next unless $changed;
-        Test::Mutation::Store::save( $cache->{path}, {}, [], {}, { build => [], tests => {}, reset => 1 } );
+    my $outcome    = _verification_outcome( $sample, $observations, $entries );
+    my $changed_id = $outcome->{changed_id};
+    if ( defined $changed_id ) {
+        Test::Mutation::Store::finish_verification( $cache->{path}, $verification, 0 );
         $run->{cache_mismatch} = 1;
         $run->{reused}         = 0;
         $run->{code_of_mutant} = {};
-        _warn( $run, Test::Mutation::Message::warning( 'cache-verdict-changed', id => $id ) );
+        _warn( $run, Test::Mutation::Message::warning( 'cache-verdict-changed', id => $changed_id ) );
+        return;
+    }
+    if ( !$outcome->{complete} ) {
+        _retry_cache($run);
+        return;
+    }
+    my $completed = Test::Mutation::Store::finish_verification( $cache->{path}, $verification );
+    if ( !$completed ) {
+        _retry_cache($run);
         return;
     }
     $run->{listener}->( 'mutant', $entries->{$_} ) for @hits;
     return;
+}
+
+sub _refresh_invalidated_baseline ( $run, $mutants, $baseline, $cache ) {
+    return ( $baseline, $cache, 0 )
+      unless ( $run->{cache_mismatch} || $run->{cache_retry} ) && keys $run->{reused_originals}->%*;
+    $baseline = _complete_baseline( $run, { tests => {}, missing => $run->{test_paths} } );
+    _retire_baseline_references($run);
+    $run->{rechecked_baseline} = $baseline;
+    return ( $baseline, $cache, 1 )    if $baseline->{failures}->@*;
+    _begin_in_place( $run, $baseline ) if $run->{guard};
+    $cache = _open_cache( $run, $baseline, $mutants );
+    return ( $baseline, $cache, 0 );
 }
 
 sub _mutants ( $run, $mutants, $baseline, $sample_only = 0 ) {
@@ -1558,13 +1636,10 @@ sub _mutants ( $run, $mutants, $baseline, $sample_only = 0 ) {
     my $next_job = _measurement_jobs( $run, $mutants, $baseline, $cache, \%entry_of );
     if ( $cache && $run->{reused} ) {
         my $interrupted = _check_reused( $run, $cache, $baseline, \%entry_of );
-        if ( $run->{cache_mismatch} && keys $run->{reused_originals}->%* ) {
-            $baseline = _complete_baseline( $run, { tests => {}, missing => $run->{test_paths} } );
-            $run->{rechecked_baseline} = $baseline;
-            return [] if $baseline->{failures}->@*;
-            $cache = _open_cache( $run, $baseline, $mutants );
-        }
-        if ( $run->{cache_mismatch} || $interrupted ) {
+        my $failed;
+        ( $baseline, $cache, $failed ) = _refresh_invalidated_baseline( $run, $mutants, $baseline, $cache );
+        return [] if $failed;
+        if ( $run->{cache_mismatch} || $run->{cache_retry} || $interrupted ) {
             %entry_of = ();
             $next_job = _measurement_jobs( $run, $mutants, $baseline, undef, \%entry_of );
         }
@@ -1975,12 +2050,17 @@ sub _open_cache ( $run, $baseline, $mutants = undef ) {
         $facts{$test} = _original_key( $run, $shared, $test, $record );
     }
     my $ids = $run->{narrowed} && $mutants ? [ map { $_->id } @$mutants ] : undef;
+    my $snapshot =
+      $run->{config}->mutant->@*
+      ? { records => {}, generation => undef }
+      : Test::Mutation::Store::verification_snapshot( $path, $ids );
     return {
-        path    => $path,
-        shared  => $shared,
-        targets => \%target,
-        facts   => \%facts,
-        records => $run->{config}->mutant->@* ? {} : Test::Mutation::Store::load( $path, $ids )
+        path       => $path,
+        shared     => $shared,
+        targets    => \%target,
+        facts      => \%facts,
+        records    => $snapshot->{records},
+        generation => $snapshot->{generation}
     };
 }
 
@@ -2528,9 +2608,10 @@ The optional C<detector_hints> argument maps mutant identifiers to project-relat
 When the runner resolves the full project with caching disabled, it can try a suggested covering test first if the harness rules allow it.
 The suggested test must establish C<Killed> against the current mutant.
 An inconclusive trial starts the ordinary test order from a clean workspace with the full timeout budget.
-The listener receives C<phase> with its name and time, C<resolved>, C<copy_started>, C<copy_finished>, C<baseline_started>, C<baseline_test>, C<baseline_finished>, C<mutants_started>, C<mutant_finished>, C<mutants_finished>, C<tick>, and C<finished>.
+The listener receives C<phase> with its name and time, C<resolved>, C<copy_started>, C<copy_finished>, C<baseline_started>, C<baseline_test>, C<baseline_finished>, C<cache_verification_started>, C<mutants_started>, C<mutant_finished>, C<mutants_finished>, C<tick>, and C<finished>.
 The original C<analyzed>, C<baseline>, and C<mutant> notifications remain available.
 With C<report_mutant_starts>, the listener receives C<mutant_started> with the mutant when it enters the active schedule.
+The cache verification event gives its sample token and ordered mutant identifiers before measurement starts.
 The final event contains the measurement tally.
 Each C<phase> event gives the stage name and its start time.
 

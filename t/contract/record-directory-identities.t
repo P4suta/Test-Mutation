@@ -6,7 +6,9 @@ use File::Temp ();
 use IO::File   ();
 use POSIX      ();
 
-our $failed_observation_close;    ## no critic (Variables::ProhibitPackageVars)
+our $failed_observation_close;     ## no critic (Variables::ProhibitPackageVars)
+our $failed_observation_unlink;    ## no critic (Variables::ProhibitPackageVars)
+our $failed_observation_write;     ## no critic (Variables::ProhibitPackageVars)
 
 BEGIN {
     no warnings 'once';
@@ -14,6 +16,22 @@ BEGIN {
         my $closed = @handles ? CORE::close( $handles[0] ) : CORE::close();
         return $closed unless $failed_observation_close && caller eq 'Test::Mutation::Witness';
         $! = Errno::EIO();    ## no critic (Variables::RequireLocalizedPunctuationVars)
+        return 0;
+    };
+    *CORE::GLOBAL::syswrite = sub : prototype(*;$@) (@arguments) {
+        unless ( $failed_observation_write && caller eq 'Test::Mutation::Witness' ) {
+            return CORE::syswrite( $arguments[0], $arguments[1] ) if @arguments == 2;
+            return CORE::syswrite( $arguments[0], $arguments[1], $arguments[2] ) if @arguments == 3;
+            return CORE::syswrite( $arguments[0], $arguments[1], $arguments[2], $arguments[3] );
+        }
+        $! = Errno::EIO();    ## no critic (Variables::RequireLocalizedPunctuationVars)
+        return;
+    };
+    *CORE::GLOBAL::unlink = sub (@paths) {
+        unless ( $failed_observation_unlink && caller eq 'Test::Mutation::Witness::MarkerLease' ) {
+            return CORE::unlink(@paths);
+        }
+        $! = Errno::EACCES();    ## no critic (Variables::RequireLocalizedPunctuationVars)
         return 0;
     };
 }
@@ -66,7 +84,7 @@ mkdir "$work/records" or die "create records: $!";
             $^E = 5;    ## no critic (RequireLocalizedPunctuationVars)
             return 0;
         }
-        open $owner, '<', $file or die "open mock handle: $!";
+        sysopen $owner, $file, Fcntl::O_RDONLY() or die "open mock handle: $!";
         $descriptor = fileno $owner;
         return 1;
     };
@@ -74,10 +92,25 @@ mkdir "$work/records" or die "create records: $!";
     my ( $list_owner, $value ) = Test::Mutation::Witness::native_handle($task);
     is $value, 42, 'the pool receives the native handle in list context';
     ok defined fileno($list_owner), 'the pool can retain the handle for the duration of process creation';
+    ok -f $list_owner,              'the portable adoption mock owns a regular file';
     my $owner = Test::Mutation::Witness::native_handle($task);
     ok ref($owner) && defined fileno($owner), 'a scalar caller retains ownership of an open handle';
     is [ $create[0]->@[ 1, 2, 4, 5 ] ], [ 1, 14, 3, 16 ], 'the file API opens the directory with cooperative sharing';
     is $flags[0], [ 42, 1, 1 ], 'the child can inherit the registered handle';
+    my $hint = "$work/records/handle-42";
+    ok -f $hint, 'a live native handle publishes its candidate number';
+    open my $published, '<:raw', $hint or die "read published identity: $!";
+    local $/ = undef;
+    my $published_identity = <$published>;
+    close $published or die "close published identity: $!";
+    is $published_identity, join( '-', ( stat $file )[ 0, 1 ] ),
+      'the candidate binds its number to the resource adopted by the mock';
+    undef $owner;
+    ok -f $hint, 'another owner keeps the shared candidate number registered';
+    ok lives { Test::Mutation::Witness::release_native_handle($list_owner) },
+      'the last owner explicitly invalidates its candidate number';
+    undef $list_owner;
+    ok !-e $hint, 'the last owner removes the candidate number before it can become stale';
 
     $failure = 'open';
     like Raised::error( sub { Test::Mutation::Witness::native_handle($task) } ),
@@ -107,6 +140,35 @@ mkdir "$work/records" or die "create records: $!";
     local $failed_observation_close = 1;
     like Raised::error( sub { Test::Mutation::Witness::native_handle($task) } ),
       [ 'environment', 'file-unclosable', qr/handle-42/ ], 'a failed publication close rejects the observation';
+    ok !-e $hint, 'a failed publication leaves no candidate number';
+
+    local $failed_observation_close = 0;
+    local $failed_observation_write = 1;
+    like Raised::error( sub { Test::Mutation::Witness::native_handle($task) } ),
+      [ 'environment', 'file-unwritable', qr/handle-42/ ], 'a failed identity write rejects the observation';
+    ok !-e $hint, 'a failed identity write leaves no candidate number';
+
+    local $failed_observation_write  = 0;
+    local $failed_observation_unlink = 1;
+    my $unremovable = Test::Mutation::Witness::native_handle($task);
+    like Raised::error( sub { Test::Mutation::Witness::release_native_handle($unremovable) } ),
+      [ 'environment', 'file-unremovable', qr/handle-42/ ], 'a failed explicit release reports its marker';
+    ok -e $hint, 'a failed explicit release retains the candidate for a checked retry';
+    $failed_observation_unlink = 0;
+    ok lives { Test::Mutation::Witness::release_native_handle($unremovable) },
+      'a later explicit release retries the marker';
+    undef $unremovable;
+    ok !-e $hint, 'the successful retry removes the candidate number';
+
+    $failed_observation_unlink = 1;
+    my $abandoned = Test::Mutation::Witness::native_handle($task);
+    undef $abandoned;
+    ok -e $hint, 'a failed destructor fallback can leave only an identity-validated stale marker';
+    $failed_observation_unlink = 0;
+    my $replacement = Test::Mutation::Witness::native_handle($task);
+    Test::Mutation::Witness::release_native_handle($replacement);
+    undef $replacement;
+    ok !-e $hint, 'a replacement owner is not blocked by a ghost reference from failed fallback cleanup';
 }
 my $child = write_file( "$work/reserve.pl", <<'PERL' );
 use strict;
@@ -220,13 +282,17 @@ subtest 'the resolver checks the identity of every inherited disk handle' => sub
     };
     write_file( "$records/handle-$_", q{} ) for 1, 2, 6;
     ok !$resolve->(), 'a file, an unregistered directory, a stale number, and a non-disk handle supply no identity';
-    write_file( "$records/handle-$_", q{} ) for 3, 4;
+    write_file( "$records/handle-3", 'not-an-identity' );
+    ok !$resolve->(), 'a malformed marker cannot authorize a current handle';
+    write_file( "$records/handle-3", $other );
+    ok !$resolve->(), 'a marker from an earlier handle owner cannot authorize a reused number';
+    write_file( "$records/handle-$_", $key ) for 3, 4;
     ok $resolve->(), 'two handles of the same task resolve to one identity';
     open my $response, '<:raw', $reply or die "read resolver result: $!";
     is scalar readline($response), $key, 'the reply contains the registered physical directory ID';
     close $response or die "close result: $!";
     unlink $reply   or die "remove result: $!";
-    write_file( "$records/handle-5", q{} );
+    write_file( "$records/handle-5", $other );
     ok !$resolve->(), 'two distinct task directories cannot identify one observation';
     ok !-e $reply,    'an ambiguous observation writes no reply';
 };

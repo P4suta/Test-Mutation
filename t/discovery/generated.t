@@ -2,11 +2,14 @@ use v5.36;
 use Test2::V0;
 use List::Util qw(min sum0);
 use lib 't/lib';
+use Capability;
 use Gate;
 use Matrix;
 use Oracle;
 use Snippets;
 use Test::Mutation::Host;
+
+Capability::need( 'posix-processes', $^O ne 'MSWin32', 'the discovery matrix runs in-process callbacks after fork' );
 
 # Generated snippets put every operator of PPI between operands of every shape, in every context that runs code.
 # The list has no random part, and perl decides which snippets are code at all.

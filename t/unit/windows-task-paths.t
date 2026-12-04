@@ -12,7 +12,7 @@ use Test::Mutation::Workspace::Slot;
 
 my $name   = "\x83\x5c";
 my $config = Test::Mutation::Settings::of_call( { cache_dir => "Q:/project/$name" } );
-my $folder = File::Temp::tempdir( 'mutation-store-XXXXXX', DIR => '.', CLEANUP => 1 );
+my $folder = File::Temp::tempdir( 'mutation-store-XXXXXX', TMPDIR => 1, CLEANUP => 1 );
 local $^O              = 'MSWin32';
 local @File::Spec::ISA = ('File::Spec::Win32');    ## no critic (Variables::ProtectPrivateVars)
 local $INC{'Win32.pm'} = __FILE__;

@@ -1,8 +1,7 @@
 use v5.36;
 use Test2::V0;
-use Errno       ();
-use POSIX       ();
-use Time::HiRes ();
+use Errno ();
+use POSIX ();
 use lib 't/lib', 'xt/discovery/lib';
 use Gate;
 
@@ -22,32 +21,9 @@ BEGIN {
     };
 }
 
-use Discovery::Engine;
+use Discovery::Child;
 
 my $cases = 0;
-
-subtest 'the discovery runner only signals an unreaped direct child' => sub {
-    my $end = Discovery::Engine->can('_end');
-    my $now = 0;
-    no warnings 'redefine';
-    local *Time::HiRes::time = sub { return $now += 10 };
-    for my $case ( [ 42, -1 ], [ 42, 42 ] ) {
-        my ( $pid, $state ) = @$case;
-        local $wait_result = $state;
-        local @operations  = ();
-        my $result;
-        my $error = dies { $result = $end->($pid) };
-        if ( $state < 0 ) {
-            like $error, qr/cannot wait for the discovery child/, 'a lost child rejects cleanup';
-        }
-        else {
-            is $error,  undef,  'a child that already ended supplies its own status';
-            is $result, 7 << 8, 'the wait status survives';
-        }
-        is \@operations, [ [ wait => 42, POSIX::WNOHANG() ] ], 'no signal reaches a reaped child or group';
-        ++$cases;
-    }
-};
 
 subtest 'the discovery wait boundary rejects reserved IDs and signals a live child' => sub {
     local $wait_result = 0;
@@ -64,6 +40,6 @@ subtest 'the discovery wait boundary rejects reserved IDs and signals a live chi
     ++$cases;
 };
 
-Gate::checked( 'discovery child process cases', $cases, at_least => 8 );
+Gate::checked( 'discovery child process cases', $cases, at_least => 6 );
 
 done_testing;

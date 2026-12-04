@@ -25,6 +25,124 @@ sub direct_skips ($code) {
     return [ map { sprintf 'line %d calls %s', $_->line_number, $_->content } @calls ];
 }
 
+sub lexical_scope ($element) {
+    my $scope = $element->parent;
+    $scope = $scope->parent
+      while $scope && !$scope->isa('PPI::Structure::Block') && !$scope->isa('PPI::Document');
+    return $scope;
+}
+
+sub visible_from ( $outer, $inner ) {
+    my $scope = $inner;
+    while ($scope) {
+        return 1 if $scope == $outer;
+        $scope = $scope->parent;
+    }
+    return 0;
+}
+
+sub before ( $one, $other ) {
+    my ( $one_line,   $one_column )   = $one->location->@[ 0, 1 ];
+    my ( $other_line, $other_column ) = $other->location->@[ 0, 1 ];
+    return $one_line < $other_line || $one_line == $other_line && $one_column < $other_column;
+}
+
+sub statement_tokens ($statement) {
+    return grep { !$_->isa('PPI::Token::Whitespace') && !$_->isa('PPI::Token::Comment') } $statement->tokens;
+}
+
+sub capability_call ( $statement, $operation ) {
+    my @tokens = statement_tokens($statement);
+    for my $index ( 0 .. $#tokens ) {
+        next if !$tokens[$index]->isa('PPI::Token::Word');
+        next if $tokens[$index]->content ne "Capability::$operation";
+        return 1
+          if grep { $_->isa('PPI::Token::Quote') && $_->string eq 'posix-processes' } @tokens[ $index + 1 .. $#tokens ];
+    }
+    return 0;
+}
+
+sub signal_callback_tokens ($document) {
+    my @callbacks;
+    for my $word ( @{ $document->find('PPI::Token::Word') || [] } ) {
+        if ( $word->content =~ /\ADiscovery::Faults::signalled(?:_twice)?\z/ ) {
+            push @callbacks, $word;
+            next;
+        }
+        next if $word->content ne 'signal_when' && $word->content ne 'during';
+        my $arrow = $word->snext_sibling;
+        my $sub   = $arrow && $arrow->snext_sibling;
+        push @callbacks, $word
+          if $arrow && $arrow->content eq '=>' && $sub && $sub->isa('PPI::Token::Word') && $sub->content eq 'sub';
+    }
+    return @callbacks;
+}
+
+sub guarded_by_condition ( $callback, $statements ) {
+    my $ancestor = $callback->parent;
+    while ($ancestor) {
+        if ( $ancestor->isa('PPI::Statement::Compound') ) {
+            my ($condition) = grep { $_->isa('PPI::Structure::Condition') } $ancestor->children;
+            if ($condition) {
+                return 1 if capability_call( $condition, 'has' );
+                my %condition_symbol = map { $_->content => 1 }
+                  grep { $_->isa('PPI::Token::Symbol') } $condition->tokens;
+                for my $statement (@$statements) {
+                    next if !capability_call( $statement, 'has' );
+                    my @tokens = statement_tokens($statement);
+                    next     if !grep { $_->isa('PPI::Token::Symbol') && $condition_symbol{ $_->content } } @tokens;
+                    next     if !before( $tokens[0], $callback );
+                    return 1 if visible_from( lexical_scope($statement), lexical_scope($callback) );
+                }
+            }
+        }
+        $ancestor = $ancestor->parent;
+    }
+    return 0;
+}
+
+sub preceding_tokens_in_scope ( $statement, $callback ) {
+    my @tokens = statement_tokens($statement);
+    return if !@tokens || !before( $tokens[0], $callback );
+    return if !visible_from( lexical_scope($statement), lexical_scope($callback) );
+    return \@tokens;
+}
+
+sub guarded_by_prior_capability ( $callback, $statements ) {
+    for my $statement (@$statements) {
+        my $tokens = preceding_tokens_in_scope( $statement, $callback ) or next;
+        return 1 if capability_call( $statement,  'need' );
+        next     if !capability_call( $statement, 'has' );
+        my %content = map { $_->content => 1 } @$tokens;
+        return 1 if $content{or} && $content{return};
+    }
+    return 0;
+}
+
+sub forced_windows_adapter ( $callback, $statements ) {
+    for my $statement (@$statements) {
+        my $tokens  = preceding_tokens_in_scope( $statement, $callback ) or next;
+        my %content = map { $_->content => 1 } @$tokens;
+        return 1
+          if $content{local} && $content{'$BoundedCommandCapture::WINDOWS'} && $content{'='} && $content{1};
+    }
+    return 0;
+}
+
+sub ungated_signal_callbacks ($code) {
+    my $document   = PPI::Document->new( \$code ) or die "the test file does not parse\n";
+    my @statements = @{ $document->find('PPI::Statement') || [] };
+    my @ungated;
+    for my $callback ( signal_callback_tokens($document) ) {
+        my $gated =
+             guarded_by_condition( $callback, \@statements )
+          || guarded_by_prior_capability( $callback, \@statements )
+          || forced_windows_adapter( $callback, \@statements );
+        push @ungated, 'ungated signal callback' if !$gated;
+    }
+    return \@ungated;
+}
+
 subtest 'the gate rejects a test that skips on its own' => sub {
     is direct_skips("use Test2::V0;\nskip_all 'no git' if !\$git;\nok 1;\n"), ['line 2 calls skip_all'],
       'a file that skips itself';
@@ -37,15 +155,40 @@ subtest 'the gate rejects a test that skips on its own' => sub {
     is direct_skips("snapshot( root => \$root, skip => ['.git'] );\n"), [], 'a key of a list';
 };
 
+subtest 'signal callbacks require a capability gate on their execution path' => sub {
+    my $callback = "capture( signal_when => sub { return 'TERM' } );\n";
+    is ungated_signal_callbacks($callback), ['ungated signal callback'], 'an unconditional callback is rejected';
+    is ungated_signal_callbacks("# Capability::need( 'posix-processes', 1, 'x' );\n$callback"),
+      ['ungated signal callback'], 'a comment cannot gate a callback';
+    is ungated_signal_callbacks("my \$text = q{signal_when => sub};\n"), [], 'a string cannot introduce a callback';
+    is ungated_signal_callbacks("Capability::has( 'posix-processes', 1, 'x' );\n$callback"),
+      ['ungated signal callback'], 'an unused capability observation cannot gate a callback';
+    is ungated_signal_callbacks("Capability::need( 'posix-processes', 1, 'x' );\n$callback"), [],
+      'a required file capability gates the later callback';
+    is ungated_signal_callbacks(
+        "subtest 'signals' => sub { Capability::has( 'posix-processes', 1, 'x' ) or return; $callback};\n"),
+      [], 'a guarded return gates the rest of its lexical callback path';
+    is ungated_signal_callbacks(
+        "my \$posix = Capability::has( 'posix-processes', 1, 'x' );\nif (\$posix) { Discovery::Faults::signalled(); }\n"
+      ),
+      [], 'a capability result gates the conditional callback path';
+    is ungated_signal_callbacks(
+        "local \$BoundedCommandCapture::WINDOWS = 1;\ncapture( signal_when => sub { return 'TERM' } );\n"),
+      [], 'a forced Windows adapter path cannot deliver a POSIX signal';
+};
+
 my @files = map { Library::tests($_)->@* } 't', 'xt';
 my @found;
+my @ungated_signal_callbacks;
 for my $file ( grep { !m{\At/(?:fixtures|corpus)/} } @files ) {
     open my $handle, '<:encoding(UTF-8)', $file or die "read $file: $!";
     my $code = do { local $/ = undef; readline $handle };
     close $handle or die "close $file: $!";
-    push @found, map { "$file: $_" } direct_skips($code)->@*;
+    push @found,                    map { "$file: $_" } direct_skips($code)->@*;
+    push @ungated_signal_callbacks, map { "$file: $_" } ungated_signal_callbacks($code)->@* if $file ne __FILE__;
 }
-is \@found, [], 'no test skips without naming a capability';
+is \@found,                    [], 'no test skips without naming a capability';
+is \@ungated_signal_callbacks, [], 'every test with a signal callback names its POSIX capability';
 Gate::checked( 'test files', scalar @files, at_least => 80 );
 
 done_testing;

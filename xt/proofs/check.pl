@@ -2,12 +2,17 @@ use v5.36;
 use Cwd        ();
 use File::Copy ();
 use File::Temp ();
+use lib '.';
+use ProofCounterexampleGate;
 
 my $inputs = Cwd::getcwd();
 my $work   = File::Temp::tempdir( CLEANUP => 1 );
 chdir $work or die "enter $work: $!";
 local $ENV{LEAN_PATH} = $work;
-File::Copy::copy( "$inputs/$_", $_ ) or die "copy $_: $!" for qw(Measurement.lean Contracts.lean);
+File::Copy::copy( "$inputs/$_", $_ )
+  or die "copy $_: $!"
+  for
+  qw(Measurement.lean Contracts.lean CacheVerification.lean CacheVerificationContracts.lean BoundedProcessCapture.lean BoundedProcessCaptureContracts.lean BoundedWindowsProcessCapture.lean BoundedWindowsProcessCaptureContracts.lean);
 
 sub run_lean ($module) {
     open my $process, q{-|}, 'lean', '-DwarningAsError=true', '-o', "$module.olean", "$module.lean"
@@ -30,48 +35,675 @@ sub rules ($variant) {
     return;
 }
 
+sub capture_rules ($variant) {
+    File::Copy::copy( "$inputs/$variant.lean", 'BoundedProcessCaptureRules.lean' )
+      or die "copy $variant: $!";
+    checked('BoundedProcessCaptureRules');
+    return;
+}
+
+sub windows_capture_rules ($variant) {
+    File::Copy::copy( "$inputs/$variant.lean", 'BoundedWindowsProcessCaptureRules.lean' )
+      or die "copy $variant: $!";
+    checked('BoundedWindowsProcessCaptureRules');
+    return;
+}
+
+sub cache_rules ($variant) {
+    File::Copy::copy( "$inputs/$variant.lean", 'CacheVerificationRules.lean' )
+      or die "copy $variant: $!";
+    checked('CacheVerificationRules');
+    return;
+}
+
+my %allowed_axiom = map { $_ => 1 } qw(propext Classical.choice Quot.sound);
+
+sub verify_axioms ( $module, $namespace, @obligations ) {
+    my $axioms   = checked($module);
+    my %expected = map { $_ => 1 } @obligations;
+    for my $line ( split /\n/, $axioms ) {
+        my ( $name, $uses ) =
+          $line =~ /\A'\Q$namespace\E\.(\w+)' (?:does not depend on any axioms|depends on axioms: \[([^\]]*)\])\z/;
+        die "unexpected axiom report: $line" unless defined $name && delete $expected{$name};
+        die "unverified axiom in $name: $uses" if defined $uses && grep { !$allowed_axiom{$_} } split /, /, $uses;
+        say "Verified $namespace.$name";
+    }
+    die 'missing proof obligations: ' . join( ', ', sort keys %expected ) if %expected;
+    return;
+}
+
 rules('Rules');
 checked('Measurement');
-my $axioms   = checked('Contracts');
-my %expected = map { $_ => 1 }
-  qw(shardPosition sameVerdicts preparedBound twoConfirmations specificProcessTargets passiveProcessTargets ownedGroupTarget unreapedCommandTarget reservedCommandGroup liveCommandFallback confirmedAdoptedChild exhaustedChildWait);
-my %allowed = map { $_ => 1 } qw(propext Classical.choice Quot.sound);
-for my $line ( split /\n/, $axioms ) {
-    my ( $name, $uses ) =
-      $line =~ /\A'Measurement\.(\w+)' (?:does not depend on any axioms|depends on axioms: \[([^\]]*)\])\z/;
-    die "unexpected axiom report: $line" unless defined $name && delete $expected{$name};
-    die "unverified axiom in $name: $uses" if defined $uses && grep { !$allowed{$_} } split /, /, $uses;
-    say "Verified $name";
-}
-die 'missing proof obligations: ' . join( ', ', sort keys %expected ) if %expected;
-system( 'leanchecker', qw(Rules Measurement Contracts) ) == 0 or die "kernel replay failed: $?";
+verify_axioms( 'Contracts', 'Measurement',
+    qw(shardPosition sameVerdicts preparedBound twoConfirmations specificProcessTargets falseReadinessRetriesObservation lostWakeRetriesObservationWithinBound passiveProcessTargets ownedGroupTarget unreapedCommandTarget reservedCommandGroup liveCommandFallback confirmedAdoptedChild exhaustedChildWait compactCoverageMembership coverageMergeCommutative coverageMergeAssociative coverageMergeIdempotent compactedRunCountBound)
+);
+capture_rules('BoundedProcessCaptureRules');
+checked('BoundedProcessCapture');
+verify_axioms( 'BoundedProcessCaptureContracts', 'BoundedProcessCapture',
+    qw(sharedBudgetConserved retainedBytesWithinBudget discardedReadReportsOverflow overflowStopsRetention stableSignalObservationDeliversOnce clearedSignalObservationRearms observerUsesDetachedSnapshot unconfirmedCaptureHasNoSignalTarget reapedCaptureHasNoSignalTarget observedExitHasNoCleanupTarget stopTargetsOwnedGroup confirmedStartupTargetsOwnedGroup unconfirmedStartupTargetsExactSupervisor startupRegistersBeforeSignals failedStartupReapsSupervisor deadlinesUseMonotonicTime cleanupDrainHasFiniteBound startupHandshakeHasFiniteWait boundedReapUsesNonblockingPolling boundedReapUsesMonotonicTime interruptedReapStillChecksDeadline startupObservationUsesSharedDeadline startupSignalFailureRemainsRetryable startupFailureUsesSharedDeadline capturePhasesShareOperationDeadline finishUsesSharedDeadline activeExitUsesSharedDeadline everyCleanupPathUsesBoundedReap registeredStartupBeginsSupervision workerStatusPreservesLifetimeToken workerStatusStartsGroupStop groupStopPrecedesSupervisorReap descendantCleanupRetainsControlReader workerSignalsRequireSupervisorMediation successfulCleanupSignalIsCounted cleanupCountSurvivesReap cleanupCountSurvivesParse cleanupCountReachesPublicResult verifiedCleanupReportPreservesCount oneVerifiedCleanupSignalRemainsObservable zeroVerifiedCleanupReportMeansNoKillDelivery unverifiedCleanupEncodesUnknown unknownCleanupParsesAsUndef unverifiedCleanupReportsUnknown verifiedCustodyRejectsUnknownRecord unverifiedCustodyRejectsNumericRecord maximumCleanupRecordIsAccepted oversizedCleanupRecordIsRejected cleanupRangeMatchesProductionLimit statusGuardianHoldsUntilRelease releaseObservationFailureKeepsGuardianWaiting successfulTerminalCleanupRequiresDrain failedTerminalCleanupKeepsCustody cleanupFailureKeepsGuardianReaping eventualEchildReleasesGuardian releasedGuardianHasObservedEchild forceGroupStopRequiresUnownedOrReleased activeRemovalRequiresReapedAndReleasedCustody groupOnlyStopMissesDetachedDescendant adoptedDescendantIsDirectChild drainedCustodyHasNoDirectChild ownershipConfirmationStartsWorker treeStopRequestsSupervisor treeStopDrainsDescendants descendantReapIterationsStayBounded descendantEintrRetriesStayBounded descendantProcReadsStayBounded descendantPidValidationStaysBounded descendantSignalIterationsStayBounded descendantDrainPublishesStatus treeStatusPrecedesSupervisorReap)
+);
+windows_capture_rules('BoundedWindowsProcessCaptureRules');
+checked('BoundedWindowsProcessCapture');
+verify_axioms( 'BoundedWindowsProcessCaptureContracts', 'BoundedWindowsProcessCapture',
+    qw(sharedStreamBudgetConserved retainedBytesWithinSharedBudget outputLimitRequestsJobEnd deadlineRequestsJobEnd deadlineUsesMonotonicTime rootExitRequestsJobEnd jobEndBoundsStreamDrain creationContainsRoot sourceOwnedTranslationUnitIsBound criticalNativeSourceIsBound criticalXsSourceIsBound activeDescendantsRetry zeroActiveCompletesDrain rootExitUsesWholeJobDrain nativeReleaseWaitsAreBounded jobStopAdvancesNativeRelease callbackCompletionAdvancesRelease streamCompletionAdvancesRelease failedCallbackQuiescenceRetainsStorage failedStreamQuiescenceRetainsStorage captureSuccessReleasesNativeOwner captureFailureReleasesNativeOwner captureFailurePreservesPrimaryError incompleteUnregisterRetainsEvent successfulNativeReleaseReportsCompletion explicitReleaseRetainsPointerOnFailure destructorTransfersIncompleteOwner incompleteDeferredRetryRetainsOwner completedDeferredRetryReleasesOwner deferredRetryLimitPlusOneLeavesOne deferredRetryLimitIsPositive lifecycleBoundariesRetryDeferredCleanup deferredCleanupPreservesExclusiveOwnership cleanupWarningPreservesPrimaryException processKeepsPortRetryBoundary acquirePreservesMarkerInvariant releasePreservesMarkerInvariant failedCheckedReleasePreservesLease retryAfterRemovalFailureReleasesLease uncheckedFailureDiscardsGhostOwner reacquireAfterUncheckedFailureRemovesMarker sharedCandidateSurvivesOneRelease lastOwnerRemovesCandidate releasedCandidateCannotAuthorizeReuse identityBoundMarkerRejectsStaleCandidate numberOnlyMarkerAuthorizesStaleCandidate markerReferenceCountIsSourceBound lastOwnerRemovalIsSourceBound checkedReleaseIsSourceBound failedReleaseRetryIsSourceBound destructorFallbackIsSourceBound publicationCleanupIsSourceBound nativeHandleReleaseOrderIsSourceBound nativeOwnerRetentionIsSourceBound launchFailureCleanupIsSourceBound observationReleaseOrderIsSourceBound poolCleanupOrderIsSourceBound completionReleaseIsSourceBound markerIdentityIsSourceBound resolverIdentityIsSourceBound uncheckedFailureDiscardIsSourceBound productionObservationLeaseLifecycle)
+);
+cache_rules('CacheVerificationRules');
+checked('CacheVerification');
+verify_axioms( 'CacheVerificationContracts', 'CacheVerification',
+    qw(stableInventoryGenerationCoveredWithinRounds interruptionReplaysPending interruptedStateIsUnchanged acceptedSnapshotUsesSameGeneration staleSnapshotCannotBegin staleSnapshotCannotPublish completeAgreementClearsPending nextAcceptedSampleUsesSuccessorSequence partialAgreementRetries malformedAgreementRetries partialMismatchInvalidates malformedPartialMismatchInvalidates lateSameGenerationMismatchInvalidates staleGenerationCompletionIsNoOp rollbackIdentity publicationRequiresAcceptedAgreement staleCompletionRetriesWithoutCache generationCoverageIsSourceBound snapshotReadIsSourceBound snapshotBeginIsSourceBound snapshotRetryIsSourceBound serializedTransactionIsSourceBound replayGenerationIsSourceBound tokenIdentityIsSourceBound agreementGuardIsSourceBound mismatchGuardIsSourceBound atomicRejectionIsSourceBound rollbackIsSourceBound interruptionIsSourceBound observationSetIsSourceBound completeSampleIsSourceBound mismatchDominanceIsSourceBound publicationGateIsSourceBound staleRetryIsSourceBound)
+);
+system( 'leanchecker',
+    qw(Rules Measurement Contracts BoundedProcessCaptureRules BoundedProcessCapture BoundedProcessCaptureContracts) )
+  == 0
+  or die "production kernel replay failed: $?";
+system( 'leanchecker',
+    qw(BoundedWindowsProcessCaptureRules BoundedWindowsProcessCapture BoundedWindowsProcessCaptureContracts) ) == 0
+  or die "Windows capture kernel replay failed: $?";
+system( 'leanchecker', qw(CacheVerificationRules CacheVerification CacheVerificationContracts) ) == 0
+  or die "cache verification kernel replay failed: $?";
 
-open my $model, '<', 'Measurement.lean' or die "read model: $!";
-my ( %declaration, $theorem );
-while ( readline $model ) {
-    $theorem = $1 if /\A(?:private )?(?:def|theorem|structure|inductive) (\w+)/;
-    $declaration{$.} = $theorem;
+sub declarations ($path) {
+    open my $model, '<', $path or die "read $path: $!";
+    my ( %declaration, $theorem );
+    while ( readline $model ) {
+        $theorem = $1 if /\A(?:private )?(?:def|theorem|structure|inductive) (\w+)/;
+        $declaration{$.} = $theorem;
+    }
+    close $model or die "close $path: $!";
+    return \%declaration;
 }
-close $model or die "close model: $!";
+
+my @counterexample_failures;
+
+sub rejects_at ( $variant, $module, $rules, $declaration, $obligations, $allowed = $obligations ) {
+    $rules->($variant);
+    my ( $status, $diagnostic ) = run_lean($module);
+    my @lines = $diagnostic =~ /^\Q$module\E\.lean:(\d+):\d+: error\b/gm;
+    my %found = map { ( $declaration->{$_} || q{} ) => 1 } @lines;
+    if ( !ProofCounterexampleGate::valid_rejection( $status, [ keys %found ], $obligations, $allowed ) ) {
+        push @counterexample_failures, "unexpected result for $variant ($status)\n$diagnostic";
+        say "Unexpected $variant at " . join( ', ', sort keys %found );
+        return;
+    }
+    say "Rejected $variant at " . join( ', ', sort keys %found );
+    return;
+}
+
+my $measurement_declaration = declarations('Measurement.lean');
 for my $case (
-    [ WrongShard      => 'sameVerdicts' ],
-    [ ExtraJob        => 'preparedBound' ],
-    [ ReservedPid     => 'specificProcessTargets' ],
-    [ CallerPid       => 'passiveProcessTargets' ],
-    [ CollectedPid    => 'passiveProcessTargets' ],
-    [ ForeignSession  => 'ownedGroupTarget' ],
-    [ ForeignGroup    => 'ownedGroupTarget' ],
-    [ DifferentChild  => 'reservedCommandGroup' ],
-    [ FailedChildWait => 'confirmedAdoptedChild' ],
-    [ FailedDrain     => 'exhaustedChildWait' ],
+    [ WrongShard                            => 'sameVerdicts' ],
+    [ ExtraJob                              => 'preparedBound' ],
+    [ ReservedPid                           => 'specificProcessTargets' ],
+    [ BlockingReadinessRead                 => 'falseReadinessRetriesObservation' ],
+    [ UnboundedLostWakeObservation          => 'lostWakeRetriesObservationWithinBound' ],
+    [ PrecedingUnboundedLostWakeObservation => 'lostWakeRetriesObservationWithinBound' ],
+    [ CallerPid                             => 'passiveProcessTargets' ],
+    [ CollectedPid                          => 'passiveProcessTargets' ],
+    [ ForeignSession                        => 'ownedGroupTarget' ],
+    [ ForeignGroup                          => 'ownedGroupTarget' ],
+    [ DifferentChild                        => 'reservedCommandGroup' ],
+    [ FailedChildWait                       => 'confirmedAdoptedChild' ],
+    [ FailedDrain                           => 'exhaustedChildWait' ],
   )
 {
     my ( $variant, $obligation ) = @$case;
-    rules($variant);
-    my ( $status, $diagnostic ) = run_lean('Measurement');
-    my @lines = $diagnostic =~ /^Measurement\.lean:(\d+):\d+: error\b/gm;
-    die "unexpected result for $variant ($status)\n$diagnostic"
-      if $status != ( 1 << 8 ) || !@lines || grep { ( $declaration{$_} || q{} ) ne $obligation } @lines;
-    say "Rejected $variant at $obligation";
+    rejects_at( $variant, 'Measurement', \&rules, $measurement_declaration, [$obligation] );
+}
+
+my $capture_declaration             = declarations('BoundedProcessCapture.lean');
+my @derived_cleanup_report_failures = qw(
+  verifiedCleanupReportPreservesCount
+  oneVerifiedCleanupSignalRemainsObservable
+  zeroVerifiedCleanupReportMeansNoKillDelivery
+);
+my %capture_allowed_failures = (
+    UncountedDescendantCleanupSignal     => [ 'successfulCleanupSignalIsCounted', @derived_cleanup_report_failures ],
+    DroppedDescendantCleanupSignalReport => [ 'cleanupCountReachesPublicResult',  @derived_cleanup_report_failures ],
+    ResetCleanupCountAfterReap           => [ 'cleanupCountSurvivesReap',         @derived_cleanup_report_failures ],
+    ResetCleanupCountAfterParse          => [ 'cleanupCountSurvivesParse',        @derived_cleanup_report_failures ],
+    ResetCleanupCountBeforeResult        => [ 'cleanupCountReachesPublicResult',  @derived_cleanup_report_failures ],
+    DroppedDescendantCleanupAccumulator  => [ 'cleanupCountSurvivesReap',         @derived_cleanup_report_failures ],
+    StatusBeforeDescendantDrain          =>
+      [ @derived_cleanup_report_failures, qw(releasedGuardianHasObservedEchild descendantDrainPublishesStatus) ],
+    CleanupFailureExitsGuardian =>
+      [qw(successfulTerminalCleanupRequiresDrain failedTerminalCleanupKeepsCustody cleanupFailureKeepsGuardianReaping)],
+    BlockingGuardianReleaseRetry          => [qw(releaseObservationFailureKeepsGuardianWaiting)],
+    PrecedingBlockingGuardianReleaseRetry => [qw(releaseObservationFailureKeepsGuardianWaiting)],
+    GuardianReleaseFailureEscapesRetry    => [qw(releaseObservationFailureKeepsGuardianWaiting)],
+    UnclosedGuardianStatusBeforeRelease   => [
+        qw(releaseObservationFailureKeepsGuardianWaiting successfulTerminalCleanupRequiresDrain failedTerminalCleanupKeepsCustody cleanupFailureKeepsGuardianReaping)
+    ],
+    BlockingTerminalGuardianRetry     => [qw(failedTerminalCleanupKeepsCustody cleanupFailureKeepsGuardianReaping)],
+    TerminalExitBeforeDescendantDrain =>
+      [qw(successfulTerminalCleanupRequiresDrain failedTerminalCleanupKeepsCustody cleanupFailureKeepsGuardianReaping)],
+    SingleAttemptTerminalGuardian =>
+      [qw(successfulTerminalCleanupRequiresDrain failedTerminalCleanupKeepsCustody cleanupFailureKeepsGuardianReaping)],
+    TerminalCleanupBreaksBeforeDrain =>
+      [qw(successfulTerminalCleanupRequiresDrain failedTerminalCleanupKeepsCustody cleanupFailureKeepsGuardianReaping)],
+    TerminalDrainFailureEscapesRetry =>
+      [qw(successfulTerminalCleanupRequiresDrain failedTerminalCleanupKeepsCustody cleanupFailureKeepsGuardianReaping)],
+    SkippedTerminalDescendantCleanup =>
+      [qw(successfulTerminalCleanupRequiresDrain failedTerminalCleanupKeepsCustody cleanupFailureKeepsGuardianReaping)],
+);
+
+for my $case (
+    [ AliasedCaptureObserverSnapshot => 'observerUsesDetachedSnapshot' ],
+    [
+        UnboundedDescendantReapIteration => 'descendantReapIterationsStayBounded',
+        'descendantEintrRetriesStayBounded', 'treeStopDrainsDescendants'
+    ],
+    [ UnboundedDescendantEintrRetry      => 'descendantEintrRetriesStayBounded',     'treeStopDrainsDescendants' ],
+    [ UnboundedDescendantProcRead        => 'descendantProcReadsStayBounded',        'treeStopDrainsDescendants' ],
+    [ UnboundedDescendantPidValidation   => 'descendantPidValidationStaysBounded',   'treeStopDrainsDescendants' ],
+    [ UnboundedDescendantSignalIteration => 'descendantSignalIterationsStayBounded', 'treeStopDrainsDescendants' ],
+    [ OverRetainedCaptureRead            => 'readConservesSharedBudget',             'overflowStopsRetention' ],
+    [ GrowingCaptureBudget               => 'readConservesSharedBudget',             'overflowStopsRetention' ],
+    [ MissedCaptureOverflow              => 'discardedReadReportsOverflow',          'overflowStopsRetention' ],
+    [ RepeatedCaptureSignal              => 'stableSignalObservationDeliversOnce' ],
+    [ UnrearmedCaptureSignal             => 'clearedSignalObservationRearms' ],
+    [ MisplacedCaptureSignalRearm        => 'clearedSignalObservationRearms' ],
+    [ PositiveCaptureGroup               => 'stopTargetsOwnedGroup', 'confirmedStartupTargetsOwnedGroup' ],
+    [ UnconfirmedCaptureGroup            => 'unconfirmedCaptureHasNoSignalTarget' ],
+    [ ReapedCaptureGroup                 => 'reapedCaptureHasNoSignalTarget' ],
+    [ ObservedExitAsActiveCapture        => 'observedExitHasNoCleanupTarget' ],
+    [ LateCaptureRegistration            => 'startupRegistersBeforeSignals', 'registeredStartupBeginsSupervision' ],
+    [ StartupConfirmedChild              => 'confirmedStartupTargetsOwnedGroup' ],
+    [ StartupUnconfirmedGroup            => 'unconfirmedStartupTargetsExactSupervisor' ],
+    [
+        UnreapedStartupFailure => 'failedStartupReapsSupervisor',
+        'startupFailureUsesSharedDeadline',
+        'everyCleanupPathUsesBoundedReap'
+    ],
+    [ PrematureSupervisorObservation => 'workerStatusStartsGroupStop' ],
+    [
+        MissingWorkerStatusStop => 'workerStatusStartsGroupStop',
+        'groupStopPrecedesSupervisorReap', 'treeStatusPrecedesSupervisorReap'
+    ],
+    [ MissingWorkerStatusChannel => 'workerStatusPreservesLifetimeToken' ],
+    [ PrematureSupervisorReap    => 'groupStopPrecedesSupervisorReap',    'treeStatusPrecedesSupervisorReap' ],
+    [ UnwaitedWorkerStatus       => 'workerStatusPreservesLifetimeToken', 'treeStopDrainsDescendants' ],
+    [
+        ReleasedSupervisorToken => 'workerStatusPreservesLifetimeToken',
+        'statusGuardianHoldsUntilRelease'
+    ],
+    [
+        ReleaseFlagInitiallyTrue => 'workerStatusPreservesLifetimeToken',
+        'statusGuardianHoldsUntilRelease'
+    ],
+    [
+        WallClockCaptureDeadline => 'deadlinesUseMonotonicTime',
+        'boundedReapUsesMonotonicTime',
+        'everyCleanupPathUsesBoundedReap'
+    ],
+    [ UnboundedCaptureCleanup         => 'cleanupDrainHasFiniteBound' ],
+    [ UnboundedOwnershipHandshake     => 'startupHandshakeHasFiniteWait' ],
+    [ BlockingCaptureReap             => 'boundedReapUsesNonblockingPolling', 'everyCleanupPathUsesBoundedReap' ],
+    [ IndependentStartupReapDeadline  => 'startupFailureUsesSharedDeadline',  'everyCleanupPathUsesBoundedReap' ],
+    [ IndependentFinishReapDeadline   => 'finishUsesSharedDeadline',          'everyCleanupPathUsesBoundedReap' ],
+    [ IndependentActiveReapDeadline   => 'activeExitUsesSharedDeadline',      'everyCleanupPathUsesBoundedReap' ],
+    [ RegeneratedCapturePhaseDeadline => 'capturePhasesShareOperationDeadline' ],
+    [ ClosedControlAfterWorkerWait    => 'descendantCleanupRetainsControlReader' ],
+    [ ParentDirectWorkerSignal        => 'workerSignalsRequireSupervisorMediation' ],
+    [ LatchedFailedStartupStop        => 'startupSignalFailureRemainsRetryable' ],
+    [ EarlyEintrReapRetry             => 'interruptedReapStillChecksDeadline', 'everyCleanupPathUsesBoundedReap' ],
+    [ UnboundedStartupObservation     => 'startupObservationUsesSharedDeadline' ],
+    [ ReleasedWorkerBeforeOwnership   => 'ownershipConfirmationStartsWorker' ],
+    [ MissingCaptureSubreaper         => 'treeStopRequestsSupervisor' ],
+    [ BypassedDescendantCleanup       => 'treeStopDrainsDescendants' ],
+    [
+        UncountedDescendantCleanupSignal => 'successfulCleanupSignalIsCounted',
+        'zeroVerifiedCleanupReportMeansNoKillDelivery'
+    ],
+    [
+        DroppedDescendantCleanupSignalReport => 'cleanupCountReachesPublicResult',
+        'zeroVerifiedCleanupReportMeansNoKillDelivery'
+    ],
+    [
+        StatusBeforeDescendantDrain => 'zeroVerifiedCleanupReportMeansNoKillDelivery',
+        'releasedGuardianHasObservedEchild', 'descendantDrainPublishesStatus'
+    ],
+    [ GroupTargetedDescendantCleanup => 'treeStopDrainsDescendants' ],
+    [ ResetCleanupCountAfterReap     => 'cleanupCountSurvivesReap',  'zeroVerifiedCleanupReportMeansNoKillDelivery' ],
+    [ ResetCleanupCountAfterParse    => 'cleanupCountSurvivesParse', 'zeroVerifiedCleanupReportMeansNoKillDelivery' ],
+    [
+        ResetCleanupCountBeforeResult => 'cleanupCountReachesPublicResult',
+        'zeroVerifiedCleanupReportMeansNoKillDelivery'
+    ],
+    [
+        EncodedUnverifiedCleanupAsZero => 'unverifiedCleanupEncodesUnknown',
+        'unverifiedCleanupReportsUnknown'
+    ],
+    [
+        ParsedUnknownCleanupAsZero => 'unknownCleanupParsesAsUndef',
+        'unverifiedCleanupReportsUnknown'
+    ],
+    [ AcceptedUnknownWithVerifiedCustody    => 'verifiedCustodyRejectsUnknownRecord' ],
+    [ AcceptedNumericWithoutVerifiedCustody => 'unverifiedCustodyRejectsNumericRecord' ],
+    [ AcceptedOversizedCleanupRecord        => 'oversizedCleanupRecordIsRejected' ],
+    [
+        DroppedDescendantCleanupAccumulator => 'cleanupCountSurvivesReap',
+        'zeroVerifiedCleanupReportMeansNoKillDelivery'
+    ],
+    [ SingleAttemptDescendantCleanup => 'cleanupFailureKeepsGuardianReaping' ],
+    [
+        CleanupFailureExitsGuardian => 'cleanupFailureKeepsGuardianReaping',
+        'failedTerminalCleanupKeepsCustody'
+    ],
+    [ BlockingGuardianReleaseRetry          => 'releaseObservationFailureKeepsGuardianWaiting' ],
+    [ PrecedingBlockingGuardianReleaseRetry => 'releaseObservationFailureKeepsGuardianWaiting' ],
+    [ GuardianReleaseFailureEscapesRetry    => 'releaseObservationFailureKeepsGuardianWaiting' ],
+    [
+        UnclosedGuardianStatusBeforeRelease => 'releaseObservationFailureKeepsGuardianWaiting',
+        'successfulTerminalCleanupRequiresDrain', 'failedTerminalCleanupKeepsCustody',
+        'cleanupFailureKeepsGuardianReaping'
+    ],
+    [
+        BlockingTerminalGuardianRetry => 'failedTerminalCleanupKeepsCustody',
+        'cleanupFailureKeepsGuardianReaping'
+    ],
+    [
+        TerminalExitBeforeDescendantDrain => 'successfulTerminalCleanupRequiresDrain',
+        'failedTerminalCleanupKeepsCustody'
+    ],
+    [
+        SingleAttemptTerminalGuardian => 'successfulTerminalCleanupRequiresDrain',
+        'failedTerminalCleanupKeepsCustody', 'cleanupFailureKeepsGuardianReaping'
+    ],
+    [
+        TerminalCleanupBreaksBeforeDrain => 'successfulTerminalCleanupRequiresDrain',
+        'failedTerminalCleanupKeepsCustody', 'cleanupFailureKeepsGuardianReaping'
+    ],
+    [
+        TerminalDrainFailureEscapesRetry => 'successfulTerminalCleanupRequiresDrain',
+        'failedTerminalCleanupKeepsCustody', 'cleanupFailureKeepsGuardianReaping'
+    ],
+    [
+        SkippedTerminalDescendantCleanup => 'successfulTerminalCleanupRequiresDrain',
+        'failedTerminalCleanupKeepsCustody', 'cleanupFailureKeepsGuardianReaping'
+    ],
+    [ PrematureGroupStopBeforeRelease => 'forceGroupStopRequiresUnownedOrReleased' ],
+    [ PrematureActiveRemoval          => 'activeRemovalRequiresReapedAndReleasedCustody' ],
+    [
+        IncompleteDescendantDrain => 'treeStopDrainsDescendants',
+        'releasedGuardianHasObservedEchild'
+    ],
+    [ BlockingDescendantDrain     => 'treeStopDrainsDescendants' ],
+    [ WallClockDescendantDrain    => 'treeStopDrainsDescendants' ],
+    [ UnconfirmedCaptureSubreaper => 'treeStopRequestsSupervisor' ],
+  )
+{
+    my ( $variant, @obligations ) = @$case;
+    my $allowed = $capture_allowed_failures{$variant} || \@obligations;
+    rejects_at( $variant, 'BoundedProcessCapture', \&capture_rules, $capture_declaration, \@obligations, $allowed );
+}
+
+my $windows_capture_declaration = declarations('BoundedWindowsProcessCapture.lean');
+for my $case (
+    [ OverRetainedWindowsRead       => 'readConservesSharedBudget' ],
+    [ GrowingWindowsBudget          => 'readConservesSharedBudget' ],
+    [ WallClockWindowsDeadline      => 'deadlineUsesMonotonicTime' ],
+    [ MissedWindowsOverflowEnd      => 'outputLimitRequestsJobEnd' ],
+    [ MissedWindowsDeadlineEnd      => 'deadlineRequestsJobEnd' ],
+    [ MissedWindowsRootExitEnd      => 'rootExitRequestsJobEnd', 'rootExitUsesWholeJobDrain' ],
+    [ UnboundedWindowsStreamCleanup => 'jobEndBoundsStreamDrain' ],
+    [
+        RootOnlyWindowsJobStop => 'zeroActiveCompletesDrain',
+        'rootExitUsesWholeJobDrain', 'criticalNativeSourceIsBound'
+    ],
+    [
+        MissingExtendedStartupInfo => 'creationContainsRoot',
+        'rootExitUsesWholeJobDrain', 'criticalNativeSourceIsBound'
+    ],
+    [ EarlyReturnBeforeWindowsRemainingDeadline  => 'criticalNativeSourceIsBound' ],
+    [ EarlyReturnBeforeWindowsJobStop            => 'criticalNativeSourceIsBound' ],
+    [ EarlyReturnBeforeWindowsCallbackUnregister => 'criticalNativeSourceIsBound' ],
+    [ EarlyReturnBeforeWindowsStreamQuiesce      => 'criticalNativeSourceIsBound' ],
+    [ EarlyReturnBeforeWindowsNativeRelease      => 'criticalNativeSourceIsBound' ],
+    [ EarlyReturnBeforeWindowsProcessSpawn       => 'criticalNativeSourceIsBound' ],
+    [ ChangedWindowsNativeReturnType             => 'criticalNativeSourceIsBound' ],
+    [ ChangedWindowsNativeStorageClass           => 'criticalNativeSourceIsBound' ],
+    [ PrefixedWindowsNativeDeclaration           => 'criticalNativeSourceIsBound' ],
+    [ AliasedWindowsNewPort                      => 'sourceOwnedTranslationUnitIsBound' ],
+    [
+        PodHiddenWindowsProcessModule => 'criticalXsSourceIsBound',
+        'sourceOwnedTranslationUnitIsBound'
+    ],
+    [ EarlyWindowsCleanupWarningExit => 'sourceOwnedTranslationUnitIsBound' ],
+    [ AdditionalWindowsXsInclude     => 'sourceOwnedTranslationUnitIsBound' ],
+    [
+        CommandGeneratedWindowsXsInclude => 'criticalXsSourceIsBound',
+        'sourceOwnedTranslationUnitIsBound'
+    ],
+    [
+        RelocatedWindowsXsDirectives => 'criticalXsSourceIsBound',
+        'sourceOwnedTranslationUnitIsBound'
+    ],
+    [ EmbeddedWindowsXsTypemap => 'sourceOwnedTranslationUnitIsBound' ],
+    [
+        InitExitBeforeNewPortDeferredRetry => 'criticalXsSourceIsBound',
+        'sourceOwnedTranslationUnitIsBound'
+    ],
+    [
+        InitExitBeforeLaunchDeferredRetry => 'criticalXsSourceIsBound',
+        'sourceOwnedTranslationUnitIsBound'
+    ],
+    [
+        InitExitBeforePortDeferredRetry => 'criticalXsSourceIsBound',
+        'sourceOwnedTranslationUnitIsBound'
+    ],
+    [
+        EarlyXsExitBeforeWindowsEndJob => 'criticalXsSourceIsBound',
+        'sourceOwnedTranslationUnitIsBound'
+    ],
+    [
+        EarlyXsExitBeforeWindowsRelease => 'criticalXsSourceIsBound',
+        'sourceOwnedTranslationUnitIsBound'
+    ],
+    [
+        EarlyXsExitBeforeWindowsDestructor => 'criticalXsSourceIsBound',
+        'destructorTransfersIncompleteOwner',         'completedDeferredRetryReleasesOwner',
+        'deferredCleanupPreservesExclusiveOwnership', 'processKeepsPortRetryBoundary',
+        'sourceOwnedTranslationUnitIsBound'
+    ],
+    [
+        ShortCircuitedWindowsJobAttribute => 'criticalNativeSourceIsBound',
+        'creationContainsRoot', 'rootExitUsesWholeJobDrain'
+    ],
+    [
+        DecoyExtendedWindowsStartupFlag => 'criticalNativeSourceIsBound',
+        'creationContainsRoot', 'rootExitUsesWholeJobDrain'
+    ],
+    [
+        RetrylessWindowsJobStop => 'activeDescendantsRetry',
+        'rootExitUsesWholeJobDrain', 'criticalNativeSourceIsBound'
+    ],
+    [
+        MissingWindowsCompletionEvent => 'nativeReleaseWaitsAreBounded',
+        'callbackCompletionAdvancesRelease', 'criticalNativeSourceIsBound'
+    ],
+    [
+        UnboundedWindowsCallbackWait => 'nativeReleaseWaitsAreBounded',
+        'callbackCompletionAdvancesRelease', 'criticalNativeSourceIsBound'
+    ],
+    [
+        BlockingWindowsOverlappedObservation => 'nativeReleaseWaitsAreBounded',
+        'streamCompletionAdvancesRelease', 'criticalNativeSourceIsBound'
+    ],
+    [
+        UnboundedWindowsEventWait => 'nativeReleaseWaitsAreBounded',
+        'streamCompletionAdvancesRelease', 'criticalNativeSourceIsBound'
+    ],
+    [
+        PerStreamWindowsReleaseDeadline => 'nativeReleaseWaitsAreBounded',
+        'jobStopAdvancesNativeRelease', 'criticalNativeSourceIsBound'
+    ],
+    [
+        FreedFailedWindowsUnregister => 'failedCallbackQuiescenceRetainsStorage',
+        'failedStreamQuiescenceRetainsStorage', 'criticalNativeSourceIsBound'
+    ],
+    [
+        FreedFailedWindowsStreamQuiesce => 'failedCallbackQuiescenceRetainsStorage',
+        'failedStreamQuiescenceRetainsStorage', 'criticalNativeSourceIsBound'
+    ],
+    [ MissingWindowsCaptureSuccessRelease => 'captureSuccessReleasesNativeOwner' ],
+    [ MissingWindowsCaptureFailureRelease => 'captureFailureReleasesNativeOwner' ],
+    [
+        ReplacedWindowsCapturePrimaryFailure => 'captureFailurePreservesPrimaryError',
+        'captureFailureReleasesNativeOwner', 'cleanupWarningPreservesPrimaryException'
+    ],
+    [
+        ClosedPendingWindowsUnregisterEvent => 'incompleteUnregisterRetainsEvent',
+        'criticalNativeSourceIsBound'
+    ],
+    [
+        ClosedEarlyWindowsUnregisterEvent => 'incompleteUnregisterRetainsEvent',
+        'criticalNativeSourceIsBound'
+    ],
+    [
+        IgnoredWindowsStopReleaseFailure => 'failedCallbackQuiescenceRetainsStorage',
+        'failedStreamQuiescenceRetainsStorage', 'criticalNativeSourceIsBound'
+    ],
+    [
+        IgnoredWindowsUnregisterReleaseFailure => 'failedCallbackQuiescenceRetainsStorage',
+        'failedStreamQuiescenceRetainsStorage', 'criticalNativeSourceIsBound'
+    ],
+    [
+        IgnoredWindowsStreamReleaseFailure => 'failedCallbackQuiescenceRetainsStorage',
+        'failedStreamQuiescenceRetainsStorage', 'criticalNativeSourceIsBound'
+    ],
+    [
+        UnreportedWindowsNativeRelease => 'successfulNativeReleaseReportsCompletion',
+        'captureSuccessReleasesNativeOwner',      'captureFailureReleasesNativeOwner',
+        'explicitReleaseRetainsPointerOnFailure', 'destructorTransfersIncompleteOwner',
+        'completedDeferredRetryReleasesOwner',
+        'deferredCleanupPreservesExclusiveOwnership', 'criticalNativeSourceIsBound'
+    ],
+    [
+        ClearedWindowsPointerBeforeRelease => 'explicitReleaseRetainsPointerOnFailure',
+        'captureSuccessReleasesNativeOwner', 'captureFailureReleasesNativeOwner',
+        'criticalXsSourceIsBound',           'sourceOwnedTranslationUnitIsBound'
+    ],
+    [
+        UnconditionallyClearedWindowsPointer => 'explicitReleaseRetainsPointerOnFailure',
+        'captureSuccessReleasesNativeOwner', 'captureFailureReleasesNativeOwner',
+        'criticalXsSourceIsBound',           'sourceOwnedTranslationUnitIsBound'
+    ],
+    [
+        DroppedDeferredWindowsOwner => 'destructorTransfersIncompleteOwner',
+        'completedDeferredRetryReleasesOwner', 'deferredCleanupPreservesExclusiveOwnership',
+        'processKeepsPortRetryBoundary',       'criticalXsSourceIsBound',
+        'sourceOwnedTranslationUnitIsBound'
+    ],
+    [ DroppedDeferredWindowsRetry          => 'incompleteDeferredRetryRetainsOwner' ],
+    [ DroppedDeferredWindowsRetryHead      => 'incompleteDeferredRetryRetainsOwner' ],
+    [ MergedDeferredWindowsRetryElse       => 'incompleteDeferredRetryRetainsOwner' ],
+    [ UncountedDeferredWindowsBatch        => 'deferredRetryLimitPlusOneLeavesOne' ],
+    [ SplitDeferredWindowsBatchIncrement   => 'deferredRetryLimitPlusOneLeavesOne' ],
+    [ UnreachableDeferredWindowsBatchCount => 'deferredRetryLimitPlusOneLeavesOne' ],
+    [
+        UnreachableDeferredWindowsDetachLoop => 'deferredRetryLimitPlusOneLeavesOne',
+        'incompleteDeferredRetryRetainsOwner'
+    ],
+    [ UnreachableDeferredWindowsDetachLock        => 'deferredRetryLimitPlusOneLeavesOne' ],
+    [ EarlyReleasedDeferredWindowsDetachLock      => 'deferredRetryLimitPlusOneLeavesOne' ],
+    [ EarlyReturnBeforeDeferredWindowsDetachLock  => 'deferredRetryLimitPlusOneLeavesOne' ],
+    [ NestedReturnBeforeDeferredWindowsDetachLock => 'deferredRetryLimitPlusOneLeavesOne' ],
+    [
+        GotoBeforeDeferredWindowsDetachLock => 'deferredRetryLimitPlusOneLeavesOne',
+        'incompleteDeferredRetryRetainsOwner'
+    ],
+    [ InfiniteLoopBeforeDeferredWindowsDetachLock => 'deferredRetryLimitPlusOneLeavesOne' ],
+    [ EarlyReturnAfterDeferredWindowsDetachLock   => 'incompleteDeferredRetryRetainsOwner' ],
+    [ DecoyDeferredWindowsDetachUnlock            => 'incompleteDeferredRetryRetainsOwner' ],
+    [ ForgedDeferredWindowsOwnerSkeleton          => 'incompleteDeferredRetryRetainsOwner' ],
+    [ DroppedDetachedWindowsBatch                 => 'incompleteDeferredRetryRetainsOwner' ],
+    [
+        PreprocessorGuardedDeferredWindowsDetachLoop => 'incompleteDeferredRetryRetainsOwner',
+        'deferredRetryLimitPlusOneLeavesOne', 'deferredCleanupPreservesExclusiveOwnership',
+        'sourceOwnedTranslationUnitIsBound'
+    ],
+    [
+        MacroRedefinedDeferredWindowsLock => 'incompleteDeferredRetryRetainsOwner',
+        'deferredRetryLimitPlusOneLeavesOne', 'deferredCleanupPreservesExclusiveOwnership',
+        'sourceOwnedTranslationUnitIsBound'
+    ],
+    [
+        GloballyRedefinedDeferredWindowsLock => 'incompleteDeferredRetryRetainsOwner',
+        'deferredRetryLimitPlusOneLeavesOne', 'deferredCleanupPreservesExclusiveOwnership',
+        'sourceOwnedTranslationUnitIsBound'
+    ],
+    [
+        UnexpectedDeferredWindowsMacro => 'incompleteDeferredRetryRetainsOwner',
+        'deferredRetryLimitPlusOneLeavesOne', 'deferredCleanupPreservesExclusiveOwnership',
+        'sourceOwnedTranslationUnitIsBound'
+    ],
+    [
+        DuplicateDeferredWindowsMacro => 'incompleteDeferredRetryRetainsOwner',
+        'deferredRetryLimitPlusOneLeavesOne', 'deferredCleanupPreservesExclusiveOwnership',
+        'deferredRetryLimitIsPositive',       'sourceOwnedTranslationUnitIsBound'
+    ],
+    [
+        ZeroDeferredWindowsBatchLimit => 'deferredRetryLimitIsPositive',
+        'sourceOwnedTranslationUnitIsBound'
+    ],
+    [
+        DigraphDeferredWindowsBatchLimit => 'deferredRetryLimitIsPositive',
+        'incompleteDeferredRetryRetainsOwner',        'deferredRetryLimitPlusOneLeavesOne',
+        'deferredCleanupPreservesExclusiveOwnership', 'sourceOwnedTranslationUnitIsBound'
+    ],
+    [
+        CWhitespaceDeferredWindowsBatchLimit => 'deferredRetryLimitIsPositive',
+        'incompleteDeferredRetryRetainsOwner',        'deferredRetryLimitPlusOneLeavesOne',
+        'deferredCleanupPreservesExclusiveOwnership', 'sourceOwnedTranslationUnitIsBound'
+    ],
+    [
+        ParenthesizedZeroDeferredWindowsBatchLimit => 'deferredRetryLimitIsPositive',
+        'sourceOwnedTranslationUnitIsBound'
+    ],
+    [
+        SuffixedZeroDeferredWindowsBatchLimit => 'deferredRetryLimitIsPositive',
+        'sourceOwnedTranslationUnitIsBound'
+    ],
+    [
+        CommentPrefixedDeferredWindowsOwnerGuard => 'incompleteDeferredRetryRetainsOwner',
+        'deferredRetryLimitPlusOneLeavesOne', 'deferredCleanupPreservesExclusiveOwnership',
+        'sourceOwnedTranslationUnitIsBound'
+    ],
+    [
+        DigraphExtendedDeferredWindowsOwnerScope => 'deferredCleanupPreservesExclusiveOwnership',
+        'incompleteDeferredRetryRetainsOwner'
+    ],
+    [ XsOverridesDeferredWindowsBatchLimit => 'sourceOwnedTranslationUnitIsBound' ],
+    [ XsRedefinesDeferredWindowsLock       => 'sourceOwnedTranslationUnitIsBound' ],
+    [ XsRedefinesDeferredWindowsRetry      => 'sourceOwnedTranslationUnitIsBound' ],
+    [
+        MissingDeferredWindowsRetryBoundary => 'lifecycleBoundariesRetryDeferredCleanup',
+        'processKeepsPortRetryBoundary', 'criticalXsSourceIsBound',
+        'sourceOwnedTranslationUnitIsBound'
+    ],
+    [
+        DuplicateDeferredWindowsOwner => 'deferredCleanupPreservesExclusiveOwnership',
+        'incompleteDeferredRetryRetainsOwner'
+    ],
+    [
+        ResetDeferredWindowsOwner => 'deferredCleanupPreservesExclusiveOwnership',
+        'incompleteDeferredRetryRetainsOwner'
+    ],
+    [ DroppedDeferredWindowsQueueHead              => 'incompleteDeferredRetryRetainsOwner' ],
+    [ UnreachableDeferredWindowsRetrySplice        => 'incompleteDeferredRetryRetainsOwner' ],
+    [ EarlyReturnBeforeDeferredWindowsRetrySplice  => 'incompleteDeferredRetryRetainsOwner' ],
+    [ NestedReturnBeforeDeferredWindowsRetrySplice => 'incompleteDeferredRetryRetainsOwner' ],
+    [ ProcessExitBeforeDeferredWindowsRetrySplice  => 'incompleteDeferredRetryRetainsOwner' ],
+    [ ClobberedDeferredWindowsRetryHead            => 'incompleteDeferredRetryRetainsOwner' ],
+    [ MisplacedDeferredWindowsRetrySplice          => 'incompleteDeferredRetryRetainsOwner' ],
+    [ UnreachableDeferredWindowsRetryAppend        => 'incompleteDeferredRetryRetainsOwner' ],
+    [
+        ClobberedWindowsCleanupWarningException => 'cleanupWarningPreservesPrimaryException',
+        'captureFailureReleasesNativeOwner', 'captureFailurePreservesPrimaryError',
+        'sourceOwnedTranslationUnitIsBound'
+    ],
+    [
+        InterruptedWindowsCaptureFailure => 'captureFailurePreservesPrimaryError',
+        'captureFailureReleasesNativeOwner', 'cleanupWarningPreservesPrimaryException'
+    ],
+    [
+        MissingNewPortDeferredRetry => 'lifecycleBoundariesRetryDeferredCleanup',
+        'criticalXsSourceIsBound', 'sourceOwnedTranslationUnitIsBound'
+    ],
+    [
+        MissingLaunchDeferredRetry => 'lifecycleBoundariesRetryDeferredCleanup',
+        'criticalXsSourceIsBound', 'sourceOwnedTranslationUnitIsBound'
+    ],
+    [
+        MissingPortDestroyDeferredRetry => 'lifecycleBoundariesRetryDeferredCleanup',
+        'processKeepsPortRetryBoundary', 'criticalXsSourceIsBound',
+        'sourceOwnedTranslationUnitIsBound'
+    ],
+    [
+        UnreachableNewPortDeferredRetry => 'lifecycleBoundariesRetryDeferredCleanup',
+        'criticalXsSourceIsBound', 'sourceOwnedTranslationUnitIsBound'
+    ],
+    [
+        UnreachableLaunchDeferredRetry => 'lifecycleBoundariesRetryDeferredCleanup',
+        'criticalXsSourceIsBound', 'sourceOwnedTranslationUnitIsBound'
+    ],
+    [
+        UnreachablePortDestroyDeferredRetry => 'lifecycleBoundariesRetryDeferredCleanup',
+        'processKeepsPortRetryBoundary', 'criticalXsSourceIsBound',
+        'sourceOwnedTranslationUnitIsBound'
+    ],
+    [
+        DroppedWindowsProcessPortOwner => 'processKeepsPortRetryBoundary',
+        'sourceOwnedTranslationUnitIsBound'
+    ],
+    [
+        BreakawayWindowsJob => 'creationContainsRoot',
+        'rootExitUsesWholeJobDrain', 'criticalNativeSourceIsBound'
+    ],
+    [ UncountedObservationMarker => 'markerReferenceCountIsSourceBound', 'productionObservationLeaseLifecycle' ],
+    [
+        LeakedObservationMarker => 'lastOwnerRemovalIsSourceBound',
+        'failedReleaseRetryIsSourceBound', 'productionObservationLeaseLifecycle'
+    ],
+    [ UncheckedObservationRelease   => 'checkedReleaseIsSourceBound',     'productionObservationLeaseLifecycle' ],
+    [ FailedMarkerRemovalDropsLease => 'failedReleaseRetryIsSourceBound', 'productionObservationLeaseLifecycle' ],
+    [
+        UncheckedFailureLeavesGhostOwner => 'uncheckedFailureDiscardIsSourceBound',
+        'productionObservationLeaseLifecycle'
+    ],
+    [ MissingMarkerDestructorFallback => 'destructorFallbackIsSourceBound', 'productionObservationLeaseLifecycle' ],
+    [ FailedPublicationLeavesMarker   => 'publicationCleanupIsSourceBound', 'productionObservationLeaseLifecycle' ],
+    [
+        DroppedHandleLeaseBeforeRelease => 'nativeHandleReleaseOrderIsSourceBound',
+        'productionObservationLeaseLifecycle'
+    ],
+    [ DroppedObservationLease       => 'nativeOwnerRetentionIsSourceBound', 'productionObservationLeaseLifecycle' ],
+    [ LeakedFailedLaunchObservation => 'launchFailureCleanupIsSourceBound', 'productionObservationLeaseLifecycle' ],
+    [
+        DroppedObservationOwnerBeforeRelease => 'observationReleaseOrderIsSourceBound',
+        'productionObservationLeaseLifecycle'
+    ],
+    [
+        ObservationStateChangedBeforeRelease => 'poolCleanupOrderIsSourceBound',
+        'productionObservationLeaseLifecycle'
+    ],
+    [
+        MissingObservationRelease => 'poolCleanupOrderIsSourceBound',
+        'completionReleaseIsSourceBound', 'productionObservationLeaseLifecycle'
+    ],
+    [ UnboundMarkerIdentity     => 'markerIdentityIsSourceBound',   'productionObservationLeaseLifecycle' ],
+    [ UnvalidatedMarkerIdentity => 'resolverIdentityIsSourceBound', 'productionObservationLeaseLifecycle' ],
+  )
+{
+    my ( $variant, @obligations ) = @$case;
+    rejects_at( $variant, 'BoundedWindowsProcessCapture',
+        \&windows_capture_rules, $windows_capture_declaration, \@obligations );
+}
+
+my $cache_declaration = declarations('CacheVerification.lean');
+for my $case (
+    [ UnboundedRotationSequence        => 'stableInventoryGenerationCoveredWithinRounds' ],
+    [ GenerationWithoutOriginals       => 'generationCoverageIsSourceBound' ],
+    [ SplitVerificationSnapshot        => 'snapshotReadIsSourceBound' ],
+    [ CrossGenerationVerificationBegin => 'snapshotBeginIsSourceBound' ],
+    [ DeferredVerificationTransaction  => 'serializedTransactionIsSourceBound' ],
+    [ ReplayAcrossGeneration           => 'replayGenerationIsSourceBound' ],
+    [ TokenWithoutGeneration           => 'tokenIdentityIsSourceBound' ],
+    [ AgreementWithoutToken            => 'agreementGuardIsSourceBound' ],
+    [ MismatchAcrossGeneration         => 'mismatchGuardIsSourceBound' ],
+    [ SplitMismatchInvalidation        => 'atomicRejectionIsSourceBound' ],
+    [ FailedRollbackRetainsWrites      => 'rollbackIsSourceBound' ],
+    [ InterruptedCompletion            => 'interruptionIsSourceBound' ],
+    [ DuplicateObservationAccepted     => 'observationSetIsSourceBound' ],
+    [ PartialAgreement                 => 'completeSampleIsSourceBound', 'observationSetIsSourceBound' ],
+    [ DelayedPartialMismatch           => 'mismatchDominanceIsSourceBound' ],
+    [ IgnoredStaleSnapshotStart        => 'snapshotRetryIsSourceBound' ],
+    [ IgnoredAgreementCompletion       => 'publicationGateIsSourceBound', 'staleRetryIsSourceBound' ],
+    [ StaleCompletionKeepsCache        => 'staleRetryIsSourceBound',      'snapshotRetryIsSourceBound' ],
+  )
+{
+    my ( $variant, @obligations ) = @$case;
+    rejects_at( $variant, 'CacheVerification', \&cache_rules, $cache_declaration, \@obligations );
 }
 chdir $inputs or die "leave $work: $!";
+die join( "\n\n", @counterexample_failures ) . "\n" if @counterexample_failures;

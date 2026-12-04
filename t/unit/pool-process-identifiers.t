@@ -108,6 +108,71 @@ subtest 'finishing a supervisor retries EINTR and preserves other wait results' 
     }
 };
 
+subtest 'a false controller readiness cannot block child observation' => sub {
+    posix_channels() or return;
+    socketpair my $controller, my $worker, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0 or die "socketpair: $!";
+    pipe my $wake, my $woken or die "wake pipe: $!";
+    my $drive = Test::Mutation::Pool::Posix->can('_drive');
+    my $polls = 0;
+    my @result;
+    no warnings 'redefine';
+    local *Test::Mutation::Pool::Posix::_observed = sub ( $pid, $linux ) {    ## no critic (Variables::ProtectPrivateVars)
+        return ++$polls == 1 ? ( 0, 0 ) : ( $pid, 7 << 8 );
+    };
+    local *IO::Select::can_read = sub { return $worker };
+    local $SIG{ALRM} = sub { die "controller read blocked\n" };
+    alarm 2;
+    my $error = dies { @result = $drive->( $worker, $wake, 52, 0 ) };
+    alarm 0;
+    is $error,   undef,             'the false readiness returns to child observation';
+    is \@result, [ 52, 7 << 8, 0 ], 'the observed child keeps its status without a request';
+    is $polls,   2,                 'the supervisor observes the child again after the false readiness';
+};
+
+subtest 'a false wake readiness cannot block child observation' => sub {
+    posix_channels() or return;
+    socketpair my $controller, my $worker, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0 or die "socketpair: $!";
+    pipe my $wake, my $woken or die "wake pipe: $!";
+    my $drive = Test::Mutation::Pool::Posix->can('_drive');
+    my $polls = 0;
+    my @result;
+    no warnings 'redefine';
+    local *Test::Mutation::Pool::Posix::_observed = sub ( $pid, $linux ) {    ## no critic (Variables::ProtectPrivateVars)
+        return ++$polls == 1 ? ( 0, 0 ) : ( $pid, 7 << 8 );
+    };
+    local *IO::Select::can_read = sub { return $wake };
+    local $SIG{ALRM} = sub { die "wake read blocked\n" };
+    alarm 2;
+    my $error = dies { @result = $drive->( $worker, $wake, 52, 0 ) };
+    alarm 0;
+    is $error,   undef,             'the false readiness returns to child observation';
+    is \@result, [ 52, 7 << 8, 0 ], 'the observed child keeps its status without a request';
+    is $polls,   2,                 'the supervisor observes the child again after the false readiness';
+};
+
+subtest 'a consumed wake cannot hide a later child exit' => sub {
+    posix_channels() or return;
+    socketpair my $controller, my $worker, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0 or die "socketpair: $!";
+    pipe my $wake, my $woken or die "wake pipe: $!";
+    my $drive = Test::Mutation::Pool::Posix->can('_drive');
+    my ( $polls, @waits, @result );
+    no warnings 'redefine';
+    local *Test::Mutation::Pool::Posix::_observed = sub ( $pid, $linux ) {    ## no critic (Variables::ProtectPrivateVars)
+        return ++$polls == 1 ? ( 0, 0 ) : ( $pid, 7 << 8 );
+    };
+    local *IO::Select::can_read = sub ( $select, $seconds = undef ) {
+        push @waits, $seconds;
+        die "the supervisor waits forever after a consumed child notification\n" unless defined $seconds;
+        return;
+    };
+
+    my $error = dies { @result = $drive->( $worker, $wake, 52, 0 ) };
+    is $error,   undef,             'the missing notification returns to child observation';
+    is \@result, [ 52, 7 << 8, 0 ], 'the child exit keeps its status without another event';
+    is $polls,   2,                 'the supervisor observes the child after the bounded wait';
+    is \@waits,  [1],               'the readiness wait has a one-second observation bound';
+};
+
 subtest 'the supervisor signals its own group and its unreaped command' => sub {
     posix_channels() or return;
     my $mask                = POSIX->can('sigprocmask');

@@ -1,12 +1,12 @@
 use v5.36;
 use Test2::V0;
+use Cwd         ();
 use Encode      ();
 use File::Temp  ();
-use IPC::Open3  ();
 use JSON::PP    ();
-use Symbol      ();
 use Time::HiRes ();
 use lib 't/e2e/lib', 't/lib';
+use BoundedWindowsProcessCapture qw(capture_windows_process);
 use Capability;
 use Fixture        qw(copy_of write_file);
 use FixtureProcess qw(observe_exit);
@@ -20,16 +20,16 @@ my $lease = write_file( "$dir/live", "waiting\n" );
 END { unlink $lease if defined $lease && -e $lease }
 
 sub command ( $input, $running, @command ) {
-    my $error = Symbol::gensym();
-    my $pid   = IPC::Open3::open3( my $in, my $out, $error, @command );
-    print {$in} $input or die "write command input: $!";
-    close $in          or die "close command input: $!";
-    $running->() if $running;
-    local $/ = undef;
-    my $output = readline $out;
-    my $errors = readline $error;
-    waitpid( $pid, 0 ) == $pid or die "wait for command: $!";
-    return { exit => $? >> 8, output => $output // q{}, errors => $errors // q{} };
+    my $result = capture_windows_process(
+        command      => \@command,
+        cwd          => Cwd::getcwd(),
+        input        => $input,
+        output_limit => 16_777_216,
+        timeout      => 120,
+        on_start     => $running,
+    );
+    die "Windows command exceeded its capture limit\n" if $result->{overflowed} || $result->{timed_out};
+    return { exit => $result->{exit}, output => $result->{stdout}, errors => $result->{stderr} };
 }
 
 my @driver = ( $^X, '-Mblib', 'bin/mutation', '-C', $root );

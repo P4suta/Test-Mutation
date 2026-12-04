@@ -1,0 +1,96 @@
+#!/bin/sh
+set -eu
+
+if [ "$#" -eq 0 ]; then
+	echo 'The private campaign launcher needs a command.' >&2
+	exit 2
+fi
+
+case "$(uname -s)" in
+Linux | Darwin) ;;
+*)
+	echo 'The campaign needs Docker on Linux or macOS.' >&2
+	exit 2
+	;;
+esac
+
+root=$(git rev-parse --show-toplevel)
+cd "${root}"
+distribution_mount=
+if [ "${TEST_MUTATION_DISTRIBUTION+x}" = x ]; then
+	case "${TEST_MUTATION_DISTRIBUTION}" in
+	"${root}"/*)
+		if [ ! -f "${TEST_MUTATION_DISTRIBUTION}" ]; then
+			echo 'The selected distribution is not a regular file.' >&2
+			exit 2
+		fi
+		TEST_MUTATION_DISTRIBUTION=/repo/${TEST_MUTATION_DISTRIBUTION#"${root}"/}
+		;;
+	/*)
+		if [ ! -f "${TEST_MUTATION_DISTRIBUTION}" ]; then
+			echo 'The selected distribution is not a regular file.' >&2
+			exit 2
+		fi
+		case "${TEST_MUTATION_DISTRIBUTION}" in
+		*,*)
+			echo 'The selected distribution path contains an unsupported comma.' >&2
+			exit 2
+			;;
+		*) ;;
+		esac
+		distribution_mount=${TEST_MUTATION_DISTRIBUTION}
+		TEST_MUTATION_DISTRIBUTION=/distribution.tar.gz
+		;;
+	*) ;;
+	esac
+	export TEST_MUTATION_DISTRIBUTION
+fi
+common=$(git rev-parse --git-common-dir)
+case "${common}" in
+/*) ;;
+*) common=${root}/${common} ;;
+esac
+common=$(cd "${common}" && pwd -P)
+
+image=$(docker build --quiet --target campaign --file xt/realworld/Dockerfile .)
+case "${image}" in
+sha256:*) digest=${image#sha256:} ;;
+*) exit 1 ;;
+esac
+test "${#digest}" -eq 64
+case "${digest}" in
+*[!0123456789abcdef]*) exit 1 ;;
+*) ;;
+esac
+
+run_private() {
+	set -- --entrypoint sh "${image}" -ec 'mkdir -p /work/home /work/tmp; git config --global --add safe.directory /repo; exec "$@"' sh "$@"
+	if [ "${TEST_MUTATION_REQUIRE+x}" = x ]; then
+		set -- --env TEST_MUTATION_REQUIRE "$@"
+	fi
+	if [ "${DISCOVERY_TIER+x}" = x ]; then
+		set -- --env DISCOVERY_TIER "$@"
+	fi
+	if [ "${DISCOVERY_SEED+x}" = x ]; then
+		set -- --env DISCOVERY_SEED "$@"
+	fi
+	if [ "${TEST_MUTATION_DISTRIBUTION+x}" = x ]; then
+		set -- --env TEST_MUTATION_DISTRIBUTION "$@"
+	fi
+	if [ -n "${distribution_mount}" ]; then
+		set -- --mount "type=bind,source=${distribution_mount},target=/distribution.tar.gz,readonly" "$@"
+	fi
+	if [ "${common}" != "${root}" ] && [ "${common#"${root}"/}" = "${common}" ]; then
+		set -- --mount "type=bind,source=${common},target=${common},readonly" "$@"
+	fi
+	exec docker run --init --rm --network=none --read-only --cap-drop=ALL \
+		--security-opt=no-new-privileges --user=1000:1000 \
+		--cpus=3 --memory=4g --memory-swap=4g --pids-limit=1024 \
+		--tmpfs /work:exec,size=3g,uid=1000,gid=1000,mode=0755 \
+		--tmpfs /tmp:exec,size=512m,mode=1777 \
+		--mount "type=bind,source=${root},target=/repo,readonly" \
+		--workdir /repo --env TEST_MUTATION_CAPTURE_ISOLATED=1 \
+		"$@"
+}
+
+run_private "$@"

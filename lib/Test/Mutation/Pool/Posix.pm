@@ -1,6 +1,7 @@
 package Test::Mutation::Pool::Posix;
 use v5.36;
 use Errno           ();
+use Fcntl           qw(F_GETFL F_SETFL O_NONBLOCK);
 use IO::Select      ();
 use POSIX           ();
 use Socket          ();
@@ -14,8 +15,9 @@ use Test::Mutation::Types qw(PosixChildPid);
 
 our $VERSION = '0.001';
 
-my $SUPERVISOR = Dict [ pid => PosixChildPid, channel => FileHandle ];
-my $REPLY_SIZE = length pack 'CCN', 0, 0, 0;
+my $SUPERVISOR                 = Dict [ pid => PosixChildPid, channel => FileHandle ];
+my $REPLY_SIZE                 = length pack 'CCN', 0, 0, 0;
+my $CHILD_OBSERVATION_INTERVAL = 1;
 
 signature_for start => (
     positional => [ CodeRef, ArrayRef [FileHandle], ArrayRef [FileHandle], { default => sub { [] } } ],
@@ -99,6 +101,7 @@ sub _serve ( $channel, $command, $streams, $linux = 0 ) {
 
 sub _supervise ( $channel, $command, $streams, $linux ) {
     pipe my $wake, my $woken or return [ 0, 0, 0 + $! ];
+    return [ 0, 0, 0 + $! ] unless _nonblocking($woken);
     my $previous = POSIX::SigSet->new;
     return [ 0, 0, 0 + $! ]
       unless defined POSIX::sigprocmask( POSIX::SIG_BLOCK(), POSIX::SigSet->new( POSIX::SIGTERM() ), $previous );
@@ -106,6 +109,7 @@ sub _supervise ( $channel, $command, $streams, $linux ) {
     local $SIG{TERM} = sub { return };
     my $child = fork;
     return [ 0, 0, 0 + $! ] unless defined $child;
+
     if ( !$child ) {
         close $_ or POSIX::_exit(127) for $channel, $wake, $woken;
         POSIX::_exit(127) if $linux && !setpgrp( 0, 0 );
@@ -134,18 +138,25 @@ sub _supervise ( $channel, $command, $streams, $linux ) {
 }
 
 sub _drive ( $channel, $wake, $pid, $linux ) {
+    for my $handle ( $channel, $wake ) {
+        _nonblocking($handle)
+          or Test::Mutation::Error::raise( 'process-unstartable', reason => "$!" );
+    }
     my $events    = IO::Select->new( $wake, $channel );
     my $requested = 0;
     while (1) {
         my ( $waited, $status ) = _observed( $pid, $linux );
         return ( $waited, $status, $requested ) if $waited;
 
-        for my $ready ( $events->can_read ) {
+        # A missed self-pipe edge cannot hide a child exit beyond one observation interval.
+        for my $ready ( $events->can_read($CHILD_OBSERVATION_INTERVAL) ) {
             if ( $ready == $wake ) {
                 _receive( $wake, 64 );
                 next;
             }
-            if ( _receive( $channel, 1 ) eq 'T' ) {
+            my $request = _receive( $channel, 1 );
+            next unless defined $request;
+            if ( $request eq 'T' ) {
                 ( $waited, $status ) = _observed( $pid, $linux );
                 return ( $waited, $status, $requested ) if $waited;
                 if ($linux) {
@@ -245,9 +256,22 @@ sub _send ( $channel, $message ) {
     return;
 }
 
+sub _fcntl ( $handle, $operation, $argument ) {
+    my $result;
+    do { $result = fcntl $handle, $operation, $argument } while !defined $result && $! == Errno::EINTR();
+    return $result;
+}
+
+sub _nonblocking ($handle) {
+    my $flags = _fcntl( $handle, F_GETFL, 0 );
+    return 0 unless defined $flags;
+    return defined _fcntl( $handle, F_SETFL, $flags | O_NONBLOCK );
+}
+
 sub _receive ( $channel, $size ) {
     my ( $count, $message );
     do { $count = sysread $channel, $message, $size } while !defined $count && $! == Errno::EINTR();
+    return if !defined $count && ( $! == Errno::EAGAIN() || $! == Errno::EWOULDBLOCK() );
     return $count ? $message : q{};
 }
 

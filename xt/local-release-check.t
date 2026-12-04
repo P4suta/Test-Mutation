@@ -8,10 +8,11 @@ use Fixture qw(write_file);
 use Gate;
 use Test::Mutation::Source ();
 
-my $scratch = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
-my $project = "$scratch/project";
-my $log     = "$scratch/events";
-my $runner  = Cwd::abs_path('xt/bin') . '/record-release-check';
+my $scratch     = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+my $project     = "$scratch/project";
+my $log         = "$scratch/events";
+my $require_log = "$scratch/required-capabilities";
+my $runner      = Cwd::abs_path('xt/bin') . '/record-release-check';
 
 sub tool ( $name, $source ) {
     my $path = write_file( "$scratch/bin/$name", "#!/bin/sh\nset -eu\n$source" );
@@ -30,6 +31,9 @@ tool( 'mise', <<'SH' );
 case "$*" in
     'run check'|'run check-ci-interpreters')
         printf '%s\n' "$*" >> "$CHECK_LOG"
+        if [ "$*" = 'run check' ]; then
+            printf '%s\n' "${TEST_MUTATION_REQUIRE:-}" > "$CHECK_REQUIRE_LOG"
+        fi
         if [ "${EDIT_AFTER:-}" = "$*" ]; then printf 'changed\n' >> source; fi
         if [ "${COMMIT_AFTER:-}" = "$*" ]; then
             git -c core.hooksPath=/dev/null -c commit.gpgsign=false -c user.name=Fixture \
@@ -58,11 +62,13 @@ chomp( my $commit = readline $head );
 close $head or die 'resolve the fixture commit';
 
 sub run_in_project (@command) {
-    write_file( $log, q{} );
+    write_file( $log,         q{} );
+    write_file( $require_log, q{} );
     my $previous = Cwd::getcwd();
     chdir $project or die "enter $project: $!";
-    local $ENV{PATH}      = "$scratch/bin:$ENV{PATH}";
-    local $ENV{CHECK_LOG} = $log;
+    local $ENV{PATH}              = "$scratch/bin:$ENV{PATH}";
+    local $ENV{CHECK_LOG}         = $log;
+    local $ENV{CHECK_REQUIRE_LOG} = $require_log;
     my $status = system(@command);
     chdir $previous or die "return to $previous: $!";
     return [ $status >> 8, Test::Mutation::Source::read_bytes($log) ];
@@ -71,8 +77,7 @@ sub run_in_project (@command) {
 sub record () { return run_in_project( 'sh', $runner ) }
 
 sub run_mounts ($arguments) {
-    my ($options) = $arguments =~ /^run\n(.*?)^sha256:[a-f0-9]{64}\n/ms;
-    die 'missing Docker run image' unless defined $options;
+    my $options = run_arguments($arguments);
     my @options = split /\n/, $options;
     my @mounts;
     while (@options) {
@@ -86,6 +91,12 @@ sub run_mounts ($arguments) {
         }
     }
     return \@mounts;
+}
+
+sub run_arguments ($arguments) {
+    my ($options) = $arguments =~ /^run\n(.*?)^sha256:[a-f0-9]{64}\n/ms;
+    die 'missing Docker run image' unless defined $options;
+    return $options;
 }
 
 sub expected_mounts ($hints) {
@@ -121,10 +132,16 @@ subtest 'the recording command rejects a failed release gate' => sub {
     unlike $failed->[1], qr/state=success\b/, 'a failed gate cannot record success';
 };
 subtest 'the pre-push gate checks the same clean commit on every interpreter' => sub {
-    my $task    = TOML::Tiny::from_toml( Test::Mutation::Source::read_bytes('mise.toml') )->{tasks}{'check-ci'}{run};
-    my $program = ref $task eq 'ARRAY' ? join( "\n", @$task ) : $task;
-    my $check   = sub { return run_in_project( 'sh', '-ec', $program ) };
-    is $check->(), [ 0, "run check\nrun check-ci-interpreters\n" ], 'the clean commit receives both checks';
+    my $task       = TOML::Tiny::from_toml( Test::Mutation::Source::read_bytes('mise.toml') )->{tasks}{'check-ci'}{run};
+    my $program    = ref $task eq 'ARRAY' ? join( "\n", @$task ) : $task;
+    my $workflow   = Test::Mutation::Source::read_bytes('.github/workflows/check.yml');
+    my ($required) = $workflow =~ /^\h*TEST_MUTATION_REQUIRE:\h*([^\r\n]+)$/m;
+    ok defined $required, 'the hosted fast gate declares every required capability' or return;
+    my $check = sub { return run_in_project( 'sh', '-ec', $program ) };
+    my $clean = $check->();
+    is $clean, [ 0, "run check\nrun check-ci-interpreters\n" ], 'the clean commit receives both checks';
+    is Test::Mutation::Source::read_bytes($require_log), "$required\n",
+      'the local check receives the hosted capability contract';
     my $untracked = write_file( "$project/local-only.t", "uncommitted test\n" );
     my $dirty     = $check->();
     isnt $dirty->[0], 0,   'an uncommitted test fails the pre-push check';
@@ -180,8 +197,39 @@ subtest 'a memory event invalidates a successful self measurement' => sub {
 subtest 'the local release tasks run a cold measurement in a bounded container' => sub {
     my $config = TOML::Tiny::from_toml( Test::Mutation::Source::read_bytes('mise.toml') );
     my $tasks  = $config->{tasks};
+    my $inside = 'sh xt/bin/run-in-private-container ';
+    is $tasks->{test}{run}, $inside . 'prove -lr t/unit t/assumptions t/contract t/discovery',
+      'component tests use the private campaign launcher';
+    is $tasks->{'test-shim'}{run}, $inside . 'prove -l t/shim', 'shim tests use the private campaign launcher';
+    is $tasks->{e2e}{run},         $inside . 'prove -l t/e2e',  'end-to-end tests use the private campaign launcher';
+    is $tasks->{gate}{run},        $inside . 'prove -l xt',     'author tests use the private campaign launcher';
+    is [ sort( ( $tasks->{gate}{depends} || [] )->@* ) ], [qw(discover-fast test test-shim)],
+      'the author tests wait for the campaigns that their distribution checks repeat or compete with';
+    is $tasks->{'discover-fast'}{depends}, ['test'], 'fast discovery waits for its overlapping component tests';
+    is $tasks->{'discover-fast'}{run}, $inside . 'prove -l xt/discovery',
+      'fast discovery owns the campaign resources until every file finishes';
+    is $tasks->{discover}{run}, $inside . 'prove -l -j4 xt/discovery',
+      'full discovery uses the private campaign launcher';
+    is $tasks->{coverage}{run}, $inside . 'perl xt/bin/measure-coverage', 'coverage uses the private campaign launcher';
+    is $tasks->{'verify-install'}{run}, 'prove -lv xt/install',
+      'native installed-driver verification runs on the selected host';
+    is $tasks->{'verify-install-linux'}{run}, $inside . 'prove -lv xt/install',
+      'Linux installed-driver verification uses the private campaign launcher';
     is $tasks->{'record-release-check'}{run}, 'sh xt/bin/record-release-check',
       'the recording task executes the checked release script';
+    is $tasks->{'campaign-architectures'}{run}, 'sh xt/bin/check-campaign-architectures',
+      'one maintained task builds every campaign package architecture';
+    ok scalar grep( { $_ eq 'campaign-architectures' } $tasks->{'check-components'}{depends}->@* ),
+      'the local pull-request gate checks both campaign architectures';
+    is $tasks->{'check-hosted-policy'}{run}, $inside . 'prove -l xt',
+      'the hosted fast gate runs the author policy in isolation';
+    is $tasks->{'check-discovery-oracles'}{run}, $tasks->{'discover-fast'}{run},
+      'the hosted gate uses the same discovery oracle command without the local component dependency';
+    is [ sort( $tasks->{'check-hosted-policy'}{depends}->@* ) ],
+      [qw(audit capture-isolation secrets test-release-tools)],
+      'the hosted policy gate omits matrices and discovery covered by dedicated checks';
+    is $tasks->{check}{run}, [ 'mise run check-components', 'mise run e2e' ],
+      'one local machine runs the separately hosted CI jobs without resource contention';
     my @release = $tasks->{'release-gate'}{run}->@*;
     is $release[-1], 'mise run mutation-gate', 'the full inventory runs after compatibility and installation checks';
     my @steps = $tasks->{'mutation-gate'}{run}->@*;
@@ -191,6 +239,9 @@ subtest 'the local release tasks run a cold measurement in a bounded container' 
     is $tasks->{mutation}{run},           $steps[1],                       'the developer task uses the same isolation';
     is $tasks->{'discover-mutants'}{run}, "$steps[1] prove -l xt/mutants", 'the corpus also runs in isolation';
     tool( 'docker', <<'SH' );
+if [ "$1" = run ]; then
+    printf 'distribution=%s\n' "${TEST_MUTATION_DISTRIBUTION:-}" >> "$CHECK_LOG"
+fi
 printf '%s\n' "$@" >> "$CHECK_LOG"
 case "$1" in
     build) printf 'sha256:%064d\n' 1 ;;
@@ -249,5 +300,123 @@ SH
     is $unknown->[1],   q{}, 'the invalid check starts no container';
     local $ENV{MEASURE_EXIT} = 19;
     is run_in_project( 'sh', $script )->[0], 19, 'the gate rejects the container failure';
+};
+
+subtest 'the private campaign launcher denies host authority' => sub {
+    my $launcher = Test::Mutation::Source::read_bytes('xt/bin/run-in-private-container');
+    my $image    = Test::Mutation::Source::read_bytes('xt/realworld/Dockerfile');
+    my $architecture_check =
+      -f 'xt/bin/check-campaign-architectures'
+      ? Test::Mutation::Source::read_bytes('xt/bin/check-campaign-architectures')
+      : q{};
+    like $launcher, qr/docker build --quiet --target campaign\b/, 'the launcher selects the campaign image';
+    like $image,    qr/^FROM measure-self AS campaign$/m,         'the campaign extends the measured environment';
+    like $image, qr/^FROM perl\@sha256:[0-9a-f]{64} AS hosted-gate-tools$/m,
+      'the package check is independent of the Perl dependency build';
+    like $image, qr/^FROM hosted-gate-tools AS tool$/m, 'every hosted test image inherits the checked packages';
+    like $architecture_check, qr/for platform in linux\/amd64 linux\/arm64/,
+      'the package check names both supported container architectures';
+    like $architecture_check,
+      qr/docker build --quiet --platform "\$\{platform\}" --target campaign --file xt\/realworld\/Dockerfile [.]$/m,
+      'each architecture builds the complete campaign dependencies';
+    like $image, qr/^COPY xt\/bin\/base-apt-snapshot \/usr\/local\/bin\/base-apt-snapshot$/m,
+      'the campaign includes the checked snapshot selector';
+    like $image, qr/\bbase-apt-snapshot \/etc\/apt\/sources[.]list[.]d\/debian[.]sources\b/,
+      'the campaign restores the repositories recorded by its base image';
+    my $apt_sources = '-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/debian.sources -o Dir::Etc::sourceparts=-';
+    is scalar( () = $image =~ /\bapt-get \Q$apt_sources\E (?:update|install)\b/g ), 2,
+      'APT reads only the checked snapshot file for both operations';
+    like $image, qr/apt-get \Q$apt_sources\E install .*\bjq\b.*\btime\b/, 'the campaign supplies the hosted gate tools';
+    unlike $image, qr/apt-get install [^\n]*\b(?:jq|time)=/,
+      'the immutable snapshot selects the binary build for each architecture';
+    unlike $launcher, qr/Linux\)\s*exec/,                   'Linux campaigns cannot bypass the outer PID namespace';
+    like $launcher,   qr/Linux\s*\|\s*Darwin\)\s*;;/,       'Linux and macOS share the container boundary';
+    unlike $launcher, qr/--pid(?:=|\s)/,                    'the container keeps the default private PID namespace';
+    like $launcher,   qr/--network=none\b/,                 'the container has no network';
+    like $launcher,   qr/--read-only\b/,                    'the container root is read only';
+    like $launcher,   qr/--cap-drop=ALL\b/,                 'the container has no ambient capabilities';
+    like $launcher,   qr/--security-opt=no-new-privileges/, 'the container cannot gain privileges';
+    like $launcher,   qr/--user=1000:1000\b/,               'the container does not run as root';
+    like $launcher,   qr/--cpus=3\b/,                       'the container has a CPU limit';
+    like $launcher,   qr/--memory=4g\b/,                    'the container has a memory limit';
+    like $launcher,   qr/--pids-limit=1024\b/,              'the container has a process limit';
+    like $launcher,   qr/target=\/repo,readonly/,           'the source checkout is mounted read only';
+    like $launcher, qr/git config --global --add safe[.]directory \/repo; exec/,
+      'the container trusts the exact read-only checkout before running a command';
+    unlike $launcher, qr/safe[.]directory\s+(?:["'])?[*]/, 'the container never trusts every Git checkout';
+    unlike $launcher, qr/--privileged\b/,                  'privileged containers are forbidden';
+    unlike $launcher, qr{docker\.sock},                    'the Docker control socket is forbidden';
+};
+subtest 'the isolated Linux install uses bundled dependencies' => sub {
+    my $image     = Test::Mutation::Source::read_bytes('xt/realworld/Dockerfile');
+    my $installer = Test::Mutation::Source::read_bytes('xt/install/example.t');
+    like $image, qr/carton install --deployment .*--without develop/,
+      'the image installs the locked non-development dependencies while it has network access';
+    like $image, qr/carton bundle/, 'the image creates a cpanm-compatible dependency bundle';
+    like $image, qr/^ENV TEST_MUTATION_CPAN_MIRROR=file:\/\/\/opt\/release\/vendor\/cache$/m,
+      'the offline runtime names its read-only dependency bundle';
+    like $installer, qr/\$ENV\{TEST_MUTATION_CPAN_MIRROR\}.*https:\/\/cpan[.]metacpan[.]org/,
+      'native installs retain CPAN as the default source';
+    like $installer, qr/\$installer, '--notest', '--from', \$mirror, '-L', \$prefix, \$archive/,
+      'the clean installation skips upstream tests and reads dependencies from the selected source';
+};
+subtest 'the private campaign launcher forwards declared control environment' => sub {
+    my $launcher = Cwd::abs_path('xt/bin') . '/run-in-private-container';
+    my $injected = "$scratch/injected";
+    my %forward  = (
+        TEST_MUTATION_REQUIRE      => "class; touch $injected",
+        DISCOVERY_TIER             => 'full',
+        DISCOVERY_SEED             => '112358',
+        TEST_MUTATION_DISTRIBUTION => 'candidate archive.tar.gz',
+    );
+    local @ENV{ keys %forward } = values %forward;
+    my ( $launch_status, $arguments ) = run_in_project( 'sh', $launcher, qw(prove -l xt/discovery) )->@*;
+    is $launch_status, 0, 'the launcher accepts declared control environment';
+    for my $name ( sort keys %forward ) {
+        like $arguments,                  qr/^--env\n\Q$name\E$/m, "$name is copied by name";
+        unlike run_arguments($arguments), qr/\Q$forward{$name}\E/, "$name is not expanded into an argument";
+    }
+    like $arguments, qr/^distribution=\Q$forward{TEST_MUTATION_DISTRIBUTION}\E$/m,
+      'a relative distribution path keeps its checkout-relative meaning';
+    is run_mounts($arguments), bag {
+        item('--tmpfs=/work:exec,size=3g,uid=1000,gid=1000,mode=0755');
+        item('--tmpfs=/tmp:exec,size=512m,mode=1777');
+        item("--mount=type=bind,source=$project,target=/repo,readonly");
+        end;
+    }, 'the private launcher mounts only the read-only checkout and private scratch filesystems';
+    ok !-e $injected, 'an environment value cannot add a host command';
+
+    my $checkout_archive = write_file( "$project/release candidate.tar.gz", "candidate\n" );
+    local $ENV{TEST_MUTATION_DISTRIBUTION} = $checkout_archive;
+    ( $launch_status, $arguments ) = run_in_project( 'sh', $launcher, qw(prove -l xt/install) )->@*;
+    is $launch_status, 0, 'the launcher accepts an absolute archive in the checkout';
+    like $arguments, qr{^distribution=/repo/release candidate[.]tar[.]gz$}m,
+      'a checkout archive resolves through the read-only checkout mount';
+    is run_mounts($arguments), bag {
+        item('--tmpfs=/work:exec,size=3g,uid=1000,gid=1000,mode=0755');
+        item('--tmpfs=/tmp:exec,size=512m,mode=1777');
+        item("--mount=type=bind,source=$project,target=/repo,readonly");
+        end;
+    }, 'a checkout archive needs no additional host mount';
+
+    my $external_archive = write_file( "$scratch/external candidate.tar.gz", "candidate\n" );
+    local $ENV{TEST_MUTATION_DISTRIBUTION} = $external_archive;
+    ( $launch_status, $arguments ) = run_in_project( 'sh', $launcher, qw(prove -l xt/install) )->@*;
+    is $launch_status, 0, 'the launcher accepts an absolute archive outside the checkout';
+    like $arguments, qr{^distribution=/distribution[.]tar[.]gz$}m,
+      'an external archive receives one fixed container path';
+    is run_mounts($arguments), bag {
+        item('--tmpfs=/work:exec,size=3g,uid=1000,gid=1000,mode=0755');
+        item('--tmpfs=/tmp:exec,size=512m,mode=1777');
+        item("--mount=type=bind,source=$project,target=/repo,readonly");
+        item("--mount=type=bind,source=$external_archive,target=/distribution.tar.gz,readonly");
+        end;
+    }, 'an external archive adds exactly one read-only file mount';
+
+    delete local @ENV{ keys %forward };
+    ( $launch_status, $arguments ) = run_in_project( 'sh', $launcher, qw(prove -l xt/discovery) )->@*;
+    is $launch_status, 0, 'the launcher also accepts absent optional controls';
+    unlike $arguments, qr/^--env\n(?:DISCOVERY_|TEST_MUTATION_(?:DISTRIBUTION|REQUIRE))/m,
+      'absent controls add no Docker environment option';
 };
 done_testing;

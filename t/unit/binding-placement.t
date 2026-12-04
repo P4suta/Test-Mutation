@@ -145,13 +145,13 @@ subtest 'a binding without a reserved descriptor writes only to the directory of
 };
 
 subtest 'native witnesses load the resolver from a CP932 workspace' => sub {
-    my $work     = 'project/' . pack( 'H*', '835c' );
-    my $resolver = Test::Mutation::Witness::trace_package($work);
+    my $work = 'project/' . pack( 'H*', '835c' );
     local $^O                               = 'MSWin32';
     local $INC{'Win32.pm'}                  = __FILE__;
     local $File::Basename::Fileparse_fstype = 'MSWin32';    ## no critic (Variables::ProhibitPackageVars)
     no warnings qw(once redefine);
     local *Win32::GetACP = sub { return 932 };
+    my $resolver       = Test::Mutation::Witness::trace_package($work);
     my $native_records = "$work/records";
     my $inserted       = Test::Mutation::Witness::insert( '1;', 0, 9, 3, $native_records, 8 );
     my $bound          = Test::Mutation::Witness::binding( $name, 9, $path, $native_records, 8 );

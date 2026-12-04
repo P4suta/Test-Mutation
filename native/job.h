@@ -7,15 +7,31 @@ typedef struct {
     char bytes[65536];
 } tm_stream;
 
-typedef struct {
+typedef struct tm_process tm_process;
+
+struct tm_process {
     HANDLE port;
     HANDLE job;
     HANDLE root;
     HANDLE root_wait;
+    HANDLE unregister_event;
+    tm_process *cleanup_next;
     DWORD pid;
     BOOL stopped;
+    BOOL cleanup_deferred;
     tm_stream streams[2];
-} tm_process;
+};
+
+static tm_process *tm_cleanup_pending;
+static tm_process *tm_cleanup_pending_tail;
+static SRWLOCK tm_cleanup_lock = SRWLOCK_INIT;
+
+#ifndef TM_STOP_TIMEOUT_MILLISECONDS
+#define TM_STOP_TIMEOUT_MILLISECONDS 5000
+#endif
+#ifndef TM_DEFERRED_RETRY_LIMIT
+#define TM_DEFERRED_RETRY_LIMIT 32
+#endif
 
 static VOID CALLBACK
 tm_root_exited(PVOID port, BOOLEAN timed_out)
@@ -29,6 +45,19 @@ tm_close(HANDLE handle)
 {
     if (handle && handle != INVALID_HANDLE_VALUE)
         CloseHandle(handle);
+}
+
+static DWORD
+tm_release_handle(HANDLE *handle)
+{
+    if (!*handle || *handle == INVALID_HANDLE_VALUE) {
+        *handle = NULL;
+        return ERROR_SUCCESS;
+    }
+    if (!CloseHandle(*handle))
+        return GetLastError();
+    *handle = NULL;
+    return ERROR_SUCCESS;
 }
 
 static DWORD
@@ -74,15 +103,28 @@ tm_pipe(tm_process *process, tm_stream *stream, HANDLE *writer, SECURITY_ATTRIBU
 }
 
 static DWORD
-tm_stop(tm_process *process)
+tm_remaining(ULONGLONG started)
+{
+    ULONGLONG elapsed = GetTickCount64() - started;
+    return elapsed >= TM_STOP_TIMEOUT_MILLISECONDS ? 0 : TM_STOP_TIMEOUT_MILLISECONDS - (DWORD)elapsed;
+}
+
+static DWORD
+tm_stop_started(tm_process *process, ULONGLONG started)
 {
     JOBOBJECT_BASIC_ACCOUNTING_INFORMATION accounting;
+    DWORD waited;
     if (!process->root || process->stopped)
         return ERROR_SUCCESS;
     if (!TerminateJobObject(process->job, 1))
         return GetLastError();
-    if (WaitForSingleObject(process->root, INFINITE) == WAIT_FAILED)
+    waited = WaitForSingleObject(process->root, tm_remaining(started));
+    if (waited == WAIT_FAILED)
         return GetLastError();
+    if (waited == WAIT_TIMEOUT)
+        return ERROR_TIMEOUT;
+    if (waited != WAIT_OBJECT_0)
+        return ERROR_GEN_FAILURE;
     for (;;) {
         if (!QueryInformationJobObject(process->job, JobObjectBasicAccountingInformation,
                                        &accounting, sizeof(accounting), NULL))
@@ -91,33 +133,220 @@ tm_stop(tm_process *process)
             process->stopped = TRUE;
             return ERROR_SUCCESS;
         }
+        if (!tm_remaining(started))
+            return ERROR_TIMEOUT;
         Sleep(1);
     }
 }
 
-static void
-tm_release(tm_process *process)
+static DWORD
+tm_stop(tm_process *process)
 {
+    return tm_stop_started(process, GetTickCount64());
+}
+
+static DWORD
+tm_quiesce(tm_stream *stream, ULONGLONG started)
+{
+    DWORD size, error, waited;
+    if (!stream->pending)
+        return ERROR_SUCCESS;
+    if (!CancelIoEx(stream->pipe, &stream->read)) {
+        error = GetLastError();
+        if (error != ERROR_NOT_FOUND)
+            return error;
+    }
+    waited = WaitForSingleObject(stream->read.hEvent, tm_remaining(started));
+    if (waited == WAIT_FAILED)
+        return GetLastError();
+    if (waited == WAIT_TIMEOUT)
+        return ERROR_TIMEOUT;
+    if (waited != WAIT_OBJECT_0)
+        return ERROR_GEN_FAILURE;
+    if (!GetOverlappedResult(stream->pipe, &stream->read, &size, FALSE)) {
+        error = GetLastError();
+        stream->pending = FALSE;
+        if (error != ERROR_OPERATION_ABORTED && error != ERROR_BROKEN_PIPE && error != ERROR_PIPE_NOT_CONNECTED)
+            return error;
+    }
+    stream->pending = FALSE;
+    return ERROR_SUCCESS;
+}
+
+static DWORD
+tm_unregister(tm_process *process, ULONGLONG started)
+{
+    DWORD error, waited;
+    if (!process->root_wait)
+        return ERROR_SUCCESS;
+    if (!process->unregister_event) {
+        process->unregister_event = CreateEventW(NULL, TRUE, FALSE, NULL);
+        if (!process->unregister_event)
+            return GetLastError();
+        if (!UnregisterWaitEx(process->root_wait, process->unregister_event)) {
+            error = GetLastError();
+            if (error != ERROR_IO_PENDING) {
+                tm_close(process->unregister_event);
+                process->unregister_event = NULL;
+                return error;
+            }
+        }
+    }
+    waited = WaitForSingleObject(process->unregister_event, tm_remaining(started));
+    if (waited == WAIT_FAILED)
+        return GetLastError();
+    if (waited == WAIT_TIMEOUT)
+        return ERROR_TIMEOUT;
+    if (waited != WAIT_OBJECT_0)
+        return ERROR_GEN_FAILURE;
+    tm_close(process->unregister_event);
+    process->unregister_event = NULL;
+    process->root_wait = NULL;
+    return ERROR_SUCCESS;
+}
+
+static DWORD
+tm_release_started(tm_process *process, BOOL *released, ULONGLONG started)
+{
+    DWORD error = ERROR_SUCCESS;
+    DWORD current;
+    BOOL quiescent = TRUE;
     size_t i;
-    if (!process)
-        return;
-    tm_stop(process);
-    if (process->root_wait)
-        UnregisterWaitEx(process->root_wait, INVALID_HANDLE_VALUE);
+    *released = FALSE;
+    if (!process) {
+        *released = TRUE;
+        return ERROR_SUCCESS;
+    }
+    current = tm_stop_started(process, started);
+    if (current) {
+        error = current;
+        quiescent = FALSE;
+    }
+    current = tm_unregister(process, started);
+    if (current) {
+        if (!error)
+            error = current;
+        quiescent = FALSE;
+    }
+    for (i = 0; i < 2; ++i) {
+        current = tm_quiesce(&process->streams[i], started);
+        if (current) {
+            if (!error)
+                error = current;
+            quiescent = FALSE;
+        }
+    }
+    if (!quiescent)
+        return error;
     for (i = 0; i < 2; ++i) {
         tm_stream *stream = &process->streams[i];
-        if (stream->pending) {
-            DWORD size;
-            CancelIoEx(stream->pipe, &stream->read);
-            GetOverlappedResult(stream->pipe, &stream->read, &size, TRUE);
-        }
-        tm_close(stream->pipe);
-        tm_close(stream->read.hEvent);
+        current = tm_release_handle(&stream->pipe);
+        if (current && !error)
+            error = current;
+        current = tm_release_handle(&stream->read.hEvent);
+        if (current && !error)
+            error = current;
     }
-    tm_close(process->root);
-    tm_close(process->job);
-    tm_close(process->port);
-    HeapFree(GetProcessHeap(), 0, process);
+    current = tm_release_handle(&process->root);
+    if (current && !error)
+        error = current;
+    current = tm_release_handle(&process->job);
+    if (current && !error)
+        error = current;
+    current = tm_release_handle(&process->port);
+    if (current && !error)
+        error = current;
+    if (error)
+        return error;
+    if (!HeapFree(GetProcessHeap(), 0, process))
+        return GetLastError();
+    *released = TRUE;
+    return error;
+}
+
+static DWORD
+tm_release(tm_process *process, BOOL *released)
+{
+    return tm_release_started(process, released, GetTickCount64());
+}
+
+static void
+tm_defer_release(tm_process *process)
+{
+    if (!process)
+        return;
+    AcquireSRWLockExclusive(&tm_cleanup_lock);
+    if (process->cleanup_deferred) {
+        ReleaseSRWLockExclusive(&tm_cleanup_lock);
+        return;
+    }
+    process->cleanup_deferred = TRUE;
+    process->cleanup_next = NULL;
+    if (tm_cleanup_pending_tail)
+        tm_cleanup_pending_tail->cleanup_next = process;
+    else
+        tm_cleanup_pending = process;
+    tm_cleanup_pending_tail = process;
+    ReleaseSRWLockExclusive(&tm_cleanup_lock);
+}
+
+static DWORD
+tm_retry_releases(void)
+{
+    tm_process *batch = NULL;
+    tm_process *batch_tail = NULL;
+    tm_process *retry = NULL;
+    tm_process *retry_tail = NULL;
+    tm_process *process;
+    ULONGLONG started = GetTickCount64();
+    DWORD error = ERROR_SUCCESS;
+    size_t count = 0;
+
+    AcquireSRWLockExclusive(&tm_cleanup_lock);
+    while (tm_cleanup_pending && count < TM_DEFERRED_RETRY_LIMIT) {
+        process = tm_cleanup_pending;
+        tm_cleanup_pending = process->cleanup_next;
+        if (!tm_cleanup_pending)
+            tm_cleanup_pending_tail = NULL;
+        process->cleanup_next = NULL;
+        if (batch_tail)
+            batch_tail->cleanup_next = process;
+        else
+            batch = process;
+        batch_tail = process;
+        ++count;
+    }
+    ReleaseSRWLockExclusive(&tm_cleanup_lock);
+
+    process = batch;
+    while (process) {
+        tm_process *next = process->cleanup_next;
+        DWORD current;
+        BOOL released;
+        process->cleanup_next = NULL;
+        current = tm_release_started(process, &released, started);
+        if (current && !error)
+            error = current;
+        if (!released) {
+            if (retry_tail)
+                retry_tail->cleanup_next = process;
+            else
+                retry = process;
+            retry_tail = process;
+        }
+        process = next;
+    }
+
+    if (retry) {
+        AcquireSRWLockExclusive(&tm_cleanup_lock);
+        if (tm_cleanup_pending_tail)
+            tm_cleanup_pending_tail->cleanup_next = retry;
+        else
+            tm_cleanup_pending = retry;
+        tm_cleanup_pending_tail = retry_tail;
+        ReleaseSRWLockExclusive(&tm_cleanup_lock);
+    }
+    return error;
 }
 
 static DWORD
@@ -134,6 +363,49 @@ tm_standard(size_t index, HANDLE *copy, SECURITY_ATTRIBUTES *inherit)
         if (*copy == INVALID_HANDLE_VALUE)
             return GetLastError();
     }
+    return ERROR_SUCCESS;
+}
+
+static DWORD
+tm_input(HANDLE *handle, SECURITY_ATTRIBUTES *inherit, const char *bytes, size_t length)
+{
+    WCHAR directory[MAX_PATH + 1];
+    WCHAR path[MAX_PATH + 1];
+    LARGE_INTEGER start = {0};
+    DWORD size, error;
+
+    if (!bytes) {
+        *handle = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                              inherit, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        return *handle == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
+    }
+    size = GetTempPathW(sizeof(directory) / sizeof(*directory), directory);
+    if (!size)
+        return GetLastError();
+    if (size >= sizeof(directory) / sizeof(*directory))
+        return ERROR_INSUFFICIENT_BUFFER;
+    if (!GetTempFileNameW(directory, L"TMC", 0, path))
+        return GetLastError();
+    *handle = CreateFileW(path, GENERIC_READ | GENERIC_WRITE,
+                          FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, inherit, OPEN_EXISTING,
+                          FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, NULL);
+    if (*handle == INVALID_HANDLE_VALUE) {
+        error = GetLastError();
+        DeleteFileW(path);
+        return error;
+    }
+    while (length) {
+        DWORD written;
+        DWORD chunk = length > MAXDWORD ? MAXDWORD : (DWORD)length;
+        if (!WriteFile(*handle, bytes, chunk, &written, NULL))
+            return GetLastError();
+        if (!written)
+            return ERROR_WRITE_FAULT;
+        bytes += written;
+        length -= written;
+    }
+    if (!SetFilePointerEx(*handle, start, NULL, FILE_BEGIN))
+        return GetLastError();
     return ERROR_SUCCESS;
 }
 
@@ -160,7 +432,7 @@ tm_application(WCHAR *program, WCHAR *search, WCHAR **application)
 
 static DWORD
 tm_spawn(tm_process *process, HANDLE port, WCHAR *program, WCHAR *search, WCHAR *command, WCHAR *environment, WCHAR *cwd,
-         HANDLE witness, BOOL relay, BOOL *command_failed)
+         HANDLE witness, BOOL relay, const char *input, size_t input_length, BOOL *command_failed)
 {
     STARTUPINFOEXW startup = {0};
     PROCESS_INFORMATION child = {0};
@@ -189,10 +461,9 @@ tm_spawn(tm_process *process, HANDLE port, WCHAR *program, WCHAR *search, WCHAR 
                 goto done;
         }
     } else {
-        handles[0] = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
-                                 OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-        if (handles[0] == INVALID_HANDLE_VALUE)
-            return GetLastError();
+        error = tm_input(&handles[0], &inherit, input, input_length);
+        if (error)
+            goto done;
         for (i = 0; i < 2; ++i) {
             error = tm_pipe(process, &process->streams[i], &handles[i + 1], &inherit);
             if (error)

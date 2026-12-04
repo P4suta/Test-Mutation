@@ -4,10 +4,10 @@ use DBI;
 use Cwd        ();
 use Errno      qw(EACCES EBUSY EPERM);
 use File::Temp ();
-use IPC::Open2 ();
 use JSON::PP   ();
 use POSIX      ();
 use lib 't/lib';
+use BoundedWorkerProtocol qw(await_worker_start run_bounded_workers);
 use Capability;
 use ManualClock;
 use Test::Mutation::Settings;
@@ -16,12 +16,18 @@ use Test::Mutation::Store;
 
 if ( @ARGV && $ARGV[0] eq 'writer' ) {
     my ( undef, $path, $number ) = @ARGV;
-    binmode STDOUT, ':raw' or die "set the ready signal to raw bytes: $!";
-    STDOUT->autoflush(1);
-    print "ready\n" or die "announce the cache writer: $!";
-    my $input = readline *STDIN;
-    die "the parent closed the start gate" unless defined $input;
+    my $input = await_worker_start();
     Test::Mutation::Store::save( $path, { $number => JSON::PP->new->decode($input) } );
+    POSIX::_exit(0);
+}
+
+if ( @ARGV && $ARGV[0] eq 'verification' ) {
+    my ( undef, $path, $consistent ) = @ARGV;
+    my $input    = await_worker_start();
+    my $evidence = JSON::PP->new->decode($input);
+    my $finished = Test::Mutation::Store::finish_verification( $path, $evidence, $consistent );
+    my $reply    = "finished:$finished\n";
+    die "publish the verification result: $!" if syswrite( STDOUT, $reply ) != length($reply);
     POSIX::_exit(0);
 }
 
@@ -45,6 +51,11 @@ my $record = {
     duration  => 1,
     code      => undef
 };
+
+sub begin_verification ( $path, $ids ) {
+    my $snapshot = Test::Mutation::Store::verification_snapshot( $path, $ids );
+    return Test::Mutation::Store::begin_verification( $path, $ids, $snapshot->{generation} );
+}
 Test::Mutation::Store::save( "$directory/cache.json", { first  => $record } );
 Test::Mutation::Store::save( $database,               { second => $record } );
 is Test::Mutation::Store::load($database), { first => $record, second => $record },
@@ -266,27 +277,24 @@ subtest 'each request reads the file acquired by its first connection' => sub {
 };
 
 subtest 'concurrent writers publish only committed observations' => sub {
-    my $path = "$directory/concurrent/measurement.sqlite";
-    my @writers;
-    for my $number ( 1 .. 2 ) {
-        my $pid =
-          IPC::Open2::open2( my $ready, my $start, $^X, '-Ilib', '-Iblib/arch', __FILE__, 'writer', $path, $number );
-        push @writers, [ $pid, $ready, $start ];
-    }
-    for my $writer (@writers) {
-        my $ready = $writer->[1];
-        is scalar <$ready>, "ready\n", 'an independent database writer reached the common start gate';
-    }
-    my $input = JSON::PP->new->encode($record);
-    for my $writer (@writers) {
-        my $start = $writer->[2];
-        print {$start} "$input\n" or die "release the cache writer: $!";
-        close $start              or die "close the start gate: $!";
-    }
-    for my $writer (@writers) {
-        is waitpid( $writer->[0], 0 ), $writer->[0], 'the parent waits for its own cache writer';
-        is $?,                         0,            'a writer commits successfully';
-        close $writer->[1] or die "close the child reply: $!";
+    my $path    = "$directory/concurrent/measurement.sqlite";
+    my $input   = JSON::PP->new->encode($record);
+    my $writers = run_bounded_workers(
+        workers => [
+            map {
+                {
+                    command => [ $^X, '-It/lib', '-Ilib', '-Iblib/arch', __FILE__, 'writer', $path, $_ ],
+                    input   => $input,
+                }
+            } 1 .. 2
+        ],
+        output_limit => 64 * 1_024,
+        timeout      => 30,
+    );
+    for my $writer (@$writers) {
+        is [ $writer->@{qw(exit signal overflowed timed_out cleanup_errors)} ], [ 0, 0, 0, 0, [] ],
+          'a bounded writer commits successfully';
+        is [ $writer->@{qw(stdout stderr)} ], [ q{}, q{} ], 'a writer emits no captured bytes';
     }
     my $both = { 1 => $record, 2 => $record };
     is Test::Mutation::Store::load($path), $both, 'both writers survive concurrent database creation';
@@ -309,6 +317,54 @@ subtest 'concurrent writers publish only committed observations' => sub {
     }, undef, 'the same writer can begin a new transaction immediately after rollback';
     is Test::Mutation::Store::read_database($path)->selectrow_array(q{SELECT data FROM setting WHERE id = 'next'}),
       'ready', 'another connection can read the next commit';
+};
+
+subtest 'concurrent verification outcomes serialize by cache generation' => sub {
+    my $path      = "$directory/concurrent-verification/measurement.sqlite";
+    my $originals = {
+        build => [ 'perl', 'Makefile.PL' ],
+        tests => {
+            't/example.t' => {
+                inputs    => 'baseline',
+                includes  => [],
+                duration  => 0.25,
+                files     => {},
+                breakable => {}
+            }
+        }
+    };
+    Test::Mutation::Store::save( $path, { observed => $record }, undef, {}, $originals );
+    my $evidence  = begin_verification( $path, ['observed'] );
+    my $input     = JSON::PP->new->encode($evidence);
+    my $finishers = run_bounded_workers(
+        workers => [
+            map {
+                {
+                    command => [ $^X, '-It/lib', '-Ilib', '-Iblib/arch', __FILE__, 'verification', $path, $_ ],
+                    input   => $input,
+                }
+            } 1,
+            0
+        ],
+        output_limit => 64 * 1_024,
+        timeout      => 30,
+    );
+    my %finished;
+    for my $index ( 0 .. $#$finishers ) {
+        my $finisher   = $finishers->[$index];
+        my $consistent = ( 1, 0 )[$index];
+        $finished{$consistent} = $finisher->{stdout};
+        is [ $finisher->@{qw(exit signal overflowed timed_out cleanup_errors)} ], [ 0, 0, 0, 0, [] ],
+          'a bounded verification process commits successfully';
+        is $finisher->{stderr}, q{}, 'a verification process emits no diagnostics';
+    }
+    like $finished{1}, qr/\Afinished:[01]\n\z/, 'agreement either commits first or becomes stale';
+    is $finished{0}, "finished:1\n", 'mismatch invalidation commits for the observed generation';
+    is Test::Mutation::Store::load($path), {}, 'the serialized outcomes leave no reusable verdict';
+    is Test::Mutation::Store::originals($path), { build => [], tests => {} },
+      'the serialized mismatch removes the reusable baseline';
+    isnt begin_verification( $path, ['observed'] ), $evidence,
+      'the invalidated generation has no pending sample to revive';
 };
 
 subtest 'a write-only transaction returns the database acknowledgement' => sub {
