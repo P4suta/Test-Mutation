@@ -86,11 +86,12 @@ sub _native_literal_at ( $source, $at ) {
 sub _native_token_at ( $source, $at ) {
     my $remaining = substr $source, $at;
     if ( $remaining =~ /\A([A-Za-z_][A-Za-z_0-9]*)/ ) {
-        return ( $1, 'identifier' );
+        return ( $1, 'identifier', length($1) );
     }
     if ( $remaining =~ /\A((?:\.\d|\d)(?:(?:[eEpP][+-])|[A-Za-z_0-9.])*)/ ) {
-        return ( $1, 'number' );
+        return ( $1, 'number', length($1) );
     }
+    my %digraph = ( '%:%:' => '##', '<:' => '[', ':>' => ']', '<%' => '{', '%>' => '}', '%:' => '#' );
     for my $punctuator (
         '%:%:', '>>=', '<<=', '...', '->', '++', '--', '<<', '>>', '<=', '>=', '==', '!=', '&&',
         '||',   '*=',  '/=',  '%=',  '+=', '-=', '&=', '^=', '|=', '##', '<:', ':>', '<%', '%>',
@@ -98,7 +99,9 @@ sub _native_token_at ( $source, $at ) {
         '/',    '%',   '<',   '>',   '^',  '|',  '?',  ':',  ';',  '=',  ',',  '#'
       )
     {
-        return ( $punctuator, 'punctuator' ) if substr( $source, $at, length($punctuator) ) eq $punctuator;
+        my $token = defined $digraph{$punctuator} ? $digraph{$punctuator} : $punctuator;
+        return ( $token, 'punctuator', length($punctuator) )
+          if substr( $source, $at, length($punctuator) ) eq $punctuator;
     }
     return;
 }
@@ -143,11 +146,11 @@ sub _native_lex ($source) {
             next;
         }
 
-        my ( $token, $kind ) = _native_token_at( $source, $at );
+        my ( $token, $kind, $consumed ) = _native_token_at( $source, $at );
         die "unsupported native token at offset $at" unless defined $token;
         my $start = $at;
-        $at += length($token);
-        $mask .= $token;
+        $at += $consumed;
+        $mask .= substr $source, $start, $consumed;
         push @tokens, { text => $token, start => $start, end => $at, kind => $kind };
     }
     return { mask => $mask, tokens => \@tokens };
@@ -210,14 +213,14 @@ sub _native_fragment_has_direct_path ( $source, $fragment, $expected_depth, $fro
     my $lex = _native_lex($source);
     my ($range) = grep { $_->[0] >= $from } _native_token_ranges( $source, $fragment );
     return 0 unless defined $range;
-    my $at    = $range->[0];
-    my $mask  = $lex->{mask};
     my $depth = 0;
-    for my $index ( 0 .. $at - 1 ) {
-        my $character = substr $mask, $index, 1;
-        ++$depth if $character eq '{';
-        --$depth if $character eq '}';
-        return 0 if $depth < 0;
+    if ( $range->[2] ) {
+        for my $index ( 0 .. $range->[2] - 1 ) {
+            my $token = $lex->{tokens}[$index]{text};
+            ++$depth if $token eq '{';
+            --$depth if $token eq '}';
+            return 0 if $depth < 0;
+        }
     }
     return 0 unless $depth == $expected_depth;
     return 1 if $range->[2] == 0;
@@ -225,23 +228,25 @@ sub _native_fragment_has_direct_path ( $source, $fragment, $expected_depth, $fro
 }
 
 sub _native_direct_control_range ( $source, $header, $expected_depth ) {
+    my $lex   = _native_lex($source);
     my @range = _native_token_ranges( $source, $header );
     return unless @range == 1;
     return unless _native_fragment_has_direct_path( $source, $header, $expected_depth );
-    my $at   = $range[0][0];
-    my $open = $range[0][1] - 1;
-    return unless substr( $source, $open, 1 ) eq '{';
-    my $mask  = _native_lex($source)->{mask};
+    my $at         = $range[0][0];
+    my $open_index = $range[0][3];
+    return unless $lex->{tokens}[$open_index]{text} eq '{';
     my $depth = 1;
-    my $close = $open + 1;
-
-    for ( ; $close < length($source) && $depth ; ++$close ) {
-        my $character = substr $mask, $close, 1;
-        ++$depth if $character eq '{';
-        --$depth if $character eq '}';
+    my $close_index = $open_index + 1;
+    for ( ; $close_index < @{ $lex->{tokens} } && $depth ; ++$close_index ) {
+        my $token = $lex->{tokens}[$close_index]{text};
+        ++$depth if $token eq '{';
+        --$depth if $token eq '}';
     }
     return if $depth;
-    return ( $at, $close, substr $source, $open + 1, $close - $open - 2 );
+    --$close_index;
+    my $open  = $lex->{tokens}[$open_index];
+    my $close = $lex->{tokens}[$close_index];
+    return ( $at, $close->{end}, substr $source, $open->{end}, $close->{start} - $open->{end} );
 }
 
 sub _native_direct_control_body ( $source, $header, $expected_depth ) {
@@ -286,20 +291,30 @@ sub _native_top_level_skeleton ( $source, @controls ) {
 }
 
 sub _native_preprocessor_path_is_resolved ($source) {
-    return $source !~ /^\s*#/m;
+    return scalar _native_preprocessor_directives($source) == 0;
 }
 
 sub _native_preprocessor_directives ($source) {
-    my $lex  = _native_lex($source);
-    my $mask = $lex->{mask};
+    my $lex    = _native_lex($source);
+    my $mask   = $lex->{mask};
+    my $tokens = $lex->{tokens};
     my @directive;
-    while ( $mask =~ /^\h*#/mg ) {
-        my $hash = index $mask, '#',  $-[0];
-        my $end  = index $mask, "\n", $hash;
+    for my $index ( 0 .. $#$tokens ) {
+        next unless $tokens->[$index]{text} eq '#';
+        my $hash = $tokens->[$index]{start};
+        my $line = rindex $mask, "\n", $hash - 1;
+        my $carriage = rindex $mask, "\r", $hash - 1;
+        $line = $carriage if $carriage > $line;
+        ++$line;
+        next unless substr( $mask, $line, $hash - $line ) =~ /\A[ \t\v\f]*\z/;
+        next if $index && $tokens->[ $index - 1 ]{end} > $line;
+        my $end = index $mask, "\n", $hash;
+        my $cr  = index $mask, "\r", $hash;
+        $end = $cr if $cr >= 0 && ( $end < 0 || $cr < $end );
         $end = length($mask) if $end < 0;
         my @token =
           map { $_->{text} }
-          grep { $_->{start} >= $hash && $_->{start} < $end } @{ $lex->{tokens} };
+          grep { $_->{start} >= $hash && $_->{start} < $end } @$tokens;
         push @directive, \@token;
     }
     return @directive;
@@ -321,8 +336,35 @@ sub _native_macro_declarations_match ( $source, @expected ) {
 sub _native_macro_integer_value ( $source, $expected ) {
     my @value;
     for my $token ( _native_preprocessor_directives($source) ) {
-        next unless @$token == 4 && $token->[0] eq '#' && $token->[1] eq 'define' && $token->[2] eq $expected;
-        push @value, $token->[3] if $token->[3] =~ /\A\d+\z/;
+        next unless @$token >= 4 && $token->[0] eq '#' && $token->[1] eq 'define' && $token->[2] eq $expected;
+        my @constant = @$token[ 3 .. $#$token ];
+        while ( @constant >= 3 && $constant[0] eq '(' && $constant[-1] eq ')' ) {
+            my $depth = 0;
+            my $wraps = 1;
+            for my $index ( 0 .. $#constant ) {
+                ++$depth if $constant[$index] eq '(';
+                --$depth if $constant[$index] eq ')';
+                if ( $depth == 0 && $index < $#constant ) {
+                    $wraps = 0;
+                    last;
+                }
+                if ( $depth < 0 ) {
+                    $wraps = 0;
+                    last;
+                }
+            }
+            last unless $wraps && $depth == 0;
+            @constant = @constant[ 1 .. $#constant - 1 ];
+        }
+        next unless @constant == 1;
+        my $literal = $constant[0];
+        $literal =~ s/(?:[uU](?:ll|LL|l|L)?|(?:ll|LL|l|L)[uU]?)\z//;
+        my $value =
+            $literal =~ /\A0[xX][0-9A-Fa-f]+\z/ ? hex($literal)
+          : $literal =~ /\A0[0-7]*\z/           ? oct($literal)
+          : $literal =~ /\A[1-9][0-9]*\z/       ? 0 + $literal
+          :                                          undef;
+        push @value, $value if defined $value;
     }
     return unless @value == 1;
     return $value[0];
@@ -333,22 +375,20 @@ sub _native_function_range ( $source, $signature ) {
     my $needle = _native_lex($signature)->{tokens};
     my @match  = _native_token_match_starts( $lex->{tokens}, $needle );
     die "expected exactly one native function named $signature" unless @match == 1;
-    my $last  = $match[0] + $#$needle;
-    my $after = $lex->{tokens}[$last]{end};
-    my $open  = $after;
-    ++$open while $open < length($source) && substr( $lex->{mask}, $open, 1 ) =~ /\s/;
+    my $last       = $match[0] + $#$needle;
+    my $open_index = $last + 1;
     die "cannot resolve native function body for $signature"
-      if $open >= length($source) || substr( $lex->{mask}, $open, 1 ) ne '{';
+      if $open_index >= @{ $lex->{tokens} } || $lex->{tokens}[$open_index]{text} ne '{';
     my $depth = 1;
-    my $close = $open + 1;
-
-    for ( ; $close < length($source) && $depth ; ++$close ) {
-        my $character = substr $lex->{mask}, $close, 1;
-        ++$depth if $character eq '{';
-        --$depth if $character eq '}';
+    my $close_index = $open_index + 1;
+    for ( ; $close_index < @{ $lex->{tokens} } && $depth ; ++$close_index ) {
+        my $token = $lex->{tokens}[$close_index]{text};
+        ++$depth if $token eq '{';
+        --$depth if $token eq '}';
     }
     die "unterminated native function body for $signature" if $depth;
-    return ( $open + 1, $close - 1 );
+    --$close_index;
+    return ( $lex->{tokens}[$open_index]{end}, $lex->{tokens}[$close_index]{start} );
 }
 
 sub _native_function_body ( $source, $signature ) {
@@ -2022,6 +2062,11 @@ sub windows_release_rules ($job) {
 sub windows_deferred_owner_is_unique ( $defer, $retry, $guard ) {
     return
          _native_token_contains( $guard, 'process->cleanup_deferred' )
+      && _native_fragment_has_direct_path( $defer, $guard, 0 )
+      && _native_fragment_has_direct_path(
+        $defer,
+        'tm_cleanup_pending_tail = process; ReleaseSRWLockExclusive(&tm_cleanup_lock);', 0
+      )
       && _native_token_count( $defer, 'process->cleanup_deferred = TRUE;' ) == 1
       && _native_token_count( $defer, 'process->cleanup_deferred = FALSE;' ) == 0
       && _native_token_count( $retry, 'process->cleanup_deferred = FALSE;' ) == 0
@@ -2169,7 +2214,8 @@ sub windows_deferred_release_rules ($job_source) {
       && _native_preprocessor_path_is_resolved($retry_source)
       && _native_macro_declarations_match( $job_source, qw(TM_STOP_TIMEOUT_MILLISECONDS TM_DEFERRED_RETRY_LIMIT) );
     my $batch_limit = _native_macro_integer_value( $job_source, 'TM_DEFERRED_RETRY_LIMIT' );
-    $batch_limit = 1 unless defined $batch_limit;
+    my $batch_limit_known = defined $batch_limit;
+    $batch_limit = 0 unless $batch_limit_known;
     die 'unknown Windows deferred release owner'
       unless defined $defer_source && defined $retry_source;
     my @guard = grep { _native_token_contains( $defer_source, $_ ) } (
@@ -2205,7 +2251,8 @@ sub windows_deferred_release_rules ($job_source) {
         'def deferredRetryKeepsIncompleteOwner : Bool := ' . ( $keeps_incomplete ? 'true' : 'false' ),
         'def deferredRetryBatchIsBounded : Bool := ' .       ( $bounded_batch    ? 'true' : 'false' ),
         'def deferredRetryBatchLimit : Nat := ' . $batch_limit,
-        'def deferredRetryBatchLimitPositive : Bool := ' . ( $batch_limit > 0 ? 'true' : 'false' ),
+        'def deferredRetryBatchLimitPositive : Bool := '
+          . ( $batch_limit_known && $batch_limit > 0 ? 'true' : 'false' ),
     );
 }
 
