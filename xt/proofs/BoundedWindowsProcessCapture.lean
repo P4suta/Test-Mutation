@@ -110,6 +110,9 @@ theorem sourceOwnedTranslationUnitIsBound : sourceOwnedTranslationUnitBound = tr
 theorem criticalNativeSourceIsBound : criticalNativeSourceBound = true := by
   simp [criticalNativeSourceBound]
 
+theorem criticalXsSourceIsBound : criticalXsSourceBound = true := by
+  simp [criticalXsSourceBound]
+
 inductive JobDrainPhase where
   | running
   | terminationRequested

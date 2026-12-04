@@ -34,6 +34,9 @@ example : sourceOwnedTranslationUnitBound = true :=
 example : criticalNativeSourceBound = true :=
   criticalNativeSourceIsBound
 
+example : criticalXsSourceBound = true :=
+  criticalXsSourceIsBound
+
 example (active : Nat) (positive : 0 < active) :
     jobDrainStep .polling active = .polling :=
   activeDescendantsRetry active positive
@@ -218,6 +221,7 @@ example (candidate : ObservationCandidate) :
 #print axioms BoundedWindowsProcessCapture.creationContainsRoot
 #print axioms BoundedWindowsProcessCapture.sourceOwnedTranslationUnitIsBound
 #print axioms BoundedWindowsProcessCapture.criticalNativeSourceIsBound
+#print axioms BoundedWindowsProcessCapture.criticalXsSourceIsBound
 #print axioms BoundedWindowsProcessCapture.activeDescendantsRetry
 #print axioms BoundedWindowsProcessCapture.zeroActiveCompletesDrain
 #print axioms BoundedWindowsProcessCapture.rootExitUsesWholeJobDrain

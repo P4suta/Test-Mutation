@@ -493,18 +493,40 @@ sub _line_match_offsets ( $source, $line ) {
     return @offset;
 }
 
-sub _xs_scope_range ( $source, $scope ) {
+sub _xs_scope_range_if_unique ( $source, $scope ) {
     my @start = _line_match_offsets( $source, $scope );
-    die "expected exactly one XS scope named $scope" unless @start == 1;
+    return unless @start == 1;
     my $end = length $source;
     pos $source = $start[0] + length($scope);
     if ( $scope =~ /\AMODULE\s*=/ ) {
         $end = $-[0] if $source =~ /^MODULE\s*=/gm;
     }
-    elsif ( $source =~ /^(?:[A-Za-z_]\w*\([^\r\n]*\)|MODULE\s*=|INCLUDE:)/gm ) {
+    elsif ( $source =~ /^([A-Za-z_]\w*\([^\r\n]*\)|MODULE\s*=|INCLUDE:)/gm ) {
         $end = $-[0];
+        if ( $1 !~ /\A(?:MODULE\s*=|INCLUDE:)/ ) {
+            my $declaration_start = rindex $source, "\n", $end - 2;
+            return if $declaration_start < 0;
+            $end = $declaration_start + 1;
+        }
     }
     return ( $start[0], $end );
+}
+
+sub _xs_scope_range ( $source, $scope ) {
+    my @range = _xs_scope_range_if_unique( $source, $scope );
+    die "expected exactly one XS scope named $scope" unless @range == 2;
+    return @range;
+}
+
+sub _xs_scope_matches ( $source, $scope, $expected ) {
+    my @range = _xs_scope_range_if_unique( $source, $scope );
+    return 0 unless @range == 2;
+    if ( $scope !~ /\AMODULE\s*=/ ) {
+        my $declaration_start = rindex $source, "\n", $range[0] - 2;
+        return 0 if $declaration_start < 0;
+        $range[0] = $declaration_start + 1;
+    }
+    return _native_tokens_equal( substr( $source, $range[0], $range[1] - $range[0] ), $expected );
 }
 
 sub replace_in_xs_scope ( $source, $scope, $before, $after ) {
@@ -2638,6 +2660,161 @@ sub windows_process_owner_rules ($xs) {
     return ( $explicit_keeps_pointer, $destructor_defers, $process_retains_port );
 }
 
+sub windows_critical_xs_source_is_bound ($xs) {
+    my @windows_range = _xs_scope_range_if_unique(
+        $xs,
+        'MODULE = Test::Mutation  PACKAGE = Test::Mutation::Pool::Windows'
+    );
+    my @process_range = _xs_scope_range_if_unique(
+        $xs,
+        'MODULE = Test::Mutation  PACKAGE = Test::Mutation::Pool::Windows::Process'
+    );
+    my @port_range = _xs_scope_range_if_unique(
+        $xs,
+        'MODULE = Test::Mutation  PACKAGE = Test::Mutation::Pool::Windows::Port'
+    );
+    return 0 unless @windows_range == 2 && @process_range == 2 && @port_range == 2;
+
+    my $windows = substr $xs, $windows_range[0], $windows_range[1] - $windows_range[0];
+    my $process = substr $xs, $process_range[0], $process_range[1] - $process_range[0];
+    my $port    = substr $xs, $port_range[0],    $port_range[1] - $port_range[0];
+    my $new_port = <<'XS';
+SV *
+_new_port()
+    PREINIT:
+        HANDLE port;
+        DWORD cleanup_error;
+    CODE:
+        cleanup_error = tm_retry_releases();
+        if (cleanup_error)
+            tm_cleanup_warning("Deferred test job", cleanup_error);
+        port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, 1);
+        if (!port)
+            tm_error("CreateIoCompletionPort", GetLastError());
+        RETVAL = sv_setref_pv(newSV(0), TM_PORT, port);
+    OUTPUT:
+        RETVAL
+XS
+    my $launch = <<'XS';
+void
+_launch(port, program, search, command, environment, cwd, witness, relay, input)
+        SV *port
+        SV *program
+        SV *search
+        SV *command
+        SV *environment
+        SV *cwd
+        UV witness
+        int relay
+        SV *input
+    PREINIT:
+        tm_process *process;
+        HANDLE handle;
+        DWORD error;
+        DWORD cleanup_error;
+        BOOL released;
+        STRLEN input_length = 0;
+        char *input_bytes = NULL;
+        BOOL command_failed = FALSE;
+    PPCODE:
+        cleanup_error = tm_retry_releases();
+        if (cleanup_error)
+            tm_cleanup_warning("Deferred test job", cleanup_error);
+        handle = tm_pointer(port, TM_PORT);
+        if (SvOK(input))
+            input_bytes = SvPVbyte(input, input_length);
+        process = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*process));
+        if (!process)
+            tm_error("HeapAlloc", ERROR_NOT_ENOUGH_MEMORY);
+        error = tm_spawn(process, handle, (WCHAR *)SvPVbyte_nolen(program), (WCHAR *)SvPVbyte_nolen(search),
+                         (WCHAR *)SvPVbyte_nolen(command),
+                         (WCHAR *)SvPVbyte_nolen(environment), (WCHAR *)SvPVbyte_nolen(cwd),
+                         INT2PTR(HANDLE, witness), relay, input_bytes, input_length, &command_failed);
+        if (error) {
+            cleanup_error = tm_release(process, &released);
+            if (!released)
+                tm_defer_release(process);
+            if (cleanup_error)
+                tm_cleanup_warning("Starting test job", cleanup_error);
+            if (!command_failed)
+                tm_error("Starting test job", error);
+            PostQueuedCompletionStatus(handle, 0, 0, NULL);
+            XPUSHs(&PL_sv_undef);
+            mXPUSHu(error);
+        } else {
+            XPUSHs(sv_2mortal(tm_process_object(process, port)));
+            mXPUSHu(process->pid);
+        }
+XS
+    my $end_job = <<'XS';
+void
+end_job(object)
+        SV *object
+    PREINIT:
+        DWORD error;
+    CODE:
+        error = tm_stop(tm_pointer(object, TM_PROCESS));
+        if (error)
+            tm_error("Ending test job", error);
+XS
+    my $release = <<'XS';
+void
+release(object)
+        SV *object
+    PREINIT:
+        tm_process *process;
+        DWORD error;
+        BOOL released;
+    CODE:
+        process = tm_pointer(object, TM_PROCESS);
+        error = tm_release(process, &released);
+        if (released)
+            tm_clear_pointer(object, TM_PROCESS);
+        if (error)
+            tm_error("Releasing test job", error);
+XS
+    my $process_destroy = <<'XS';
+void
+DESTROY(object)
+        SV *object
+    PREINIT:
+        tm_process *process;
+        DWORD error;
+        BOOL released;
+    CODE:
+        process = tm_pointer(object, TM_PROCESS);
+        error = tm_release(process, &released);
+        if (!released)
+            tm_defer_release(process);
+        tm_clear_pointer(object, TM_PROCESS);
+        if (error)
+            tm_cleanup_warning("Releasing test job", error);
+XS
+    my $port_destroy = <<'XS';
+void
+DESTROY(object)
+        SV *object
+    PREINIT:
+        DWORD cleanup_error;
+    CODE:
+        tm_close(tm_pointer(object, TM_PORT));
+        sv_setiv(SvRV(object), 0);
+        cleanup_error = tm_retry_releases();
+        if (cleanup_error)
+            tm_cleanup_warning("Deferred test job", cleanup_error);
+XS
+    return _xs_scope_matches( $windows, '_new_port()', $new_port )
+      && _xs_scope_matches(
+        $windows,
+        '_launch(port, program, search, command, environment, cwd, witness, relay, input)',
+        $launch
+      )
+      && _xs_scope_matches( $process, 'end_job(object)', $end_job )
+      && _xs_scope_matches( $process, 'release(object)', $release )
+      && _xs_scope_matches( $process, 'DESTROY(object)', $process_destroy )
+      && _xs_scope_matches( $port,    'DESTROY(object)', $port_destroy );
+}
+
 sub windows_job_creation_rules ($job) {
     my $spawn = _native_function_body(
         $job,
@@ -2718,6 +2895,7 @@ sub windows_native_rules ( $job_source, $xs_source ) {
     my $job = $job_source;
     my $source_owned = windows_source_owned_translation_unit_is_bound( $job_source, $xs_source );
     my $critical_native = windows_critical_native_source_is_bound($job);
+    my $critical_xs     = windows_critical_xs_source_is_bound($xs_source);
     my ( $assigned, $extended, $breakaway_disabled ) = windows_job_creation_rules($job);
     my ( $active, $waits_for_root, $active_retry ) = windows_job_stop_rules($job);
     my @release_rules = (
@@ -2732,6 +2910,7 @@ sub windows_native_rules ( $job_source, $xs_source ) {
     return (
         'def sourceOwnedTranslationUnitBound : Bool := ' . ( $source_owned ? 'true' : 'false' ),
         'def criticalNativeSourceBound : Bool := ' .       ( $critical_native ? 'true' : 'false' ),
+        'def criticalXsSourceBound : Bool := ' .           ( $critical_xs     ? 'true' : 'false' ),
         'def jobAssignedAtCreation : Bool := ' .           ( $assigned        ? 'true' : 'false' ),
         'def extendedStartupInfoPresent : Bool := ' . ( $extended           ? 'true' : 'false' ),
         'def jobBreakawayDisabled : Bool := ' .       ( $breakaway_disabled ? 'true' : 'false' ),
