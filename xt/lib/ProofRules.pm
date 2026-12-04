@@ -320,6 +320,44 @@ sub _native_preprocessor_directives ($source) {
     return @directive;
 }
 
+sub _native_preprocessor_sequence ($source) {
+    return join "\n", map { join q{ }, @$_ } _native_preprocessor_directives($source);
+}
+
+sub windows_source_owned_translation_unit_is_bound ( $job, $xs ) {
+    my $expected_job = <<'NATIVE';
+#ifndef TM_STOP_TIMEOUT_MILLISECONDS
+#define TM_STOP_TIMEOUT_MILLISECONDS 5000
+#endif
+#ifndef TM_DEFERRED_RETRY_LIMIT
+#define TM_DEFERRED_RETRY_LIMIT 32
+#endif
+NATIVE
+    my $expected_xs = <<'NATIVE';
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#endif
+#include <windows.h>
+#include <wchar.h>
+#include "EXTERN.h"
+#include "perl.h"
+#include "XSUB.h"
+#ifndef PROC_THREAD_ATTRIBUTE_JOB_LIST
+#define PROC_THREAD_ATTRIBUTE_JOB_LIST ProcThreadAttributeValue(13, FALSE, TRUE, FALSE)
+#endif
+#ifndef FILE_RENAME_FLAG_IGNORE_READONLY_ATTRIBUTE
+#define FILE_RENAME_FLAG_IGNORE_READONLY_ATTRIBUTE 0x00000040
+#define FileRenameInfoEx ((FILE_INFO_BY_HANDLE_CLASS)22)
+#endif
+#include "native/job.h"
+#define TM_FILE_SNAPSHOT_SIZE 60
+#define TM_PORT "Test::Mutation::Pool::Windows::Port"
+#define TM_PROCESS "Test::Mutation::Pool::Windows::Process"
+NATIVE
+    return _native_preprocessor_sequence($job) eq _native_preprocessor_sequence($expected_job)
+      && _native_preprocessor_sequence($xs) eq _native_preprocessor_sequence($expected_xs);
+}
+
 sub _native_macro_declarations_match ( $source, @expected ) {
     my %expected = map { $_ => 1 } @expected;
     my %seen;
@@ -2393,6 +2431,7 @@ sub windows_job_stop_rules ($job) {
 
 sub windows_native_rules ( $job_source, $xs_source ) {
     my $job = $job_source;
+    my $source_owned = windows_source_owned_translation_unit_is_bound( $job_source, $xs_source );
     my ( $extended, $breakaway_disabled ) = windows_job_creation_rules($job);
     my ( $active, $waits_for_root, $active_retry ) = windows_job_stop_rules($job);
     my @release_rules = (
@@ -2405,6 +2444,7 @@ sub windows_native_rules ( $job_source, $xs_source ) {
     my ( $retry_boundaries, $new_port_retry, $launch_retry, $port_retry ) = windows_retry_boundary_rules($xs);
     my ( $explicit_keeps_pointer, $destructor_defers, $process_retains_port ) = windows_process_owner_rules($xs);
     return (
+        'def sourceOwnedTranslationUnitBound : Bool := ' . ( $source_owned ? 'true' : 'false' ),
         'def jobAssignedAtCreation : Bool := true',
         'def extendedStartupInfoPresent : Bool := ' . ( $extended           ? 'true' : 'false' ),
         'def jobBreakawayDisabled : Bool := ' .       ( $breakaway_disabled ? 'true' : 'false' ),

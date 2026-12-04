@@ -104,6 +104,9 @@ def creationState : JobCreationState :=
 theorem creationContainsRoot : creationState = .contained := by
   simp [creationState, jobAssignedAtCreation, extendedStartupInfoPresent, jobBreakawayDisabled]
 
+theorem sourceOwnedTranslationUnitIsBound : sourceOwnedTranslationUnitBound = true := by
+  simp [sourceOwnedTranslationUnitBound]
+
 inductive JobDrainPhase where
   | running
   | terminationRequested

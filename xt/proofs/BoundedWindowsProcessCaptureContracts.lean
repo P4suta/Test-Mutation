@@ -28,6 +28,9 @@ example : captureCleanupStep .jobEnded = .drainingStreams :=
 example : creationState = .contained :=
   creationContainsRoot
 
+example : sourceOwnedTranslationUnitBound = true :=
+  sourceOwnedTranslationUnitIsBound
+
 example (active : Nat) (positive : 0 < active) :
     jobDrainStep .polling active = .polling :=
   activeDescendantsRetry active positive
@@ -210,6 +213,7 @@ example (candidate : ObservationCandidate) :
 #print axioms BoundedWindowsProcessCapture.rootExitRequestsJobEnd
 #print axioms BoundedWindowsProcessCapture.jobEndBoundsStreamDrain
 #print axioms BoundedWindowsProcessCapture.creationContainsRoot
+#print axioms BoundedWindowsProcessCapture.sourceOwnedTranslationUnitIsBound
 #print axioms BoundedWindowsProcessCapture.activeDescendantsRetry
 #print axioms BoundedWindowsProcessCapture.zeroActiveCompletesDrain
 #print axioms BoundedWindowsProcessCapture.rootExitUsesWholeJobDrain
