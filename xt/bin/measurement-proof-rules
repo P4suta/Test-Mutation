@@ -1068,6 +1068,43 @@ for my $case (
 }
 
 for my $case (
+    [ InitExitBeforeNewPortDeferredRetry => '_new_port()', '    CODE:', "    INIT:\n        XSRETURN_UNDEF;\n    CODE:" ],
+    [
+        InitExitBeforeLaunchDeferredRetry =>
+          '_launch(port, program, search, command, environment, cwd, witness, relay, input)',
+        '    PPCODE:', "    INIT:\n        XSRETURN_EMPTY;\n    PPCODE:"
+    ],
+    [
+        InitExitBeforePortDeferredRetry =>
+          'MODULE = Test::Mutation  PACKAGE = Test::Mutation::Pool::Windows::Port',
+        '    CODE:', "    INIT:\n        XSRETURN_EMPTY;\n    CODE:"
+    ],
+    [
+        EarlyXsExitBeforeWindowsEndJob => 'end_job(object)',
+        '    CODE:', "    CODE:\n        XSRETURN_EMPTY;"
+    ],
+    [
+        EarlyXsExitBeforeWindowsRelease => 'release(object)',
+        '    CODE:', "    CODE:\n        XSRETURN_EMPTY;"
+    ],
+  )
+{
+    my ( $name, $scope, $before, $after ) = @$case;
+    my $altered = altered_windows_scope( $name, $windows_xs_source, $scope, $before, $after );
+    write_windows_capture_rules( $name, $windows_capture_source, $windows_job_source, $altered );
+}
+
+my $early_xs_destructor = altered_windows_source(
+    'EarlyXsExitBeforeWindowsDestructor', $windows_xs_source,
+    "    CODE:\n        process = tm_pointer(object, TM_PROCESS);\n"
+      . "        error = tm_release(process, &released);\n        if (!released)",
+    "    CODE:\n        process = tm_pointer(object, TM_PROCESS);\n"
+      . "        error = tm_release(process, &released);\n        if (!released)\n            XSRETURN_EMPTY;"
+);
+write_windows_capture_rules( 'EarlyXsExitBeforeWindowsDestructor',
+    $windows_capture_source, $windows_job_source, $early_xs_destructor );
+
+for my $case (
     [
         MissingExtendedStartupInfo => 'EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT',
         '0 | CREATE_UNICODE_ENVIRONMENT'

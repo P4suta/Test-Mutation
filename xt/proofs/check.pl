@@ -354,6 +354,12 @@ for my $case (
     [ EarlyReturnBeforeWindowsStreamQuiesce      => 'criticalNativeSourceIsBound' ],
     [ EarlyReturnBeforeWindowsNativeRelease      => 'criticalNativeSourceIsBound' ],
     [ EarlyReturnBeforeWindowsProcessSpawn       => 'criticalNativeSourceIsBound' ],
+    [ InitExitBeforeNewPortDeferredRetry         => 'criticalXsSourceIsBound' ],
+    [ InitExitBeforeLaunchDeferredRetry          => 'criticalXsSourceIsBound' ],
+    [ InitExitBeforePortDeferredRetry            => 'criticalXsSourceIsBound' ],
+    [ EarlyXsExitBeforeWindowsEndJob             => 'criticalXsSourceIsBound' ],
+    [ EarlyXsExitBeforeWindowsRelease            => 'criticalXsSourceIsBound' ],
+    [ EarlyXsExitBeforeWindowsDestructor         => 'criticalXsSourceIsBound' ],
     [
         ShortCircuitedWindowsJobAttribute => 'criticalNativeSourceIsBound',
         'creationContainsRoot', 'rootExitUsesWholeJobDrain'
