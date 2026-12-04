@@ -450,7 +450,7 @@ sub _native_function_matches ( $source, $signature, $expected ) {
     my $source_tokens    = _native_lex($source)->{tokens};
     my $signature_tokens = _native_lex($signature)->{tokens};
     my $expected_tokens  = _native_lex($expected)->{tokens};
-    my @source_match     = _native_token_match_starts( $source_tokens, $signature_tokens );
+    my @source_match     = _native_token_match_starts( $source_tokens,   $signature_tokens );
     my @expected_match   = _native_token_match_starts( $expected_tokens, $signature_tokens );
     my @range            = _native_function_range_if_unique( $source, $signature );
     return 0 unless @source_match == 1 && @expected_match == 1 && @range == 2;
@@ -2981,11 +2981,9 @@ sub windows_native_rules ( $job_source, $xs_source, $report_source ) {
     );
 
     my (
-        $source_owned,            $critical_xs,
-        $warning_preserves_exception, $retry_boundaries,
-        $new_port_retry,          $launch_retry,
-        $port_retry,              $explicit_keeps_pointer,
-        $destructor_defers,       $process_retains_port
+        $source_owned,      $critical_xs,  $warning_preserves_exception, $retry_boundaries,
+        $new_port_retry,    $launch_retry, $port_retry,                  $explicit_keeps_pointer,
+        $destructor_defers, $process_retains_port
     ) = _windows_xs_source_rules( $job_source, $xs_source, $report_source );
     return (
         'def sourceOwnedTranslationUnitBound : Bool := ' . ( $source_owned       ? 'true' : 'false' ),
