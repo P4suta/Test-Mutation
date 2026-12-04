@@ -1114,6 +1114,10 @@ write_windows_capture_rules( 'EarlyXsExitBeforeWindowsDestructor',
 for my $case (
     [ ChangedWindowsNativeReturnType    => "static DWORD\ntm_remaining", "static BOOL\ntm_remaining" ],
     [ ChangedWindowsNativeStorageClass => "static DWORD\ntm_remaining", "extern DWORD\ntm_remaining" ],
+    [
+        PrefixedWindowsNativeDeclaration => "static DWORD\ntm_remaining",
+        "__declspec(noinline) static DWORD\ntm_remaining"
+    ],
   )
 {
     my ( $name, $before, $after ) = @$case;

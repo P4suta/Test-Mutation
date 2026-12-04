@@ -362,6 +362,7 @@ for my $case (
     [ EarlyReturnBeforeWindowsProcessSpawn       => 'criticalNativeSourceIsBound' ],
     [ ChangedWindowsNativeReturnType              => 'criticalNativeSourceIsBound' ],
     [ ChangedWindowsNativeStorageClass            => 'criticalNativeSourceIsBound' ],
+    [ PrefixedWindowsNativeDeclaration             => 'criticalNativeSourceIsBound' ],
     [ InitExitBeforeNewPortDeferredRetry         => 'criticalXsSourceIsBound' ],
     [ InitExitBeforeLaunchDeferredRetry          => 'criticalXsSourceIsBound' ],
     [ InitExitBeforePortDeferredRetry            => 'criticalXsSourceIsBound' ],
