@@ -339,15 +339,21 @@ for my $case (
 
 my $windows_capture_declaration = declarations('BoundedWindowsProcessCapture.lean');
 for my $case (
-    [ OverRetainedWindowsRead                    => 'readConservesSharedBudget' ],
-    [ GrowingWindowsBudget                       => 'readConservesSharedBudget' ],
-    [ WallClockWindowsDeadline                   => 'deadlineUsesMonotonicTime' ],
-    [ MissedWindowsOverflowEnd                   => 'outputLimitRequestsJobEnd' ],
-    [ MissedWindowsDeadlineEnd                   => 'deadlineRequestsJobEnd' ],
-    [ MissedWindowsRootExitEnd                   => 'rootExitRequestsJobEnd', 'rootExitUsesWholeJobDrain' ],
-    [ UnboundedWindowsStreamCleanup              => 'jobEndBoundsStreamDrain' ],
-    [ RootOnlyWindowsJobStop                     => 'zeroActiveCompletesDrain', 'rootExitUsesWholeJobDrain' ],
-    [ MissingExtendedStartupInfo                 => 'creationContainsRoot',     'rootExitUsesWholeJobDrain' ],
+    [ OverRetainedWindowsRead       => 'readConservesSharedBudget' ],
+    [ GrowingWindowsBudget          => 'readConservesSharedBudget' ],
+    [ WallClockWindowsDeadline      => 'deadlineUsesMonotonicTime' ],
+    [ MissedWindowsOverflowEnd      => 'outputLimitRequestsJobEnd' ],
+    [ MissedWindowsDeadlineEnd      => 'deadlineRequestsJobEnd' ],
+    [ MissedWindowsRootExitEnd      => 'rootExitRequestsJobEnd', 'rootExitUsesWholeJobDrain' ],
+    [ UnboundedWindowsStreamCleanup => 'jobEndBoundsStreamDrain' ],
+    [
+        RootOnlyWindowsJobStop => 'zeroActiveCompletesDrain',
+        'rootExitUsesWholeJobDrain', 'criticalNativeSourceIsBound'
+    ],
+    [
+        MissingExtendedStartupInfo => 'creationContainsRoot',
+        'rootExitUsesWholeJobDrain', 'criticalNativeSourceIsBound'
+    ],
     [ EarlyReturnBeforeWindowsRemainingDeadline  => 'criticalNativeSourceIsBound' ],
     [ EarlyReturnBeforeWindowsJobStop            => 'criticalNativeSourceIsBound' ],
     [ EarlyReturnBeforeWindowsCallbackUnregister => 'criticalNativeSourceIsBound' ],
@@ -359,7 +365,11 @@ for my $case (
     [ InitExitBeforePortDeferredRetry            => 'criticalXsSourceIsBound' ],
     [ EarlyXsExitBeforeWindowsEndJob             => 'criticalXsSourceIsBound' ],
     [ EarlyXsExitBeforeWindowsRelease            => 'criticalXsSourceIsBound' ],
-    [ EarlyXsExitBeforeWindowsDestructor         => 'criticalXsSourceIsBound' ],
+    [
+        EarlyXsExitBeforeWindowsDestructor => 'criticalXsSourceIsBound',
+        'destructorTransfersIncompleteOwner',         'completedDeferredRetryReleasesOwner',
+        'deferredCleanupPreservesExclusiveOwnership', 'processKeepsPortRetryBoundary'
+    ],
     [
         ShortCircuitedWindowsJobAttribute => 'criticalNativeSourceIsBound',
         'creationContainsRoot', 'rootExitUsesWholeJobDrain'
@@ -368,19 +378,37 @@ for my $case (
         DecoyExtendedWindowsStartupFlag => 'criticalNativeSourceIsBound',
         'creationContainsRoot', 'rootExitUsesWholeJobDrain'
     ],
-    [ RetrylessWindowsJobStop              => 'activeDescendantsRetry',       'rootExitUsesWholeJobDrain' ],
-    [ MissingWindowsCompletionEvent        => 'nativeReleaseWaitsAreBounded', 'callbackCompletionAdvancesRelease' ],
-    [ UnboundedWindowsCallbackWait         => 'nativeReleaseWaitsAreBounded', 'callbackCompletionAdvancesRelease' ],
-    [ BlockingWindowsOverlappedObservation => 'nativeReleaseWaitsAreBounded', 'streamCompletionAdvancesRelease' ],
-    [ UnboundedWindowsEventWait            => 'nativeReleaseWaitsAreBounded', 'streamCompletionAdvancesRelease' ],
-    [ PerStreamWindowsReleaseDeadline      => 'nativeReleaseWaitsAreBounded', 'jobStopAdvancesNativeRelease' ],
+    [
+        RetrylessWindowsJobStop => 'activeDescendantsRetry',
+        'rootExitUsesWholeJobDrain', 'criticalNativeSourceIsBound'
+    ],
+    [
+        MissingWindowsCompletionEvent => 'nativeReleaseWaitsAreBounded',
+        'callbackCompletionAdvancesRelease', 'criticalNativeSourceIsBound'
+    ],
+    [
+        UnboundedWindowsCallbackWait => 'nativeReleaseWaitsAreBounded',
+        'callbackCompletionAdvancesRelease', 'criticalNativeSourceIsBound'
+    ],
+    [
+        BlockingWindowsOverlappedObservation => 'nativeReleaseWaitsAreBounded',
+        'streamCompletionAdvancesRelease', 'criticalNativeSourceIsBound'
+    ],
+    [
+        UnboundedWindowsEventWait => 'nativeReleaseWaitsAreBounded',
+        'streamCompletionAdvancesRelease', 'criticalNativeSourceIsBound'
+    ],
+    [
+        PerStreamWindowsReleaseDeadline => 'nativeReleaseWaitsAreBounded',
+        'jobStopAdvancesNativeRelease', 'criticalNativeSourceIsBound'
+    ],
     [
         FreedFailedWindowsUnregister => 'failedCallbackQuiescenceRetainsStorage',
-        'failedStreamQuiescenceRetainsStorage'
+        'failedStreamQuiescenceRetainsStorage', 'criticalNativeSourceIsBound'
     ],
     [
         FreedFailedWindowsStreamQuiesce => 'failedCallbackQuiescenceRetainsStorage',
-        'failedStreamQuiescenceRetainsStorage'
+        'failedStreamQuiescenceRetainsStorage', 'criticalNativeSourceIsBound'
     ],
     [ MissingWindowsCaptureSuccessRelease => 'captureSuccessReleasesNativeOwner' ],
     [ MissingWindowsCaptureFailureRelease => 'captureFailureReleasesNativeOwner' ],
@@ -388,39 +416,47 @@ for my $case (
         ReplacedWindowsCapturePrimaryFailure => 'captureFailurePreservesPrimaryError',
         'captureFailureReleasesNativeOwner', 'cleanupWarningPreservesPrimaryException'
     ],
-    [ ClosedPendingWindowsUnregisterEvent => 'incompleteUnregisterRetainsEvent' ],
-    [ ClosedEarlyWindowsUnregisterEvent   => 'incompleteUnregisterRetainsEvent' ],
+    [
+        ClosedPendingWindowsUnregisterEvent => 'incompleteUnregisterRetainsEvent',
+        'criticalNativeSourceIsBound'
+    ],
+    [
+        ClosedEarlyWindowsUnregisterEvent => 'incompleteUnregisterRetainsEvent',
+        'criticalNativeSourceIsBound'
+    ],
     [
         IgnoredWindowsStopReleaseFailure => 'failedCallbackQuiescenceRetainsStorage',
-        'failedStreamQuiescenceRetainsStorage'
+        'failedStreamQuiescenceRetainsStorage', 'criticalNativeSourceIsBound'
     ],
     [
         IgnoredWindowsUnregisterReleaseFailure => 'failedCallbackQuiescenceRetainsStorage',
-        'failedStreamQuiescenceRetainsStorage'
+        'failedStreamQuiescenceRetainsStorage', 'criticalNativeSourceIsBound'
     ],
     [
         IgnoredWindowsStreamReleaseFailure => 'failedCallbackQuiescenceRetainsStorage',
-        'failedStreamQuiescenceRetainsStorage'
+        'failedStreamQuiescenceRetainsStorage', 'criticalNativeSourceIsBound'
     ],
     [
         UnreportedWindowsNativeRelease => 'successfulNativeReleaseReportsCompletion',
         'captureSuccessReleasesNativeOwner',      'captureFailureReleasesNativeOwner',
         'explicitReleaseRetainsPointerOnFailure', 'destructorTransfersIncompleteOwner',
         'completedDeferredRetryReleasesOwner',
-        'deferredCleanupPreservesExclusiveOwnership'
+        'deferredCleanupPreservesExclusiveOwnership', 'criticalNativeSourceIsBound'
     ],
     [
         ClearedWindowsPointerBeforeRelease => 'explicitReleaseRetainsPointerOnFailure',
-        'captureSuccessReleasesNativeOwner', 'captureFailureReleasesNativeOwner'
+        'captureSuccessReleasesNativeOwner', 'captureFailureReleasesNativeOwner',
+        'criticalXsSourceIsBound'
     ],
     [
         UnconditionallyClearedWindowsPointer => 'explicitReleaseRetainsPointerOnFailure',
-        'captureSuccessReleasesNativeOwner', 'captureFailureReleasesNativeOwner'
+        'captureSuccessReleasesNativeOwner', 'captureFailureReleasesNativeOwner',
+        'criticalXsSourceIsBound'
     ],
     [
         DroppedDeferredWindowsOwner => 'destructorTransfersIncompleteOwner',
         'completedDeferredRetryReleasesOwner', 'deferredCleanupPreservesExclusiveOwnership',
-        'processKeepsPortRetryBoundary'
+        'processKeepsPortRetryBoundary',       'criticalXsSourceIsBound'
     ],
     [ DroppedDeferredWindowsRetry          => 'incompleteDeferredRetryRetainsOwner' ],
     [ DroppedDeferredWindowsRetryHead      => 'incompleteDeferredRetryRetainsOwner' ],
@@ -447,40 +483,66 @@ for my $case (
     [ DroppedDetachedWindowsBatch                 => 'incompleteDeferredRetryRetainsOwner' ],
     [
         PreprocessorGuardedDeferredWindowsDetachLoop => 'incompleteDeferredRetryRetainsOwner',
-        'deferredRetryLimitPlusOneLeavesOne', 'deferredCleanupPreservesExclusiveOwnership'
+        'deferredRetryLimitPlusOneLeavesOne', 'deferredCleanupPreservesExclusiveOwnership',
+        'sourceOwnedTranslationUnitIsBound'
     ],
     [
         MacroRedefinedDeferredWindowsLock => 'incompleteDeferredRetryRetainsOwner',
-        'deferredRetryLimitPlusOneLeavesOne', 'deferredCleanupPreservesExclusiveOwnership'
+        'deferredRetryLimitPlusOneLeavesOne', 'deferredCleanupPreservesExclusiveOwnership',
+        'sourceOwnedTranslationUnitIsBound'
     ],
     [
         GloballyRedefinedDeferredWindowsLock => 'incompleteDeferredRetryRetainsOwner',
-        'deferredRetryLimitPlusOneLeavesOne', 'deferredCleanupPreservesExclusiveOwnership'
+        'deferredRetryLimitPlusOneLeavesOne', 'deferredCleanupPreservesExclusiveOwnership',
+        'sourceOwnedTranslationUnitIsBound'
     ],
     [
         UnexpectedDeferredWindowsMacro => 'incompleteDeferredRetryRetainsOwner',
-        'deferredRetryLimitPlusOneLeavesOne', 'deferredCleanupPreservesExclusiveOwnership'
+        'deferredRetryLimitPlusOneLeavesOne', 'deferredCleanupPreservesExclusiveOwnership',
+        'sourceOwnedTranslationUnitIsBound'
     ],
     [
         DuplicateDeferredWindowsMacro => 'incompleteDeferredRetryRetainsOwner',
-        'deferredRetryLimitPlusOneLeavesOne', 'deferredCleanupPreservesExclusiveOwnership'
+        'deferredRetryLimitPlusOneLeavesOne', 'deferredCleanupPreservesExclusiveOwnership',
+        'deferredRetryLimitIsPositive',       'sourceOwnedTranslationUnitIsBound'
     ],
-    [ ZeroDeferredWindowsBatchLimit              => 'deferredRetryLimitIsPositive' ],
-    [ DigraphDeferredWindowsBatchLimit           => 'deferredRetryLimitIsPositive' ],
-    [ CWhitespaceDeferredWindowsBatchLimit       => 'deferredRetryLimitIsPositive' ],
-    [ ParenthesizedZeroDeferredWindowsBatchLimit => 'deferredRetryLimitIsPositive' ],
-    [ SuffixedZeroDeferredWindowsBatchLimit      => 'deferredRetryLimitIsPositive' ],
+    [
+        ZeroDeferredWindowsBatchLimit => 'deferredRetryLimitIsPositive',
+        'sourceOwnedTranslationUnitIsBound'
+    ],
+    [
+        DigraphDeferredWindowsBatchLimit => 'deferredRetryLimitIsPositive',
+        'incompleteDeferredRetryRetainsOwner',        'deferredRetryLimitPlusOneLeavesOne',
+        'deferredCleanupPreservesExclusiveOwnership', 'sourceOwnedTranslationUnitIsBound'
+    ],
+    [
+        CWhitespaceDeferredWindowsBatchLimit => 'deferredRetryLimitIsPositive',
+        'incompleteDeferredRetryRetainsOwner',        'deferredRetryLimitPlusOneLeavesOne',
+        'deferredCleanupPreservesExclusiveOwnership', 'sourceOwnedTranslationUnitIsBound'
+    ],
+    [
+        ParenthesizedZeroDeferredWindowsBatchLimit => 'deferredRetryLimitIsPositive',
+        'sourceOwnedTranslationUnitIsBound'
+    ],
+    [
+        SuffixedZeroDeferredWindowsBatchLimit => 'deferredRetryLimitIsPositive',
+        'sourceOwnedTranslationUnitIsBound'
+    ],
     [
         CommentPrefixedDeferredWindowsOwnerGuard => 'incompleteDeferredRetryRetainsOwner',
-        'deferredRetryLimitPlusOneLeavesOne', 'deferredCleanupPreservesExclusiveOwnership'
+        'deferredRetryLimitPlusOneLeavesOne', 'deferredCleanupPreservesExclusiveOwnership',
+        'sourceOwnedTranslationUnitIsBound'
     ],
-    [ DigraphExtendedDeferredWindowsOwnerScope => 'deferredCleanupPreservesExclusiveOwnership' ],
-    [ XsOverridesDeferredWindowsBatchLimit     => 'sourceOwnedTranslationUnitIsBound' ],
-    [ XsRedefinesDeferredWindowsLock           => 'sourceOwnedTranslationUnitIsBound' ],
-    [ XsRedefinesDeferredWindowsRetry          => 'sourceOwnedTranslationUnitIsBound' ],
+    [
+        DigraphExtendedDeferredWindowsOwnerScope => 'deferredCleanupPreservesExclusiveOwnership',
+        'incompleteDeferredRetryRetainsOwner'
+    ],
+    [ XsOverridesDeferredWindowsBatchLimit => 'sourceOwnedTranslationUnitIsBound' ],
+    [ XsRedefinesDeferredWindowsLock       => 'sourceOwnedTranslationUnitIsBound' ],
+    [ XsRedefinesDeferredWindowsRetry      => 'sourceOwnedTranslationUnitIsBound' ],
     [
         MissingDeferredWindowsRetryBoundary => 'lifecycleBoundariesRetryDeferredCleanup',
-        'processKeepsPortRetryBoundary'
+        'processKeepsPortRetryBoundary', 'criticalXsSourceIsBound'
     ],
     [
         DuplicateDeferredWindowsOwner => 'deferredCleanupPreservesExclusiveOwnership',
@@ -506,21 +568,36 @@ for my $case (
         InterruptedWindowsCaptureFailure => 'captureFailurePreservesPrimaryError',
         'captureFailureReleasesNativeOwner', 'cleanupWarningPreservesPrimaryException'
     ],
-    [ MissingNewPortDeferredRetry => 'lifecycleBoundariesRetryDeferredCleanup' ],
-    [ MissingLaunchDeferredRetry  => 'lifecycleBoundariesRetryDeferredCleanup' ],
+    [
+        MissingNewPortDeferredRetry => 'lifecycleBoundariesRetryDeferredCleanup',
+        'criticalXsSourceIsBound'
+    ],
+    [
+        MissingLaunchDeferredRetry => 'lifecycleBoundariesRetryDeferredCleanup',
+        'criticalXsSourceIsBound'
+    ],
     [
         MissingPortDestroyDeferredRetry => 'lifecycleBoundariesRetryDeferredCleanup',
-        'processKeepsPortRetryBoundary'
+        'processKeepsPortRetryBoundary', 'criticalXsSourceIsBound'
     ],
-    [ UnreachableNewPortDeferredRetry => 'lifecycleBoundariesRetryDeferredCleanup' ],
-    [ UnreachableLaunchDeferredRetry  => 'lifecycleBoundariesRetryDeferredCleanup' ],
+    [
+        UnreachableNewPortDeferredRetry => 'lifecycleBoundariesRetryDeferredCleanup',
+        'criticalXsSourceIsBound'
+    ],
+    [
+        UnreachableLaunchDeferredRetry => 'lifecycleBoundariesRetryDeferredCleanup',
+        'criticalXsSourceIsBound'
+    ],
     [
         UnreachablePortDestroyDeferredRetry => 'lifecycleBoundariesRetryDeferredCleanup',
-        'processKeepsPortRetryBoundary'
+        'processKeepsPortRetryBoundary', 'criticalXsSourceIsBound'
     ],
     [ DroppedWindowsProcessPortOwner => 'processKeepsPortRetryBoundary' ],
-    [ BreakawayWindowsJob            => 'creationContainsRoot',              'rootExitUsesWholeJobDrain' ],
-    [ UncountedObservationMarker     => 'markerReferenceCountIsSourceBound', 'productionObservationLeaseLifecycle' ],
+    [
+        BreakawayWindowsJob => 'creationContainsRoot',
+        'rootExitUsesWholeJobDrain', 'criticalNativeSourceIsBound'
+    ],
+    [ UncountedObservationMarker => 'markerReferenceCountIsSourceBound', 'productionObservationLeaseLifecycle' ],
     [
         LeakedObservationMarker => 'lastOwnerRemovalIsSourceBound',
         'failedReleaseRetryIsSourceBound', 'productionObservationLeaseLifecycle'
