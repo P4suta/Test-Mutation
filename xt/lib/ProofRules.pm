@@ -372,40 +372,41 @@ sub _native_macro_declarations_match ( $source, @expected ) {
     return @expected == keys %seen && !grep { !$seen{$_} } @expected;
 }
 
+sub _native_integer_has_outer_parentheses ($constant) {
+    return 0 if @$constant < 3 || $constant->[0] ne '(' || $constant->[-1] ne ')';
+    my $depth = 0;
+    for my $index ( 0 .. $#$constant ) {
+        ++$depth if $constant->[$index] eq '(';
+        --$depth if $constant->[$index] eq ')';
+        return 0 if $depth < 0 || ( $depth == 0 && $index < $#$constant );
+    }
+    return $depth == 0;
+}
+
+sub _native_integer_constant_value (@constant) {
+    while ( _native_integer_has_outer_parentheses( \@constant ) ) {
+        @constant = @constant[ 1 .. $#constant - 1 ];
+    }
+    return if @constant != 1;
+    my $literal = $constant[0];
+    $literal =~ s/(?:[uU](?:ll|LL|l|L)?|(?:ll|LL|l|L)[uU]?)\z//;
+    return hex($literal) if $literal =~ /\A0[xX][0-9A-Fa-f]+\z/;
+    return oct($literal) if $literal =~ /\A0[0-7]*\z/;
+    return 0 + $literal  if $literal =~ /\A[1-9][0-9]*\z/;
+    return;
+}
+
 sub _native_macro_integer_value ( $source, $expected ) {
     my @value;
     for my $token ( _native_preprocessor_directives($source) ) {
-        next unless @$token >= 4 && $token->[0] eq '#' && $token->[1] eq 'define' && $token->[2] eq $expected;
-        my @constant = @$token[ 3 .. $#$token ];
-        while ( @constant >= 3 && $constant[0] eq '(' && $constant[-1] eq ')' ) {
-            my $depth = 0;
-            my $wraps = 1;
-            for my $index ( 0 .. $#constant ) {
-                ++$depth if $constant[$index] eq '(';
-                --$depth if $constant[$index] eq ')';
-                if ( $depth == 0 && $index < $#constant ) {
-                    $wraps = 0;
-                    last;
-                }
-                if ( $depth < 0 ) {
-                    $wraps = 0;
-                    last;
-                }
-            }
-            last unless $wraps && $depth == 0;
-            @constant = @constant[ 1 .. $#constant - 1 ];
-        }
-        next unless @constant == 1;
-        my $literal = $constant[0];
-        $literal =~ s/(?:[uU](?:ll|LL|l|L)?|(?:ll|LL|l|L)[uU]?)\z//;
-        my $value =
-            $literal =~ /\A0[xX][0-9A-Fa-f]+\z/ ? hex($literal)
-          : $literal =~ /\A0[0-7]*\z/           ? oct($literal)
-          : $literal =~ /\A[1-9][0-9]*\z/       ? 0 + $literal
-          :                                       undef;
+        next if @$token < 4;
+        next if $token->[0] ne '#';
+        next if $token->[1] ne 'define';
+        next if $token->[2] ne $expected;
+        my $value = _native_integer_constant_value( @$token[ 3 .. $#$token ] );
         push @value, $value if defined $value;
     }
-    return unless @value == 1;
+    return if @value != 1;
     return $value[0];
 }
 
