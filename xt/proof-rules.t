@@ -1,14 +1,15 @@
 use v5.36;
 use utf8;
 use Test2::V0;
-use CPAN::Meta::YAML ();
-use Cwd              ();
-use File::Basename   ();
-use File::Spec       ();
-use File::Temp       ();
-use JSON::PP         ();
-use PPI              ();
-use TOML::Tiny       ();
+use CPAN::Meta::YAML  ();
+use Cwd               ();
+use ExtUtils::ParseXS ();
+use File::Basename    ();
+use File::Spec        ();
+use File::Temp        ();
+use JSON::PP          ();
+use PPI               ();
+use TOML::Tiny        ();
 use lib 't/lib', 'xt/lib';
 use Gate;
 use ProofRules;
@@ -16,6 +17,31 @@ use Test::Mutation::Source;
 
 my %source = ProofRules::sources()->%*;
 my $rules  = ProofRules::lean( \%source );
+
+sub windows_xsubpp_output ( $xs, $report, $additional = {} ) {
+    my $directory = File::Temp::tempdir( CLEANUP => 1 );
+    my %file      = ( 'Mutation.xs.MSWin32' => $xs, 'report.xsi' => $report, %$additional );
+    for my $name ( sort keys %file ) {
+        open my $output, '>:raw', "$directory/$name" or die "create $name: $!";
+        print {$output} $file{$name} or die "write $name: $!";
+        close $output                or die "close $name: $!";
+    }
+
+    my $working_directory = Cwd::getcwd();
+    my $error;
+    eval {
+        ExtUtils::ParseXS->new->process_file(
+            filename     => "$directory/Mutation.xs.MSWin32",
+            output       => "$directory/Mutation.c",
+            die_on_error => 1
+        );
+        1;
+    } or $error = $@;
+    chdir $working_directory or die "restore working directory: $!";
+    die $error if defined $error;
+    return Test::Mutation::Source::read_bytes("$directory/Mutation.c");
+}
+
 like $rules, qr/position % width == part - 1/, 'the one-based shard filter determines the lane';
 like $rules, qr/¬ \(outstanding ≥ jobs\)/,     'the returned capacity guard prevents one more admission at the limit';
 like $rules, qr/def readinessRetrySafe : Bool := true/,
@@ -1682,6 +1708,137 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
       qr/sourceOwnedTranslationUnitBound : Bool := false/,
       'an included XS directive reaches the source-owned translation-unit rule';
 
+    my $alias_hijack = $xs;
+    $alias_hijack =~
+      s/(    ALIAS:\n        Test::Mutation::Pool::Windows::Port::CLONE_SKIP = 1)/$1\n        Test::Mutation::Pool::Windows::_new_port = 2/
+      or die 'missing Windows CLONE_SKIP alias';
+    my $alias_output;
+    ok lives {
+        $alias_output = windows_xsubpp_output( $alias_hijack, $report );
+    }, 'a fully qualified XS alias hijack is valid xsubpp input';
+    like $alias_output // q{},
+      qr/newXS_deffile\("Test::Mutation::Pool::Windows::_new_port",\s*XS_Test__Mutation__Pool__Windows__Process_CLONE_SKIP\)/s,
+      'the alias hijack changes the generated boot registration';
+    like $windows_capture_lean->( $capture, $native, $alias_hijack, $report ),
+      qr/sourceOwnedTranslationUnitBound : Bool := false/,
+      'an XS alias hijack reaches the source-owned translation-unit rule';
+
+    my $pod_hidden_module = $xs;
+    $pod_hidden_module =~ s/(MODULE = Test::Mutation  PACKAGE = Test::Mutation::Pool::Windows::Process)/=pod\n$1\n=cut/
+      or die 'missing Windows Process module';
+    my $pod_output;
+    ok lives {
+        $pod_output = windows_xsubpp_output( $pod_hidden_module, $report );
+    }, 'a POD-hidden XS module is valid xsubpp input';
+    like $pod_output // q{}, qr/XS_Test__Mutation__Pool__Windows_CLONE_SKIP/,
+      'POD changes the generated module context';
+    like $windows_capture_lean->( $capture, $native, $pod_hidden_module, $report ),
+      qr/sourceOwnedTranslationUnitBound : Bool := false/,
+      'a POD-hidden XS module reaches the source-owned translation-unit rule';
+
+    my $early_cleanup_warning = ProofRules::replace_in_native_function(
+        $xs,
+        'tm_cleanup_warning(const char *operation, DWORD error)',
+        '    PerlIO_printf',
+        "    croak(\"Escaped cleanup warning\");\n    PerlIO_printf"
+    );
+    my $early_cleanup_output;
+    ok lives {
+        $early_cleanup_output = windows_xsubpp_output( $early_cleanup_warning, $report );
+    }, 'an early cleanup-warning exit is valid xsubpp input';
+    my $generated_early_exit = index $early_cleanup_output // q{}, 'croak("Escaped cleanup warning")';
+    my $generated_warning    = index $early_cleanup_output // q{}, 'PerlIO_printf(Perl_error_log';
+    ok $generated_early_exit >= 0 && $generated_early_exit < $generated_warning,
+      'the generated helper exits before reporting the cleanup warning';
+    like $windows_capture_lean->( $capture, $native, $early_cleanup_warning, $report ),
+      qr/sourceOwnedTranslationUnitBound : Bool := false/,
+      'an early cleanup-warning exit reaches the source-owned translation-unit rule';
+
+    my $attacker_xsi = <<'XS';
+MODULE = Test::Mutation  PACKAGE = Test::Mutation::Audit
+
+void
+_audit_probe()
+    CODE:
+        XSRETURN_EMPTY;
+XS
+    my $additional_include = $xs;
+    $additional_include =~ s/INCLUDE: report[.]xsi/INCLUDE: attacker.xsi\nINCLUDE: report.xsi/
+      or die 'missing Windows report include';
+    my $additional_include_output;
+    ok lives {
+        $additional_include_output =
+          windows_xsubpp_output( $additional_include, $report, { 'attacker.xsi' => $attacker_xsi } );
+    }, 'an additional XS include is valid xsubpp input';
+    like $additional_include_output // q{}, qr/XS_Test__Mutation__Audit__audit_probe/,
+      'the additional include changes the generated C inventory';
+    like $windows_capture_lean->( $capture, $native, $additional_include, $report ),
+      qr/sourceOwnedTranslationUnitBound : Bool := false/,
+      'an additional XS include reaches the source-owned translation-unit rule';
+
+    my $attacker_script = <<'PERL';
+use v5.36;
+print <<'XS';
+MODULE = Test::Mutation  PACKAGE = Test::Mutation::Audit
+
+void
+_audit_probe()
+    CODE:
+        XSRETURN_EMPTY;
+XS
+PERL
+    my $command_include = $xs;
+    $command_include =~ s/INCLUDE: report[.]xsi/INCLUDE_COMMAND: perl attacker.pl\nINCLUDE: report.xsi/
+      or die 'missing Windows report include';
+    my $command_include_output;
+    ok lives {
+        $command_include_output =
+          windows_xsubpp_output( $command_include, $report, { 'attacker.pl' => $attacker_script } );
+    }, 'a command-generated XS include is valid xsubpp input';
+    like $command_include_output // q{}, qr/XS_Test__Mutation__Audit__audit_probe/,
+      'the command include changes the generated C inventory';
+    like $windows_capture_lean->( $capture, $native, $command_include, $report ),
+      qr/sourceOwnedTranslationUnitBound : Bool := false/,
+      'a command-generated XS include reaches the source-owned translation-unit rule';
+
+    my $owned_directives = <<'NATIVE';
+#define TM_PORT "Test::Mutation::Pool::Windows::Port"
+#define TM_PROCESS "Test::Mutation::Pool::Windows::Process"
+NATIVE
+    my $relocated_directives_xs = $xs;
+    $relocated_directives_xs =~ s/\Q$owned_directives\E// or die 'missing Windows ownership directives';
+    my $relocated_directives_report = $owned_directives . $report;
+    my $relocated_directives_output;
+    ok lives {
+        $relocated_directives_output = windows_xsubpp_output( $relocated_directives_xs, $relocated_directives_report );
+    }, 'relocated Windows XS directives are valid xsubpp input';
+    my $generated_new_port = index $relocated_directives_output // q{}, 'XS_Test__Mutation__Pool__Windows__new_port';
+    my $generated_tm_port  = index $relocated_directives_output // q{}, '#define TM_PORT';
+    ok $generated_new_port >= 0 && $generated_new_port < $generated_tm_port,
+      'the relocated directive is generated after the critical XSUB';
+    like $windows_capture_lean->( $capture, $native, $relocated_directives_xs, $relocated_directives_report ),
+      qr/sourceOwnedTranslationUnitBound : Bool := false/,
+      'relocated Windows XS directives reach the source-owned translation-unit rule';
+
+    my $typemap_xs = $xs;
+    my $typemap    = <<'XS';
+TYPEMAP: <<TM_AUDIT_TYPEMAP
+TYPEMAP
+UV T_IV
+TM_AUDIT_TYPEMAP
+XS
+    $typemap_xs =~ s/PROTOTYPES: DISABLE/PROTOTYPES: DISABLE\n\n$typemap/
+      or die 'missing Windows XS prototypes declaration';
+    my $typemap_output;
+    ok lives {
+        $typemap_output = windows_xsubpp_output( $typemap_xs, $report );
+    }, 'an embedded Windows XS typemap is valid xsubpp input';
+    like $typemap_output // q{}, qr/XS_Test__Mutation__Report__Windows__try_lock.*?PUSHi/s,
+      'the embedded typemap changes generated UV output conversion';
+    like $windows_capture_lean->( $capture, $native, $typemap_xs, $report ),
+      qr/sourceOwnedTranslationUnitBound : Bool := false/,
+      'an embedded Windows XS typemap reaches the source-owned translation-unit rule';
+
     for my $case (
         [
             InitExitBeforeNewPortDeferredRetry => '_new_port()',
@@ -2146,7 +2303,7 @@ subtest 'proofs have independent generated inputs' => sub {
           "$name remains separate from the other proof models";
     }
     for my $name (
-        qw(BoundedProcessCaptureRules AliasedCaptureObserverSnapshot UnboundedDescendantReapIteration UnboundedDescendantEintrRetry UnboundedDescendantProcRead UnboundedDescendantPidValidation UnboundedDescendantSignalIteration UncountedDescendantCleanupSignal DroppedDescendantCleanupSignalReport ResetCleanupCountAfterReap ResetCleanupCountAfterParse ResetCleanupCountBeforeResult EncodedUnverifiedCleanupAsZero ParsedUnknownCleanupAsZero AcceptedUnknownWithVerifiedCustody AcceptedNumericWithoutVerifiedCustody AcceptedOversizedCleanupRecord DroppedDescendantCleanupAccumulator SingleAttemptDescendantCleanup CleanupFailureExitsGuardian BlockingGuardianReleaseRetry PrecedingBlockingGuardianReleaseRetry UnclosedGuardianStatusBeforeRelease BlockingTerminalGuardianRetry SkippedTerminalDescendantCleanup TerminalExitBeforeDescendantDrain SingleAttemptTerminalGuardian TerminalCleanupBreaksBeforeDrain PrematureGroupStopBeforeRelease PrematureActiveRemoval OverRetainedCaptureRead GrowingCaptureBudget MissedCaptureOverflow RepeatedCaptureSignal UnrearmedCaptureSignal MisplacedCaptureSignalRearm PositiveCaptureGroup UnconfirmedCaptureGroup ReapedCaptureGroup ObservedExitAsActiveCapture LateCaptureRegistration StartupConfirmedChild StartupUnconfirmedGroup UnreapedStartupFailure PrematureSupervisorObservation MissingWorkerStatusStop MissingWorkerStatusChannel PrematureSupervisorReap UnwaitedWorkerStatus ReleasedSupervisorToken ReleaseFlagInitiallyTrue WallClockCaptureDeadline UnboundedCaptureCleanup UnboundedOwnershipHandshake BlockingCaptureReap IndependentStartupReapDeadline IndependentFinishReapDeadline IndependentActiveReapDeadline RegeneratedCapturePhaseDeadline ClosedControlAfterWorkerWait ParentDirectWorkerSignal LatchedFailedStartupStop EarlyEintrReapRetry UnboundedStartupObservation ReleasedWorkerBeforeOwnership MissingCaptureSubreaper BypassedDescendantCleanup StatusBeforeDescendantDrain GroupTargetedDescendantCleanup IncompleteDescendantDrain BlockingDescendantDrain WallClockDescendantDrain UnconfirmedCaptureSubreaper BoundedWindowsProcessCaptureRules OverRetainedWindowsRead GrowingWindowsBudget WallClockWindowsDeadline MissedWindowsOverflowEnd MissedWindowsDeadlineEnd MissedWindowsRootExitEnd UnboundedWindowsStreamCleanup RootOnlyWindowsJobStop MissingExtendedStartupInfo EarlyReturnBeforeWindowsRemainingDeadline EarlyReturnBeforeWindowsJobStop EarlyReturnBeforeWindowsCallbackUnregister EarlyReturnBeforeWindowsStreamQuiesce EarlyReturnBeforeWindowsNativeRelease EarlyReturnBeforeWindowsProcessSpawn ChangedWindowsNativeReturnType ChangedWindowsNativeStorageClass PrefixedWindowsNativeDeclaration InitExitBeforeNewPortDeferredRetry InitExitBeforeLaunchDeferredRetry InitExitBeforePortDeferredRetry EarlyXsExitBeforeWindowsEndJob EarlyXsExitBeforeWindowsRelease EarlyXsExitBeforeWindowsDestructor ShortCircuitedWindowsJobAttribute DecoyExtendedWindowsStartupFlag RetrylessWindowsJobStop MissingWindowsCompletionEvent UnboundedWindowsCallbackWait BlockingWindowsOverlappedObservation UnboundedWindowsEventWait PerStreamWindowsReleaseDeadline FreedFailedWindowsUnregister FreedFailedWindowsStreamQuiesce MissingWindowsCaptureSuccessRelease MissingWindowsCaptureFailureRelease ReplacedWindowsCapturePrimaryFailure ClosedPendingWindowsUnregisterEvent ClosedEarlyWindowsUnregisterEvent UnreportedWindowsNativeRelease IgnoredWindowsStopReleaseFailure IgnoredWindowsUnregisterReleaseFailure IgnoredWindowsStreamReleaseFailure ClearedWindowsPointerBeforeRelease UnconditionallyClearedWindowsPointer DroppedDeferredWindowsOwner DroppedDeferredWindowsRetry DroppedDeferredWindowsRetryHead MergedDeferredWindowsRetryElse UncountedDeferredWindowsBatch SplitDeferredWindowsBatchIncrement UnreachableDeferredWindowsBatchCount ZeroDeferredWindowsBatchLimit DigraphDeferredWindowsBatchLimit CWhitespaceDeferredWindowsBatchLimit ParenthesizedZeroDeferredWindowsBatchLimit SuffixedZeroDeferredWindowsBatchLimit CommentPrefixedDeferredWindowsOwnerGuard DigraphExtendedDeferredWindowsOwnerScope XsOverridesDeferredWindowsBatchLimit XsRedefinesDeferredWindowsLock XsRedefinesDeferredWindowsRetry MissingDeferredWindowsRetryBoundary DuplicateDeferredWindowsOwner ResetDeferredWindowsOwner DroppedDeferredWindowsQueueHead ClobberedWindowsCleanupWarningException InterruptedWindowsCaptureFailure MissingNewPortDeferredRetry MissingLaunchDeferredRetry MissingPortDestroyDeferredRetry UnreachableNewPortDeferredRetry UnreachableLaunchDeferredRetry UnreachablePortDestroyDeferredRetry DroppedWindowsProcessPortOwner BreakawayWindowsJob)
+        qw(BoundedProcessCaptureRules AliasedCaptureObserverSnapshot UnboundedDescendantReapIteration UnboundedDescendantEintrRetry UnboundedDescendantProcRead UnboundedDescendantPidValidation UnboundedDescendantSignalIteration UncountedDescendantCleanupSignal DroppedDescendantCleanupSignalReport ResetCleanupCountAfterReap ResetCleanupCountAfterParse ResetCleanupCountBeforeResult EncodedUnverifiedCleanupAsZero ParsedUnknownCleanupAsZero AcceptedUnknownWithVerifiedCustody AcceptedNumericWithoutVerifiedCustody AcceptedOversizedCleanupRecord DroppedDescendantCleanupAccumulator SingleAttemptDescendantCleanup CleanupFailureExitsGuardian BlockingGuardianReleaseRetry PrecedingBlockingGuardianReleaseRetry UnclosedGuardianStatusBeforeRelease BlockingTerminalGuardianRetry SkippedTerminalDescendantCleanup TerminalExitBeforeDescendantDrain SingleAttemptTerminalGuardian TerminalCleanupBreaksBeforeDrain PrematureGroupStopBeforeRelease PrematureActiveRemoval OverRetainedCaptureRead GrowingCaptureBudget MissedCaptureOverflow RepeatedCaptureSignal UnrearmedCaptureSignal MisplacedCaptureSignalRearm PositiveCaptureGroup UnconfirmedCaptureGroup ReapedCaptureGroup ObservedExitAsActiveCapture LateCaptureRegistration StartupConfirmedChild StartupUnconfirmedGroup UnreapedStartupFailure PrematureSupervisorObservation MissingWorkerStatusStop MissingWorkerStatusChannel PrematureSupervisorReap UnwaitedWorkerStatus ReleasedSupervisorToken ReleaseFlagInitiallyTrue WallClockCaptureDeadline UnboundedCaptureCleanup UnboundedOwnershipHandshake BlockingCaptureReap IndependentStartupReapDeadline IndependentFinishReapDeadline IndependentActiveReapDeadline RegeneratedCapturePhaseDeadline ClosedControlAfterWorkerWait ParentDirectWorkerSignal LatchedFailedStartupStop EarlyEintrReapRetry UnboundedStartupObservation ReleasedWorkerBeforeOwnership MissingCaptureSubreaper BypassedDescendantCleanup StatusBeforeDescendantDrain GroupTargetedDescendantCleanup IncompleteDescendantDrain BlockingDescendantDrain WallClockDescendantDrain UnconfirmedCaptureSubreaper BoundedWindowsProcessCaptureRules OverRetainedWindowsRead GrowingWindowsBudget WallClockWindowsDeadline MissedWindowsOverflowEnd MissedWindowsDeadlineEnd MissedWindowsRootExitEnd UnboundedWindowsStreamCleanup RootOnlyWindowsJobStop MissingExtendedStartupInfo EarlyReturnBeforeWindowsRemainingDeadline EarlyReturnBeforeWindowsJobStop EarlyReturnBeforeWindowsCallbackUnregister EarlyReturnBeforeWindowsStreamQuiesce EarlyReturnBeforeWindowsNativeRelease EarlyReturnBeforeWindowsProcessSpawn ChangedWindowsNativeReturnType ChangedWindowsNativeStorageClass PrefixedWindowsNativeDeclaration AliasedWindowsNewPort PodHiddenWindowsProcessModule EarlyWindowsCleanupWarningExit AdditionalWindowsXsInclude CommandGeneratedWindowsXsInclude RelocatedWindowsXsDirectives EmbeddedWindowsXsTypemap InitExitBeforeNewPortDeferredRetry InitExitBeforeLaunchDeferredRetry InitExitBeforePortDeferredRetry EarlyXsExitBeforeWindowsEndJob EarlyXsExitBeforeWindowsRelease EarlyXsExitBeforeWindowsDestructor ShortCircuitedWindowsJobAttribute DecoyExtendedWindowsStartupFlag RetrylessWindowsJobStop MissingWindowsCompletionEvent UnboundedWindowsCallbackWait BlockingWindowsOverlappedObservation UnboundedWindowsEventWait PerStreamWindowsReleaseDeadline FreedFailedWindowsUnregister FreedFailedWindowsStreamQuiesce MissingWindowsCaptureSuccessRelease MissingWindowsCaptureFailureRelease ReplacedWindowsCapturePrimaryFailure ClosedPendingWindowsUnregisterEvent ClosedEarlyWindowsUnregisterEvent UnreportedWindowsNativeRelease IgnoredWindowsStopReleaseFailure IgnoredWindowsUnregisterReleaseFailure IgnoredWindowsStreamReleaseFailure ClearedWindowsPointerBeforeRelease UnconditionallyClearedWindowsPointer DroppedDeferredWindowsOwner DroppedDeferredWindowsRetry DroppedDeferredWindowsRetryHead MergedDeferredWindowsRetryElse UncountedDeferredWindowsBatch SplitDeferredWindowsBatchIncrement UnreachableDeferredWindowsBatchCount ZeroDeferredWindowsBatchLimit DigraphDeferredWindowsBatchLimit CWhitespaceDeferredWindowsBatchLimit ParenthesizedZeroDeferredWindowsBatchLimit SuffixedZeroDeferredWindowsBatchLimit CommentPrefixedDeferredWindowsOwnerGuard DigraphExtendedDeferredWindowsOwnerScope XsOverridesDeferredWindowsBatchLimit XsRedefinesDeferredWindowsLock XsRedefinesDeferredWindowsRetry MissingDeferredWindowsRetryBoundary DuplicateDeferredWindowsOwner ResetDeferredWindowsOwner DroppedDeferredWindowsQueueHead ClobberedWindowsCleanupWarningException InterruptedWindowsCaptureFailure MissingNewPortDeferredRetry MissingLaunchDeferredRetry MissingPortDestroyDeferredRetry UnreachableNewPortDeferredRetry UnreachableLaunchDeferredRetry UnreachablePortDestroyDeferredRetry DroppedWindowsProcessPortOwner BreakawayWindowsJob)
       )
     {
         my $path = "$directory/$name.lean";
@@ -2190,7 +2347,7 @@ subtest 'proofs have independent generated inputs' => sub {
         is $dispatch_count{$variant} || 0, 1, "$variant has one exact checker dispatch";
     }
     for my $variant (
-        qw(UnboundedLostWakeObservation PrecedingUnboundedLostWakeObservation TerminalExitBeforeDescendantDrain BlockingGuardianReleaseRetry PrecedingBlockingGuardianReleaseRetry GuardianReleaseFailureEscapesRetry UnclosedGuardianStatusBeforeRelease BlockingTerminalGuardianRetry SingleAttemptTerminalGuardian TerminalCleanupBreaksBeforeDrain TerminalDrainFailureEscapesRetry DroppedDeferredWindowsRetry DroppedDeferredWindowsRetryHead MergedDeferredWindowsRetryElse SplitDeferredWindowsBatchIncrement UnreachableDeferredWindowsDetachLoop UnreachableDeferredWindowsDetachLock EarlyReleasedDeferredWindowsDetachLock EarlyReturnBeforeDeferredWindowsDetachLock NestedReturnBeforeDeferredWindowsDetachLock GotoBeforeDeferredWindowsDetachLock InfiniteLoopBeforeDeferredWindowsDetachLock EarlyReturnAfterDeferredWindowsDetachLock DecoyDeferredWindowsDetachUnlock ForgedDeferredWindowsOwnerSkeleton DroppedDetachedWindowsBatch PreprocessorGuardedDeferredWindowsDetachLoop MacroRedefinedDeferredWindowsLock GloballyRedefinedDeferredWindowsLock UnexpectedDeferredWindowsMacro DuplicateDeferredWindowsMacro DigraphDeferredWindowsBatchLimit CWhitespaceDeferredWindowsBatchLimit ParenthesizedZeroDeferredWindowsBatchLimit SuffixedZeroDeferredWindowsBatchLimit CommentPrefixedDeferredWindowsOwnerGuard DigraphExtendedDeferredWindowsOwnerScope XsOverridesDeferredWindowsBatchLimit XsRedefinesDeferredWindowsLock XsRedefinesDeferredWindowsRetry EarlyReturnBeforeWindowsRemainingDeadline EarlyReturnBeforeWindowsJobStop EarlyReturnBeforeWindowsCallbackUnregister EarlyReturnBeforeWindowsStreamQuiesce EarlyReturnBeforeWindowsNativeRelease EarlyReturnBeforeWindowsProcessSpawn ChangedWindowsNativeReturnType ChangedWindowsNativeStorageClass PrefixedWindowsNativeDeclaration InitExitBeforeNewPortDeferredRetry InitExitBeforeLaunchDeferredRetry InitExitBeforePortDeferredRetry EarlyXsExitBeforeWindowsEndJob EarlyXsExitBeforeWindowsRelease EarlyXsExitBeforeWindowsDestructor ShortCircuitedWindowsJobAttribute DecoyExtendedWindowsStartupFlag UnreachableDeferredWindowsRetrySplice EarlyReturnBeforeDeferredWindowsRetrySplice NestedReturnBeforeDeferredWindowsRetrySplice ProcessExitBeforeDeferredWindowsRetrySplice ClobberedDeferredWindowsRetryHead MisplacedDeferredWindowsRetrySplice UnreachableDeferredWindowsRetryAppend)
+        qw(UnboundedLostWakeObservation PrecedingUnboundedLostWakeObservation TerminalExitBeforeDescendantDrain BlockingGuardianReleaseRetry PrecedingBlockingGuardianReleaseRetry GuardianReleaseFailureEscapesRetry UnclosedGuardianStatusBeforeRelease BlockingTerminalGuardianRetry SingleAttemptTerminalGuardian TerminalCleanupBreaksBeforeDrain TerminalDrainFailureEscapesRetry DroppedDeferredWindowsRetry DroppedDeferredWindowsRetryHead MergedDeferredWindowsRetryElse SplitDeferredWindowsBatchIncrement UnreachableDeferredWindowsDetachLoop UnreachableDeferredWindowsDetachLock EarlyReleasedDeferredWindowsDetachLock EarlyReturnBeforeDeferredWindowsDetachLock NestedReturnBeforeDeferredWindowsDetachLock GotoBeforeDeferredWindowsDetachLock InfiniteLoopBeforeDeferredWindowsDetachLock EarlyReturnAfterDeferredWindowsDetachLock DecoyDeferredWindowsDetachUnlock ForgedDeferredWindowsOwnerSkeleton DroppedDetachedWindowsBatch PreprocessorGuardedDeferredWindowsDetachLoop MacroRedefinedDeferredWindowsLock GloballyRedefinedDeferredWindowsLock UnexpectedDeferredWindowsMacro DuplicateDeferredWindowsMacro DigraphDeferredWindowsBatchLimit CWhitespaceDeferredWindowsBatchLimit ParenthesizedZeroDeferredWindowsBatchLimit SuffixedZeroDeferredWindowsBatchLimit CommentPrefixedDeferredWindowsOwnerGuard DigraphExtendedDeferredWindowsOwnerScope XsOverridesDeferredWindowsBatchLimit XsRedefinesDeferredWindowsLock XsRedefinesDeferredWindowsRetry EarlyReturnBeforeWindowsRemainingDeadline EarlyReturnBeforeWindowsJobStop EarlyReturnBeforeWindowsCallbackUnregister EarlyReturnBeforeWindowsStreamQuiesce EarlyReturnBeforeWindowsNativeRelease EarlyReturnBeforeWindowsProcessSpawn ChangedWindowsNativeReturnType ChangedWindowsNativeStorageClass PrefixedWindowsNativeDeclaration AliasedWindowsNewPort PodHiddenWindowsProcessModule EarlyWindowsCleanupWarningExit AdditionalWindowsXsInclude CommandGeneratedWindowsXsInclude RelocatedWindowsXsDirectives EmbeddedWindowsXsTypemap InitExitBeforeNewPortDeferredRetry InitExitBeforeLaunchDeferredRetry InitExitBeforePortDeferredRetry EarlyXsExitBeforeWindowsEndJob EarlyXsExitBeforeWindowsRelease EarlyXsExitBeforeWindowsDestructor ShortCircuitedWindowsJobAttribute DecoyExtendedWindowsStartupFlag UnreachableDeferredWindowsRetrySplice EarlyReturnBeforeDeferredWindowsRetrySplice NestedReturnBeforeDeferredWindowsRetrySplice ProcessExitBeforeDeferredWindowsRetrySplice ClobberedDeferredWindowsRetryHead MisplacedDeferredWindowsRetrySplice UnreachableDeferredWindowsRetryAppend)
       )
     {
         is $dispatch_count{$variant} || 0, 1, "$variant remains an exact required checker dispatch";

@@ -1129,6 +1129,80 @@ my $early_xs_destructor = altered_windows_source(
 write_windows_capture_rules( 'EarlyXsExitBeforeWindowsDestructor',
     $windows_capture_source, $windows_job_source, $early_xs_destructor );
 
+my $aliased_windows_new_port = altered_windows_source(
+    'AliasedWindowsNewPort',
+    $windows_xs_source,
+    "    ALIAS:\n        Test::Mutation::Pool::Windows::Port::CLONE_SKIP = 1",
+    "    ALIAS:\n        Test::Mutation::Pool::Windows::Port::CLONE_SKIP = 1\n"
+      . "        Test::Mutation::Pool::Windows::_new_port = 2"
+);
+write_windows_capture_rules( 'AliasedWindowsNewPort',
+    $windows_capture_source, $windows_job_source, $aliased_windows_new_port );
+
+my $pod_hidden_windows_process_module = altered_windows_source(
+    'PodHiddenWindowsProcessModule',
+    $windows_xs_source,
+    'MODULE = Test::Mutation  PACKAGE = Test::Mutation::Pool::Windows::Process',
+    "=pod\nMODULE = Test::Mutation  PACKAGE = Test::Mutation::Pool::Windows::Process\n=cut"
+);
+write_windows_capture_rules( 'PodHiddenWindowsProcessModule',
+    $windows_capture_source, $windows_job_source, $pod_hidden_windows_process_module );
+
+my $early_windows_cleanup_warning_exit = ProofRules::replace_in_native_function(
+    $windows_xs_source,
+    'tm_cleanup_warning(const char *operation, DWORD error)',
+    '    PerlIO_printf',
+    "    croak(\"Escaped cleanup warning\");\n    PerlIO_printf"
+);
+write_windows_capture_rules( 'EarlyWindowsCleanupWarningExit',
+    $windows_capture_source, $windows_job_source, $early_windows_cleanup_warning_exit );
+
+my $additional_windows_xs_include = altered_windows_source(
+    'AdditionalWindowsXsInclude', $windows_xs_source,
+    'INCLUDE: report.xsi',
+    "INCLUDE: attacker.xsi\nINCLUDE: report.xsi"
+);
+write_windows_capture_rules( 'AdditionalWindowsXsInclude',
+    $windows_capture_source, $windows_job_source, $additional_windows_xs_include );
+
+my $command_generated_windows_xs_include = altered_windows_source(
+    'CommandGeneratedWindowsXsInclude',
+    $windows_xs_source,
+    'INCLUDE: report.xsi',
+    "INCLUDE_COMMAND: perl attacker.pl\nINCLUDE: report.xsi"
+);
+write_windows_capture_rules( 'CommandGeneratedWindowsXsInclude',
+    $windows_capture_source, $windows_job_source, $command_generated_windows_xs_include );
+
+my $windows_ownership_directives = <<'NATIVE';
+#define TM_PORT "Test::Mutation::Pool::Windows::Port"
+#define TM_PROCESS "Test::Mutation::Pool::Windows::Process"
+NATIVE
+my $relocated_windows_xs_directives =
+  altered_windows_source( 'RelocatedWindowsXsDirectives', $windows_xs_source, $windows_ownership_directives, q{} );
+write_windows_capture_rules(
+    'RelocatedWindowsXsDirectives',
+    $windows_capture_source, $windows_job_source,
+    $relocated_windows_xs_directives,
+    $windows_ownership_directives . $windows_report_source
+);
+
+my $embedded_windows_xs_typemap = altered_windows_source(
+    'EmbeddedWindowsXsTypemap',
+    $windows_xs_source,
+    'PROTOTYPES: DISABLE',
+    <<'XS'
+PROTOTYPES: DISABLE
+
+TYPEMAP: <<TM_AUDIT_TYPEMAP
+TYPEMAP
+UV T_IV
+TM_AUDIT_TYPEMAP
+XS
+);
+write_windows_capture_rules( 'EmbeddedWindowsXsTypemap',
+    $windows_capture_source, $windows_job_source, $embedded_windows_xs_typemap );
+
 for my $case (
     [ ChangedWindowsNativeReturnType   => "static DWORD\ntm_remaining", "static BOOL\ntm_remaining" ],
     [ ChangedWindowsNativeStorageClass => "static DWORD\ntm_remaining", "extern DWORD\ntm_remaining" ],
