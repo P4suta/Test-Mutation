@@ -1667,6 +1667,11 @@ subtest 'bounded Windows capture supplies Job source rules' => sub {
           "$name reaches the critical XS source rule";
     }
 
+    my $unexpected_report = "#define TM_UNEXPECTED_REPORT_DIRECTIVE 1\n$report";
+    like ProofRules::windows_capture_lean( $capture, $native, $xs, $unexpected_report ),
+      qr/sourceOwnedTranslationUnitBound : Bool := false/,
+      'an included XS directive reaches the source-owned translation-unit rule';
+
     my $spanning_comment_xs = $xs;
     $spanning_comment_xs =~
       s/^(?=MODULE = Test::Mutation  PACKAGE = Test::Mutation::Pool::Windows$)/\/\* TM_CRITICAL_XS_HIDDEN\n/m
