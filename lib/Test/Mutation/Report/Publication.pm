@@ -1,10 +1,11 @@
 package Test::Mutation::Report::Publication;
 use v5.36;
-use Digest::SHA     ();
-use Fcntl           qw(LOCK_EX LOCK_NB O_CREAT O_EXCL O_NOFOLLOW O_NONBLOCK O_RDONLY O_RDWR SEEK_SET S_ISREG);
-use File::Temp      ();
-use Types::Standard qw(ArrayRef Bool Defined Dict Enum HashRef InstanceOf Int Maybe Optional Str StrMatch Undef);
-use Type::Params    qw(signature_for);
+use Digest::SHA           ();
+use Fcntl                 qw(LOCK_EX LOCK_NB O_CREAT O_EXCL O_NOFOLLOW O_NONBLOCK O_RDONLY O_RDWR SEEK_SET S_ISREG);
+use File::Temp            ();
+use Hash::Util::FieldHash qw(fieldhash);
+use Types::Standard       qw(ArrayRef Bool Defined Dict Enum HashRef InstanceOf Int Maybe Optional Str StrMatch Undef);
+use Type::Params          qw(signature_for);
 use Test::Mutation::Error;
 use Test::Mutation::Report::Publication::Lock;
 use Test::Mutation::Tree;
@@ -20,7 +21,6 @@ my $RECORD     = Dict [ map { ( $_ => Optional [$DIGEST] ) } @FILES ];
 my $MAX_BYTES  = 256;
 my $ERROR      = InstanceOf ['Test::Mutation::Error'];
 my $CAPABILITY = InstanceOf ['Test::Mutation::Report::Publication::Lock'];
-my $EXCLUSIVE  = $CAPABILITY->where( sub ($lock) { return $lock->_exclusive } );
 my $ACQUIRED   = Dict [ outcome => Enum ['Acquired'], lock => $CAPABILITY ];
 my $LOCK =
   $ACQUIRED | Dict [ outcome => Enum ['Busy'] ] | Dict [ outcome => Enum ['Failed'], error => $ERROR ];
@@ -30,6 +30,19 @@ my $PUBLICATION =
   Dict [ outcome => Enum ['Unchanged'],     primary => Defined ] |
   Dict [ outcome => Enum ['Indeterminate'], primary => Defined, rollback => Defined ];
 my $BUSY = bless {}, __PACKAGE__ . '::Busy';
+fieldhash my %LOCKS;
+
+my $issue_lock = sub ( $handle, $identity, $exclusive ) {
+    my $token = 0;
+    my $lock  = bless \$token, 'Test::Mutation::Report::Publication::Lock';
+    $LOCKS{$lock} = {
+        active    => 1,
+        exclusive => $exclusive,
+        handle    => $handle,
+        identity  => $identity
+    };
+    return $lock;
+};
 
 signature_for directory_lock => ( positional => [ Str, Int, Str ], returns => $LOCK );
 
@@ -48,11 +61,7 @@ sub directory_lock ( $directory, $mode, $display ) {
     return { outcome => 'Busy' } if ref $attempt->{value} eq ref $BUSY;
     return {
         outcome => 'Acquired',
-        lock    => Test::Mutation::Report::Publication::Lock->new(
-            $attempt->{value}{handle},
-            $attempt->{value}{identity},
-            $mode & LOCK_EX ? 1 : 0
-        )
+        lock    => $issue_lock->( $attempt->{value}{handle}, $attempt->{value}{identity}, $mode & LOCK_EX ? 1 : 0 )
     };
 }
 
@@ -78,9 +87,22 @@ sub _directory_handle ( $directory, $mode, $display ) {
 signature_for release_lock => ( positional => [ $CAPABILITY, Str ], returns => Bool );
 
 sub release_lock ( $lock, $display ) {
-    my $released = $lock->_release;
+    my $state = $LOCKS{$lock};
+    Test::Mutation::Error::raise('report-lock-invalid')  unless $state;
+    Test::Mutation::Error::raise('report-lock-released') unless $state->{active};
+    $state->{active} = 0;
+    my $handle   = delete $state->{handle};
+    my $released = close $handle;
     Test::Mutation::Error::raise( 'file-unclosable', path => $display, reason => "$!" ) unless $released;
     return 1;
+}
+
+sub _handle_live ($handle) {
+    if ( $^O eq 'MSWin32' ) {
+        require Test::Mutation::Report::Windows;
+        return Test::Mutation::Report::Windows::lock_active($handle);
+    }
+    return defined fileno $handle;
 }
 
 sub _directory_identity ( $directory, $display ) {
@@ -94,12 +116,16 @@ sub _directory_identity ( $directory, $display ) {
 }
 
 sub _authorize ( $lock, $entries ) {
-    Test::Mutation::Error::raise('report-lock-released') unless $lock->_active;
+    my $state = $LOCKS{$lock};
+    Test::Mutation::Error::raise('report-lock-invalid') unless $state;
+    Test::Mutation::Error::raise('report-lock-released')
+      unless $state->{active} && _handle_live( $state->{handle} );
+    Test::Mutation::Error::raise('report-lock-shared') unless $state->{exclusive};
     for my $entry (@$entries) {
         my $parent   = Test::Mutation::Tree::parent( $entry->{path} );
         my $identity = _directory_identity( $parent, $entry->{name} );
         Test::Mutation::Error::raise( 'report-lock-mismatch', path => $entry->{name} )
-          unless $identity eq $lock->_identity;
+          unless $identity eq $state->{identity};
     }
     return 1;
 }
@@ -164,7 +190,7 @@ sub _prepare ( $entries, $backups ) {
     return 1;
 }
 
-signature_for publish => ( positional => [ $EXCLUSIVE, ArrayRef [$STAGED] ], returns => $PUBLICATION );
+signature_for publish => ( positional => [ $CAPABILITY, ArrayRef [$STAGED] ], returns => $PUBLICATION );
 
 sub publish ( $lock, $outputs ) {
     my @entries;

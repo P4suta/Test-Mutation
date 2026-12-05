@@ -47,10 +47,12 @@ subtest 'a directory lock holds the directory and its object until close' => sub
     is \@waits, [0.01], 'a blocking request waits before retrying';
     is Test::Mutation::Report::Windows::directory_identity($writer), $id,
       'the live handle exposes the native directory identity';
-    ok $adapter->CLONE_SKIP, 'the creating interpreter owns the handles';
+    ok Test::Mutation::Report::Windows::lock_active($writer), 'the adapter reports the retained native handles';
+    ok $adapter->CLONE_SKIP,                                  'the creating interpreter owns the handles';
     is \@closes, [], 'both handles remain open';
     $close_error = 19;
-    ok !close($writer), 'the caller observes a failed release';
+    ok !close($writer),                                        'the caller observes a failed release';
+    ok !Test::Mutation::Report::Windows::lock_active($writer), 'a close attempt consumes every native handle';
     is \@closes, [ 19, 12 ], 'the remaining handle is closed after a release error';
     undef $writer;
     is \@closes, [ 19, 12 ], 'scope exit cannot close a reused handle';

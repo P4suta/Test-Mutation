@@ -330,8 +330,16 @@ my @ROWS = (
         'report lock does not own {path}', 'A report transaction can replace files only in its locked directory.'
     ],
     [
+        'report-lock-invalid',        'environment',
+        'report lock was not issued', 'A report transaction accepts only a capability issued for a directory lock.'
+    ],
+    [
         'report-lock-released',          'environment',
         'report lock is no longer held', 'A report transaction needs its directory lock until publication finishes.'
+    ],
+    [
+        'report-lock-shared',           'environment',
+        'report lock is not exclusive', 'A report transaction needs exclusive ownership of its directory.'
     ],
     [
         'file-unrenamable',               'environment',

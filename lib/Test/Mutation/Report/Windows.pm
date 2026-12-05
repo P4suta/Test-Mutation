@@ -77,6 +77,13 @@ sub directory_identity ($lock) {
     return tied(*$lock)->{identity};
 }
 
+signature_for lock_active => ( positional => [GlobRef], returns => Bool );
+
+sub lock_active ($lock) {
+    my $held = tied(*$lock);
+    return $held && @{ $held->{handles} } ? 1 : 0;
+}
+
 signature_for path_identity => ( positional => [ Str, Str ], returns => Str );
 
 sub path_identity ( $directory, $display ) {
@@ -150,6 +157,10 @@ The returned handle holds the directory and its shared or exclusive kernel objec
 =head2 directory_identity
 
 Returns the volume and file identity held by a live directory lock.
+
+=head2 lock_active
+
+Reports whether a directory lock still owns its native handles.
 
 =head2 path_identity
 

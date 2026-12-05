@@ -167,12 +167,13 @@ subtest 'a released capability cannot authorize publication' => sub {
 };
 
 subtest 'a shared lock cannot authorize publication' => sub {
-    my $before = seed();
-    my $locked = lock(LOCK_SH);
-    isa_ok dies { Test::Mutation::Report::Publication::publish( capability($locked), staged() ) }, ['Error::TypeTiny'],
-      'the publication API rejects shared lock evidence';
+    my $before  = seed();
+    my $locked  = lock(LOCK_SH);
+    my $outcome = Test::Mutation::Report::Publication::publish( capability($locked), staged() );
     release_lock($locked);
-    is stable(), $before, 'rejected lock evidence changes no public path';
+    is $outcome->{outcome}, 'Unchanged', 'shared ownership cannot authorize publication';
+    like $outcome->{primary}, qr/report lock is not exclusive/, 'the refusal identifies insufficient ownership';
+    is stable(), $before, 'shared lock evidence changes no public path';
 };
 
 subtest 'a recovered primary failure has an unchanged outcome' => sub {
