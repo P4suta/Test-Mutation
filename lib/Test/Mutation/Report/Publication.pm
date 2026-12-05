@@ -39,7 +39,8 @@ my $issue_lock = sub ( $handle, $identity, $exclusive ) {
         active    => 1,
         exclusive => $exclusive,
         handle    => $handle,
-        identity  => $identity
+        identity  => $identity,
+        issuer    => $$
     };
     return $lock;
 };
@@ -87,8 +88,7 @@ sub _directory_handle ( $directory, $mode, $display ) {
 signature_for release_lock => ( positional => [ $CAPABILITY, Str ], returns => Bool );
 
 sub release_lock ( $lock, $display ) {
-    my $state = $LOCKS{$lock};
-    Test::Mutation::Error::raise('report-lock-invalid')  unless $state;
+    my $state = _state($lock);
     Test::Mutation::Error::raise('report-lock-released') unless $state->{active};
     $state->{active} = 0;
     my $handle   = delete $state->{handle};
@@ -115,9 +115,15 @@ sub _directory_identity ( $directory, $display ) {
     return join q{:}, @identity[ 0, 1 ];
 }
 
-sub _live_state ($lock) {
+sub _state ($lock) {
     my $state = $LOCKS{$lock};
     Test::Mutation::Error::raise('report-lock-invalid') unless $state;
+    Test::Mutation::Error::raise('report-lock-foreign-process') unless $state->{issuer} == $$;
+    return $state;
+}
+
+sub _live_state ($lock) {
+    my $state = _state($lock);
     Test::Mutation::Error::raise('report-lock-released')
       unless $state->{active} && _handle_live( $state->{handle} );
     return $state;

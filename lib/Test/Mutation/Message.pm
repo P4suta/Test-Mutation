@@ -334,6 +334,11 @@ my @ROWS = (
         'report lock was not issued', 'A report transaction accepts only a capability issued for a directory lock.'
     ],
     [
+        'report-lock-foreign-process',              'environment',
+        'report lock belongs to a different process',
+        'A directory lock capability can be used only by the process that acquired it.'
+    ],
+    [
         'report-lock-released',          'environment',
         'report lock is no longer held', 'A report transaction needs its directory lock until publication finishes.'
     ],
