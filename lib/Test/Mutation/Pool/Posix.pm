@@ -415,11 +415,17 @@ sub _guard_running ( $driver, $session, $pid ) {
             }
             return _stop_after_session_read_error( $driver, $pid, 2, $read->{error} )
               if $read->{kind} eq 'error';
-            my $reaped = _reap_session_supervisor($pid);
-            return $reaped->{kind} eq 'reaped' && $reaped->{status} == 0 ? 0 : 127;
+            return _guard_unreported_session_exit( $driver, $pid );
         }
     }
     return;
+}
+
+sub _guard_unreported_session_exit ( $driver, $pid ) {
+    my $reaped = _reap_session_supervisor($pid);
+    return 127 unless $reaped->{kind} eq 'reaped';
+    return 127 unless _reply( $driver, 2, 0, Errno::EIO() );
+    return _guard_release( $driver, 0 );
 }
 
 sub _guard_release ( $driver, $status ) {
