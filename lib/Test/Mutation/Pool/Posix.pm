@@ -218,8 +218,10 @@ sub _run_command_child ( $channel, $wake, $woken, $start, $release, $previous, $
 }
 
 sub _supervise_command ( $child, $channel, $wake, $start, $release, $streams, $linux ) {
-    my $pid = PosixChildPid->assert_return($child);
-    return [ 0, 0, 0 + $! ] unless _start_command( $pid, $start, $release );
+    my $pid     = PosixChildPid->assert_return($child);
+    my $started = _start_command( $pid, $start, $release );
+    return [ $started->{kind} eq 'start-error' ? 0 : 2, 0, $started->{error} ]
+      unless $started->{kind} eq 'started';
     my $attempt =
       Test::Mutation::Try::attempt( sub { return _close_streams_and_drive( $streams, $channel, $wake, $pid, $linux ) },
         'interruption' );
@@ -253,13 +255,13 @@ sub _start_command ( $pid, $start, $release ) {
             $error = 0 + $! || Errno::EIO();
         }
     }
-    return 1 unless defined $error;
+    return { kind => 'started' } unless defined $error;
     close $release if defined fileno $release;
     kill 'KILL', -$pid if $grouped;
     kill 'KILL', $pid;
-    _wait( $pid, 0 );
-    $! = $error;    ## no critic (Variables::RequireLocalizedPunctuationVars)
-    return 0;
+    my ( $waited, $wait_error ) = _wait( $pid, 0 );
+    return { kind => 'wait-error',  error => $waited < 0 ? $wait_error : Errno::ECHILD() } if $waited != $pid;
+    return { kind => 'start-error', error => $error };
 }
 
 sub _establish_command_group ($pid) {

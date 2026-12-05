@@ -229,8 +229,8 @@ subtest 'the supervisor signals the validated command group before reaping its l
         return 0;
     };
     local *POSIX::setsid = sub { return $PROCESS_ID };
-    local *POSIX::_exit  = sub { die "unexpected exit from the simulated supervisor\n" };    ## no critic (Variables::ProtectPrivateVars)
-    local *Test::Mutation::Pool::Posix::_start_command = sub { return 1 };                   ## no critic (Variables::ProtectPrivateVars)
+    local *POSIX::_exit  = sub { die "unexpected exit from the simulated supervisor\n" };         ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Posix::_start_command = sub { return { kind => 'started' } };    ## no critic (Variables::ProtectPrivateVars)
     my $serve = Test::Mutation::Pool::Posix->can('_serve');
     for my $case (
         [ 'T',   52, 1, [ [ signal => 'TERM', -52 ], [ signal => 'KILL', -52 ] ], [ 52, 52 ] ],
