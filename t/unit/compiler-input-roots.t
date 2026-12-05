@@ -5,8 +5,13 @@ use File::Temp        ();
 use lib 't/e2e/lib';
 use Fixture qw(write_file);
 use Test::Mutation::Runner;
+use Test::Mutation::Tree;
 use Test::Mutation::Windows::Path;
 use Test::Mutation::Workspace;
+
+sub compiler_binding ($path) {
+    return Test::Mutation::Tree::find_root( Test::Mutation::Tree::absolute($path) );
+}
 
 my $directory = File::Temp::tempdir( CLEANUP => 1 );
 my @observed  = ( 'C:/project/lib/Source.pm', 'C:\work\tmp\input', 'C:/project/link', 'C:\project-extra\Settings' );
@@ -42,18 +47,19 @@ my $run = { project => 'C:/project', workspace => $workspace };
 }
 
 subtest 'compiler inputs resolve candidates without resolving known physical roots again' => sub {
-    my $project = "$directory/project";
-    my $work    = "$directory/work";
+    my $project = compiler_binding("$directory/project");
+    my $work    = compiler_binding("$directory/work");
     my $physical_workspace =
       Test::Mutation::Workspace->new( directory => $work, _lock => File::Temp->new( DIR => $directory ) );
-    my @candidates = ( "$project/link", "$work/input", "$directory/alias" );
+    my @candidates = map { compiler_binding($_) } ( "$project/link", "$work/input", "$directory/alias" );
+    my $external   = "$directory/external/input";
     write_file( "$directory/inputs", join( "\n", ( map { unpack 'H*', $_ } @candidates ), '.', q{} ) );
     my @resolved;
     no warnings 'redefine';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
     ## no critic (Subroutines::ProtectPrivateSubs Variables::ProtectPrivateVars)
     local *Test::Mutation::Tree::physical = sub ($path) {
         push @resolved, $path;
-        return $path eq "$project/link" || $path eq "$directory/alias" ? "$directory/external/input" : $path;
+        return $path eq $candidates[0] || $path eq $candidates[2] ? $external : $path;
     };
     my @digested;
     local *Test::Mutation::Runner::_compiler_input_digest = sub ( $, $path ) {
@@ -64,19 +70,19 @@ subtest 'compiler inputs resolve candidates without resolving known physical roo
         $directory, {} );
     is $inputs,
       {
-        "$project/link"    => "digest of $directory/external/input",
-        "$directory/alias" => "digest of $directory/external/input"
+        $candidates[0] => "digest of $external",
+        $candidates[2] => "digest of $external"
       },
       'each external alias retains its logical binding while a physical workspace input stays covered';
-    is \@resolved, \@candidates,                          'only recorded candidates need physical resolution';
-    is \@digested, [ ("$directory/external/input") x 2 ], 'content digests inspect each current physical target';
+    is \@resolved, \@candidates,        'only recorded candidates need physical resolution';
+    is \@digested, [ ($external) x 2 ], 'content digests inspect each current physical target';
     ## use critic
 };
 
 subtest 'compiler input identity survives an external alias retarget' => sub {
-    my $retarget_project = "$directory/retarget-project";
-    my $retarget_work    = "$directory/retarget-work";
-    my $logical          = "$directory/compiler-link";
+    my $retarget_project = compiler_binding("$directory/retarget-project");
+    my $retarget_work    = compiler_binding("$directory/retarget-work");
+    my $logical          = compiler_binding("$directory/compiler-link");
     my @physical         = ( "$directory/target-a", "$directory/target-b" );
     my $retarget_workspace =
       Test::Mutation::Workspace->new( directory => $retarget_work, _lock => File::Temp->new( DIR => $directory ) );
