@@ -14,6 +14,19 @@ sub Local::CleanupClock::now ($self) {
     return $self->{times}[0];
 }
 
+sub Local::BoundaryClock::new ( $class, $now = 0 ) {
+    return bless { now => $now }, $class;
+}
+
+sub Local::BoundaryClock::now ($self) {
+    return $self->{now};
+}
+
+sub Local::BoundaryClock::move ( $self, $seconds ) {
+    $self->{now} += $seconds;
+    return;
+}
+
 my $pid    = 42;
 my $reaped = 0;
 our $kill_request;    ## no critic (Variables::ProhibitPackageVars)
@@ -96,6 +109,48 @@ subtest 'adopted child cleanup has one monotonic retry budget' => sub {
     is Test::Mutation::Pool::Posix->can('_reap_adopted')->( $clock, sub { $sleeps++; return } ),
       { kind => 'failed', error => Errno::ETIMEDOUT() }, 'a child table that never drains reaches the typed deadline';
     is $sleeps, 1, 'the shared deadline bounds every empty snapshot retry';
+};
+
+subtest 'the cleanup deadline surrounds every child snapshot' => sub {
+    my $cleanup = Test::Mutation::Pool::Posix->can('_reap_adopted');
+    for my $boundary (qw(presence listing)) {
+        my $clock = Local::BoundaryClock->new;
+        my ( $listings, $waits );
+        no warnings qw(once redefine);
+        local *Test::Mutation::Pool::Linux::has_children = sub {    ## no critic (Variables::ProtectPrivateVars)
+            $clock->move(1) if $boundary eq 'presence';
+            return 1;
+        };
+        local *Test::Mutation::Pool::Linux::children = sub {        ## no critic (Variables::ProtectPrivateVars)
+            $listings++;
+            $clock->move(1) if $boundary eq 'listing';
+            return [$pid];
+        };
+        local *Test::Mutation::Pool::Posix::_wait = sub { $waits++; return ( $pid, 0 ) };    ## no critic (Variables::ProtectPrivateVars)
+
+        is $cleanup->($clock), { kind => 'failed', error => Errno::ETIMEDOUT() },
+          "the $boundary observation cannot cross the cleanup deadline";
+        is $listings || 0, $boundary eq 'presence' ? 0 : 1, "the $boundary deadline starts no later snapshot operation";
+        is $waits    || 0, 0,                               "the $boundary deadline starts no child operation";
+    }
+};
+
+subtest 'the cleanup deadline bounds the number of child operations' => sub {
+    my $clock    = Local::BoundaryClock->new;
+    my @children = ( $pid, $pid + 1 );
+    my @waited;
+    no warnings qw(once redefine);
+    local *Test::Mutation::Pool::Linux::has_children = sub { return 1 };             ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Linux::children     = sub { return \@children };    ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Posix::_wait        = sub ( $child, $flags ) {      ## no critic (Variables::ProtectPrivateVars)
+        push @waited, $child;
+        $clock->move(1);
+        return ( $child, 0 );
+    };
+
+    is Test::Mutation::Pool::Posix->can('_reap_adopted')->($clock),
+      { kind => 'failed', error => Errno::ETIMEDOUT() }, 'a long child snapshot reaches the shared deadline';
+    is \@waited, [$pid], 'the deadline prevents the next child operation';
 };
 
 subtest 'a descendant cleanup errno crosses the supervisor boundary' => sub {
