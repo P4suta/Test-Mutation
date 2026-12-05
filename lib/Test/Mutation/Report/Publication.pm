@@ -188,6 +188,35 @@ sub _outputs ( $input, $relative ) {
     return { $NAME => undef, map { $values[$_] ne q{-} ? ( $FILES[$_] => $values[$_] ) : () } 0 .. $#FILES };
 }
 
+sub _receipt_text ( $relative, $old, $digests ) {
+    my %values = ( %$old, %$digests );
+    my @slots  = map { $values{$_} || q{-} } @FILES;
+    return join "\n", _seal( $relative, @slots ), @slots, q{};
+}
+
+signature_for stage_receipt => ( positional => [ Str, Str, $RECORD ], returns => Maybe [$STAGED] );
+
+sub stage_receipt ( $root, $directory, $digests ) {
+    my $project = Test::Mutation::Tree::physical($root)      or return;
+    my $place   = Test::Mutation::Tree::physical($directory) or return;
+    return unless Test::Mutation::Tree::contains( $project, $place );
+    my $relative = Test::Mutation::Tree::relative( $project, $place );
+    my $path     = "$place/$NAME";
+    my $old      = {};
+    if ( -e $path || -l $path ) {
+        my $input = _marker( $path, O_RDONLY ) or return;
+        $old = _outputs( $input, $relative );
+        close $input or Test::Mutation::Error::raise( 'file-unclosable', path => $path, reason => "$!" );
+        return unless exists $old->{$NAME};
+    }
+    my $file = File::Temp->new( TEMPLATE => "$place/.mutation-receipt-XXXXXXXXXX", PERMS => oct '600' );
+    my $text = _receipt_text( $relative, $old, $digests );
+    my $size = syswrite $file, $text;
+    Test::Mutation::Error::raise( 'file-unwritable', path => $path, reason => "$!" )
+      if !defined $size || $size != length $text;
+    return { path => $path, name => $path, file => $file };
+}
+
 signature_for record => ( positional => [ Str, Str, $RECORD ], returns => Undef );
 
 sub record ( $root, $directory, $digests ) {
@@ -204,10 +233,8 @@ sub record ( $root, $directory, $digests ) {
         return unless exists $old->{$NAME};
         sysseek $file, 0, SEEK_SET or Test::Mutation::Error::raise( 'file-unwritable', path => $path, reason => "$!" );
     }
-    my %values = ( %$old, %$digests );
-    my @slots  = map { $values{$_} || q{-} } @FILES;
-    my $text   = join "\n", _seal( $relative, @slots ), @slots, q{};
-    my $size   = syswrite $file, $text;
+    my $text = _receipt_text( $relative, $old, $digests );
+    my $size = syswrite $file, $text;
     Test::Mutation::Error::raise( 'file-unwritable', path => $path, reason => "$!" )
       if !defined $size || $size != length $text;
     close $file or Test::Mutation::Error::raise( 'file-unclosable', path => $path, reason => "$!" );
@@ -243,6 +270,11 @@ If a backup or install fails, restores the preceding set of reports before retur
 Records the SHA-256 digests of published UTF-8 bytes in the report directory under the publisher's directory lock.
 The project-relative directory and both digests identify the record.
 An external report directory or an unrelated file at the metadata path receives no record.
+
+=head2 stage_receipt
+
+Stages a publication receipt beside its report files without changing its public path.
+An existing valid receipt contributes the digest of any format outside the transaction.
 
 =head2 outputs
 

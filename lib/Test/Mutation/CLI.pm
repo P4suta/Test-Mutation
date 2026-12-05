@@ -441,9 +441,10 @@ sub _file_reports ( $result, $config, $formats ) {
         my $report = $output{$format};
         push @staged, { path => $report->{path}, name => $report->{name}, file => $report->{file} };
     }
-    Test::Mutation::Report::Publication::publish( \@staged );
     my %digests = map { $FILE_REPORT{$_} => $output{$_}{digest}->hexdigest } @$formats;
-    Test::Mutation::Report::Publication::record( $config->root, $target, \%digests );
+    my $receipt = Test::Mutation::Report::Publication::stage_receipt( $config->root, $target, \%digests );
+    push @staged, $receipt if $receipt;
+    Test::Mutation::Report::Publication::publish( \@staged );
     close $lock or Test::Mutation::Error::raise( 'file-unclosable', path => $directory, reason => "$!" );
     return map { $output{$_}{name} } @$formats;
 }

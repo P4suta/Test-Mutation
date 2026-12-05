@@ -34,6 +34,7 @@ use Test::Mutation::CLI;
 use Test::Mutation::Report::Publication;
 use Test::Mutation::Settings;
 use Test::Mutation::Source;
+use Test::Mutation::Tree;
 
 my $root      = File::Temp::tempdir( CLEANUP => 1 );
 my $directory = "$root/reports";
@@ -98,7 +99,7 @@ subtest 'the publication receipt closes before any stable path changes' => sub {
 
 subtest 'a receipt install failure restores every report and the receipt' => sub {
     my $before = seed();
-    local $deny_target    = $paths[2];
+    local $deny_target    = Test::Mutation::Tree::physical($directory) . '/.test-mutation-outputs';
     local $rename_denials = 0;
     like dies { publish() }, qr/cannot rename .*?[.]test-mutation-outputs/,
       'the failed receipt install reaches the caller';
