@@ -289,7 +289,7 @@ sub _guard_session ( $driver, $session, $pid, $clock ) {
     return $attempt->{value} unless exists $attempt->{error};
 
     my $cleanup = Test::Mutation::Try::attempt( sub { return _stop_session_supervisor($pid) }, 'interruption' );
-    _raise_guard_session_error( $attempt->{error}, $cleanup );
+    return _raise_guard_session_error( $attempt->{error}, $cleanup );
 }
 
 sub _guard_session_protocol ( $driver, $session, $pid, $clock ) {
