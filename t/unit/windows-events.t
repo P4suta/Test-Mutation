@@ -298,6 +298,29 @@ subtest 'each observation owner is released exactly once' => sub {
     is \@released, \@owners, 'successful and failed launches release their exact owner once';
 };
 
+subtest 'a failed observation release remains retryable' => sub {
+    my $process  = bless {}, 'WindowsEvents::RetryableObservationProcess';
+    my $owner    = bless {}, 'WindowsEvents::RetryableObservationOwner';
+    my $address  = Scalar::Util::refaddr($process);
+    my $selector = bless { observations => { $address => $owner } }, 'Test::Mutation::Pool::Windows';
+    my $attempts = 0;
+    no warnings qw(once redefine);    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+    local *Test::Mutation::Witness::release_native_handle = sub ($given) {
+        $attempts++;
+        is $given, $owner, 'each release attempt receives the registered owner';
+        die "marker cleanup failed\n" if $attempts == 1;
+        return;
+    };
+
+    like dies { $selector->release_observation($process) }, qr/marker cleanup failed/,
+      'the first native release failure reaches the caller';
+    is $selector->{observations}{$address}, $owner, 'the failed release retains the owner for retry';
+    $selector->release_observation($process);
+    ok !exists $selector->{observations}{$address}, 'the successful retry removes the owner';
+    $selector->release_observation($process);
+    is $attempts, 2, 'a later release performs no duplicate native cleanup';
+};
+
 subtest 'a deadline terminates only the active job' => sub {
     my $p    = job( 1, 5, [ [], [undef] ], [ [], [undef] ] );
     my $long = job( 0, 6, [ ["1..1\nok 1\n"], [undef] ], [ [undef] ] );
