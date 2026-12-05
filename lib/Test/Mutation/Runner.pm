@@ -223,7 +223,7 @@ sub _copy_project ($run) {
 
     my $directory = $run->{workspace}->directory;
     $run->{copies} = "$directory/slot";
-    my @skip = _copy_exclusions($run);
+    my @skip = _private_copy_exclusions($run);
     $run->{listener}->( 'copy_started', { project => $project } );
     my $copied = Test::Mutation::Try::attempt(
         sub { $run->{root} = _new_copy( $run, "$directory/tree", $project, \@skip, $config->link ) } );
@@ -580,11 +580,10 @@ sub _input_exclusions ($run) {
     } @skip;
 }
 
-sub _copy_exclusions ($run) {
+sub _private_copy_exclusions ($run) {
     my $config  = $run->{config};
     my $project = $run->{project};
     my @skip    = ( '.git', map { _inside( $project, $_ ) } $config->cache_dir, $config->report_dir );
-    return @skip if $config->in_place;
     $run->{report_outputs} ||= Test::Mutation::Store::Key::published_outputs( $project, \@skip, $config->link );
     return @skip, $run->{report_outputs}->@*;
 }
@@ -2182,8 +2181,8 @@ sub _after_code ( $run, $task, $result ) {
 }
 
 sub _control_copy ( $run, $from ) {
-    my @skip = $from eq $run->{project} ? _copy_exclusions($run) : ();
-    my $link = $from eq $run->{project} ? $run->{config}->link   : [];
+    my @skip = $from eq $run->{project} ? _private_copy_exclusions($run) : ();
+    my $link = $from eq $run->{project} ? $run->{config}->link           : [];
     return _new_copy( $run, "$run->{work}/controls/" . ++$run->{control_sequence}, $from, \@skip, $link );
 }
 
