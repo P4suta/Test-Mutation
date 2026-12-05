@@ -27,8 +27,10 @@ subtest 'a capability cannot outlive its underlying handle' => sub {
     my $handle   = File::Temp->new( DIR => $directory );
     my @identity = stat $directory;
     no warnings 'redefine';
+    ## no critic (Variables::ProtectPrivateVars)
     local *Test::Mutation::Report::Publication::_directory_handle =
       sub (@) { return { handle => $handle, identity => join( q{:}, @identity[ 0, 1 ] ) } };    ## no critic (Subroutines::ProtectPrivateSubs)
+    ## use critic
     my $acquired = Test::Mutation::Report::Publication::directory_lock( $directory, LOCK_EX, $directory );
     close $handle or die "close injected handle: $!";
     my $outcome = Test::Mutation::Report::Publication::publish( $acquired->{lock}, staged() );

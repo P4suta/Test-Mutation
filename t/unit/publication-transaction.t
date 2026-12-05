@@ -12,7 +12,7 @@ our (
 );
 ## use critic
 
-BEGIN {
+BEGIN {    ## no critic (Subroutines::ProhibitExcessComplexity)
     no warnings 'once';
     *CORE::GLOBAL::close = sub : prototype(;*) (@handle) {
         my $closed = @handle ? CORE::close( $handle[0] ) : CORE::close();
@@ -106,7 +106,7 @@ sub staged () {
     return \@staged;
 }
 
-sub lock ($mode) {
+sub acquire ($mode) {
     my $attempt = Test::Mutation::Report::Publication::directory_lock( $directory, $mode, $directory );
     die $attempt->{error}       if $attempt->{outcome} eq 'Failed';
     die "report lock is busy\n" if $attempt->{outcome} eq 'Busy';
@@ -114,7 +114,7 @@ sub lock ($mode) {
 }
 
 sub transaction ( $mode = LOCK_EX ) {
-    my $locked  = lock($mode);
+    my $locked  = acquire($mode);
     my $outcome = Test::Mutation::Report::Publication::publish( capability($locked), staged() );
     release_lock($locked);
     return ( $locked, $outcome );
@@ -145,7 +145,7 @@ subtest 'an exclusive lock owns a committed publication outcome' => sub {
 
 subtest 'an exclusive capability owns one directory identity' => sub {
     my $foreign = File::Temp::tempdir( CLEANUP => 1 );
-    my $locked  = lock(LOCK_EX);
+    my $locked  = acquire(LOCK_EX);
     ok ref $locked->{lock}, 'an acquired lock exposes only an opaque capability';
     my $outcome = Test::Mutation::Report::Publication::publish( capability($locked), staged_in($foreign) );
     release_lock($locked);
@@ -157,7 +157,7 @@ subtest 'an exclusive capability owns one directory identity' => sub {
 
 subtest 'a released capability cannot authorize publication' => sub {
     my $before = seed();
-    my $locked = lock(LOCK_EX);
+    my $locked = acquire(LOCK_EX);
     release_lock($locked);
     my $outcome = Test::Mutation::Report::Publication::publish( capability($locked), staged() );
     is $outcome->{outcome}, 'Unchanged', 'a released lock cannot authorize publication';
@@ -168,7 +168,7 @@ subtest 'a released capability cannot authorize publication' => sub {
 
 subtest 'a shared lock cannot authorize publication' => sub {
     my $before  = seed();
-    my $locked  = lock(LOCK_SH);
+    my $locked  = acquire(LOCK_SH);
     my $outcome = Test::Mutation::Report::Publication::publish( capability($locked), staged() );
     release_lock($locked);
     is $outcome->{outcome}, 'Unchanged', 'shared ownership cannot authorize publication';
@@ -207,7 +207,7 @@ subtest 'a failed rollback has an indeterminate outcome' => sub {
     local $deny_target    = $paths[1];
     local $rename_denials = 0;
     no warnings 'redefine';
-    local *Test::Mutation::Report::Publication::_rollback = sub (@) { die $rollback };    ## no critic (Subroutines::ProtectPrivateSubs)
+    local *Test::Mutation::Report::Publication::_rollback = sub (@) { die $rollback };    ## no critic (Subroutines::ProtectPrivateSubs Variables::ProtectPrivateVars)
     my ( undef, $outcome ) = transaction();
     is $outcome->{outcome}, 'Indeterminate', 'an unrecovered transaction reports an unknown public generation';
     like $outcome->{primary},  qr/cannot rename mutation[.]html/, 'the primary install failure remains distinct';
@@ -233,7 +233,7 @@ subtest 'a post-commit cleanup failure retains the committed outcome' => sub {
     sub TIEHANDLE ( $class, @ ) { return bless {}, $class }
 
     sub CLOSE ($self) {
-        $main::lock_released = 1;
+        $main::lock_released = 1;    ## no critic (Variables::ProhibitPackageVars)
         return 1;
     }
 }

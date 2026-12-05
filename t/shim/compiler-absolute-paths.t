@@ -18,10 +18,10 @@ my $loads = 0;
         },
         @INC
     );
-    ok !eval { Test::Mutation::CompilerInputs::_load_windows_path(); 1 },    ## no critic (Subroutines::ProtectPrivateSubs)
-      'the first path dependency failure reaches the compiler';
-    ok eval { Test::Mutation::CompilerInputs::_load_windows_path(); 1 },     ## no critic (Subroutines::ProtectPrivateSubs)
-      'a later compiler can retry the path dependency';
+    my $first = eval { Test::Mutation::CompilerInputs::_load_windows_path(); 1 };    ## no critic (Subroutines::ProtectPrivateSubs)
+    ok !$first, 'the first path dependency failure reaches the compiler';
+    my $retry = eval { Test::Mutation::CompilerInputs::_load_windows_path(); 1 };    ## no critic (Subroutines::ProtectPrivateSubs)
+    ok $retry, 'a later compiler can retry the path dependency';
 }
 ok exists $INC{$dependency}, 'the successful retry records the loaded dependency';
 

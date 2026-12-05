@@ -40,9 +40,9 @@ is fileno($lock), undef,                               'the merge reader explici
     sub TIEHANDLE ( $class, $failure ) { return bless { failure => $failure }, $class }
 
     sub CLOSE ($self) {
-        $main::lock_released = 1;
+        $main::lock_released = 1;    ## no critic (Variables::ProhibitPackageVars)
         return 1 unless $self->{failure};
-        $! = Errno::EIO();    ## no critic (Variables::RequireLocalizedPunctuationVars)
+        $! = Errno::EIO();           ## no critic (Variables::RequireLocalizedPunctuationVars)
         return 0;
     }
 }
