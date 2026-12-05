@@ -1362,7 +1362,7 @@ sub _reusable_baseline ( $run, $test, $result, $record, $anomalies ) {
 }
 
 sub _baseline_records ( $run, $tests, $targets, $outcome ) {
-    my @roots = map { Test::Mutation::Tree::physical($_) || $_ } $run->{project}, $run->{workspace}->directory;
+    my @roots = ( $run->{project}, $run->{workspace}->directory );
     my %tests;
     for my $test ( $tests->@* ) {
         my ( $result, $record ) = $outcome->{$test}->@{qw(result record)};
