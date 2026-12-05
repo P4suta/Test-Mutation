@@ -87,22 +87,23 @@ sub run ($arg) {
             Test::Mutation::Signals::check();
             $exhausted = 0 if _flush( $pool, $checkpoints );
             my $waiting = @$checkpoints;
-            while ( !@$checkpoints && keys $pool->{slots}->%* < $arg->jobs ) {
+            while ( !@$checkpoints && keys $pool->{slots}->%* < $arg->jobs && ( @follow_ups || !$exhausted ) ) {
                 if (@follow_ups) {
                     _start( $pool, shift @follow_ups );
                     next;
                 }
-                last if $exhausted;
                 $supplied ||= $arg->next->();
-                $exhausted = 1 unless $supplied;
-                last if !$supplied || @$checkpoints;
-                _start( $pool, $supplied );
-                $supplied = undef;
+                if ( !$supplied ) {
+                    $exhausted = 1;
+                }
+                elsif ( !@$checkpoints ) {
+                    _start( $pool, $supplied );
+                    $supplied = undef;
+                }
             }
-            unless ( $pool->{slots}->%* ) {
-                last unless @$checkpoints;
-                next unless $waiting;
-            }
+            my $action = _idle_action( scalar keys $pool->{slots}->%*, scalar @$checkpoints, $waiting );
+            last if $action eq 'stop';
+            next if $action eq 'retry';
             my $now = _turn( $pool, @$checkpoints ? $CHECKPOINT_RETRY : $LONGEST_WAIT );
             for my $slot ( grep { _finished( $_, $now ) } values $pool->{slots}->%* ) {
                 _close_streams( $pool, $slot );
@@ -165,12 +166,19 @@ sub _flush ( $pool, $checkpoints ) {
     my $may_wait = !keys $pool->{slots}->%*;
     return 0 if !$may_wait && defined $pool->{checkpoint_retry} && $pool->{clock}->now < $pool->{checkpoint_retry};
     my $completed = 0;
-    while ( @$checkpoints && $checkpoints->[0]->($may_wait) ) {
+    for ( 1 .. scalar @$checkpoints ) {
+        last unless $checkpoints->[0]->($may_wait);
         shift @$checkpoints;
-        $completed++;
+        $completed = 1;
     }
     $pool->{checkpoint_retry} = @$checkpoints ? $pool->{clock}->now + $CHECKPOINT_RETRY : undef;
     return $completed;
+}
+
+sub _idle_action ( $active, $pending, $waiting ) {
+    return 'wait' if $active;
+    return 'stop' unless $pending;
+    return $waiting ? 'wait' : 'retry';
 }
 
 sub _start ( $pool, $task ) {
