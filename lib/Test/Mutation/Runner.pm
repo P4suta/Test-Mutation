@@ -1899,15 +1899,20 @@ sub _discard_detector ( $run, $job ) {
     return;
 }
 
+sub _observation_transition ($job) {
+    return { release => 0, record => 1 } if !defined $job->{detector};
+    my $record = !defined $job->{restore_error}
+      && Test::Mutation::Verdict::final( $job->{verdict} ) eq 'Killed';
+    return { release => 1, record => $record ? 1 : 0 };
+}
+
 sub _record_observation ( $run, $job ) {
     $job->{verdict} = Test::Mutation::Verdict::step( $job->{verdict}, $job->{outcome} );
-    if ( defined $job->{detector} ) {
-        _release( $run, $job );
-        if ( $job->{restore_error} || Test::Mutation::Verdict::final( $job->{verdict} ) ne 'Killed' ) {
-            return _discard_detector( $run, $job );
-        }
-    }
-    push $job->{observations}[ $job->{first} ? 1 : 0 ]->@*, $job->{outcome};
+    my $transition = _observation_transition($job);
+    _release( $run, $job )                 if $transition->{release};
+    return _discard_detector( $run, $job ) if !$transition->{record};
+    my $attempt = exists $job->{first} ? 1 : 0;
+    push $job->{observations}[$attempt]->@*, $job->{outcome};
     $job->{index}++;
     return;
 }
