@@ -84,4 +84,30 @@ subtest 'an explicit verdict makes exactly one confirmation attempt' => sub {
     ok !exists $job->{first}, 'the completed confirmation consumes its first verdict';
 };
 
+## no critic (Subroutines::ProtectPrivateSubs)
+subtest 'retiring baseline references discards each defined root once' => sub {
+    my $run = {
+        free => {
+            reference => [ { root => undef }, { root => 'copy' }, { root => 'copy' } ],
+        },
+        controls => {
+            first  => { root => 'control' },
+            second => { same => 1 },
+        },
+        pristine => undef,
+    };
+    my @discarded;
+    no warnings qw(redefine);                                   ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+    local *Test::Mutation::Runner::_discard = sub (@paths) {    ## no critic (Variables::ProtectPrivateVars)
+        @discarded = @paths;
+        return;
+    };
+
+    Test::Mutation::Runner::_retire_baseline_references($run);
+    is \@discarded, [qw(copy control)], 'cleanup preserves first occurrence order without undefined roots';
+    is $run->{free},     {}, 'no retired copy remains available';
+    is $run->{controls}, {}, 'no retired control remains available';
+    ok !exists $run->{pristine}, 'no retired pristine root remains available';
+};
+
 done_testing;
