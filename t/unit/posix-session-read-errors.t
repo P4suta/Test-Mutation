@@ -84,9 +84,9 @@ for my $case ( [ startup => 0 ], [ running => 2 ] ) {
         my ( $count, $frame ) = ( 0, q{} );
         $count = sysread $driver, $frame, 6 if IO::Select->new($driver)->can_read(0.1);
 
-        is $error,                       undef,    "$phase cleanup returns within its bound";
+        is $error,                              undef,    "$phase cleanup returns within its bound";
         is [ $stops || 0, $direct_reaps || 0 ], [ 1, 0 ], "$phase distinguishes a read error from EOF";
-        is $reaped,                      -1,       "$phase cleanup reaps the exact child";
+        is $reaped,                             -1,       "$phase cleanup reaps the exact child";
         is [ $count, [ unpack 'CCN', $frame ] ], [ 6, [ $result, 0, Errno::EIO() ] ],
           "$phase preserves the read error in its reply";
         close $guard     or die "close session guard: $!";
