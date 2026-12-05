@@ -17,7 +17,8 @@ Represent each lock attempt as `Acquired`, `Busy`, or `Failed`.
 Close every requested format and its receipt before changing stable paths.
 Under one exclusive directory lock, back up owned targets, install all stages, and restore backups after failure.
 Report success only after installation and lock release.
-A failed rollback certifies no mixed generation.
+A completed rollback certifies no mixed generation.
+An unrecovered rollback reports an indeterminate generation and retains unrestored backups.
 
 ## Alternatives
 
@@ -29,7 +30,7 @@ Replacing the directory would move unrelated files.
 
 Cooperating readers observe one complete generation.
 Unrelated processes may ignore the lock.
-Backups add failure cases while preserving links, modes, user receipts, and Windows close-before-rename behavior.
+Backups add failure cases while preserving links, modes, receipts, and Windows close-before-rename behavior.
 [File::Temp already opens binary handles](https://perldoc.perl.org/File::Temp#BINMODE).
 
 ## Confirmation
