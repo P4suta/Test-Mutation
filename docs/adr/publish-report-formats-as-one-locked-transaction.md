@@ -8,29 +8,33 @@ date: 2026-12-05
 ## Context
 
 Independent renames can expose mixed report generations.
-[Advisory locks](https://perldoc.perl.org/functions/flock) require authenticated, cooperating participants.
-Path replacement can detach a pathname from its locked inode, and `fork` inherits the descriptor.
+[Advisory locks](https://perldoc.perl.org/functions/flock) require cooperating participants.
+Replacement and file links can detach locked names or place bytes elsewhere, and `fork` inherits descriptors.
 
 ## Decision
 
-Bind each opaque capability to its live handle, directory identity, mode, and issuer PID.
-Reject forged, released, shared-for-write, foreign-process, and identity-mismatched capabilities.
-Close all stages, install every format, classify transaction faults, and release before reporting.
-Readers hold a shared lock and validate pathname identity before and after inspection.
-Do not fork within CLI lock scopes.
+Bind each capability to a live handle, directory identity, mode, and issuer PID.
+Each stage carries its logical path and resolved destination.
+Authorize the logical parent under the locked identity, then re-resolve and require the staged destination.
+Reject forged, expired, shared-for-write, foreign-process, or identity-mismatched capabilities.
+Close stages, install formats, classify faults, release, then report.
+Readers validate identity before and after inspection under a shared lock.
+Forbid `fork` within CLI lock scopes.
 
 ## Alternatives
 
-Generation pointers change public paths, while portable handle-relative directory reads are unavailable.
+Generation pointers change public paths.
+Rejecting external file-link targets breaks the existing contract.
+Locking resolved parents adds ordering and cannot coordinate direct external readers.
 
 ## Consequences
 
-Cooperating participants observe one generation or a rejected observation.
-Checks detect stable replacement but cannot exclude noncooperating ABA that restores the identity between checks.
-Children cannot use inherited capabilities, although their descriptors retain the kernel lock until exit.
+Participants observe one generation or rejection.
+A linked output updates its external target only while the logical path retains the staged binding.
+Noncooperating target writers remain uncoordinated.
 
 ## Confirmation
 
-Process tests cover replacement, fork authority, inherited descriptor lifetime, and transaction faults.
-Lean proves coherent observations and rejects missing identity, partial installation, forked authority, and in-scope fork counterexamples.
-Run the counterexample gate with immediate failure and a measured 300-second limit.
+Test external targets, forged paths, retargeted links, inherited descriptors, and transaction faults.
+Prove coherent observations and reject missing identity, partial installation, forked authority, and in-scope forks.
+Revisit for portable handle access or cross-directory coordination.
