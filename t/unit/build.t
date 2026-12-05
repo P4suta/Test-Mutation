@@ -78,6 +78,13 @@ subtest 'a platform-specific XS input requires a build only on its platform' => 
         stamp( "$root/$named",  1000 );
         stamp( "$root/$source", 2000 );
         stamp( "$root/$other",  3000 );
+        my %windows = (
+            "$root/$named"  => windows_snapshot(1000),
+            "$root/$source" => windows_snapshot(2000),
+            "$root/$other"  => windows_snapshot(3000),
+        );
+        no warnings 'redefine';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+        local *Test::Mutation::Windows::FileTime::snapshot = sub ($path) { return $windows{$path} };
         my $error = Raised::error(
             sub {
                 Test::Mutation::Build::prepare(
