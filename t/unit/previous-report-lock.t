@@ -15,7 +15,7 @@ my $result    = Samples::result( statuses => ['Killed'] );
 write_file( "$directory/mutation.json", Test::Mutation::Report::Json::render( $result, high => 80, low => 60 ) );
 
 my $lock = File::Temp->new();
-my @request;
+my ( @request, @validation );
 no warnings 'redefine';
 local *Test::Mutation::Report::Publication::release_lock = sub ( $held, $display ) {
     close $held or Test::Mutation::Error::raise( 'file-unclosable', path => $display, reason => "$!" );
@@ -25,11 +25,17 @@ local *Test::Mutation::Report::Publication::directory_lock = sub (@arguments) {
     @request = @arguments;
     return { outcome => 'Acquired', lock => $lock };
 };
+local *Test::Mutation::Report::Publication::validate_reader = sub (@arguments) {
+    push @validation, \@arguments;
+    return 1;
+};
 
 my $status =
   Test::Mutation::CLI->can('_previous_report')->( $directory, sub ($prior) { return $prior->entries->[0]{status} } );
 is $status,       'Killed',                            'the reader returns the selected prior measurement';
 is \@request,     [ $directory, LOCK_SH, $directory ], 'the reader holds a shared directory lock';
+is \@validation, [ [ $lock, $directory, $directory ], [ $lock, $directory, $directory ] ],
+  'the prior-report reader validates its directory generation before and after inspection';
 is fileno($lock), undef,                               'the reader explicitly releases its directory lock';
 
 {

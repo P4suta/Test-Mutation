@@ -522,6 +522,7 @@ sub _previous_report ( $directory, $select ) {
     my $lock = $lock_attempt->{lock};
     my $read = Test::Mutation::Try::attempt(
         sub {
+            Test::Mutation::Report::Publication::validate_reader( $lock, $directory, $directory );
             my $selected;
             my @reports;
             for my $format (qw(json html)) {
@@ -546,6 +547,7 @@ sub _previous_report ( $directory, $select ) {
                 $selected = $select->( $parsed->{value} );
                 last if defined $selected;
             }
+            Test::Mutation::Report::Publication::validate_reader( $lock, $directory, $directory );
             return { selected => $selected };
         }
     );
@@ -742,8 +744,15 @@ sub _read_report ( $path, $root ) {
     my $locked  = Test::Mutation::Report::Publication::directory_lock( $directory, LOCK_SH, $display );
     die $locked->{error}                            if $locked->{outcome} eq 'Failed';    ## no critic (ErrorHandling::RequireCarping)
     die "blocking report directory lock was busy\n" if $locked->{outcome} eq 'Busy';
-    my $lock     = $locked->{lock};
-    my $read     = Test::Mutation::Try::attempt( sub { return _read_report_file( $path, $absolute ) } );
+    my $lock = $locked->{lock};
+    my $read = Test::Mutation::Try::attempt(
+        sub {
+            Test::Mutation::Report::Publication::validate_reader( $lock, $directory, $display );
+            my $report = _read_report_file( $path, $absolute );
+            Test::Mutation::Report::Publication::validate_reader( $lock, $directory, $display );
+            return $report;
+        }
+    );
     my $released = Test::Mutation::Try::attempt( sub { return _release_merge_lock( $lock, $display ) } );
     my $failure  = _locked_operation_failure( $read->{error}, $released->{error} );
     die $failure if defined $failure;                                                     ## no critic (ErrorHandling::RequireCarping)

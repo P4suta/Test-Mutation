@@ -115,11 +115,26 @@ sub _directory_identity ( $directory, $display ) {
     return join q{:}, @identity[ 0, 1 ];
 }
 
-sub _authorize ( $lock, $entries ) {
+sub _live_state ($lock) {
     my $state = $LOCKS{$lock};
     Test::Mutation::Error::raise('report-lock-invalid') unless $state;
     Test::Mutation::Error::raise('report-lock-released')
       unless $state->{active} && _handle_live( $state->{handle} );
+    return $state;
+}
+
+signature_for validate_reader => ( positional => [ $CAPABILITY, Str, Str ], returns => Bool );
+
+sub validate_reader ( $lock, $directory, $display ) {
+    my $state    = _live_state($lock);
+    my $identity = _directory_identity( $directory, $display );
+    Test::Mutation::Error::raise( 'report-lock-mismatch', path => $display )
+      unless $identity eq $state->{identity};
+    return 1;
+}
+
+sub _authorize ( $lock, $entries ) {
+    my $state = _live_state($lock);
     Test::Mutation::Error::raise('report-lock-shared') unless $state->{exclusive};
     for my $entry (@$entries) {
         my $parent   = Test::Mutation::Tree::parent( $entry->{path} );

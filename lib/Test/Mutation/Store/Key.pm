@@ -218,6 +218,7 @@ sub _directory_files ( $directory, $relative, $reports, $skip ) {
     require Test::Mutation::Try;
     my $read = Test::Mutation::Try::attempt(
         sub {
+            Test::Mutation::Report::Publication::validate_reader( $lock, $directory, $directory ) if $reports;
             opendir my $dir, $directory
               or Test::Mutation::Error::raise( 'directory-unopenable', path => $directory, reason => "$!" );
             my @names = sort grep { $_ ne q{.} && $_ ne q{..} } readdir $dir;
@@ -234,6 +235,7 @@ sub _directory_files ( $directory, $relative, $reports, $skip ) {
                       _report_file( "$directory/$name", $name, $expected, $reports->{outputs_only} );
                 }
             }
+            Test::Mutation::Report::Publication::validate_reader( $lock, $directory, $directory );
             return [ \@names, \%observed ];
         }
     );

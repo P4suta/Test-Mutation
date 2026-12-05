@@ -16,7 +16,7 @@ my $result    = Samples::result( statuses => ['Killed'] );
 write_file( $path, Test::Mutation::Report::Json::render( $result, high => 80, low => 60 ) );
 
 my $lock = File::Temp->new();
-my @request;
+my ( @request, @validation );
 no warnings 'redefine';
 local *Test::Mutation::Report::Publication::release_lock = sub ( $held, $display ) {
     close $held or Test::Mutation::Error::raise( 'file-unclosable', path => $display, reason => "$!" );
@@ -26,10 +26,16 @@ local *Test::Mutation::Report::Publication::directory_lock = sub (@arguments) {
     @request = @arguments;
     return { outcome => 'Acquired', lock => $lock };
 };
+local *Test::Mutation::Report::Publication::validate_reader = sub (@arguments) {
+    push @validation, \@arguments;
+    return 1;
+};
 
 my $read = Test::Mutation::CLI->can('_read_report')->( $path, $directory );
 is $read->entries->[0]{status}, 'Killed',              'the merge reader returns the parsed report';
 is \@request,     [ $directory, LOCK_SH, $directory ], 'the merge reader holds a shared parent-directory lock';
+is \@validation, [ [ $lock, $directory, $directory ], [ $lock, $directory, $directory ] ],
+  'the merge reader validates its directory generation before and after inspection';
 is fileno($lock), undef,                               'the merge reader explicitly releases its directory lock';
 
 {
