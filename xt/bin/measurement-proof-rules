@@ -128,16 +128,22 @@ for my $case (
         '$events->can_read($CHILD_OBSERVATION_INTERVAL)',
         '$events->can_read(); $events->can_read($CHILD_OBSERVATION_INTERVAL)'
     ],
-    [ ReservedPid     => 'Types',      'IntRange [ 2,',                     'IntRange [ 1,' ],
-    [ ForeignGroup    => 'Pool/Posix', 'getpgrp(0) == $pid',                'getpgrp(0) != $pid' ],
-    [ ForeignSession  => 'Pool/Posix', '$session == $$',                    '$session != $$' ],
-    [ DifferentChild  => 'Pool/Linux', 'return 1 if $reported == $pid',     'return 1 if $reported != $pid' ],
-    [ FailedChildWait => 'Pool/Posix', q{kill 'KILL', $pid if !$waited},    q{kill 'KILL', $pid if $waited <= 0} ],
-    [ FailedDrain => 'Pool/Linux', 'return 0 if $error == Errno::ECHILD()', 'return 0 if $error != Errno::ECHILD()' ],
-    [ CallerPid   => 'Pool/Posix', '_send( $supervisor->{channel}, $request );', q{kill 'TERM', $supervisor->{pid};} ],
+    [ ReservedPid => 'Types', 'IntRange [ 2,', 'IntRange [ 1,' ],
     [
-        CollectedPid => 'Pool/Posix',
-        'if ( length($reply) != $REPLY_SIZE )', q{kill 'KILL', $pid; if ( length($reply) != $REPLY_SIZE )}
+        ForeignGroup => 'Pool/Posix',
+        'return 0 unless $group == $pid;', 'return 0 unless $group != $pid;'
+    ],
+    [ ForeignSession => 'Pool/Posix', '$session == $$',                '$session != $$' ],
+    [ DifferentChild => 'Pool/Linux', 'return 1 if $reported == $pid', 'return 1 if $reported != $pid' ],
+    [
+        FailedChildWait => 'Pool/Posix',
+        q{return _signal_descendant( $pid, $clock, $until ) unless $waited},
+        q{return _signal_descendant( $pid, $clock, $until ) if $waited}
+    ],
+    [
+        FailedDrain => 'Pool/Linux',
+        q{return { kind => 'empty' } if $error == Errno::ECHILD()},
+        q{return { kind => 'empty' } if $error != Errno::ECHILD()}
     ],
   )
 {
@@ -196,8 +202,12 @@ for my $case (
         InterruptedCompletion => 'Runner',
         'return $observations if $run->{interrupted};', 'return $observations if 0;'
     ],
-    [ DuplicateObservationAccepted => 'Runner', '$valid = 0 if $seen{$id}++;', '$seen{$id}++;' ],
-    [ PartialAgreement             => 'Runner', '$valid && !keys %remaining',  '$valid || !keys %remaining' ],
+    [
+        DuplicateObservationAccepted => 'Runner',
+        'if ( exists $seen{$id} ) { $valid = 0 }',
+        'if ( exists $seen{$id} ) { next }'
+    ],
+    [ PartialAgreement => 'Runner', '$valid && !keys %remaining', '$valid || !keys %remaining' ],
     [
         DelayedPartialMismatch => 'Runner',
         'if ( defined $changed_id ) {', 'if ( defined $changed_id && $outcome->{complete} ) {'
@@ -667,8 +677,8 @@ for my $case (
     ],
     [
         DroppedObservationOwnerBeforeRelease => 'Pool/Windows',
-        "    Test::Mutation::Witness::release_native_handle(\$owner) if \$owner;\n    delete \$self->{observations}{\$address};",
-        "    delete \$self->{observations}{\$address};\n    Test::Mutation::Witness::release_native_handle(\$owner) if \$owner;"
+        "        Test::Mutation::Witness::release_native_handle(\$owner);\n        delete \$self->{observations}{\$address};",
+        "        delete \$self->{observations}{\$address};\n        Test::Mutation::Witness::release_native_handle(\$owner);"
     ],
     [
         ObservationStateChangedBeforeRelease => 'Pool',

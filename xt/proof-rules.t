@@ -201,8 +201,8 @@ subtest 'an unfinished job keeps its admission slot until publication' => sub {
             'publishing a job before its follow-up runs'
         ],
         [
-            'return 0 if $cache && !_save_observation',
-            'delete $unfinished->{$id}; return 0 if $cache && !_save_observation',
+            'my $durable = !$cache || _save_observation',
+            'delete $unfinished->{$id}; my $durable = !$cache || _save_observation',
             'releasing a slot before its checkpoint can be saved'
         ],
       )
@@ -247,8 +247,8 @@ subtest 'the source check follows the supervisor and its direct child' => sub {
     $changed{Types} =~ s/IntRange \[ 2,/IntRange [ 1,/ or die 'missing child identifier range';
     like ProofRules::lean( \%changed ), qr/1 ≤ pid ∧ pid ≤ limit/, 'a wider identifier range reaches Lean';
     for my $case (
-        [ 'getpgrp(0) == $pid', 'getpgrp(0) != $pid', qr/group ≠ pid/ ],
-        [ '$session == $$',     '$session != $$',     qr/session ≠ pid/ ],
+        [ 'return 0 unless $group == $pid;', 'return 0 unless $group != $pid;', qr/group ≠ pid/ ],
+        [ '$session == $$',                  '$session != $$',                  qr/session ≠ pid/ ],
       )
     {
         my ( $from, $to, $model ) = @$case;
@@ -257,15 +257,17 @@ subtest 'the source check follows the supervisor and its direct child' => sub {
         like ProofRules::lean( \%variant ), $model, 'the operating-system identity check supplies the proof input';
     }
     for my $case (
-        [ q{PosixChildPid->assert_return($$)},     q{PosixChildPid->assert_return(getppid)} ],
-        [ q{kill $signal, -$pid},                  q{kill $signal, $pid} ],
-        [ q{PosixChildPid->assert_return($child)}, q{PosixChildPid->assert_return($$)} ],
-        [ q{if $waited;},                          q{if $waited < 0;} ],
+        [ '_signal_portable',         q{kill $signal, -$pid},                  q{kill $signal, $pid} ],
+        [ '_custodian',               q{PosixChildPid->assert_return($child)}, q{PosixChildPid->assert_return($$)} ],
+        [ '_stop_session_supervisor', q{if $waited;},                          q{if $waited < 0;} ],
+        [ 'start',                    q@if ($pid) {@,                          q@if (!$pid) {@ ],
       )
     {
-        my ( $from, $to ) = @$case;
-        my %variant = %source;
-        $variant{'Pool/Posix'} =~ s/\Q$from\E/$to/ or die "missing supervisor operation: $from";
+        my ( $subroutine, $from, $to ) = @$case;
+        my %variant = (
+            %source,
+            'Pool/Posix' => ProofRules::replace_in_perl_subroutine( $source{'Pool/Posix'}, $subroutine, $from, $to )
+        );
         ok dies { ProofRules::lean( \%variant ) },
           'changing the origin or lifetime of a signal target rejects the source';
     }
@@ -323,10 +325,13 @@ PERL
     chomp $block;
     my $restore = 'POSIX::_exit(127) unless defined POSIX::sigprocmask( POSIX::SIG_SETMASK(), $previous );';
     for my $case (
-        [ $block,   'my $child = fork;',                                'after',  'blocking after the fork' ],
-        [ $restore, 'POSIX::_exit(127) if $linux && !setpgrp( 0, 0 );', 'before', 'unblocking before group setup' ],
-        [ $restore, q!local $SIG{TERM} = 'DEFAULT';!,                   'before', 'unblocking before the disposition' ],
-        [ $restore, '$command->();', 'after', 'unblocking after the command starts' ],
+        [ $block, 'my $child = fork;', 'after', 'blocking after the fork' ],
+        [
+            $restore, q{POSIX::_exit(127) unless defined $permission && $permission eq 'S';},
+            'before', 'unblocking before start permission'
+        ],
+        [ $restore, q!local $SIG{TERM} = 'DEFAULT';!, 'before', 'unblocking before the disposition' ],
+        [ $restore, '$command->();',                  'after',  'unblocking after the command starts' ],
       )
     {
         my ( $moved, $anchor, $where, $label ) = @$case;
@@ -366,12 +371,17 @@ subtest 'new process operations in the driver must have a source-bound rule' => 
 subtest 'Linux child identity and final wait state supply the proof input' => sub {
     ok exists $source{'Pool/Linux'}, 'the syscall adapter is included';
     for my $case (
-        [ 'Pool/Posix', q{kill 'KILL', $pid if !$waited}, q{kill 'KILL', $pid if $waited <= 0}, qr/waited ≤ 0/ ],
-        [ 'Pool/Linux', 'return 1 if $reported == $pid',  'return 1 if $reported != $pid',      qr/reported ≠ pid/ ],
+        [
+            'Pool/Posix',
+            q{return _signal_descendant( $pid, $clock, $until ) unless $waited},
+            q{return _signal_descendant( $pid, $clock, $until ) if $waited},
+            qr/waited ≠ 0/
+        ],
+        [ 'Pool/Linux', 'return 1 if $reported == $pid', 'return 1 if $reported != $pid', qr/reported ≠ pid/ ],
         [
             'Pool/Linux',
-            'return 0 if $error == Errno::ECHILD()',
-            'return 0 if $error != Errno::ECHILD()',
+            q{return { kind => 'empty' } if $error == Errno::ECHILD()},
+            q{return { kind => 'empty' } if $error != Errno::ECHILD()},
             qr/error ≠ noChild/
         ],
       )
@@ -382,23 +392,18 @@ subtest 'Linux child identity and final wait state supply the proof input' => su
         like ProofRules::lean( \%changed ), $rule, 'changing the observed kernel fact changes the formal rule';
     }
     for my $case (
-        [ 'Pool/Linux', '0x01000000 | 4 | 1',                '4 | 1' ],
-        [ 'Pool/Linux', '_waitid( 1, $pid )',                '_waitid( 0, 0 )' ],
-        [ 'Pool/Linux', 'my $calls = _calls();',             'return 1; my $calls = _calls();' ],
-        [ 'Pool/Linux', 'my $info = "\0" x 128;',            'return (0, 0); my $info = "\0" x 128;' ],
-        [ 'Pool/Posix', q{kill 'KILL', $pid if !$waited},    q{$pid = $other; kill 'KILL', $pid if !$waited} ],
+        [ 'Pool/Linux', '0x01000000 | 4 | 1',                    '4 | 1' ],
+        [ 'Pool/Linux', '_waitid( 1, $pid )',                    '_waitid( 0, 0 )' ],
+        [ 'Pool/Linux', 'my $calls = _calls();',                 'return 1; my $calls = _calls();' ],
+        [ 'Pool/Linux', 'my $info = "\0" x 128;',                'return (0, 0); my $info = "\0" x 128;' ],
+        [ 'Pool/Posix', q{my $signaled     = kill 'KILL', $pid}, q{$pid = $other; my $signaled = kill 'KILL', $pid} ],
         [ 'Pool/Posix', q{_signal_command( $pid, 'KILL' );}, q{_wait( $pid, 0 ); _signal_command( $pid, 'KILL' );} ],
-        [ 'Pool/Posix', 'my $pid = fork;',                   'Test::Mutation::Pool::Linux::adopt(); my $pid = fork;' ],
-        [ 'Pool/Posix', 'local $SIG{CHLD} = sub { syswrite $woken, q{.}; return };', q{local $SIG{CHLD} = 'IGNORE';} ],
+        [ 'Pool/Posix', 'my $child = fork;',     'Test::Mutation::Pool::Linux::adopt(); my $child = fork;' ],
+        [ 'Pool/Posix', 'POSIX::SA_NOCLDSTOP()', '0' ],
         [
             'Pool/Posix',
-            'while ( Test::Mutation::Pool::Linux::has_children() )',
-            'while ( Test::Mutation::Pool::Linux::children()->@* )'
-        ],
-        [
-            'Pool/Posix',
-            'my $outcome = Test::Mutation::Try::with_cleanup(',
-            'return _reply( $channel, 1, 0, 0 ); my $outcome = Test::Mutation::Try::with_cleanup('
+            'my $completed = Test::Mutation::Try::with_cleanup(',
+            'return _reply( $channel, 1, 0, 0 ); my $completed = Test::Mutation::Try::with_cleanup('
         ],
       )
     {
@@ -411,12 +416,15 @@ subtest 'Linux child identity and final wait state supply the proof input' => su
 
 subtest 'the host cannot enter the signal path through a private helper' => sub {
     for my $operation (
-        q{_signal_group('TERM')},                       q{_force($supervisor->{pid})},
-        q{_signal_command($supervisor->{pid}, 'TERM')}, q{_reap_adopted()}
+        q{_stop_session_supervisor($supervisor->{pid})},
+        q{_force($supervisor->{pid}, 0)},
+        q{_signal_command($supervisor->{pid}, 'TERM')},
+        q{_signal_portable($supervisor->{pid}, 'TERM')},
+        q{_reap_adopted()}
       )
     {
         my %changed = %source;
-        $changed{'Pool/Posix'} =~ s/my \$reply = q\{\};/$operation; my \$reply = q{};/
+        $changed{'Pool/Posix'} =~ s/my \( \$received, \$reaped \);/my ( \$received, \$reaped ); $operation;/
           or die 'missing controller receive';
         like dies { ProofRules::lean( \%changed ) }, qr/supervisor call path/,
           'a private termination helper requires the dedicated supervisor';
@@ -439,8 +447,8 @@ subtest 'validated identifiers reach their operating-system call unchanged' => s
 subtest 'a command cannot unwind into its supervisor cleanup' => sub {
     my $original = Test::Mutation::Source::read_bytes('lib/Test/Mutation/Try.pm');
     for my $case (
-        [ 'if $$ == $owner',                    'if $$ != $owner' ],
-        [ q{attempt( $code, 'interruption' );}, q{attempt( $code, 'interruption' ); $owner = $$;} ],
+        [ 'if $$ == $owner',                     'if $$ != $owner' ],
+        [ q{_outcome( $code, 'interruption' );}, q{_outcome( $code, 'interruption' ); $owner = $$;} ],
       )
     {
         my ( $before, $after ) = @$case;
@@ -2125,8 +2133,8 @@ subtest 'Windows observation leases bind source lifetime and handle identity' =>
         ],
         [
             DroppedObservationOwnerBeforeRelease => 'Pool/Windows',
-            "    Test::Mutation::Witness::release_native_handle(\$owner) if \$owner;\n    delete \$self->{observations}{\$address};",
-            "    delete \$self->{observations}{\$address};\n    Test::Mutation::Witness::release_native_handle(\$owner) if \$owner;",
+            "        Test::Mutation::Witness::release_native_handle(\$owner);\n        delete \$self->{observations}{\$address};",
+            "        delete \$self->{observations}{\$address};\n        Test::Mutation::Witness::release_native_handle(\$owner);",
             'observationReleasePrecedesOwnerDrop'
         ],
         [
@@ -2248,8 +2256,12 @@ subtest 'cache verification supplies source-bound proof rules' => sub {
             interruptionPrecedesCompletion => 'Runner',
             'return $observations if $run->{interrupted};', 'return $observations if 0;'
         ],
-        [ observationSetValidated => 'Runner', '$valid = 0 if $seen{$id}++;', '$seen{$id}++;' ],
-        [ completeSampleRequired  => 'Runner', '$valid && !keys %remaining',  '$valid || !keys %remaining' ],
+        [
+            observationSetValidated => 'Runner',
+            'if ( exists $seen{$id} ) { $valid = 0 }',
+            'if ( exists $seen{$id} ) { next }'
+        ],
+        [ completeSampleRequired => 'Runner', '$valid && !keys %remaining', '$valid || !keys %remaining' ],
         [
             mismatchDominatesMalformed => 'Runner',
             'if ( defined $changed_id ) {', 'if ( defined $changed_id && $outcome->{complete} ) {'
