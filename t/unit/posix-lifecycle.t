@@ -79,7 +79,7 @@ my %legal = map { $_ => 1 } qw(
 for my $phase (@phase) {
     for my $event (@event) {
         my $state = { $initial->%*, phase => $phase };
-        $state->{custody}          = 1 if $phase ne 'partitioning';
+        $state->{custody}          = $event eq 'cleanup-unavailable' ? 0 : 1 if $phase ne 'partitioning';
         $state->{direct_reaped}    = 1 if $phase =~ /\A(?:cleaning|terminal|closed)\z/;
         $state->{terminal_replies} = 1 if $phase =~ /\A(?:terminal|closed)\z/;
         my %fact = $event eq 'partitioned' ? ( custody => 1 ) : ();
