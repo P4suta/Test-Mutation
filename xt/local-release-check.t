@@ -171,10 +171,10 @@ isnt $dirty->[0], 0,   'a dirty checkout is refused before testing';
 is $dirty->[1],   q{}, 'a dirty checkout starts no gate and changes no status';
 subtest 'a memory event invalidates a successful self measurement' => sub {
     my $dockerfile = Test::Mutation::Source::read_bytes('xt/realworld/Dockerfile');
-    like $dockerfile, qr{sh xt/bin/run-with-memory-check .*perl xt/bin/confirm-self-measurement},
+    like $dockerfile, qr{perl xt/bin/run-with-memory-check .*perl xt/bin/confirm-self-measurement},
       'the container checks memory events around the measurement';
     like $dockerfile,
-      qr{sh xt/bin/run-with-memory-check .*prlimit --as=1073741824:1073741824 -- perl xt/bin/confirm-self-measurement},
+      qr{perl xt/bin/run-with-memory-check .*prlimit --as=1073741824:1073741824 -- perl xt/bin/confirm-self-measurement},
       'each measurement process inherits an address-space limit below the container boundary';
     like $dockerfile, qr{if \[ .*?\$memory_checked.*? = checked \] && \[ -f mutation-report/mutation.json \]},
       'only a memory check can authorize the container to return a report';
@@ -184,7 +184,7 @@ subtest 'a memory event invalidates a successful self measurement' => sub {
         write_file( $counters, $before );
         my $command = 'printf "%s" "$2" > "$1"; printf "checked\\n"; exit "$3"';
         return run_in_project( 'sh', '-c', 'log=$1; shift; "$@" > "$log"',
-            'fixture', $log, 'sh', $guard, $counters, 'sh', '-c', $command, 'child', $counters, $after, $status );
+            'fixture', $log, $^X, $guard, $counters, 'sh', '-c', $command, 'child', $counters, $after, $status );
     };
     my $normal = "oom 0\noom_kill 0\nmax 0\n";
     is $run->( $normal, "max 2\noom 0\noom_kill 0\n", 0 ), [ 0, "checked\n" ],
@@ -203,7 +203,7 @@ subtest 'a memory event invalidates a successful self measurement' => sub {
     my $command = 'printf "%s" "$2" > "$1"; sleep 3; printf done > "$3"';
     my $started = Time::HiRes::time();
     my $aborted = run_in_project( 'sh', '-c', 'log=$1; shift; "$@" > "$log"',
-        'fixture', $log, 'sh', $guard, $counters, 'sh', '-c', $command, 'child', $counters,
+        'fixture', $log, $^X, $guard, $counters, 'sh', '-c', $command, 'child', $counters,
         "oom 1\noom_kill 0\nmax 0\n", $completed );
     my $elapsed = Time::HiRes::time() - $started;
     is $aborted->[0], 1, 'a memory event fails a running measurement';

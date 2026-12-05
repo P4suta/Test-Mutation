@@ -48,7 +48,7 @@ ENTRYPOINT ["sh", "-ec", "\
     status=0; \
     events=/sys/fs/cgroup/memory.events; \
     if [ ! -r \"$events\" ]; then events=/sys/fs/cgroup/memory/memory.oom_control; fi; \
-    memory_checked=$(sh xt/bin/run-with-memory-check \"$events\" prlimit --as=1073741824:1073741824 -- perl xt/bin/confirm-self-measurement \"$@\") || status=$?; \
+    memory_checked=$(perl xt/bin/run-with-memory-check \"$events\" prlimit --as=1073741824:1073741824 -- perl xt/bin/confirm-self-measurement \"$@\") || status=$?; \
     if [ \"$memory_checked\" = checked ] && [ -f mutation-report/mutation.json ] && [ ! -L mutation-report/mutation.json ]; then \
         cat mutation-report/mutation.json; \
     fi; \
