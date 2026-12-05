@@ -261,11 +261,8 @@ write_report_compiler_rules(
         "sub new (\$class) { return bless {}, \$class }\n\nsub CLONE_SKIP (\$self) { return 1 }"
     )
 );
-my $unchecked_publication_lock = ProofRules::replace_in_perl_subroutine(
-    $publication_source, '_state',
-    q{unless $state;},
-    q{unless 0;}
-);
+my $unchecked_publication_lock =
+  ProofRules::replace_in_perl_subroutine( $publication_source, '_state', q{unless $state;}, q{unless 0;} );
 $unchecked_publication_lock =
   ProofRules::replace_in_perl_subroutine( $unchecked_publication_lock, '_live_state',
     '$state->{active} && _handle_live( $state->{handle} )',
