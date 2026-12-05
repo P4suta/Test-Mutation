@@ -48,6 +48,20 @@ subtest 'Windows product freshness is total over availability and time order' =>
     }
 };
 
+subtest 'the active Perl platform selects the filesystem clock' => sub {
+    my $root    = directory();
+    my $product = write_file( "$root/product", 'built' );
+    my $source  = write_file( "$root/source",  'input' );
+    stamp( $product, 2000 );
+    stamp( $source,  1000 );
+    my %windows = ( $product => windows_snapshot(10), $source => windows_snapshot(20) );
+    no warnings 'redefine';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+    local *Test::Mutation::Windows::FileTime::snapshot = sub ($path) { return $windows{$path} };
+    local $^O                                          = 'MSWin32';
+    is Test::Mutation::Build->can('_is_current')->( $product, $source ), 0,
+      'the Windows clock overrides the contradictory POSIX timestamps';
+};
+
 subtest 'a platform-specific XS input requires a build only on its platform' => sub {
     my $root = directory();
     write_file( "$root/Makefile.PL", '1;' );
