@@ -113,7 +113,34 @@ subtest 'finishing a supervisor retries EINTR and preserves other wait results' 
         }
         is \@requests, [ [ wait => 42, POSIX::WNOHANG() ], [ wait => 42, POSIX::WNOHANG() ] ],
           'only the interrupted exact poll was retried';
+        is [ grep { $_->[0] eq 'signal' } @requests ], [],
+          'lost supervisor custody cannot signal a numeric process identifier';
     }
+};
+
+subtest 'an inherited SIGCHLD reaper is rejected before command custody' => sub {
+    posix_channels() or return;
+    local $kernel{fork} = 52;
+    my $started = 0;
+    no warnings 'redefine';
+    local *POSIX::sigaction = sub ( $signal, $action, $previous = undef ) {
+        if ($previous) {
+            $previous->handler( sub { waitpid -1, POSIX::WNOHANG() } );
+            $previous->mask( POSIX::SigSet->new );
+            $previous->flags(0);
+        }
+        return 0;
+    };
+    local *Test::Mutation::Pool::Posix::_supervise_command = sub {    ## no critic (Variables::ProtectPrivateVars)
+        $started++;
+        return [ 1, 0, 0 ];
+    };
+    @requests = ();
+
+    is Test::Mutation::Pool::Posix->can('_supervise')->( undef, sub { return }, [], 0 ),
+      [ 0, 0, Errno::EBUSY() ], 'the supervisor refuses a competing child reaper';
+    is $started, 0, 'the command was not forked without exclusive wait custody';
+    is [ grep { $_->[0] eq 'signal' } @requests ], [], 'the rejected custody sent no numeric signal';
 };
 
 subtest 'a false controller readiness cannot block child observation' => sub {
