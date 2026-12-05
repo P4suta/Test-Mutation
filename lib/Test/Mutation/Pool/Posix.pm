@@ -368,7 +368,12 @@ sub _reap_adopted ( $clock = Test::Mutation::Clock->new, $pause = sub ($seconds)
             my ( $waited, $value ) = _wait( $pid, POSIX::WNOHANG() );
             next if $waited == $pid;
             if ( !$waited ) {
-                kill 'KILL', $pid;
+                my $signaled     = kill 'KILL', $pid;
+                my $signal_error = 0 + $!;
+                if ( !$signaled && $signal_error != Errno::ESRCH() ) {
+                    local $! = $signal_error;
+                    return Test::Mutation::Error::raise( 'process-wait-failed', reason => "$!" );
+                }
                 next;
             }
             if ( $waited < 0 ) {
