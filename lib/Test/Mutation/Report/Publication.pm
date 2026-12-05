@@ -60,18 +60,32 @@ sub _rename ( $source, $target, $name ) {
     return 1;
 }
 
+sub _remove_installed ($entry) {
+    unlink $entry->{path}
+      or Test::Mutation::Error::raise( 'file-unremovable', path => $entry->{name}, reason => "$!" );
+    return 1;
+}
+
 sub _rollback ( $entries, $backups ) {
     my @errors;
+    my %blocked;
     for my $entry ( reverse @$entries ) {
         next unless $entry->{installed};
         my $attempt =
           Test::Mutation::Try::attempt( sub { return _rename( $entry->{path}, $entry->{stage}, $entry->{name} ) } );
-        push @errors, $attempt->{error} if exists $attempt->{error};
+        $blocked{ $entry->{path} } = $entry if exists $attempt->{error};
     }
     for my $backup ( reverse @$backups ) {
         next unless $backup->{moved};
+        my $blocked = delete $blocked{ $backup->{target} };
+        Test::Mutation::Try::attempt( sub { return _remove_installed($blocked) } ) if $blocked;
         my $attempt =
           Test::Mutation::Try::attempt( sub { return _rename( $backup->{path}, $backup->{target}, $backup->{name} ) } );
+        push @errors, $attempt->{error} if exists $attempt->{error};
+    }
+    for my $entry ( reverse @$entries ) {
+        next unless delete $blocked{ $entry->{path} };
+        my $attempt = Test::Mutation::Try::attempt( sub { return _remove_installed($entry) } );
         push @errors, $attempt->{error} if exists $attempt->{error};
     }
     die $errors[0] if @errors;    ## no critic (ErrorHandling::RequireCarping)
