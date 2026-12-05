@@ -18,4 +18,14 @@ for my $case (
     local @File::Spec::ISA = ($flavor);
     is Test::Mutation::CompilerInputs::_absolute($path), $expected, "the compiler resolves $path";    ## no critic (Subroutines::ProtectPrivateSubs)
 }
+
+my $loader      = sub { return };
+my @directories = ( 'relative/lib', '/absolute/lib' );
+for my $entries ( [ $loader, @directories ], [ ( reverse @directories ), $loader ] ) {
+    ## no critic (Subroutines::ProtectPrivateSubs)
+    my $observed = Test::Mutation::CompilerInputs::_directories(@$entries);
+    my @expected = map { Test::Mutation::CompilerInputs::_absolute($_) } @directories;
+    is_deeply [ sort keys %$observed ], [ sort @expected ], 'a loader position cannot hide later include directories';
+    ## use critic
+}
 done_testing;
