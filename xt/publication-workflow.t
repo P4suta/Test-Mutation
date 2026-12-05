@@ -109,8 +109,12 @@ subtest 'publication rejects a mismatched source or distribution artifact' => su
 
 subtest 'only a newly reserved submission can send the Perl archive' => sub {
     is [ map { $_->{id} } grep { exists $_->{id} } @steps ],
-      [qw(candidate stage credential preflight claim begin submit reconcile finish)],
+      [qw(candidate stage recover credential preflight claim begin submit reconcile finish)],
       'verify, reserve and durably mark the archive before submission';
+    is $steps{recover}{if}, q{steps.stage.outputs.action == 'recover'},
+      'a durable provider outcome resumes cleanup before another attempt';
+    like $steps{recover}{run}, qr/draft retry-rejected/,
+      'recovery removes an outcome marker idempotently';
     is $steps{credential}{if}, q{steps.stage.outputs.action != 'reconcile'},
       'a claim without a submission attempt may recover its credential';
     is $steps{preflight}{if}, $steps{credential}{if}, 'a first submission checks the credential';
@@ -146,13 +150,14 @@ subtest 'submission outcomes follow recoverable transitions' => sub {
         is $output, "outcome=$case->[1]\n", "submission status $case->[0] records $case->[1]";
         is $calls,  q{},                    "submission status $case->[0] keeps the attempt marker";
     }
-    for my $pause_status ( 4, 6 ) {
-        my ( $status, $output, $calls ) = submit_with_status($pause_status);
-        is $status, $pause_status,      "submission status $pause_status fails the publication";
-        is $output, q{},                "submission status $pause_status cannot enter reconciliation";
-        is $calls,  "retry-rejected\n", "submission status $pause_status releases the attempt marker";
+    for my $case ( [ 1 => 'not-submitted' ], [ 4 => 'rejected' ], [ 6 => 'not-submitted' ] ) {
+        my ( $status, $output, $calls ) = submit_with_status( $case->[0] );
+        is $status, $case->[0], "submission status $case->[0] fails the publication";
+        is $output, q{}, "submission status $case->[0] cannot enter reconciliation";
+        is $calls, "retry-rejected $case->[1]\n",
+          "submission status $case->[0] records $case->[1] before cleanup";
     }
 };
 
-Gate::checked( 'publication steps', scalar keys %steps, at_least => 8 );
+Gate::checked( 'publication steps', scalar keys %steps, at_least => 10 );
 done_testing;
