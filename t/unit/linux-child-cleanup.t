@@ -52,7 +52,7 @@ my ( $listed, $exhausted ) = ( 0, 0 );
         return 0;
     };
     my $cleanup = Test::Mutation::Pool::Posix->can('_reap_adopted');
-    is dies { $cleanup->() }, undef, 'a later unavailable observation preserves confirmed completion';
+    is $cleanup->(), { kind => 'drained' }, 'a later unavailable observation preserves confirmed completion';
 }
 ok $reaped,    'an empty procfs listing cannot release a child that still needs collection';
 ok $exhausted, 'the supervisor confirmed that the kernel had no children before returning';
@@ -64,7 +64,7 @@ subtest 'an adopted child remains under exact wait custody' => sub {
     local *Test::Mutation::Pool::Linux::children     = sub { return [$pid] };                     ## no critic (Variables::ProtectPrivateVars)
     local *Test::Mutation::Pool::Posix::_wait        = sub { return ( -1, Errno::ECHILD() ) };    ## no critic (Variables::ProtectPrivateVars)
 
-    is dies { Test::Mutation::Pool::Posix->can('_reap_adopted')->() }, object { call id => 'process-wait-failed' },
+    is Test::Mutation::Pool::Posix->can('_reap_adopted')->(), { kind => 'failed', error => Errno::ECHILD() },
       'ECHILD cannot confirm custody of a listed child';
 };
 
@@ -81,7 +81,7 @@ subtest 'an adopted child signal failure preserves the operating system reason' 
         return 0;
     };
 
-    is dies { Test::Mutation::Pool::Posix->can('_reap_adopted')->() }, object { call id => 'process-wait-failed' },
+    is Test::Mutation::Pool::Posix->can('_reap_adopted')->(), { kind => 'failed', error => Errno::EPERM() },
       'a denied signal cannot be reported as completed cleanup';
     is \@signals, [ [ 'KILL', $pid ] ], 'the signal addressed the listed child exactly once';
 };
@@ -93,9 +93,8 @@ subtest 'adopted child cleanup has one monotonic retry budget' => sub {
     local *Test::Mutation::Pool::Linux::has_children = sub { return 1 };     ## no critic (Variables::ProtectPrivateVars)
     local *Test::Mutation::Pool::Linux::children     = sub { return [] };    ## no critic (Variables::ProtectPrivateVars)
 
-    is dies {
-        Test::Mutation::Pool::Posix->can('_reap_adopted')->( $clock, sub { $sleeps++; return } )
-    }, object { call id => 'process-wait-failed' }, 'a child table that never drains reaches the typed deadline';
+    is Test::Mutation::Pool::Posix->can('_reap_adopted')->( $clock, sub { $sleeps++; return } ),
+      { kind => 'failed', error => Errno::ETIMEDOUT() }, 'a child table that never drains reaches the typed deadline';
     is $sleeps, 1, 'the shared deadline bounds every empty snapshot retry';
 };
 
@@ -113,6 +112,22 @@ subtest 'a descendant cleanup errno crosses the supervisor boundary' => sub {
     is $error, object { call id => 'process-wait-failed'; call message => match qr/\Q$reason\E/ },
       'the driver receives the typed cleanup reason from one terminal reply';
     is waitpid( $process->{pid}, POSIX::WNOHANG() ), -1, 'the failed cleanup left no supervisor child';
+};
+
+subtest 'a descendant cleanup errno does not replace the primary failure' => sub {
+    no warnings 'redefine';
+    local *Test::Mutation::Pool::Linux::adopt        = sub { return 1 };                           ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Posix::_supervise   = sub { return [ 0, 0, Errno::ENOENT() ] };  ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Posix::_reap_adopted = sub {                                    ## no critic (Variables::ProtectPrivateVars)
+        return { kind => 'failed', error => Errno::EPERM() };
+    };
+    my $process = Test::Mutation::Pool::Posix::start( sub { POSIX::_exit(0) }, [] );
+    my $error   = dies { Test::Mutation::Pool::Posix::finish($process) };
+    my $reason  = do { local $! = Errno::ENOENT(); "$!" };
+
+    is $error, object { call id => 'process-unstartable'; call message => match qr/\Q$reason\E/ },
+      'the driver receives the primary failure from one terminal reply';
+    is waitpid( $process->{pid}, POSIX::WNOHANG() ), -1, 'the primary failure left no supervisor child';
 };
 
 done_testing;
