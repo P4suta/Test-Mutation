@@ -261,6 +261,43 @@ subtest 'a failed native launch releases its observation owner' => sub {
     ok !defined $weak, 'a launch without a native job leaves no observation owner';
 };
 
+subtest 'each observation owner is released exactly once' => sub {
+    my ( @owners, @released );
+    no warnings qw(once redefine);    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+    local *Test::Mutation::Witness::native_handle = sub ($directory) {
+        my $owner = bless { directory => $directory }, 'WindowsEvents::RecordedObservationOwner';
+        push @owners, $owner;
+        return ( $owner, 46 + @owners );
+    };
+    local *Test::Mutation::Witness::release_native_handle = sub ($owner) {
+        push @released, $owner;
+        return;
+    };
+    my $completed = job( 0, 0, [ [undef] ], [ [undef] ] );
+    my $launch    = sub ($directory) {
+        my $source = task( observation => { directory => $directory, descriptor => 5 } );
+        return { $source->%{qw(command cwd env observation)} };
+    };
+    my $result = exercise(
+        sub ($clock) {
+            my $selector = Test::Mutation::Pool::Windows::selector();
+            my ( $process, $code ) = $selector->spawn( $launch->('C:\\work\\tmp\\completed') )->@*;
+            is $code, 21, 'the successful launch returns its native code';
+            $selector->release_observation($process);
+            $selector->release_observation($process);
+
+            my ( $missing, $failure ) = $selector->spawn( $launch->('C:\\work\\tmp\\failed') )->@*;
+            ok !defined $missing, 'the failed launch returns no process';
+            is $failure, 5, 'the failed launch returns its native error';
+            return $selector->{observations};
+        },
+        [ $completed, 21 ],
+        [ undef,      5 ]
+    );
+    is $result->{result}, {}, 'the selector retains no released owner';
+    is \@released, \@owners, 'successful and failed launches release their exact owner once';
+};
+
 subtest 'a deadline terminates only the active job' => sub {
     my $p    = job( 1, 5, [ [], [undef] ], [ [], [undef] ] );
     my $long = job( 0, 6, [ ["1..1\nok 1\n"], [undef] ], [ [undef] ] );
@@ -377,7 +414,7 @@ subtest 'a callback failure releases every remaining native job' => sub {
 };
 
 subtest 'a callback failure releases every observation owner' => sub {
-    my ( @owners, @weak );
+    my ( @owners, @released, @weak );
     no warnings qw(once redefine);    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
     local *Test::Mutation::Witness::native_handle = sub ($directory) {
         my $owner = bless {}, 'WindowsEvents::FailedCallbackObservationOwner';
@@ -386,7 +423,10 @@ subtest 'a callback failure releases every observation owner' => sub {
         Scalar::Util::weaken( $weak[-1] );
         return ( $owner, 47 + @owners );
     };
-    local *Test::Mutation::Witness::release_native_handle = sub ($owner) { return };
+    local *Test::Mutation::Witness::release_native_handle = sub ($owner) {
+        push @released, $owner;
+        return;
+    };
     my $ready = job( 0, 0, [ [undef] ], [ [undef] ] );
     my $busy  = job( 1, 8, [ [] ],      [ [] ] );
     like dies {
@@ -403,7 +443,8 @@ subtest 'a callback failure releases every observation owner' => sub {
             [ $busy,  20 ]
         );
     }, qr/callback failed/, 'the callback exception reaches the caller';
-    @owners = ();
+    is \@released, \@owners, 'exception cleanup releases every exact owner once';
+    @owners = @released = ();
     is [ grep { defined } @weak ], [], 'normal completion and exceptional cleanup release both observation owners';
 };
 
