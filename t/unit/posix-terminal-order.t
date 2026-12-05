@@ -23,8 +23,11 @@ for my $custody ( 0, 1 ) {
         return [ 1, 0, 0 ];
     };
     local *Test::Mutation::Pool::Posix::_signal_group = sub { push @event, 'late-cleanup'; return };    ## no critic (Variables::ProtectPrivateVars)
-    local *Test::Mutation::Pool::Posix::_reap_adopted = sub { push @event, 'cleanup';      return };    ## no critic (Variables::ProtectPrivateVars)
-    local *Test::Mutation::Pool::Posix::_reply        = sub ( $channel, $kind, @value ) {               ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Posix::_reap_adopted = sub {                                           ## no critic (Variables::ProtectPrivateVars)
+        push @event, 'cleanup';
+        return { kind => 'drained' };
+    };
+    local *Test::Mutation::Pool::Posix::_reply = sub ( $channel, $kind, @value ) {                      ## no critic (Variables::ProtectPrivateVars)
         push @event, $kind == 3 ? 'ready' : 'terminal';
         return $reply->( $channel, $kind, @value );
     };

@@ -115,24 +115,19 @@ sub request ( $supervisor, $request ) {
 }
 
 signature_for finish => (
-    positional => [
-        $SUPERVISOR,
-        HasMethods [qw(now wait_for)],
-        { default => sub { Test::Mutation::Clock->new } },
-    ],
-    returns => Dict [ status => Int, requested => Bool ],
+    positional => [ $SUPERVISOR, HasMethods [qw(now wait_for)], { default => sub { Test::Mutation::Clock->new } }, ],
+    returns    => Dict [ status => Int, requested => Bool ],
 );
 
 sub finish ( $supervisor, $clock ) {
-    my $pid = PosixChildPid->assert_return( $supervisor->{pid} );
+    my $pid   = PosixChildPid->assert_return( $supervisor->{pid} );
     my $until = $clock->now + $TERMINAL_SECONDS;
     my $received =
       Test::Mutation::Try::attempt( sub { return _terminal_frame( $supervisor->{channel}, $clock, $until ) },
         'interruption' );
-    my $reaped = Test::Mutation::Try::attempt(
-        sub { return _reap_supervisor( $pid, $supervisor->{channel}, $clock, $until ) },
-        'interruption'
-    );
+    my $reaped =
+      Test::Mutation::Try::attempt( sub { return _reap_supervisor( $pid, $supervisor->{channel}, $clock, $until ) },
+        'interruption' );
     die $reaped->{error}   if exists $reaped->{error};      ## no critic (ErrorHandling::RequireCarping)
     die $received->{error} if exists $received->{error};    ## no critic (ErrorHandling::RequireCarping)
     my $reply = $received->{value};
@@ -144,7 +139,7 @@ sub finish ( $supervisor, $clock ) {
 }
 
 sub _terminal_frame ( $channel, $clock = undef, $until = undef ) {
-    my $reply = q{};
+    my $reply  = q{};
     my $select = $clock ? IO::Select->new($channel) : undef;
     while ( length($reply) < $REPLY_SIZE ) {
         if ($clock) {
@@ -175,6 +170,7 @@ sub _reap_supervisor ( $pid, $channel = undef, $clock = undef, $until = undef ) 
         return _expire_supervisor($pid) if $remaining <= 0;
         $clock->wait_for( $select, $remaining );
     }
+    return;
 }
 
 sub _blocking_reap_supervisor ($pid) {
@@ -221,10 +217,16 @@ sub _serve ( $channel, $command, $streams, $linux = undef ) {
     return unless $running->{kind} eq 'transition' && $running->{action} eq 'start-command';
 
     if ($linux) {
+        my $cleanup;
         my $outcome = Test::Mutation::Try::with_cleanup(
             sub { return _supervise( $channel, $command, $streams, 1 ) },
-            sub { return _reap_adopted() },
+            sub {
+                $cleanup = _cleanup_adopted();
+                return;
+            },
         );
+        return _reply( $channel, 2, $outcome->[1], $cleanup->{error} )
+          if $outcome->[0] == 1 && $outcome->[2] == 0 && $cleanup->{kind} eq 'failed';
         return _reply( $channel, @$outcome );
     }
     my $outcome = _supervise( $channel, $command, $streams, 0 );
@@ -244,6 +246,7 @@ sub _supervise ( $channel, $command, $streams, $linux ) {
     local $SIG{TERM} = sub { return };
     my $child = fork;
     my $attempt;
+
     if ( !defined $child ) {
         $attempt = { value => [ 0, 0, 0 + $! ] };
     }
@@ -253,8 +256,7 @@ sub _supervise ( $channel, $command, $streams, $linux ) {
     else {
         $attempt = Test::Mutation::Try::attempt(
             sub { return _supervise_command( $child, $channel, $wake, $start, $release, $streams, $linux ) },
-            'interruption'
-        );
+            'interruption' );
     }
     defined POSIX::sigaction( POSIX::SIGCHLD(), $previous_child )
       or Test::Mutation::Error::raise( 'process-wait-failed', reason => "$!" );
@@ -297,8 +299,8 @@ sub _supervise_command ( $child, $channel, $wake, $start, $release, $streams, $l
     my $started = _start_command( $pid, $start, $release, $streams );
     return [ $started->{kind} eq 'start-error' ? 0 : 2, 0, $started->{error} ]
       unless $started->{kind} eq 'started';
-    my $attempt = Test::Mutation::Try::attempt( sub { return [ _drive( $channel, $wake, $pid, $linux ) ] },
-        'interruption' );
+    my $attempt =
+      Test::Mutation::Try::attempt( sub { return [ _drive( $channel, $wake, $pid, $linux ) ] }, 'interruption' );
     if ( exists $attempt->{error} ) {
         _force( $pid, $linux );
         return [ 2, 0, Errno::EIO() ];
@@ -449,24 +451,30 @@ sub _reap_adopted ( $clock = Test::Mutation::Clock->new, $pause = sub ($seconds)
                 my $signaled     = kill 'KILL', $pid;
                 my $signal_error = 0 + $!;
                 if ( !$signaled && $signal_error != Errno::ESRCH() ) {
-                    local $! = $signal_error;
-                    return Test::Mutation::Error::raise( 'process-wait-failed', reason => "$!" );
+                    return { kind => 'failed', error => $signal_error };
                 }
                 next;
             }
             if ( $waited < 0 ) {
-                local $! = $value;
-                return Test::Mutation::Error::raise( 'process-wait-failed', reason => "$!" );
+                return { kind => 'failed', error => $value };
             }
-            return Test::Mutation::Error::raise( 'process-wait-failed',
-                reason => 'the kernel returned a different child PID' );
+            return { kind => 'failed', error => Errno::ECHILD() };
         }
-        return unless Test::Mutation::Pool::Linux::has_children();
-        return Test::Mutation::Error::raise( 'process-wait-failed', reason => 'the supervisor still has live children' )
-          if $clock->now >= $until;
+        return { kind => 'drained' } unless Test::Mutation::Pool::Linux::has_children();
+        return { kind => 'failed', error => Errno::ETIMEDOUT() } if $clock->now >= $until;
         $pause->($DESCENDANT_RETRY_SECONDS);
     }
-    return;
+    return { kind => 'drained' };
+}
+
+sub _cleanup_adopted () {
+    my $attempt = Test::Mutation::Try::attempt( sub { return _reap_adopted() }, 'interruption' );
+    return { kind => 'failed', error => Errno::EIO() } if exists $attempt->{error};
+    my $cleanup = $attempt->{value};
+    return $cleanup if ref $cleanup eq 'HASH' && $cleanup->{kind} eq 'drained';
+    return $cleanup
+      if ref $cleanup eq 'HASH' && $cleanup->{kind} eq 'failed' && $cleanup->{error};
+    return { kind => 'failed', error => Errno::EIO() };
 }
 
 sub _wait ( $pid, $flags ) {

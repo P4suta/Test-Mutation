@@ -27,7 +27,7 @@ BEGIN {
     };
     *CORE::GLOBAL::waitpid = sub ( $candidate, $flags ) {
         return CORE::waitpid( $candidate, $flags ) if $candidate != $pid;
-        die "unexpected child wait\n" if $reaped || $flags != POSIX::WNOHANG();
+        die "unexpected child wait\n"              if $reaped || $flags != POSIX::WNOHANG();
         $reaped = 1;
         return $pid;
     };
@@ -100,9 +100,9 @@ subtest 'adopted child cleanup has one monotonic retry budget' => sub {
 
 subtest 'a descendant cleanup errno crosses the supervisor boundary' => sub {
     no warnings 'redefine';
-    local *Test::Mutation::Pool::Linux::adopt       = sub { return 1 };                            ## no critic (Variables::ProtectPrivateVars)
-    local *Test::Mutation::Pool::Posix::_supervise  = sub { return [ 1, 0, 0 ] };                 ## no critic (Variables::ProtectPrivateVars)
-    local *Test::Mutation::Pool::Posix::_reap_adopted = sub {                                    ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Linux::adopt         = sub { return 1 };              ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Posix::_supervise    = sub { return [ 1, 0, 0 ] };    ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Posix::_reap_adopted = sub {                          ## no critic (Variables::ProtectPrivateVars)
         return { kind => 'failed', error => Errno::EPERM() };
     };
     my $process = Test::Mutation::Pool::Posix::start( sub { POSIX::_exit(0) }, [] );
@@ -116,9 +116,9 @@ subtest 'a descendant cleanup errno crosses the supervisor boundary' => sub {
 
 subtest 'a descendant cleanup errno does not replace the primary failure' => sub {
     no warnings 'redefine';
-    local *Test::Mutation::Pool::Linux::adopt        = sub { return 1 };                           ## no critic (Variables::ProtectPrivateVars)
-    local *Test::Mutation::Pool::Posix::_supervise   = sub { return [ 0, 0, Errno::ENOENT() ] };  ## no critic (Variables::ProtectPrivateVars)
-    local *Test::Mutation::Pool::Posix::_reap_adopted = sub {                                    ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Linux::adopt         = sub { return 1 };                            ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Posix::_supervise    = sub { return [ 0, 0, Errno::ENOENT() ] };    ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Posix::_reap_adopted = sub {                                        ## no critic (Variables::ProtectPrivateVars)
         return { kind => 'failed', error => Errno::EPERM() };
     };
     my $process = Test::Mutation::Pool::Posix::start( sub { POSIX::_exit(0) }, [] );
@@ -128,6 +128,20 @@ subtest 'a descendant cleanup errno does not replace the primary failure' => sub
     is $error, object { call id => 'process-unstartable'; call message => match qr/\Q$reason\E/ },
       'the driver receives the primary failure from one terminal reply';
     is waitpid( $process->{pid}, POSIX::WNOHANG() ), -1, 'the primary failure left no supervisor child';
+};
+
+subtest 'a descendant cleanup errno does not replace a command failure' => sub {
+    no warnings 'redefine';
+    local *Test::Mutation::Pool::Linux::adopt         = sub { return 1 };                ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Posix::_supervise    = sub { return [ 1, 0, 256 ] };    ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Posix::_reap_adopted = sub {                            ## no critic (Variables::ProtectPrivateVars)
+        return { kind => 'failed', error => Errno::EPERM() };
+    };
+    my $process = Test::Mutation::Pool::Posix::start( sub { POSIX::_exit(0) }, [] );
+
+    is Test::Mutation::Pool::Posix::finish($process), { status => 256, requested => 0 },
+      'the driver receives the command status from one terminal reply';
+    is waitpid( $process->{pid}, POSIX::WNOHANG() ), -1, 'the command failure left no supervisor child';
 };
 
 done_testing;
