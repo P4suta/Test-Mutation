@@ -29,7 +29,12 @@ for my $custody ( 0, 1 ) {
         return [ 1, 0, 0 ];
     };
     local *Test::Mutation::Pool::Posix::_signal_group = sub { push @event, 'late-cleanup'; return };    ## no critic (Variables::ProtectPrivateVars)
-    local *Test::Mutation::Pool::Posix::_reap_adopted = sub {                                           ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Posix::_reap_adopted = sub (@arguments) {                              ## no critic (Variables::ProtectPrivateVars)
+        push @event, 'cleanup-attempt';
+        if ( my $retry = $arguments[2] ) {
+            $retry->();
+            push @event, 'retry-effect';
+        }
         push @event, 'cleanup-effect';
         return { kind => 'drained' };
     };
@@ -38,7 +43,10 @@ for my $custody ( 0, 1 ) {
         return $reply->( $channel, $kind, @value );
     };
     $serve->( $supervisor, sub { die "an ordered fixture started a command\n" }, [], $custody );
-    my @cleanup = $custody ? qw(cleanup-effect cleanup-drained) : qw(cleanup-unavailable);
+    my @cleanup =
+      $custody
+      ? qw(cleanup-attempt cleanup-retry retry-effect cleanup-effect cleanup-drained)
+      : qw(cleanup-unavailable);
     is \@event,
       [
         'partitioned',    'ready-effect', 'start',           'supervise-effect',
