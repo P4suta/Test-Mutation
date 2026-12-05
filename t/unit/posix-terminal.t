@@ -11,6 +11,28 @@ use Test::Mutation::Pool::Posix;
 
 Capability::need( 'posix-processes', $^O ne 'MSWin32', 'the POSIX terminal protocol uses fork and local sockets' );
 
+{
+
+    package StaticWaitClock;
+
+    sub new ($class) {
+        return bless { waits => 0 }, $class;
+    }
+
+    sub now ($self) {
+        return 0;
+    }
+
+    sub wait_for ( $self, $select, $seconds ) {
+        $self->{waits}++;
+        return [];
+    }
+
+    sub waits ($self) {
+        return $self->{waits};
+    }
+}
+
 sub fragmented_terminal () {
     socketpair my $driver, my $supervisor, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
       or die "create terminal socket: $!";
@@ -211,6 +233,51 @@ subtest 'EOF is typed after the exact supervisor is reaped' => sub {
     is $error, object { call id => 'process-wait-failed' }, 'EOF has the terminal protocol error type';
     is waitpid( $pid, POSIX::WNOHANG() ), -1,               'finish already reaped the exact supervisor after EOF';
     is 0 + $!,                            Errno::ECHILD(),  'the completed reap left no child in driver custody';
+};
+
+subtest 'read-error reaping advances through the injected wait seam' => sub {
+    my $clock = StaticWaitClock->new;
+    my @waits = ( [ 0, 0 ], [ 42, 0 ] );
+    my ( $error, $reaped );
+    no warnings 'redefine';
+    local *Test::Mutation::Pool::Posix::_wait = sub ( $pid, $flags ) {    ## no critic (Variables::ProtectPrivateVars)
+        return ( shift @waits )->@*;
+    };
+    local *Time::HiRes::sleep = sub ($seconds) { die "read-error reap used real time\n" };
+    $error = dies {
+        $reaped = Test::Mutation::Pool::Posix->can('_reap_supervisor_after_read_error')->( 42, undef, $clock, 1 );
+    };
+
+    is $error,         undef, 'the static clock does not stall exact reap';
+    is $reaped,        1,     'the exact child completes after the wait seam';
+    is $clock->waits,  1,     'one injected wait separates the child observations';
+    is scalar(@waits), 0,     'the finite wait consumes both child observations';
+};
+
+subtest 'a reap failure takes priority over a terminal read failure' => sub {
+    socketpair my $driver, my $supervisor, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
+      or die "create cleanup-error socket: $!";
+    syswrite( $supervisor, q{.} ) == 1 or die "make cleanup-error socket readable: $!";
+    my $reads = 0;
+    no warnings 'redefine';
+    local *Test::Mutation::Pool::Posix::_read = sub ( $channel, $size ) {    ## no critic (Variables::ProtectPrivateVars)
+        $reads++;
+        return { kind => 'error', error => Errno::EBADF() };
+    };
+    local *Test::Mutation::Pool::Posix::_wait = sub ( $pid, $flags ) {       ## no critic (Variables::ProtectPrivateVars)
+        return ( -1, Errno::ECHILD() );
+    };
+    my $error   = dies { Test::Mutation::Pool::Posix::finish( { pid => 42, channel => $driver } ) };
+    my $primary = do { local $! = Errno::EBADF();  "$!" };
+    my $cleanup = do { local $! = Errno::ECHILD(); "$!" };
+
+    is $error, object { call id => 'process-wait-failed'; call message => match qr/\Q$cleanup\E/ },
+      'lost reap custody is the cleanup result';
+    unlike $error->message, qr/\Q$primary\E/,
+      'the cleanup contract does not replace custody loss with the primary read error';
+    is $reads, 1, 'the primary read failure is consumed once';
+    close $supervisor or die "close cleanup-error peer: $!";
+    close $driver     or die "close cleanup-error driver: $!";
 };
 
 subtest 'a terminal read error retains its operating-system reason and reaps' => sub {
