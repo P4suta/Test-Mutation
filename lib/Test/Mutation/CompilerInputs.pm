@@ -36,7 +36,6 @@ sub _absolute {
 }
 
 sub _load_windows_path {
-    return if defined $path_dependency;
     my $dependency = defined $WINDOWS_PATH_FILE ? $WINDOWS_PATH_FILE : 'Test/Mutation/Windows/LexicalPath.pm';
     require $dependency;
     $path_dependency = $dependency;
