@@ -4,6 +4,7 @@ use Errno           ();
 use Fcntl           qw(F_GETFL F_SETFL O_NONBLOCK);
 use IO::Select      ();
 use POSIX           ();
+use Scalar::Util    ();
 use Socket          ();
 use Time::HiRes     ();
 use Types::Standard qw(ArrayRef Bool CodeRef Dict Enum FileHandle HasMethods Int Optional Undef);
@@ -269,6 +270,16 @@ sub _custodian_stop_after_error ( $driver, $guard, $pid, $error ) {
 }
 
 sub _guard_session ( $driver, $session, $pid, $clock ) {
+    my $attempt =
+      Test::Mutation::Try::attempt( sub { return _guard_session_protocol( $driver, $session, $pid, $clock ) },
+        'interruption' );
+    return $attempt->{value} unless exists $attempt->{error};
+
+    my $cleanup = Test::Mutation::Try::attempt( sub { return _stop_session_supervisor($pid) }, 'interruption' );
+    _raise_guard_session_error( $attempt->{error}, $cleanup );
+}
+
+sub _guard_session_protocol ( $driver, $session, $pid, $clock ) {
     my $startup = _guard_startup_frame( $driver, $session, $pid, $clock );
     return $startup->{status} if $startup->{kind} eq 'done';
     my $frame = $startup->{frame};
@@ -281,6 +292,29 @@ sub _guard_session ( $driver, $session, $pid, $clock ) {
     my $start = _guard_start_request( $driver, $session, $pid, $clock );
     return $start->{status} if $start->{kind} eq 'done';
     return _guard_running( $driver, $session, $pid );
+}
+
+sub _raise_guard_session_error ( $primary, $cleanup ) {
+    die $primary    ## no critic (ErrorHandling::RequireCarping)
+      if !exists $cleanup->{error}
+      && ref $cleanup->{value} eq 'HASH'
+      && $cleanup->{value}{kind} eq 'reaped';
+    die $primary    ## no critic (ErrorHandling::RequireCarping)
+      if Scalar::Util::blessed($primary) && $primary->isa('Test::Mutation::Interrupted');
+
+    my $primary_context = "$primary";
+    chomp $primary_context;
+    my $cleanup_context;
+    if ( exists $cleanup->{error} ) {
+        $cleanup_context = "$cleanup->{error}";
+        chomp $cleanup_context;
+    }
+    else {
+        local $! = $cleanup->{value}{error};
+        $cleanup_context = "$!";
+    }
+    return Test::Mutation::Error::raise( 'process-wait-failed',
+        reason => "$primary_context; session cleanup failed: $cleanup_context" );
 }
 
 sub _guard_startup_frame ( $driver, $session, $pid, $clock ) {
