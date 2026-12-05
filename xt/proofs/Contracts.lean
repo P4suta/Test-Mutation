@@ -46,6 +46,18 @@ example : afterFalseReadiness = .observing :=
 example : afterLostWake = .observing :=
   lostWakeRetriesObservationWithinBound
 
+example : afterReadySessionClock = .waiting :=
+  readySessionWaitsForCustodianStart
+
+example : afterSessionEof = .typedFailure :=
+  sessionEofPublishesTypedFailure
+
+example : sessionFailureEffects = [.publishFailure, .awaitRelease, .exit] :=
+  sessionFailurePrecedesCustodianExit
+
+example : afterFailedStart = .typedFailure :=
+  failedStartPublishesTypedFailure
+
 example (pid limit : Int) (request : SignalRequest) :
     signalTarget (.driver pid) request limit = none ∧
     signalTarget (.collected pid) request limit = none ∧
@@ -98,6 +110,10 @@ example (error noChild : Int) (nonzero : noChild ≠ 0) (listing : List Int) :
 #print axioms Measurement.specificProcessTargets
 #print axioms Measurement.falseReadinessRetriesObservation
 #print axioms Measurement.lostWakeRetriesObservationWithinBound
+#print axioms Measurement.readySessionWaitsForCustodianStart
+#print axioms Measurement.sessionEofPublishesTypedFailure
+#print axioms Measurement.sessionFailurePrecedesCustodianExit
+#print axioms Measurement.failedStartPublishesTypedFailure
 #print axioms Measurement.passiveProcessTargets
 #print axioms Measurement.exactCustodianTarget
 #print axioms Measurement.dedicatedSessionIdentity
