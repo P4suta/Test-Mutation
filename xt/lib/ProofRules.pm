@@ -726,6 +726,11 @@ sub check_supervisor_callers ($document) {
         _guard_startup_frame           => { _guard_session_protocol => 1 },
         _guard_start_request           => { _guard_session_protocol => 1 },
         _guard_running                 => { _guard_session_protocol => 1 },
+        _guard_unreported_session_exit => { _guard_running          => 1 },
+        _guard_report_session_failure  => {
+            _guard_start_request           => 1,
+            _guard_unreported_session_exit => 1,
+        },
         _guard_terminal_release        => { _guard_session_protocol => 1, _guard_running => 1 },
         _stop_after_session_read_error => { _guard_startup_frame    => 1, _guard_running => 1 },
         _stop_session_supervisor       => {
@@ -738,9 +743,9 @@ sub check_supervisor_callers ($document) {
             _stop_after_session_read_error => 1,
         },
         _reap_session_supervisor => {
-            _guard_running           => 1,
-            _guard_startup_frame     => 1,
-            _stop_session_supervisor => 1,
+            _guard_startup_frame           => 1,
+            _guard_unreported_session_exit => 1,
+            _stop_session_supervisor       => 1,
         },
         _serve                    => { _custodian          => 1 },
         _serve_with_custody       => { _serve              => 1 },
@@ -906,6 +911,41 @@ sub supervisor_guards ($posix) {
         q@_publish_terminal($channel,$lifecycle,'cleanup-unavailable',$outcome)@
       );
     return ( $session_check, $group_check );
+}
+
+sub session_protocol_rules ($posix) {
+    my $serve      = body( $posix, '_serve' );
+    my $start      = body( $posix, '_guard_start_request' );
+    my $running    = body( $posix, '_guard_running' );
+    my $unreported = body( $posix, '_guard_unreported_session_exit' );
+    my $report     = body( $posix, '_guard_report_session_failure' );
+    return (
+        custodianOwnsStartDeadline => index( $serve, 'my$start=_receive($channel,1);' ) >= 0
+          && index( $serve, '_message_before' ) < 0
+          && in_order(
+            $start,
+            '_message_before($driver,$clock,$STARTUP_SECONDS,1,\&_custodian_receive)',
+            q@if(defined$request&&$requesteq'S'){@,
+            q@return{kind=>'started'}if_send($session,'S');@
+          ),
+        sessionEofHasTypedFailure => in_order(
+            $running,
+            q@return_stop_after_session_read_error($driver,$pid,2,$read->{error})if$read->{kind}eq'error';@,
+            'return_guard_unreported_session_exit($driver,$pid);'
+          )
+          && $unreported eq
+          '{my$reaped=_reap_session_supervisor($pid);return_guard_report_session_failure($driver,$reaped);}',
+        sessionFailurePublishPrecedesExit => in_order(
+            $report,                                            q@return127unless$reaped->{kind}eq'reaped';@,
+            'return127unless_reply($driver,2,0,Errno::EIO());', 'return_guard_release($driver,0);'
+        ),
+        failedStartHasTypedFailure => in_order(
+            $start,
+            q@return{kind=>'started'}if_send($session,'S');@,
+            'my$stopped=_stop_session_supervisor($pid);',
+            q@return{kind=>'done',status=>_guard_report_session_failure($driver,$stopped)};@
+        ),
+    );
 }
 
 sub check_command_signal_setup ( $posix, $supervise, $command_child ) {
@@ -1265,7 +1305,8 @@ sub process_rules ( $types, $posix, $signals, $linux ) {
           unless compact($source) =~ /useTest::Mutation::Typesqw\(PosixChildPid\);/;
     }
 
-    my ( $session_check,   $group_check )         = supervisor_guards($posix);
+    my ( $session_check, $group_check ) = supervisor_guards($posix);
+    my %session_protocol = session_protocol_rules($posix);
     my ( $readiness_retry, $bounded_observation ) = check_command_custody($posix);
     controller_targets($posix);
     check_signal_recipient($signals);
@@ -1286,6 +1327,7 @@ sub process_rules ( $types, $posix, $signals, $linux ) {
         "def directCommand (pending : Option Int) (limit : Int) : Option Int := pending.bind fun pid => if $minimum ≤ pid ∧ pid ≤ limit then some pid else none",
         'def readinessRetrySafe : Bool := ' .         ( $readiness_retry     ? 'true' : 'false' ),
         'def lostWakeObservationBounded : Bool := ' . ( $bounded_observation ? 'true' : 'false' ),
+        ( map { _boolean_rule( $_, $session_protocol{$_} ) } sort keys %session_protocol ),
         linux_target_rules( $linux, $posix ),
     );
 }
