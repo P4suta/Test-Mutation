@@ -1,9 +1,10 @@
 use v5.36;
 use Test2::V0;
-use Errno       ();
-use File::Temp  ();
-use POSIX       ();
-use Time::HiRes ();
+use Errno        ();
+use File::Temp   ();
+use POSIX        ();
+use Scalar::Util ();
+use Time::HiRes  ();
 use lib 't/lib';
 use Capability;
 use ManualClock;
@@ -35,6 +36,86 @@ sub finish_if_started ($process) {
     return unless $process;
     return dies { Test::Mutation::Pool::Posix::finish($process) };
 }
+
+subtest 'the driver partitions every transferred endpoint before START' => sub {
+    pipe my $worker, my $worker_peer or die "create worker pipe: $!";
+    pipe my $stream, my $stream_peer or die "create stream pipe: $!";
+
+    Test::Mutation::Pool::Posix->can('_partition_driver')->( $worker, [$stream] );
+
+    ok !Scalar::Util::openhandle($worker), 'the driver closes the supervisor endpoint';
+    ok !Scalar::Util::openhandle($stream), 'the driver closes the transferred stream endpoint';
+    close $worker_peer or die "close worker peer: $!";
+    close $stream_peer or die "close stream peer: $!";
+};
+
+subtest 'READY accepts only the exact startup frame' => sub {
+    my $ready   = Test::Mutation::Pool::Posix->can('_ready');
+    my $clock   = ManualClock->new;
+    my $timeout = do { local $! = Errno::ETIMEDOUT(); "$!" };
+    my $access  = do { local $! = Errno::EACCES();    "$!" };
+
+    for my $case (
+        [ [ 2, 0, 0 ],             $timeout, 'another result with a clean value' ],
+        [ [ 3, 2, 0 ],             $timeout, 'READY with impossible custody' ],
+        [ [ 2, 0, Errno::EACCES ], $timeout, 'another result with an operating-system value' ],
+        [ [ 0, 0, Errno::EACCES ], $access,  'a startup error' ],
+      )
+    {
+        my ( $frame, $reason, $name ) = @$case;
+        no warnings 'redefine';                                                       ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+        local *Test::Mutation::Pool::Posix::_frame_before = sub { return $frame };    ## no critic (Variables::ProtectPrivateVars)
+        is dies { $ready->( undef, $clock ) },
+          object { call id => 'process-unstartable'; call message => match qr/\Q$reason\E/ },
+          "$name is rejected with its authoritative reason";
+    }
+};
+
+subtest 'startup abort kills and reaps the exact supervisor' => sub {
+    pipe my $blocked, my $held or die "create blocked supervisor pipe: $!";
+    my $pid = fork;
+    die "fork blocked supervisor: $!" unless defined $pid;
+    if ( !$pid ) {
+        close $held or POSIX::_exit(125);
+        sysread $blocked, my $byte, 1;
+        POSIX::_exit(0);
+    }
+    close $blocked or die "close blocked reader: $!";
+
+    my $timed_out = 0;
+    local $SIG{ALRM} = sub {
+        $timed_out = 1;
+        kill 'KILL', $pid;
+        waitpid $pid, 0;
+        die "startup abort timed out\n";
+    };
+    alarm 1;
+    my $error = dies { Test::Mutation::Pool::Posix->can('_abort_startup')->($pid) };
+    alarm 0;
+    my $waited = waitpid $pid, POSIX::WNOHANG();
+    if ( !$waited ) {
+        kill 'KILL', $pid;
+        waitpid $pid, 0;
+    }
+    close $held or die "close held writer: $!";
+
+    is $error,     undef, 'startup abort completed without an internal error';
+    is $timed_out,  0,    'startup abort did not wait for the blocked supervisor';
+    is $waited,    -1,    'startup abort already reaped the exact supervisor';
+};
+
+subtest 'startup abort reports loss of reap custody' => sub {
+    my $pid = fork;
+    die "fork reap failure supervisor: $!" unless defined $pid;
+    POSIX::pause() if !$pid;
+
+    no warnings 'redefine';                                                                ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+    local *Test::Mutation::Pool::Posix::_wait = sub { return ( -1, Errno::ECHILD() ) };    ## no critic (Variables::ProtectPrivateVars)
+    my $error = dies { Test::Mutation::Pool::Posix->can('_abort_startup')->($pid) };
+    waitpid $pid, 0;
+
+    is $error, object { call id => 'process-wait-failed' }, 'the exact reap failure has a typed result';
+};
 
 subtest 'startup failure reaches the driver before a command can start' => sub {
     my $driver = $$;
@@ -88,6 +169,7 @@ subtest 'closing a controller reaches its supervisor while another slot runs' =>
     my $later = Test::Mutation::Pool::Posix::start( \&bounded_command, [ $first->{channel} ] );
     close $first->{channel} or die "close first controller: $!";
     my $first_reaped = reap_within( $first->{pid}, 1 );
+    ok $first_reaped, 'the inherited controller closes before the later slot ends';
     Test::Mutation::Pool::Posix::request( $later, 'K' );
     my $later_result = Test::Mutation::Pool::Posix::finish($later);
     if ( !$first_reaped ) {
@@ -95,7 +177,6 @@ subtest 'closing a controller reaches its supervisor while another slot runs' =>
         kill 'KILL', $first->{pid} if !$first_reaped;
         waitpid $first->{pid}, 0 if !$first_reaped;
     }
-    ok $first_reaped, 'a later supervisor and command retain no copy of the first controller';
     is $later_result->{status} & 127, POSIX::SIGKILL(), 'the independent later command remains controllable';
 };
 
@@ -104,11 +185,17 @@ subtest 'a silent supervisor cannot keep startup pending' => sub {
     my $setsid = POSIX->can('setsid');
     my $ran    = "$directory/silent-command";
     my $clock  = ManualClock->new( steps => [ sub ( $clock, @ ) { return $clock->move(1) } ], limit => 1 );
+    my $abort  = Test::Mutation::Pool::Posix->can('_abort_startup');
+    my $aborts = 0;
     no warnings 'redefine';
     local *POSIX::setsid = sub {
         return $setsid->() if $$ == $driver;
         Time::HiRes::sleep(5);
         return $setsid->();
+    };
+    local *Test::Mutation::Pool::Posix::_abort_startup = sub (@args) {    ## no critic (Variables::ProtectPrivateVars)
+        $aborts++;
+        return $abort->(@args);
     };
     my $error = dies {
         Test::Mutation::Pool::Posix::start(
@@ -122,7 +209,8 @@ subtest 'a silent supervisor cannot keep startup pending' => sub {
             $clock
         );
     };
-    is $error, object { call id => 'process-unstartable' }, 'the startup deadline returns a typed failure';
+    is $error,  object { call id => 'process-unstartable' }, 'the startup deadline returns a typed failure';
+    is $aborts, 1,                                           'the failed startup aborts the exact supervisor once';
     ok !-e $ran, 'the timed-out supervisor started no command';
 };
 
