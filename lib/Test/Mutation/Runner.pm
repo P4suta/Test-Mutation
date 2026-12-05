@@ -2444,14 +2444,14 @@ sub _compiler_inputs ( $run, $tmp, $result ) {
             next;
         }
         return unless $line =~ /\A(?:[0-9a-f]{2})+\z/;
-        my $path  = Test::Mutation::Tree::find_root( Test::Mutation::Tree::absolute( pack 'H*', $line ) );
-        my @roots = ( $run->{project}, $run->{workspace}->directory );
-        $path = Test::Mutation::Tree::physical($path);
+        my $binding = Test::Mutation::Tree::find_root( Test::Mutation::Tree::absolute( pack 'H*', $line ) );
+        my @roots   = ( $run->{project}, $run->{workspace}->directory );
+        my $path    = Test::Mutation::Tree::physical($binding);
         return unless defined $path;
         next if grep { Test::Mutation::Tree::contains( $_, $path ) } @roots;
         my $digest = _compiler_input_digest( $run, $path );
         return unless defined $digest;
-        $inputs{$path} = $digest;
+        $inputs{$binding} = $digest;
     }
     return \%inputs;
 }

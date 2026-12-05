@@ -74,13 +74,14 @@ subtest 'compiler inputs resolve candidates without resolving known physical roo
 };
 
 subtest 'compiler input identity survives an external alias retarget' => sub {
-    my $project   = "$directory/retarget-project";
-    my $work      = "$directory/retarget-work";
-    my $logical   = "$directory/compiler-link";
-    my @physical  = ( "$directory/target-a", "$directory/target-b" );
-    my $workspace = Test::Mutation::Workspace->new( directory => $work, _lock => File::Temp->new( DIR => $directory ) );
+    my $retarget_project = "$directory/retarget-project";
+    my $retarget_work    = "$directory/retarget-work";
+    my $logical          = "$directory/compiler-link";
+    my @physical         = ( "$directory/target-a", "$directory/target-b" );
+    my $retarget_workspace =
+      Test::Mutation::Workspace->new( directory => $retarget_work, _lock => File::Temp->new( DIR => $directory ) );
     write_file( "$directory/inputs", join( "\n", unpack( 'H*', $logical ), '.', q{} ) );
-    my $run = { project => $project, workspace => $workspace };
+    my $retarget_run = { project => $retarget_project, workspace => $retarget_workspace };
     no warnings 'redefine';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
     ## no critic (Subroutines::ProtectPrivateSubs Variables::ProtectPrivateVars)
     local *Test::Mutation::Tree::physical = sub ($path) {
@@ -89,10 +90,10 @@ subtest 'compiler input identity survives an external alias retarget' => sub {
     };
     local *Test::Mutation::Runner::_compiler_input_digest = sub ( $, $path ) { return "digest of $path" };
 
-    is Test::Mutation::Runner::_compiler_inputs( $run, $directory, {} ),
+    is Test::Mutation::Runner::_compiler_inputs( $retarget_run, $directory, {} ),
       { $logical => "digest of $directory/target-a" },
       'the initial observation keys the current target by its logical binding';
-    is Test::Mutation::Runner::_compiler_inputs( $run, $directory, {} ),
+    is Test::Mutation::Runner::_compiler_inputs( $retarget_run, $directory, {} ),
       { $logical => "digest of $directory/target-b" },
       'retargeting changes the digest without changing the binding identity';
     ## use critic
