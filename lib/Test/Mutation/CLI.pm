@@ -522,8 +522,6 @@ sub _stage_report ( $path, $name ) {
         chmod( ( stat $path )[2] & oct('777'), $temporary->filename )
           or Test::Mutation::Error::raise( 'file-unwritable', path => $name, reason => "$!" );
     }
-    binmode $temporary, ':raw'
-      or Test::Mutation::Error::raise( 'file-unwritable', path => $name, reason => "$!" );
     my $digest = Digest::SHA->new(256);
     return {
         path   => $path,
@@ -532,9 +530,10 @@ sub _stage_report ( $path, $name ) {
         digest => $digest,
         write  => sub ($chunk) {
             my $bytes = Encode::encode( 'UTF-8', $chunk );
+            my $size  = syswrite $temporary, $bytes;
+            Test::Mutation::Error::raise( 'file-unwritable', path => $name, reason => "$!" )
+              if !defined $size || $size != length $bytes;
             $digest->add($bytes);
-            print {$temporary} $bytes
-              or Test::Mutation::Error::raise( 'file-unwritable', path => $name, reason => "$!" );
         }
     };
 }

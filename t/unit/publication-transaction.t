@@ -109,7 +109,7 @@ subtest 'the publication receipt closes before any stable path changes' => sub {
 subtest 'a partial staged write preserves the preceding generation' => sub {
     my $before = seed();
     local $short_stage_write = 1;
-    like dies { publish() }, qr/cannot write reports\/mutation[.]json/, 'the partial write reaches the caller';
+    like dies { publish() }, qr/cannot write reports\/mutation[.](?:json|html)/, 'the partial write reaches the caller';
     is stable(), $before, 'no stable path changes after a partial write';
 };
 
