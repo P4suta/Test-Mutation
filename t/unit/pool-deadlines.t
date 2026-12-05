@@ -130,7 +130,9 @@ subtest 'a command reaped before its deadline keeps its result while the supervi
         die "the command was not reaped with a clean exit\n" unless $kind == 1 && $requested == 0 && $status == 0;
         syswrite( $supervisor, 'R' ) == 1 or die "announce exit: $!";
         $expect->( $supervisor, 'T' );
-        return $reply->( $channel, $kind, $requested, $status );
+        my $sent = $reply->( $channel, $kind, $requested, $status );
+        Time::HiRes::sleep(1.05);
+        return $sent;
     };
     local *Test::Mutation::Pool::Posix::request = sub ( $process, $cause ) {
         $request->( $process, $cause );
