@@ -291,7 +291,7 @@ sub _guard_startup_frame ( $driver, $session, $pid, $clock ) {
         next unless @$ready;
         for my $handle (@$ready) {
             if ( $handle == $driver ) {
-                my $request = _receive( $driver, 1 );
+                my $request = _custodian_receive( $driver, 1 );
                 next unless defined $request;
                 if ( !length($request) || $request eq 'A' ) {
                     my $stopped = _stop_session_supervisor($pid);
@@ -319,7 +319,7 @@ sub _guard_startup_frame ( $driver, $session, $pid, $clock ) {
 }
 
 sub _guard_start_request ( $driver, $session, $pid, $clock ) {
-    my $request = _message_before( $driver, $clock, $STARTUP_SECONDS, 1 );
+    my $request = _message_before( $driver, $clock, $STARTUP_SECONDS, 1, \&_custodian_receive );
     if ( defined $request && $request eq 'S' && _send( $session, 'S' ) ) {
         return { kind => 'started' };
     }
@@ -333,7 +333,7 @@ sub _guard_running ( $driver, $session, $pid ) {
     while (1) {
         for my $handle ( $events->can_read ) {
             if ( $handle == $driver ) {
-                my $request = _receive( $driver, 1 );
+                my $request = _custodian_receive( $driver, 1 );
                 next unless defined $request;
                 if ( length($request) && ( $request eq 'T' || $request eq 'K' ) ) {
                     next if _send( $session, $request );
@@ -357,7 +357,7 @@ sub _guard_running ( $driver, $session, $pid ) {
 }
 
 sub _guard_release ( $driver, $status ) {
-    my $release = _receive( $driver, 1 );
+    my $release = _custodian_receive( $driver, 1 );
     return $status if !defined $release || !length $release || $release eq 'R' || $release eq 'A';
     return 127;
 }
@@ -374,7 +374,7 @@ sub _guard_terminal_release ( $driver, $pid ) {
         }
         return $status == 0 ? 0 : 127 if $released && defined $status;
         for my $handle ( $events->can_read(0.01) ) {
-            my $request = _receive( $handle, 1 );
+            my $request = _custodian_receive( $handle, 1 );
             next unless defined $request;
             if ( length($request) && $request eq 'R' ) {
                 $released = 1;
@@ -810,7 +810,14 @@ sub _nonblocking ($handle) {
 }
 
 sub _receive ( $channel, $size ) {
-    my $read = _read( $channel, $size );
+    return _receive_outcome( _read( $channel, $size ) );
+}
+
+sub _custodian_receive ( $channel, $size ) {
+    return _receive_outcome( _read( $channel, $size ) );
+}
+
+sub _receive_outcome ($read) {
     return     if $read->{kind} eq 'retry';
     return q{} if $read->{kind} eq 'eof';
     if ( $read->{kind} eq 'error' ) {
@@ -829,7 +836,7 @@ sub _read ( $channel, $size ) {
     return { kind => 'data', message => $message };
 }
 
-sub _message_before ( $channel, $clock, $seconds, $size ) {
+sub _message_before ( $channel, $clock, $seconds, $size, $receive = \&_receive ) {
     my $until   = $clock->now + $seconds;
     my $select  = IO::Select->new($channel);
     my $message = q{};
@@ -838,7 +845,7 @@ sub _message_before ( $channel, $clock, $seconds, $size ) {
         return if $remaining <= 0;
         my $ready = $clock->wait_for( $select, $remaining );
         next unless @$ready;
-        my $part = _receive( $channel, $size - length $message );
+        my $part = $receive->( $channel, $size - length $message );
         next   unless defined $part;
         return unless length $part;
         $message .= $part;
