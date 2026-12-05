@@ -11,9 +11,11 @@ esac
 inputs=$(mktemp -d)
 trap 'rm -rf "${inputs}"' EXIT
 perl xt/bin/measurement-proof-rules "${inputs}"
+perl xt/bin/publication-proof-rules "${inputs}"
 cp xt/proofs/BoundedProcessCapture.lean xt/proofs/BoundedProcessCaptureContracts.lean \
 	xt/proofs/BoundedWindowsProcessCapture.lean xt/proofs/BoundedWindowsProcessCaptureContracts.lean \
 	xt/proofs/CacheVerification.lean xt/proofs/CacheVerificationContracts.lean \
+	xt/proofs/Publication.lean xt/proofs/PublicationContracts.lean \
 	xt/proofs/Contracts.lean xt/proofs/Measurement.lean xt/proofs/check.pl \
 	xt/lib/ProofCounterexampleGate.pm "${inputs}"
 chmod 755 "${inputs}"
