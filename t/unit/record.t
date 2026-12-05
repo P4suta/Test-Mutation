@@ -221,8 +221,7 @@ subtest 'evidence separates a missing observer from an untested target' => sub {
       'the diagnostic survives into the verdict';
     my $missing = "seen\t/p/A.pm\tunresolved\n";
     my $at_exit = "seen\t/p/A.pm\tunresolved-at-exit\n";
-    my $mixed =
-      Test::Mutation::Record::parse( [ "begin\t0\n" . $missing . $at_exit . "seen\t/p/B.pm\nend\t24\n" ] );
+    my $mixed   = Test::Mutation::Record::parse( [ "begin\t0\n" . $missing . $at_exit . "seen\t/p/B.pm\nend\t24\n" ] );
     is Test::Mutation::Evidence::target( $mixed, '/p/B.pm' )->{unresolved}, 0,
       'an unresolved name belongs only to the target where Perl looked it up';
     is $mixed->{compiled}, { '/p/B.pm' => 1 }, 'records after the binding observation still identify compiled targets';

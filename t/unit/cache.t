@@ -753,9 +753,9 @@ PERL
         is \@baseline_plans, [ { tests => {}, missing => ['t/detect.t'] } ],
           'a stale completion remeasures every reused original';
         is $run->{rechecked_baseline}, $refreshed, 'the retry retains the refreshed baseline for later reporting';
-        ok !-d $stale_copy,     'the retry removes copies made from the pre-refresh tree';
-        ok !-d $stale_control,  'the retry removes a retained control root made from the pre-refresh tree';
-        ok !-d $stale_pristine, 'the retry removes the pre-refresh source shared by control proofs';
+        ok !-d $stale_copy,      'the retry removes copies made from the pre-refresh tree';
+        ok !-d $stale_control,   'the retry removes a retained control root made from the pre-refresh tree';
+        ok !-d $stale_pristine,  'the retry removes the pre-refresh source shared by control proofs';
         ok !exists $run->{free}, 'the retry leaves no pre-refresh copy pool available for a fresh job';
         is \@control_states, [ [] ], 'the fresh queue starts without a proof from the pre-refresh baseline';
         is \@control_proofs, [ [ $refreshed, 't/detect.t' ] ], 'a failed fresh test rebuilds its control proof';
