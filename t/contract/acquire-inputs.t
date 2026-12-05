@@ -316,7 +316,6 @@ PROGRAM
         { read_errors       => [ Errno::EINTR() ] },
         { command_errors    => [ Errno::EINTR() ] },
         { supervisor_errors => [ Errno::EINTR() ] },
-        { supervisor_errors => [ Errno::ECHILD() ] },
         { stale_errno       => 1 }
       )
     {
@@ -328,6 +327,12 @@ PROGRAM
         my $prefix = 'lib/' . ( 'nested/' x 60 );
         ok exists $observed->{"${prefix}file-1"} && exists $observed->{"${prefix}file-200"},
           'both ends of the listing survived';
+    }
+    my $lost_supervisor = $run->( supervisor_errors => [ Errno::ECHILD() ] );
+    is ref $lost_supervisor, 'Test::Mutation::Error', 'an unavailable supervisor status cannot confirm exact custody';
+    if ( ref $lost_supervisor eq 'Test::Mutation::Error' ) {
+        is $lost_supervisor->id, 'git-failed', 'Git preserves the failed supervision boundary';
+        like $lost_supervisor->message, qr/cannot wait for a process/, 'the diagnostic identifies the lost custody';
     }
     my $lost = $run->( command_errors => [ Errno::ECHILD() ] );
     is ref $lost, 'Test::Mutation::Error', 'an unavailable child status cannot indicate successful Git output';
