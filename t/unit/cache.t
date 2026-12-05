@@ -549,6 +549,7 @@ PERL
         [ 'agreement',                           {}, 0, 0, 1, 0 ],
         [ 'a stale agreement',                   {}, 0, 0, 0, 0 ],
         [ 'an incomplete sample',                {}, 0, 0, 1, 1 ],
+        [ 'an unknown observation',              {}, 0, 0, 1, 0, 'unknown' ],
         [ 'duplicate observations',              {}, 0, 0, 1, 0, 'duplicate' ],
         [ 'an incomplete mismatch',              { reason => 'same-code-as-mutant' }, 0, 1, 1, 2 ],
         [ 'a mismatch beside a duplicate',       { reason => 'same-code-as-mutant' }, 0, 1, 1, 0, 'duplicate' ],
