@@ -83,6 +83,7 @@ struct Asset {
     id: u64,
     digest: String,
     fields: String,
+    outcome: Option<SubmissionOutcome>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -90,6 +91,31 @@ enum AssetKind {
     Archive,
     Receipt,
     Submission,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum SubmissionOutcome {
+    Attempted,
+    Rejected,
+    NotSubmitted,
+}
+
+impl SubmissionOutcome {
+    fn parse(value: &str) -> Result<Self> {
+        match value {
+            "rejected" => Ok(Self::Rejected),
+            "not-submitted" => Ok(Self::NotSubmitted),
+            _ => Err("retry outcome must be rejected or not-submitted".into()),
+        }
+    }
+
+    fn state(self) -> PublicationState {
+        match self {
+            Self::Attempted => PublicationState::Attempted,
+            Self::Rejected => PublicationState::Rejected,
+            Self::NotSubmitted => PublicationState::NotSubmitted,
+        }
+    }
 }
 
 #[derive(PartialEq)]
@@ -113,6 +139,8 @@ enum PublicationState {
     Staged,
     Claimed,
     Attempted,
+    Rejected,
+    NotSubmitted,
     PublishedClaimed,
     PublishedAttempted,
 }
@@ -123,14 +151,22 @@ impl Release {
             self.draft,
             self.archive.is_some(),
             self.receipt.is_some(),
-            self.submission.is_some(),
+            self.submission.as_ref().and_then(|asset| asset.outcome),
         ) {
-            (true, false, false, false) => Ok(PublicationState::Empty),
-            (true, true, false, false) => Ok(PublicationState::Staged),
-            (true, true, true, false) => Ok(PublicationState::Claimed),
-            (true, true, true, true) => Ok(PublicationState::Attempted),
-            (false, true, true, false) => Ok(PublicationState::PublishedClaimed),
-            (false, true, true, true) => Ok(PublicationState::PublishedAttempted),
+            (true, false, false, None) => Ok(PublicationState::Empty),
+            (true, true, false, None) => Ok(PublicationState::Staged),
+            (true, true, true, None) => Ok(PublicationState::Claimed),
+            (true, true, true, Some(SubmissionOutcome::Attempted)) => {
+                Ok(PublicationState::Attempted)
+            }
+            (true, true, true, Some(SubmissionOutcome::Rejected)) => Ok(PublicationState::Rejected),
+            (true, true, true, Some(SubmissionOutcome::NotSubmitted)) => {
+                Ok(PublicationState::NotSubmitted)
+            }
+            (false, true, true, None) => Ok(PublicationState::PublishedClaimed),
+            (false, true, true, Some(SubmissionOutcome::Attempted)) => {
+                Ok(PublicationState::PublishedAttempted)
+            }
             _ => Err("the release assets do not form a publication state".into()),
         }
     }
@@ -275,7 +311,19 @@ impl Candidate {
                 });
                 continue;
             }
-            if *label != self.sha || *state != "uploaded" {
+            let outcome = match kind {
+                AssetKind::Submission if *label == self.sha => Some(SubmissionOutcome::Attempted),
+                AssetKind::Submission if *label == format!("{}:rejected", self.sha) => {
+                    Some(SubmissionOutcome::Rejected)
+                }
+                AssetKind::Submission if *label == format!("{}:not-submitted", self.sha) => {
+                    Some(SubmissionOutcome::NotSubmitted)
+                }
+                AssetKind::Submission => return Err(format!("unexpected origin of {name}")),
+                _ if *label != self.sha => return Err(format!("unexpected origin of {name}")),
+                _ => None,
+            };
+            if *state != "uploaded" {
                 return Err(format!("unexpected origin of {name}"));
             }
             let hash = hash
@@ -286,6 +334,7 @@ impl Candidate {
                 id,
                 digest: hash.to_owned(),
                 fields: row.to_owned(),
+                outcome,
             });
         }
         if let Some(starter) = &release.starter {
@@ -453,6 +502,7 @@ impl Candidate {
             match state {
                 PublicationState::Staged => "prepare",
                 PublicationState::Claimed => "submit",
+                PublicationState::Rejected | PublicationState::NotSubmitted => "recover",
                 PublicationState::Attempted
                 | PublicationState::PublishedClaimed
                 | PublicationState::PublishedAttempted => "reconcile",
@@ -488,6 +538,9 @@ impl Candidate {
                 println!("action=submit");
             }
             PublicationState::Claimed => println!("action=submit"),
+            PublicationState::Rejected | PublicationState::NotSubmitted => {
+                println!("action=recover")
+            }
             PublicationState::Attempted
             | PublicationState::PublishedClaimed
             | PublicationState::PublishedAttempted => println!("action=reconcile"),
@@ -527,47 +580,102 @@ impl Candidate {
             PublicationState::Attempted
             | PublicationState::PublishedClaimed
             | PublicationState::PublishedAttempted => println!("action=reconcile"),
-            PublicationState::Empty | PublicationState::Staged => {
+            PublicationState::Empty
+            | PublicationState::Staged
+            | PublicationState::Rejected
+            | PublicationState::NotSubmitted => {
                 return Err("cannot begin without a durable claim".into());
             }
         }
         Ok(())
     }
 
-    fn retry_rejected(&self) -> Result<()> {
-        let release = self.read_release()?;
-        match release.state()? {
-            PublicationState::Claimed => return Ok(()),
-            PublicationState::Attempted => {}
-            _ => return Err("only a rejected draft attempt can be retried".into()),
+    fn retry_rejected(&self, outcome: Option<SubmissionOutcome>) -> Result<()> {
+        let mut release = self.read_release()?;
+        let archive = release.archive.clone();
+        let receipt = release.receipt.clone();
+        if release.state()? == PublicationState::Claimed {
+            return Ok(());
+        }
+        let desired = match release.state()? {
+            PublicationState::Attempted => outcome
+                .filter(|value| *value != SubmissionOutcome::Attempted)
+                .ok_or("an attempted submission needs a provider outcome")?,
+            PublicationState::Rejected => SubmissionOutcome::Rejected,
+            PublicationState::NotSubmitted => SubmissionOutcome::NotSubmitted,
+            _ => return Err("only a retryable draft attempt can be recovered".into()),
+        };
+        if outcome.is_some_and(|value| value != desired) {
+            return Err("the recorded retry outcome differs from the provider result".into());
+        }
+        for _ in 0..3 {
+            if release.state()? == desired.state() {
+                break;
+            }
+            if release.state()? != PublicationState::Attempted {
+                return Err("the submission outcome changed before it was recorded".into());
+            }
+            let attempted = release
+                .submission
+                .as_ref()
+                .ok_or("submission attempt is missing")?;
+            let path = format!("repos/{REPO}/releases/assets/{}", attempted.id);
+            let label = match desired {
+                SubmissionOutcome::Rejected => format!("label={}:rejected", self.sha),
+                SubmissionOutcome::NotSubmitted => {
+                    format!("label={}:not-submitted", self.sha)
+                }
+                SubmissionOutcome::Attempted => unreachable!(),
+            };
+            let _ = output(
+                "gh",
+                &[
+                    "api",
+                    "--method",
+                    "PATCH",
+                    &path,
+                    "-f",
+                    &label,
+                    "--jq",
+                    ASSET_FIELDS,
+                ],
+            );
+            release = self.read_release()?;
+            if release.archive != archive || release.receipt != receipt {
+                return Err("the release changed while recording the retry outcome".into());
+            }
+        }
+        if release.state()? != desired.state() {
+            return Err("the provider outcome was not recorded for retry".into());
         }
         let attempted = release
             .submission
             .as_ref()
-            .ok_or("submission attempt is missing")?
+            .ok_or("submission outcome is missing")?
             .clone();
-        let current = self.read_release()?;
-        if current.state()? != PublicationState::Attempted
-            || current.submission.as_ref() != Some(&attempted)
-            || current.archive != release.archive
-            || current.receipt != release.receipt
-        {
-            return Err("the submission attempt changed before retry".into());
-        }
         let path = format!("repos/{REPO}/releases/assets/{}", attempted.id);
         let current_asset = output("gh", &["api", &path, "--jq", ASSET_FIELDS])?;
         if current_asset.trim_end() != attempted.fields {
-            return Err("the submission attempt changed before retry".into());
+            return Err("the submission outcome changed before cleanup".into());
         }
-        output("gh", &["api", "--method", "DELETE", &path])?;
+        let deletion = output("gh", &["api", "--method", "DELETE", &path]);
         let recovered = self.read_release()?;
-        if recovered.state()? != PublicationState::Claimed
-            || recovered.archive != release.archive
-            || recovered.receipt != release.receipt
+        if recovered.state()? == PublicationState::Claimed
+            && recovered.archive == archive
+            && recovered.receipt == receipt
         {
-            return Err("the rejected submission attempt was not released".into());
+            return Ok(());
         }
-        Ok(())
+        if recovered.state()? == desired.state()
+            && recovered.archive == archive
+            && recovered.receipt == receipt
+            && recovered.submission.as_ref() == Some(&attempted)
+        {
+            return Err(deletion
+                .err()
+                .unwrap_or_else(|| "the retry outcome remains attached after cleanup".into()));
+        }
+        Err("the release changed while cleaning the retry outcome".into())
     }
 
     fn finish(&self) -> Result<()> {
@@ -577,7 +685,10 @@ impl Candidate {
             | PublicationState::Attempted
             | PublicationState::PublishedClaimed
             | PublicationState::PublishedAttempted => {}
-            PublicationState::Empty | PublicationState::Staged => {
+            PublicationState::Empty
+            | PublicationState::Staged
+            | PublicationState::Rejected
+            | PublicationState::NotSubmitted => {
                 return Err("cannot publish without a reserved submission".into());
             }
         }
@@ -621,12 +732,16 @@ impl Candidate {
 
 fn run() -> Result<()> {
     let candidate = Candidate::from_env()?;
-    match env::args().nth(1).as_deref() {
-        Some("stage") => candidate.stage(),
-        Some("claim") => candidate.claim(),
-        Some("begin") => candidate.begin(),
-        Some("retry-rejected") => candidate.retry_rejected(),
-        Some("finish") => candidate.finish(),
+    let arguments: Vec<_> = env::args().skip(1).collect();
+    match arguments.as_slice() {
+        [command] if command == "stage" => candidate.stage(),
+        [command] if command == "claim" => candidate.claim(),
+        [command] if command == "begin" => candidate.begin(),
+        [command] if command == "retry-rejected" => candidate.retry_rejected(None),
+        [command, outcome] if command == "retry-rejected" => {
+            candidate.retry_rejected(Some(SubmissionOutcome::parse(outcome)?))
+        }
+        [command] if command == "finish" => candidate.finish(),
         _ => Err("expected stage, claim, begin, retry-rejected or finish".into()),
     }
 }
