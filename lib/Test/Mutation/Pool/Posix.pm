@@ -21,6 +21,8 @@ my $SUPERVISOR                 = Dict [ pid => PosixChildPid, channel => FileHan
 my $REPLY_SIZE                 = length pack 'CCN', 0, 0, 0;
 my $CHILD_OBSERVATION_INTERVAL = 1;
 my $STARTUP_SECONDS            = 1;
+my $DESCENDANT_CLEANUP_SECONDS = 1;
+my $DESCENDANT_RETRY_SECONDS   = 0.005;
 my $READY                      = 3;
 
 signature_for start => (
@@ -355,19 +357,29 @@ sub _signal_command ( $child, $signal ) {
     return $ended ? 0 : 1;
 }
 
-sub _reap_adopted () {
+sub _reap_adopted ( $clock = Test::Mutation::Clock->new, $pause = sub ($seconds) { Time::HiRes::sleep($seconds) } ) {
     local $SIG{CHLD} = 'DEFAULT';
-    my $until = Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) + 1;
+    my $until = $clock->now + $DESCENDANT_CLEANUP_SECONDS;
     while ( Test::Mutation::Pool::Linux::has_children() ) {
         for my $child ( Test::Mutation::Pool::Linux::children()->@* ) {
             my $pid = PosixChildPid->assert_return($child);
-            my ($waited) = _wait( $pid, POSIX::WNOHANG() );
-            kill 'KILL', $pid if !$waited;
+            my ( $waited, $value ) = _wait( $pid, POSIX::WNOHANG() );
+            next if $waited == $pid;
+            if ( !$waited ) {
+                kill 'KILL', $pid;
+                next;
+            }
+            if ( $waited < 0 ) {
+                local $! = $value;
+                return Test::Mutation::Error::raise( 'process-wait-failed', reason => "$!" );
+            }
+            return Test::Mutation::Error::raise( 'process-wait-failed',
+                reason => 'the kernel returned a different child PID' );
         }
-        last unless Test::Mutation::Pool::Linux::has_children();
+        return unless Test::Mutation::Pool::Linux::has_children();
         return Test::Mutation::Error::raise( 'process-wait-failed', reason => 'the supervisor still has live children' )
-          if Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) >= $until;
-        Time::HiRes::sleep(0.005);
+          if $clock->now >= $until;
+        $pause->($DESCENDANT_RETRY_SECONDS);
     }
     return;
 }
