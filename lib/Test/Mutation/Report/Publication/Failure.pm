@@ -2,6 +2,7 @@ package Test::Mutation::Report::Publication::Failure;
 use v5.36;
 use Moo;
 use Types::Standard qw(Defined Enum Maybe);
+use Type::Params qw(signature_for);
 
 use overload q{""} => sub ( $self, @ ) { return "$self->{primary}" }, fallback => 1;
 
@@ -13,6 +14,9 @@ has outcome  => ( is => 'ro', isa => Enum [qw(Committed Indeterminate Unchanged)
 has primary  => ( is => 'ro', isa => Defined, required => 1 );
 has rollback => ( is => 'ro', isa => Maybe [Defined] );
 has release  => ( is => 'ro', isa => Maybe [Defined] );
+
+signature_for from_locked_operation =>
+  ( method => 1, positional => [ Maybe [Defined], Maybe [Defined] ], returns => Maybe [Defined] );
 
 sub from_locked_operation ( $class, $primary, $release ) {
     return $release if !defined $primary;
