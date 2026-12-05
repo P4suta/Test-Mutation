@@ -220,7 +220,7 @@ sub _custodian ( $driver, $command, $streams ) {
     local $SIG{CHLD} = 'DEFAULT';
     my $child_signals = POSIX::SigSet->new( POSIX::SIGCHLD() );
     my $previous      = POSIX::SigSet->new;
-    return 127
+    return _custodian_start_error( $driver, 0 + $! )
       unless defined POSIX::sigprocmask( POSIX::SIG_BLOCK(), $child_signals, $previous );
     socketpair my $guard, my $session, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
       or return _custodian_start_error( $driver, 0 + $! );
