@@ -75,6 +75,7 @@ sub run ($arg) {
         select  => $windows || IO::Select->new($wake),
         windows => $windows,
         slots   => {},
+        owners  => {},
     };
     my $exhausted   = 0;
     my $completed   = 0;
@@ -87,22 +88,23 @@ sub run ($arg) {
             Test::Mutation::Signals::check();
             $exhausted = 0 if _flush( $pool, $checkpoints );
             my $waiting = @$checkpoints;
-            while ( !@$checkpoints && keys $pool->{slots}->%* < $arg->jobs ) {
+            while ( !@$checkpoints && keys $pool->{slots}->%* < $arg->jobs && ( @follow_ups || !$exhausted ) ) {
                 if (@follow_ups) {
                     _start( $pool, shift @follow_ups );
                     next;
                 }
-                last if $exhausted;
                 $supplied ||= $arg->next->();
-                $exhausted = 1 unless $supplied;
-                last if !$supplied || @$checkpoints;
-                _start( $pool, $supplied );
-                $supplied = undef;
+                if ( !$supplied ) {
+                    $exhausted = 1;
+                }
+                elsif ( !@$checkpoints ) {
+                    _start( $pool, $supplied );
+                    $supplied = undef;
+                }
             }
-            unless ( $pool->{slots}->%* ) {
-                last unless @$checkpoints;
-                next unless $waiting;
-            }
+            my $action = _idle_action( scalar keys $pool->{slots}->%*, scalar @$checkpoints, $waiting );
+            last if $action eq 'stop';
+            next if $action eq 'retry';
             my $now = _turn( $pool, @$checkpoints ? $CHECKPOINT_RETRY : $LONGEST_WAIT );
             for my $slot ( grep { _finished( $_, $now ) } values $pool->{slots}->%* ) {
                 _close_streams( $pool, $slot );
@@ -156,7 +158,6 @@ sub _channels () {
 sub _watch ( $windows, $woken, $turns, $end ) {
     my $work = sub { Test::Mutation::Try::with_cleanup( $turns, $end ) };
     return $work->() if $windows;
-    local $SIG{CHLD} = sub { syswrite $woken, q{.}; return };
     return Test::Mutation::Signals::waking( $woken, $work );
 }
 
@@ -165,12 +166,19 @@ sub _flush ( $pool, $checkpoints ) {
     my $may_wait = !keys $pool->{slots}->%*;
     return 0 if !$may_wait && defined $pool->{checkpoint_retry} && $pool->{clock}->now < $pool->{checkpoint_retry};
     my $completed = 0;
-    while ( @$checkpoints && $checkpoints->[0]->($may_wait) ) {
+    for ( 1 .. scalar @$checkpoints ) {
+        last unless $checkpoints->[0]->($may_wait);
         shift @$checkpoints;
-        $completed++;
+        $completed = 1;
     }
     $pool->{checkpoint_retry} = @$checkpoints ? $pool->{clock}->now + $CHECKPOINT_RETRY : undef;
     return $completed;
+}
+
+sub _idle_action ( $active, $pending, $waiting ) {
+    return 'wait' if $active;
+    return 'stop' unless $pending;
+    return $waiting ? 'wait' : 'retry';
 }
 
 sub _start ( $pool, $task ) {
@@ -179,7 +187,19 @@ sub _start ( $pool, $task ) {
     my $slot = $pool->{windows} ? _start_windows( $pool, $task, $now ) : _spawn( $pool, $task, $now );
     $pool->{work}{spawns}++;
     $pool->{slots}{ Scalar::Util::refaddr($slot) } = $slot;
-    $pool->{select}->add( values $slot->{handles}->%* ) unless $pool->{windows};
+    _register_endpoints( $pool, $slot ) unless $pool->{windows};
+    return;
+}
+
+sub _register_endpoints ( $pool, $slot ) {
+    for my $name ( keys $slot->{handles}->%* ) {
+        my $handle   = $slot->{handles}{$name};
+        my $identity = Scalar::Util::refaddr($handle);
+        Test::Mutation::Error::raise( 'process-unstartable', reason => 'a selector endpoint already has an owner' )
+          if exists $pool->{owners}{$identity};
+        $pool->{owners}{$identity} = [ $slot, $name ];
+        $pool->{select}->add($handle);
+    }
     return;
 }
 
@@ -271,11 +291,14 @@ sub _take ( $pool, $handle ) {
 }
 
 sub _owner ( $pool, $handle ) {
-    my $number = fileno $handle;
-    for my $slot ( values $pool->{slots}->%* ) {
-        my ($name) = grep { fileno( $slot->{handles}{$_} ) == $number } keys $slot->{handles}->%*;
-        return ( $slot, $name ) if defined $name;
-    }
+    my $owner = $pool->{owners}{ Scalar::Util::refaddr($handle) };
+    return $owner ? @$owner : ();
+}
+
+sub _unregister_endpoint ( $pool, $handle ) {
+    my $identity = Scalar::Util::refaddr($handle);
+    return unless delete $pool->{owners}{$identity};
+    $pool->{select}->remove($handle);
     return;
 }
 
@@ -356,7 +379,7 @@ sub _reaped ( $slot, $now ) {
 }
 
 sub _collect ( $pool, $slot ) {
-    $pool->{select}->remove( $slot->{handles}{control} );
+    _unregister_endpoint( $pool, $slot->{handles}{control} );
     $slot->{collecting} = 1;
     my $result = Test::Mutation::Pool::Posix::finish( $slot->{process} );
     $slot->{status}           = $result->{status};
@@ -381,7 +404,7 @@ sub _close_streams ( $pool, $slot ) {
         return;
     }
     for my $handle ( values $slot->{handles}->%* ) {
-        $pool->{select}->remove($handle);
+        _unregister_endpoint( $pool, $handle );
         close $handle or Test::Mutation::Error::raise( 'pipe-unclosable', reason => "$!" );
     }
     return;
@@ -428,9 +451,6 @@ sub _spawn ( $pool, $task, $now ) {
 }
 
 sub _started ( $task, $process, $now, $pipe ) {
-    for my $name (@STREAMS) {
-        close $pipe->{$name}[1] or Test::Mutation::Error::raise( 'pipe-unclosable', reason => "$!" );
-    }
     my $slot = _slot( $task, $now );
     $slot->{process} = $process;
     $slot->{handles} = { control => $process->{channel}, map { $_ => $pipe->{$_}[0] } @STREAMS };
@@ -542,8 +562,9 @@ On Windows, each task starts in a job object and an I/O completion port wakes th
 Both waits end at the nearest deadline.
 
 The pool ends a task that exceeds its time limit, that prints more than its output limit, or that asked to stop at its first failure.
-On POSIX systems the supervisor signals the command's group and kills remaining members after half a second of grace.
-On supported Linux systems it owns a separate command group and reaps descendants that the kernel assigns to it.
+On POSIX systems each command starts only after the supervisor validates its dedicated process group.
+The supervisor signals that group and kills remaining members before it reaps the command leader.
+On supported Linux systems it also reaps descendants that the kernel assigns to it.
 When cleanup cannot establish ownership of a detached descendant, its lease keeps the workspace in place.
 On Windows the job contains the root process and all its descendants until the pool releases them.
 Windows also terminates those processes when the driver exits unexpectedly and its last job handle closes.

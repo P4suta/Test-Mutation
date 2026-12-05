@@ -65,10 +65,15 @@ sub channel_bytes ($peer) {
 
 sub supervisor_waits (@results) {
     return sub ( $pid, $flags ) {
-        die "unexpected supervisor wait for PID $pid\n" if !@results || $flags != 0 || $results[0][0] != $pid;
+        my $expected_flags = @results && defined $results[0][2] ? $results[0][2] : 0;
+        die "unexpected supervisor wait for PID $pid\n"
+          if !@results || $flags != $expected_flags || $results[0][0] != $pid;
         my $error = ( shift @results )->[1];
-        return $pid unless defined $error;
-        $OS_ERROR = $error;    ## no critic (Variables::RequireLocalizedPunctuationVars)
+        if ( !defined $error ) {
+            $CHILD_ERROR = 0;    ## no critic (Variables::RequireLocalizedPunctuationVars)
+            return $pid;
+        }
+        $OS_ERROR = $error;      ## no critic (Variables::RequireLocalizedPunctuationVars)
         return -1;
     };
 }
@@ -93,19 +98,69 @@ subtest 'finishing a supervisor retries EINTR and preserves other wait results' 
         my ( $process, $peer ) = controller(42);
         my $reply = pack 'CCN', 1, 0, 7 << 8;
         syswrite( $peer, $reply ) == length $reply or die "write supervisor result: $!";
-        local $kernel{wait} = supervisor_waits( [ 42, Errno::EINTR() ], [ 42, $error ] );
+        local $kernel{wait} =
+          supervisor_waits( [ 42, Errno::EINTR(), POSIX::WNOHANG() ], [ 42, $error, POSIX::WNOHANG() ] );
         @requests = ();
         my $result;
         my $caught = dies { $result = Test::Mutation::Pool::Posix::finish($process) };
-        if ( defined $error && $error == Errno::EINVAL() ) {
-            is $caught, object { call id => 'process-wait-failed' }, 'a different wait error reaches the caller';
+        if ( defined $error ) {
+            is $caught, object { call id => 'process-wait-failed' },
+              'a missing exact child or wait error reaches the caller';
         }
         else {
-            is $caught, undef, 'the wait succeeds when the supervisor exited or was already reaped';
+            is $caught, undef, 'the wait succeeds when the exact supervisor was reaped';
             is $result, { status => 7 << 8, requested => 0 }, 'the caller receives the status from the channel';
         }
-        is \@requests, [ [ wait => 42, 0 ], [ wait => 42, 0 ] ], 'only the interrupted blocking wait was retried';
+        is \@requests, [ [ wait => 42, POSIX::WNOHANG() ], [ wait => 42, POSIX::WNOHANG() ] ],
+          'only the interrupted exact poll was retried';
+        is [ grep { $_->[0] eq 'signal' } @requests ], [],
+          'lost supervisor custody cannot signal a numeric process identifier';
     }
+};
+
+subtest 'startup abort stays on the control channel after custody loss' => sub {
+    posix_channels() or return;
+    my ( $process, $peer ) = controller(42);
+    local $kernel{wait} = supervisor_waits( [ 42, Errno::ECHILD(), POSIX::WNOHANG() ] );
+    @requests = ();
+
+    is dies { Test::Mutation::Pool::Posix->can('_abort_startup')->($process) },
+      object { call id => 'process-wait-failed' }, 'lost exact custody remains an abort failure';
+    my $message = IO::Select->new($peer)->can_read(0) ? channel_bytes($peer) : undef;
+    is $message,                                   'A', 'the cooperative abort uses the owned control channel';
+    is [ grep { $_->[0] eq 'signal' } @requests ], [],  'the lost numeric identifier receives no signal';
+};
+
+subtest 'terminal expiry stays on the control channel' => sub {
+    posix_channels() or return;
+    my ( $process, $peer ) = controller(42);
+    local $kernel{wait} = supervisor_waits( [ 42, undef, POSIX::WNOHANG() ] );
+    @requests = ();
+
+    is dies { Test::Mutation::Pool::Posix->can('_expire_supervisor')->($process) },
+      object { call id => 'process-wait-failed' }, 'terminal expiry retains its typed deadline';
+    is channel_bytes($peer),                       'A', 'terminal expiry asks the custodian to stop';
+    is [ grep { $_->[0] eq 'signal' } @requests ], [],  'the driver never signals the custodian identifier';
+};
+
+subtest 'the custodian stops only its unreaped direct supervisor' => sub {
+    my $stop = Test::Mutation::Pool::Posix->can('_stop_session_supervisor');
+    local $kernel{wait} = supervisor_waits( [ 42, Errno::ECHILD(), POSIX::WNOHANG() ] );
+    @requests = ();
+    is $stop->(42), { kind => 'failed', error => Errno::ECHILD() }, 'lost custody fails closed';
+    is [ grep { $_->[0] eq 'signal' } @requests ], [], 'lost custody prevents every numeric signal';
+
+    my @waits = ( [ 0, 0 ], [ 42, 0 ] );
+    local $kernel{wait} = sub ( $pid, $flags ) {
+        my ( $waited, $status ) = ( shift @waits )->@*;
+        $CHILD_ERROR = $status;    ## no critic (Variables::RequireLocalizedPunctuationVars)
+        return $waited;
+    };
+    @requests = ();
+    is $stop->(42), { kind => 'reaped', status => 0 }, 'the direct child is reaped after the stop';
+    is \@requests,
+      [ [ wait => 42, POSIX::WNOHANG() ], [ signal => 'KILL', 42 ], [ wait => 42, 0 ] ],
+      'the custodian confirms live custody before signaling and reaps the same child';
 };
 
 subtest 'a false controller readiness cannot block child observation' => sub {
@@ -116,17 +171,54 @@ subtest 'a false controller readiness cannot block child observation' => sub {
     my $polls = 0;
     my @result;
     no warnings 'redefine';
-    local *Test::Mutation::Pool::Posix::_observed = sub ( $pid, $linux ) {    ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Posix::_observed = sub ($pid) {    ## no critic (Variables::ProtectPrivateVars)
         return ++$polls == 1 ? ( 0, 0 ) : ( $pid, 7 << 8 );
     };
     local *IO::Select::can_read = sub { return $worker };
     local $SIG{ALRM} = sub { die "controller read blocked\n" };
     alarm 2;
-    my $error = dies { @result = $drive->( $worker, $wake, 52, 0 ) };
+    my $error = dies { @result = $drive->( $worker, $wake, 52, 1 ) };
     alarm 0;
     is $error,   undef,             'the false readiness returns to child observation';
     is \@result, [ 52, 7 << 8, 0 ], 'the observed child keeps its status without a request';
     is $polls,   2,                 'the supervisor observes the child again after the false readiness';
+};
+
+subtest 'a rejected command start reports whether exact cleanup kept custody' => sub {
+    my $start = Test::Mutation::Pool::Posix->can('_start_command');
+    for my $case (
+        [ [ 42, 0 ],               { kind => 'start-error', error => Errno::EPERM() } ],
+        [ [ -1, Errno::ECHILD() ], { kind => 'wait-error',  error => Errno::ECHILD() } ],
+      )
+    {
+        pipe my $permission,     my $permission_writer or die "permission pipe: $!";
+        pipe my $release_reader, my $release           or die "release pipe: $!";
+        no warnings 'redefine';
+        local *Test::Mutation::Pool::Posix::_establish_command_group = sub {    ## no critic (Variables::ProtectPrivateVars)
+            $OS_ERROR = Errno::EPERM();                                         ## no critic (Variables::RequireLocalizedPunctuationVars)
+            return 0;
+        };
+        local *Test::Mutation::Pool::Posix::_wait = sub { return $case->[0]->@* };    ## no critic (Variables::ProtectPrivateVars)
+        @requests = ();
+
+        is $start->( 42, $permission, $release ), $case->[1], 'the start outcome preserves the cleanup boundary';
+        is \@requests, [ [ signal => 'KILL', 42 ] ],          'cleanup addresses the unreleased command exactly';
+        close $permission_writer or die "close permission writer: $!";
+        close $release_reader    or die "close release reader: $!";
+    }
+
+    my $supervise = Test::Mutation::Pool::Posix->can('_supervise_command');
+    for my $case (
+        [ { kind => 'start-error', error => Errno::EPERM() },  [ 0, 0, Errno::EPERM() ] ],
+        [ { kind => 'wait-error',  error => Errno::ECHILD() }, [ 2, 0, Errno::ECHILD() ] ],
+      )
+    {
+        no warnings 'redefine';
+        local *Test::Mutation::Pool::Posix::_start_command           = sub { return $case->[0] };      ## no critic (Variables::ProtectPrivateVars)
+        local *Test::Mutation::Pool::Posix::_close_streams_and_drive = sub { return [ 42, 0, 0 ] };    ## no critic (Variables::ProtectPrivateVars)
+        is $supervise->( 42, undef, undef, undef, undef, [], 0 ), $case->[1],
+          'the terminal result preserves the start outcome';
+    }
 };
 
 subtest 'a false wake readiness cannot block child observation' => sub {
@@ -137,13 +229,13 @@ subtest 'a false wake readiness cannot block child observation' => sub {
     my $polls = 0;
     my @result;
     no warnings 'redefine';
-    local *Test::Mutation::Pool::Posix::_observed = sub ( $pid, $linux ) {    ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Posix::_observed = sub ($pid) {    ## no critic (Variables::ProtectPrivateVars)
         return ++$polls == 1 ? ( 0, 0 ) : ( $pid, 7 << 8 );
     };
     local *IO::Select::can_read = sub { return $wake };
     local $SIG{ALRM} = sub { die "wake read blocked\n" };
     alarm 2;
-    my $error = dies { @result = $drive->( $worker, $wake, 52, 0 ) };
+    my $error = dies { @result = $drive->( $worker, $wake, 52, 1 ) };
     alarm 0;
     is $error,   undef,             'the false readiness returns to child observation';
     is \@result, [ 52, 7 << 8, 0 ], 'the observed child keeps its status without a request';
@@ -157,7 +249,7 @@ subtest 'a consumed wake cannot hide a later child exit' => sub {
     my $drive = Test::Mutation::Pool::Posix->can('_drive');
     my ( $polls, @waits, @result );
     no warnings 'redefine';
-    local *Test::Mutation::Pool::Posix::_observed = sub ( $pid, $linux ) {    ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Posix::_observed = sub ($pid) {    ## no critic (Variables::ProtectPrivateVars)
         return ++$polls == 1 ? ( 0, 0 ) : ( $pid, 7 << 8 );
     };
     local *IO::Select::can_read = sub ( $select, $seconds = undef ) {
@@ -166,14 +258,14 @@ subtest 'a consumed wake cannot hide a later child exit' => sub {
         return;
     };
 
-    my $error = dies { @result = $drive->( $worker, $wake, 52, 0 ) };
+    my $error = dies { @result = $drive->( $worker, $wake, 52, 1 ) };
     is $error,   undef,             'the missing notification returns to child observation';
     is \@result, [ 52, 7 << 8, 0 ], 'the child exit keeps its status without another event';
     is $polls,   2,                 'the supervisor observes the child after the bounded wait';
     is \@waits,  [1],               'the readiness wait has a one-second observation bound';
 };
 
-subtest 'the supervisor signals its own group and its unreaped command' => sub {
+subtest 'the supervisor signals the validated command group before reaping its leader' => sub {
     posix_channels() or return;
     my $mask                = POSIX->can('sigprocmask');
     my $termination_blocked = sub {
@@ -191,35 +283,33 @@ subtest 'the supervisor signals its own group and its unreaped command' => sub {
         return 0;
     };
     local *POSIX::setsid = sub { return $PROCESS_ID };
-    local *POSIX::_exit  = sub { die "unexpected exit from the simulated supervisor\n" };    ## no critic (Variables::ProtectPrivateVars)
+    local *POSIX::_exit  = sub { die "unexpected exit from the simulated supervisor\n" };         ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Posix::_start_command = sub { return { kind => 'started' } };    ## no critic (Variables::ProtectPrivateVars)
     my $serve = Test::Mutation::Pool::Posix->can('_serve');
     for my $case (
-        [ 'T',   42, 2,     1, [ [ signal => 'TERM', -42 ], [ signal => 'KILL', -42 ] ] ],
-        [ 'K',   42, undef, 1, [ [ signal => 'KILL', 52 ], [ signal => 'KILL', -42 ] ] ],
-        [ undef, 42, undef, 1, [ [ signal => 'KILL', 52 ], [ signal => 'KILL', -42 ] ] ],
-        [ 'K',   42, 1,     0, [ [ signal => 'KILL', -42 ] ] ],
-        [ 'T',   42, 1,     0, [ [ signal => 'KILL', -42 ] ] ],
-        [ 'T',   91, 2,     1, [] ],
+        [ 'T',   52, 1, [ [ signal => 'TERM', -52 ], [ signal => 'KILL', -52 ] ], [ 52, 52 ] ],
+        [ 'K',   52, 1, [ [ signal => 'KILL', -52 ] ],                            [52] ],
+        [ undef, 52, 1, [ [ signal => 'KILL', -52 ] ],                            [52] ],
+        [ 'T',   91, 1, [ [ signal => 'KILL',  52 ] ],                            [ 52, 52 ] ],
       )
     {
-        my ( $request, $group, $running_polls, $requested, $expected ) = @$case;
+        my ( $request, $group, $requested, $expected, $groups ) = @$case;
         my ( $process, $worker ) = controller($PROCESS_ID);
+        syswrite( $process->{channel}, 'S' ) == 1 or die "send START: $!";
         Test::Mutation::Pool::Posix::request( $process, $request ) if defined $request;
         shutdown $process->{channel}, 1 or die "shutdown controller: $!";
         @requests = ();
         local $kernel{group} = $group;
-        my ( $polls, $reaped ) = ( 0, 0 );
+        my $reaped = 0;
         local $kernel{wait} = sub ( $pid, $flags ) {
             die "wait for unrelated PID $pid\n" unless $pid == $kernel{fork};
-            die "wait after PID reuse\n"   if $reaped;
-            die "too many command waits\n" if ++$polls > 4;
-            return 0 if $flags == POSIX::WNOHANG() && ( !defined $running_polls || $polls <= $running_polls );
+            die "wait after PID reuse\n" if $reaped;
             $reaped = 1;
             record_request( reaped => $pid );
             $CHILD_ERROR = 7 << 8;    ## no critic (Variables::RequireLocalizedPunctuationVars)
             return $pid;
         };
-        $serve->( $worker, sub { die "the simulated fork started a command\n" }, [] );
+        $serve->( $worker, sub { die "the simulated fork started a command\n" }, [], 0 );
         shutdown $worker, 1 or die "shutdown worker: $!";
         is [ grep { $_->[0] eq 'signal' } @requests ], $expected, 'signals stay with the live command or owned group';
         ok $reaped, 'the command was reaped';
@@ -229,13 +319,17 @@ subtest 'the supervisor signals its own group and its unreaped command' => sub {
             isnt abs $event->[2], 52, 'a reused command identifier receives no signal'
               if $reassigned && $event->[0] eq 'signal';
         }
-        is [ grep { $_->[0] eq 'group' && $_->[1] != 0 } @requests ], [],
-          'only the current process group was inspected';
-        local $kernel{wait} = supervisor_waits( [ $PROCESS_ID, Errno::ECHILD() ] );
+        is [ map { $_->[1] } grep { $_->[0] eq 'group' } @requests ], $groups,
+          'only the validated command group was inspected';
+        my $ready = q{};
+        sysread( $process->{channel}, $ready, 6 ) == 6 or die "read READY: $!";
+        is [ unpack 'CCN', $ready ], [ 3, 0, 0 ], 'READY reports unavailable descendant custody on this path';
+        local $kernel{wait} = supervisor_waits( [ $PROCESS_ID, undef, POSIX::WNOHANG() ] );
         @requests = ();
         is Test::Mutation::Pool::Posix::finish($process), { status => 7 << 8, requested => $requested },
           'the channel retains the result and whether the supervisor acted before reaping';
-        is \@requests, [ [ wait => 42, 0 ] ], 'reaping the supervisor sends no signal to its reassigned PID';
+        is \@requests, [ [ wait => 42, POSIX::WNOHANG() ] ],
+          'reaping the supervisor sends no signal to its reassigned PID';
     }
     is $termination_blocked->(), $before, 'simulating a supervisor preserves the real test process signal mask';
 };
@@ -266,9 +360,13 @@ subtest 'shutting down while output drains respects completed and newly reaped c
         slots  => { completed => $draining, active => $exiting },
         clock  => $clock,
         wake   => $wake,
-        select => IO::Select->new( $wake, $output, $completed_process->{channel}, $active_process->{channel} ),
+        select => IO::Select->new($wake),
+        owners => {},
     };
-    local $kernel{wait} = supervisor_waits( [ 51, Errno::ECHILD() ], [ 52, Errno::ECHILD() ] );
+    Test::Mutation::Pool->can('_register_endpoints')->( $pool, $draining );
+    Test::Mutation::Pool->can('_register_endpoints')->( $pool, $exiting );
+    local $kernel{wait} =
+      supervisor_waits( [ 51, undef, POSIX::WNOHANG() ], [ 52, undef, POSIX::WNOHANG() ] );
     my $finished = Test::Mutation::Pool->can('_finished');
     my $end_all  = Test::Mutation::Pool->can('_end_all');
     my $take     = Test::Mutation::Pool->can('_take');
@@ -277,10 +375,11 @@ subtest 'shutting down while output drains respects completed and newly reaped c
     is $draining->{status}, 0, 'the completed command has a result';
     ok !$finished->( $draining, $clock->now ), 'the first output stream is still draining';
     $end_all->($pool);
-    is channel_bytes($completed_peer), q{},                  'the completed command receives no shutdown request';
-    is channel_bytes($active_peer),    'T',                  'the running command receives its own graceful request';
-    is $exiting->{status},             0,                    'the second result arrived during the grace period';
-    is \@requests, [ [ wait => 51, 0 ], [ wait => 52, 0 ] ], 'neither reassigned identifier received a signal';
+    is channel_bytes($completed_peer), q{}, 'the completed command receives no shutdown request';
+    is channel_bytes($active_peer),    'T', 'the running command receives its own graceful request';
+    is $exiting->{status},             0,   'the second result arrived during the grace period';
+    is \@requests, [ [ wait => 51, POSIX::WNOHANG() ], [ wait => 52, POSIX::WNOHANG() ] ],
+      'neither reassigned identifier received a signal';
 };
 
 subtest 'reserved and out-of-range process identifiers never reach the operating system' => sub {
@@ -296,12 +395,11 @@ subtest 'reserved and out-of-range process identifiers never reach the operating
         is \@requests, [], 'neither a signal nor a wait reached the operating system';
     }
     is -s $channel->filename, 0, 'no request was written';
-    my $group = Test::Mutation::Pool::Posix->can('_signal_group');
+    my $group = Test::Mutation::Pool::Posix->can('_signal_portable');
     for my $pid ( -1, 0, 1, 4_294_967_295 ) {
-        local $PROCESS_ID = $pid;
         @requests = ();
-        ok dies { $group->('TERM') }, 'an invalid session leader cannot signal a group';
-        is \@requests, [], 'the group identity check precedes operating system access';
+        ok dies { $group->( $pid, 'TERM' ) }, 'an invalid command cannot signal a group';
+        is \@requests, [], 'the command identity check precedes operating system access';
     }
 };
 
@@ -309,8 +407,10 @@ subtest 'only a specific fork result can identify the supervisor' => sub {
     posix_channels() or return;
     my $command = sub { die "a simulated supervisor started its command\n" };
     no warnings 'redefine';
-    local *POSIX::setsid = sub { die "a simulated supervisor entered a session\n" };
-    local *POSIX::_exit  = sub { die "unexpected exit from the simulated supervisor\n" };    ## no critic (Variables::ProtectPrivateVars)
+    local *POSIX::setsid                       = sub { die "a simulated supervisor entered a session\n" };
+    local *POSIX::_exit                        = sub { die "unexpected exit from the simulated supervisor\n" };    ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Posix::_ready = sub { return };                                                   ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Posix::_send  = sub { return 1 };                                                 ## no critic (Variables::ProtectPrivateVars)
     for my $pid ( undef, -1, 1, 1.5, 'anything', 4_294_967_295 ) {
         local $kernel{fork} = $pid;
         @requests = ();

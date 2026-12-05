@@ -63,11 +63,14 @@ subtest 'a process that cannot start stops the pool' => sub {
 };
 
 subtest 'a pipe that does not close stops the pool' => sub {
-    my %place = ( 'the end of a test' => '_close_streams', 'the start of a test' => '_started' );
+    my %place = (
+        'the end of a test'                  => qr/::Pool::_close_streams\z/,
+        'the transfer to a POSIX supervisor' => qr/::Pool::Posix::_partition_driver\z/,
+    );
     for my $name ( sort keys %place ) {
-        my $path  = script( "$place{$name}.t", qq{print "1..1\\nok 1\\n";\n} );
+        my $path  = script( "close-failure.t", qq{print "1..1\\nok 1\\n";\n} );
         my $error = do {
-            local $close_fails_in = qr/::Pool::\Q$place{$name}\E\z/;
+            local $close_fails_in = $place{$name};
             pool_error( command => [ $^X, $path ] );
         };
         is [ $error->kind, $error->id ], [ 'environment', 'pipe-unclosable' ], "a failure in $name is typed";
@@ -75,14 +78,28 @@ subtest 'a pipe that does not close stops the pool' => sub {
     }
 };
 
+subtest 'a supervisor stream close failure cannot release the command' => sub {
+    my $marker = "$dir/unexpected-command";
+    my $path   = script( 'unreleased.t', "open my \$ran, '>', '$marker' or die \"mark command: \$!\"; close \$ran;\n" );
+    my $error  = do {
+        local $close_fails_in = qr/::Pool::Posix::_partition_supervisor\z/;
+        pool_error( command => [ $^X, $path ] );
+    };
+
+    is $error, object { call id => 'process-unstartable' }, 'the failed supervisor partition reaches the driver';
+    ok !-e $marker, 'the command remains blocked when the supervisor cannot release its streams';
+};
+
 subtest 'a supervisor error ends the child and cannot return to the driver' => sub {
     my $path   = script( 'supervisor-error.t', 'select undef, undef, undef, 0.02 while -e $0;' );
     my $driver = $$;
     my $read   = Test::Mutation::Pool::Posix->can('_receive');
-    my $error  = do {
+    my %reads;
+    my $error = do {
         no warnings qw(once redefine);
         ## no critic (Variables::ProtectPrivateVars)
         local *Test::Mutation::Pool::Posix::_receive = sub (@args) {
+            return $read->(@args)          if $$ != $driver && !$reads{$$}++;
             die "failed controller read\n" if $$ != $driver;
             return $read->(@args);
         };

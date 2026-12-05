@@ -103,6 +103,13 @@ subtest 'child enumeration accepts only a complete list in the supervisor namesp
         isa_ok $error, 'Test::Mutation::Error';
         is $error->id, 'process-wait-failed', 'a missing or foreign namespace supplies no child';
     }
+    {
+        no warnings 'redefine';
+        local *Test::Mutation::Pool::Linux::_children = sub { return 0 };    ## no critic (Variables::ProtectPrivateVars)
+        my $error = dies { with_linux( {}, proc_files(q{}), \&Test::Mutation::Pool::Linux::children ) };
+        is $error, object { call id => 'process-wait-failed' },
+          'a malformed snapshot reaches the domain error boundary';
+    }
 };
 
 subtest 'nonconsuming waits distinguish running, exited and absent children' => sub {

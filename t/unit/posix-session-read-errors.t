@@ -1,0 +1,98 @@
+use v5.36;
+use Test2::V0;
+use Errno        ();
+use IO::Select   ();
+use POSIX        ();
+use Scalar::Util ();
+use Socket       ();
+use Time::HiRes  ();
+use lib 't/lib';
+use Capability;
+use Test::Mutation::Clock;
+use Test::Mutation::Pool::Posix;
+
+Capability::need( 'posix-processes', $^O ne 'MSWin32', 'the POSIX custodian owns an exact session child' );
+
+sub live_session_fixture () {
+    socketpair my $driver, my $custodian, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
+      or die "create driver socket: $!";
+    socketpair my $guard, my $session, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
+      or die "create session socket: $!";
+    my $pid = fork;
+    die "fork live session: $!" unless defined $pid;
+    if ( !$pid ) {
+        close $driver                   or POSIX::_exit(125);
+        close $custodian                or POSIX::_exit(125);
+        close $guard                    or POSIX::_exit(125);
+        syswrite( $session, q{.} ) == 1 or POSIX::_exit(125);
+        Time::HiRes::sleep(30);
+        POSIX::_exit(0);
+    }
+    close $session or die "close session peer: $!";
+    return ( $driver, $custodian, $guard, $pid );
+}
+
+sub reap_fixture ($pid) {
+    my $waited = waitpid( $pid, POSIX::WNOHANG() );
+    if ( !$waited ) {
+        kill 'KILL', $pid;
+        waitpid $pid, 0;
+    }
+    return waitpid( $pid, POSIX::WNOHANG() );
+}
+
+for my $case ( [ startup => 0 ], [ running => 2 ] ) {
+    my ( $phase, $result ) = @$case;
+    subtest "$phase session read errors stop the exact child" => sub {
+        my ( $driver, $custodian, $guard, $pid ) = live_session_fixture();
+        my $identity = Scalar::Util::refaddr($guard);
+        my $read     = Test::Mutation::Pool::Posix->can('_read');
+        my $stop     = Test::Mutation::Pool::Posix->can('_stop_session_supervisor');
+        my $reap     = Test::Mutation::Pool::Posix->can('_reap_session_supervisor');
+        my ( $stops, $direct_reaps, $inside_stop, $outcome );
+        no warnings 'redefine';
+        local *Test::Mutation::Pool::Posix::_read = sub ( $handle, $size ) {    ## no critic (Variables::ProtectPrivateVars)
+            return { kind => 'error', error => Errno::EIO() }
+              if Scalar::Util::refaddr($handle) == $identity;
+            return $read->( $handle, $size );
+        };
+        local *Test::Mutation::Pool::Posix::_stop_session_supervisor = sub ($child) {    ## no critic (Variables::ProtectPrivateVars)
+            $stops++;
+            $inside_stop = 1;
+            my $stopped = $stop->($child);
+            $inside_stop = 0;
+            return $stopped;
+        };
+        local *Test::Mutation::Pool::Posix::_reap_session_supervisor = sub ($child) {    ## no critic (Variables::ProtectPrivateVars)
+            $direct_reaps++ unless $inside_stop;
+            return $reap->($child);
+        };
+        local *Test::Mutation::Pool::Posix::_guard_release = sub ( $handle, $status ) {    ## no critic (Variables::ProtectPrivateVars)
+            return $status;
+        };
+        local $SIG{ALRM} = sub { die "session read cleanup exceeded its bound\n" };
+        alarm 1;
+        my $error = dies {
+            $outcome =
+              $phase eq 'startup'
+              ? Test::Mutation::Pool::Posix->can('_guard_startup_frame')
+              ->( $custodian, $guard, $pid, Test::Mutation::Clock->new )
+              : Test::Mutation::Pool::Posix->can('_guard_running')->( $custodian, $guard, $pid );
+        };
+        alarm 0;
+        my $reaped = reap_fixture($pid);
+        my ( $count, $frame ) = ( 0, q{} );
+        $count = sysread $driver, $frame, 6 if IO::Select->new($driver)->can_read(0.1);
+
+        is $error,                              undef,    "$phase cleanup returns within its bound";
+        is [ $stops || 0, $direct_reaps || 0 ], [ 1, 0 ], "$phase distinguishes a read error from EOF";
+        is $reaped,                             -1,       "$phase cleanup reaps the exact child";
+        is [ $count, [ unpack 'CCN', $frame ] ], [ 6, [ $result, 0, Errno::EIO() ] ],
+          "$phase preserves the read error in its reply";
+        close $guard     or die "close session guard: $!";
+        close $custodian or die "close custodian driver: $!";
+        close $driver    or die "close driver peer: $!";
+    };
+}
+
+done_testing;

@@ -1,0 +1,314 @@
+use v5.36;
+use Test2::V0;
+use Errno       ();
+use POSIX       ();
+use Socket      ();
+use Time::HiRes ();
+use lib 't/lib';
+use Capability;
+use ManualClock;
+use Test::Mutation::Pool::Posix;
+
+Capability::need( 'posix-processes', $^O ne 'MSWin32', 'the POSIX terminal protocol uses fork and local sockets' );
+
+## no critic (Modules::RequireFilenameMatchesPackage)
+{
+
+    package Local::StaticWaitClock;
+
+    sub new ($class) {
+        return bless { waits => 0 }, $class;
+    }
+
+    sub now ($self) {
+        return 0;
+    }
+
+    sub wait_for ( $self, $select, $seconds ) {
+        $self->{waits}++;
+        return [];
+    }
+
+    sub waits ($self) {
+        return $self->{waits};
+    }
+}
+## use critic
+
+sub fragmented_terminal () {
+    socketpair my $driver, my $supervisor, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
+      or die "create terminal socket: $!";
+    my $pid = fork;
+    die "fork terminal writer: $!" unless defined $pid;
+    if ( !$pid ) {
+        close $driver or POSIX::_exit(125);
+        my $frame = pack 'CCN', 1, 1, 9;
+        for my $byte ( split //, $frame ) {
+            syswrite( $supervisor, $byte ) == 1 or POSIX::_exit(125);
+            Time::HiRes::sleep(0.005);
+        }
+        close $supervisor or POSIX::_exit(125);
+        POSIX::_exit(0);
+    }
+    close $supervisor or die "close terminal writer: $!";
+    return Test::Mutation::Pool::Posix::finish( { pid => $pid, channel => $driver } );
+}
+
+my $fragmented;
+my $fragmented_error = do {
+    local $SIG{ALRM} = sub { die "terminal frame did not complete\n" };
+    alarm 1;
+    my $error = dies { $fragmented = fragmented_terminal() };
+    alarm 0;
+    $error;
+};
+is $fragmented_error, undef, 'the fragmented terminal frame completes within its bound';
+is $fragmented, { status => 9, requested => 1 }, 'finish reconstructs one fragmented terminal frame';
+
+sub stop_terminal_session ( $custodian, $guard, $announced, $supervisor, $message ) {
+    close $custodian or POSIX::_exit(125);
+    close $guard     or POSIX::_exit(125);
+    close $announced or POSIX::_exit(125);
+    if ( length($message) == 6 ) {
+        syswrite( $supervisor, $message ) == length($message) or POSIX::_exit(125);
+    }
+    kill 'STOP', $$;
+    POSIX::_exit(0);
+    return;
+}
+
+sub guard_stalled_session ( $custodian, $announced, $message ) {
+    socketpair my $guard, my $supervisor, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
+      or POSIX::_exit(125);
+    my $session = fork;
+    POSIX::_exit(125)                                                              unless defined $session;
+    stop_terminal_session( $custodian, $guard, $announced, $supervisor, $message ) unless $session;
+    close $supervisor                                   or POSIX::_exit(125);
+    waitpid( $session, POSIX::WUNTRACED() ) == $session or POSIX::_exit(125);
+    syswrite( $announced, q{.} ) == 1                   or POSIX::_exit(125);
+    close $announced                                    or POSIX::_exit(125);
+    return Test::Mutation::Pool::Posix->can('_guard_running')->( $custodian, $guard, $session )
+      if length($message) == 6;
+    syswrite( $custodian, $message ) == length($message) or POSIX::_exit(125);
+    return Test::Mutation::Pool::Posix->can('_guard_terminal_release')->( $custodian, $session );
+}
+
+sub stalled_terminal ($message) {
+    socketpair my $driver, my $custodian, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
+      or die "create stalled terminal socket: $!";
+    pipe my $ready, my $announced or die "create stalled terminal gate: $!";
+    my $pid = fork;
+    die "fork stalled custodian: $!" unless defined $pid;
+    if ( !$pid ) {
+        close $driver or POSIX::_exit(125);
+        close $ready  or POSIX::_exit(125);
+        POSIX::_exit( guard_stalled_session( $custodian, $announced, $message ) );
+    }
+    close $custodian                            or die "close stalled custodian: $!";
+    close $announced                            or die "close stalled terminal announcement: $!";
+    sysread( $ready, my $announcement, 1 ) == 1 or die "read stalled terminal announcement: $!";
+    close $ready                                or die "close stalled terminal gate: $!";
+    return { pid => $pid, channel => $driver, guarded => 1 };
+}
+
+sub terminal_clock () {
+    return ManualClock->new(
+        steps => [ sub { return 1 }, sub ( $clock, $seconds, @ ) { return $clock->move($seconds) }, ],
+        limit => 2,
+    );
+}
+
+for my $case (
+    [
+        'a partial frame shares the terminal deadline with exact reaping',
+        substr( pack( 'CCN', 1, 0, 0 ), 0, 1 ),
+        [ 1, 1 ],
+        'frame and reap observation consume one shared deadline'
+    ],
+    [
+        'a complete frame starts a bounded custody handoff',
+        pack( 'CCN', 1, 0, 0 ),
+        [1],
+        'the complete frame ends semantic deadline observation'
+    ],
+  )
+{
+    my ( $name, $message, $waits, $wait_reason ) = @$case;
+    subtest $name => sub {
+        my $process = stalled_terminal($message);
+        my $clock   = terminal_clock();
+        my $error   = do {
+            local $SIG{ALRM} = sub {
+                kill 'KILL', $process->{pid};
+                die "terminal deadline escaped its bound\n";
+            };
+            alarm 2;
+            my $caught = dies { Test::Mutation::Pool::Posix::finish( $process, $clock ) };
+            alarm 0;
+            $caught;
+        };
+        my $waited = waitpid( $process->{pid}, POSIX::WNOHANG() );
+        if ( !$waited ) {
+            kill 'KILL', $process->{pid};
+            waitpid $process->{pid}, 0;
+        }
+        close $process->{channel} or die "close stalled terminal driver: $!";
+        my $timeout = do { local $! = Errno::ETIMEDOUT(); "$!" };
+
+        is $error, object { call id => 'process-wait-failed'; call message => match qr/\Q$timeout\E/ },
+          'the bounded deadline reports its operating-system reason';
+        is $waited,       -1,     'the deadline reaped the exact stalled supervisor before returning';
+        is $clock->asked, $waits, $wait_reason;
+    };
+}
+
+subtest 'terminal reads remain bounded by the frame remainder' => sub {
+    my $frame = pack 'CCN', 1, 1, 9;
+    my @parts = ( substr( $frame, 0, 1 ), substr( $frame, 1 ) );
+    my @sizes;
+
+    no warnings 'redefine';                                                  ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+    local *Test::Mutation::Pool::Posix::_read = sub ( $channel, $size ) {    ## no critic (Variables::ProtectPrivateVars)
+        push @sizes, $size;
+        return { kind => 'data', message => shift @parts };
+    };
+
+    is Test::Mutation::Pool::Posix->can('_terminal_frame')->(undef), $frame, 'the fragmented frame is reconstructed';
+    is \@sizes, [ 6, 5 ], 'each read requests only the missing frame bytes';
+};
+
+subtest 'a retryable terminal read preserves the pending frame' => sub {
+    my $frame = pack 'CCN', 1, 0, 17;
+    my @reads = ( { kind => 'retry' }, { kind => 'data', message => $frame } );
+
+    no warnings 'redefine';                              ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+    local *Test::Mutation::Pool::Posix::_read = sub {    ## no critic (Variables::ProtectPrivateVars)
+        die "unexpected terminal read\n" unless @reads;
+        return shift @reads;
+    };
+
+    is Test::Mutation::Pool::Posix->can('_terminal_frame')->(undef), $frame,
+      'the complete frame follows the retryable read';
+    is \@reads, [], 'the retry and data transitions were each consumed once';
+};
+
+subtest 'a clean exact reap returns one completed transition' => sub {
+    my $pid = fork;
+    die "fork clean supervisor: $!" unless defined $pid;
+    POSIX::_exit(0) if !$pid;
+
+    is Test::Mutation::Pool::Posix->can('_reap_supervisor')->($pid), 1,
+      'the exact clean supervisor completes one reap transition';
+};
+
+subtest 'a terminal frame requires a clean supervisor exit' => sub {
+    socketpair my $driver, my $supervisor, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
+      or die "create failed supervisor socket: $!";
+    my $pid = fork;
+    die "fork failed supervisor: $!" unless defined $pid;
+    if ( !$pid ) {
+        close $driver or POSIX::_exit(125);
+        my $frame = pack 'CCN', 1, 0, 0;
+        syswrite( $supervisor, $frame ) == length($frame) or POSIX::_exit(125);
+        close $supervisor                                 or POSIX::_exit(125);
+        POSIX::_exit(127);
+    }
+    close $supervisor or die "close failed supervisor writer: $!";
+
+    my $error = dies { Test::Mutation::Pool::Posix::finish( { pid => $pid, channel => $driver } ) };
+    is $error, object { call id => 'process-wait-failed' }, 'a nonzero supervisor exit invalidates its terminal frame';
+    is waitpid( $pid, POSIX::WNOHANG() ), -1,               'the failed supervisor was already reaped';
+};
+
+subtest 'EOF is typed after the exact supervisor is reaped' => sub {
+    socketpair my $driver, my $supervisor, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
+      or die "create EOF socket: $!";
+    my $pid = fork;
+    die "fork EOF writer: $!" unless defined $pid;
+    if ( !$pid ) {
+        close $driver     or POSIX::_exit(125);
+        close $supervisor or POSIX::_exit(125);
+        POSIX::_exit(0);
+    }
+    close $supervisor or die "close EOF writer: $!";
+    my $error = dies { Test::Mutation::Pool::Posix::finish( { pid => $pid, channel => $driver } ) };
+    is $error, object { call id => 'process-wait-failed' }, 'EOF has the terminal protocol error type';
+    is waitpid( $pid, POSIX::WNOHANG() ), -1,               'finish already reaped the exact supervisor after EOF';
+    is 0 + $!,                            Errno::ECHILD(),  'the completed reap left no child in driver custody';
+};
+
+subtest 'read-error reaping advances through the injected wait seam' => sub {
+    my $clock = Local::StaticWaitClock->new;
+    my @waits = ( [ 0, 0 ], [ 42, 0 ] );
+    my ( $error, $reaped );
+    no warnings 'redefine';
+    local *Test::Mutation::Pool::Posix::_wait = sub ( $pid, $flags ) {    ## no critic (Variables::ProtectPrivateVars)
+        return ( shift @waits )->@*;
+    };
+    local *Time::HiRes::sleep = sub ($seconds) { die "read-error reap used real time\n" };
+    $error = dies {
+        $reaped = Test::Mutation::Pool::Posix->can('_reap_supervisor_after_read_error')->( 42, undef, $clock, 1 );
+    };
+
+    is $error,         undef, 'the static clock does not stall exact reap';
+    is $reaped,        1,     'the exact child completes after the wait seam';
+    is $clock->waits,  1,     'one injected wait separates the child observations';
+    is scalar(@waits), 0,     'the finite wait consumes both child observations';
+};
+
+subtest 'a reap failure takes priority over a terminal read failure' => sub {
+    socketpair my $driver, my $supervisor, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
+      or die "create cleanup-error socket: $!";
+    syswrite( $supervisor, q{.} ) == 1 or die "make cleanup-error socket readable: $!";
+    my $reads = 0;
+    no warnings 'redefine';
+    local *Test::Mutation::Pool::Posix::_read = sub ( $channel, $size ) {    ## no critic (Variables::ProtectPrivateVars)
+        $reads++;
+        return { kind => 'error', error => Errno::EBADF() };
+    };
+    local *Test::Mutation::Pool::Posix::_wait = sub ( $pid, $flags ) {       ## no critic (Variables::ProtectPrivateVars)
+        return ( -1, Errno::ECHILD() );
+    };
+    my $error   = dies { Test::Mutation::Pool::Posix::finish( { pid => 42, channel => $driver } ) };
+    my $primary = do { local $! = Errno::EBADF();  "$!" };
+    my $cleanup = do { local $! = Errno::ECHILD(); "$!" };
+
+    is $error, object { call id => 'process-wait-failed'; call message => match qr/\Q$cleanup\E/ },
+      'lost reap custody is the cleanup result';
+    unlike $error->message, qr/\Q$primary\E/,
+      'the cleanup contract does not replace custody loss with the primary read error';
+    is $reads, 1, 'the primary read failure is consumed once';
+    close $supervisor or die "close cleanup-error peer: $!";
+    close $driver     or die "close cleanup-error driver: $!";
+};
+
+subtest 'a terminal read error retains its operating-system reason and reaps' => sub {
+    socketpair my $driver, my $supervisor, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
+      or die "create read-error socket: $!";
+    my $pid = fork;
+    die "fork read-error child: $!" unless defined $pid;
+    if ( !$pid ) {
+        close $driver     or POSIX::_exit(125);
+        close $supervisor or POSIX::_exit(125);
+        Time::HiRes::sleep(0.05);
+        POSIX::_exit(0);
+    }
+    syswrite( $supervisor, q{.} ) == 1 or die "make read-error socket readable: $!";
+    my $reads = 0;
+    no warnings 'redefine';
+    local *Test::Mutation::Pool::Posix::_read = sub ( $channel, $size ) {    ## no critic (Variables::ProtectPrivateVars)
+        $reads++;
+        return { kind => 'error', error => Errno::EBADF() };
+    };
+    my $error  = dies { Test::Mutation::Pool::Posix::finish( { pid => $pid, channel => $driver } ) };
+    my $reason = do { local $! = Errno::EBADF(); "$!" };
+    is $error, object { call id => 'process-wait-failed'; call message => match qr/\Q$reason\E/ },
+      'the typed error retains the failed read reason';
+    is $reads,                             1,              'the broken terminal channel is consumed once';
+    is waitpid( $pid, POSIX::WNOHANG() ), -1,              'finish reaped the exact supervisor after the read error';
+    is 0 + $!,                            Errno::ECHILD(), 'the failed read left no child in driver custody';
+    close $supervisor or die "close read-error peer: $!";
+    close $driver     or die "close read-error driver: $!";
+};
+
+done_testing;

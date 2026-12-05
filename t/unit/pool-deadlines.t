@@ -126,17 +126,21 @@ subtest 'a command reaped before its deadline keeps its result while the supervi
     my @requests;
     no warnings 'redefine';
     local *Test::Mutation::Pool::Posix::_reply = sub ( $channel, $kind, $requested, $status ) {    ## no critic (Variables::ProtectPrivateVars)
+        return $reply->( $channel, $kind, $requested, $status ) if $kind != 1;
         die "the command was not reaped with a clean exit\n" unless $kind == 1 && $requested == 0 && $status == 0;
         syswrite( $supervisor, 'R' ) == 1 or die "announce exit: $!";
         $expect->( $supervisor, 'T' );
-        return $reply->( $channel, $kind, $requested, $status );
+        my $sent = $reply->( $channel, $kind, $requested, $status );
+        Time::HiRes::sleep(1.05);
+        return $sent;
     };
     local *Test::Mutation::Pool::Posix::request = sub ( $process, $cause ) {
-        $request->( $process, $cause );
         push @requests, $cause;
         if ( $cause eq 'T' ) {
-            syswrite( $parent, 'T' ) == 1 or die "release reply: $!";
+            syswrite( $parent, 'T' ) == 1                       or die "release reply: $!";
+            IO::Select->new( $process->{channel} )->can_read(3) or die "await delayed reply\n";
         }
+        $request->( $process, $cause );
         return;
     };
     my $clock =
@@ -305,12 +309,12 @@ PERL
     release_script($lost);
 };
 
-# The test prints nothing, and a process outside its group holds its pipes, so only the signal of its end can wake the pool.
-subtest 'the end of a test whose pipes another process holds wakes the pool at once' => sub {
+# The test prints nothing, and a process outside its group holds its pipes, so only the terminal frame can wake the pool.
+subtest 'the terminal frame wakes a pool while another process holds the command pipes' => sub {
     Capability::has(
         'posix-processes',
         $^O ne 'MSWin32',
-        'POSIX SIGCHLD wakes the pool while another process holds its pipes'
+        'the POSIX controller wakes the pool while another process holds the command pipes'
     ) or return;
     no warnings 'redefine';
     local *Test::Mutation::Pool::Linux::adopt = sub { return 0 };

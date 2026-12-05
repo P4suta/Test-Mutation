@@ -4,49 +4,110 @@ use Errno           ();
 use Fcntl           qw(F_GETFL F_SETFL O_NONBLOCK);
 use IO::Select      ();
 use POSIX           ();
+use Scalar::Util    ();
 use Socket          ();
 use Time::HiRes     ();
-use Types::Standard qw(ArrayRef Bool CodeRef Dict Enum FileHandle Int Undef);
+use Types::Standard qw(ArrayRef Bool CodeRef Dict Enum FileHandle HasMethods Int Optional Undef);
 use Type::Params    qw(signature_for);
+use Test::Mutation::Clock;
 use Test::Mutation::Error;
 use Test::Mutation::Pool::Linux;
+use Test::Mutation::Pool::Posix::Lifecycle;
 use Test::Mutation::Try;
 use Test::Mutation::Types qw(PosixChildPid);
 
 our $VERSION = '0.001';
 
-my $SUPERVISOR                 = Dict [ pid => PosixChildPid, channel => FileHandle ];
-my $REPLY_SIZE                 = length pack 'CCN', 0, 0, 0;
-my $CHILD_OBSERVATION_INTERVAL = 1;
+my $SUPERVISOR                    = Dict [ pid => PosixChildPid, channel => FileHandle, guarded => Optional [Bool] ];
+my $REPLY_SIZE                    = length pack 'CCN', 0, 0, 0;
+my $CHILD_OBSERVATION_INTERVAL    = 1;
+my $STARTUP_SECONDS               = 1;
+my $TERMINAL_SECONDS              = 1;
+my $CUSTODY_HANDOFF_SECONDS       = 1.5;
+my $DESCENDANT_CLEANUP_SECONDS    = 1;
+my $DESCENDANT_RETRY_SECONDS      = 0.005;
+my $SUPERVISOR_REAP_RETRY_SECONDS = 0.005;
+my $READY                         = 3;
 
 signature_for start => (
-    positional => [ CodeRef, ArrayRef [FileHandle], ArrayRef [FileHandle], { default => sub { [] } } ],
-    returns    => $SUPERVISOR,
+    positional => [
+        CodeRef,
+        ArrayRef [FileHandle],
+        ArrayRef [FileHandle],
+        { default => sub { [] } },
+        HasMethods [qw(now wait_for)],
+        { default => sub { Test::Mutation::Clock->new } },
+    ],
+    returns => $SUPERVISOR,
 );
 
-sub start ( $command, $controllers, $streams ) {
+sub start ( $command, $controllers, $streams, $clock ) {
     socketpair my $host, my $worker, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
       or Test::Mutation::Error::raise( 'pipe-unopenable', reason => "$!" );
     my $pid = fork;
     Test::Mutation::Error::raise( 'process-unstartable', reason => "$!" ) unless defined $pid;
     if ($pid) {
-        close $worker or Test::Mutation::Error::raise( 'pipe-unclosable', reason => "$!" );
-        return { pid => $pid, channel => $host };
+        $pid = PosixChildPid->assert_return($pid);
+        my $started = Test::Mutation::Try::attempt(
+            sub {
+                _partition_driver( $worker, $streams );
+                _ready( $host, $clock );
+                _send( $host, 'S' )
+                  or Test::Mutation::Error::raise( 'process-unstartable', reason => "$!" );
+                return { pid => $pid, channel => $host, guarded => 1 };
+            },
+            'interruption'
+        );
+        if ( exists $started->{error} ) {
+            my $process = { pid => $pid, channel => $host, guarded => 1 };
+            Test::Mutation::Try::attempt( sub { _abort_startup( $process, $clock ); return }, 'interruption' );
+            die $started->{error};    ## no critic (ErrorHandling::RequireCarping)
+        }
+        return $started->{value};
     }
 
-    my $served = Test::Mutation::Try::attempt(
+    my $custodian = Test::Mutation::Try::attempt(
         sub {
             close $host or POSIX::_exit(127);
             for my $controller (@$controllers) {
                 close $controller or POSIX::_exit(127);
             }
-            _serve( $worker, $command, $streams, Test::Mutation::Pool::Linux::adopt() );
-            return 1;
+            return _custodian( $worker, $command, $streams );
         },
         'interruption'
     );
-    POSIX::_exit( exists $served->{value} ? 0 : 127 );
+    POSIX::_exit( exists $custodian->{error} ? 127 : $custodian->{value} );
     return;
+}
+
+sub _partition_driver ( $worker, $streams ) {
+    close $worker or Test::Mutation::Error::raise( 'pipe-unclosable', reason => "$!" );
+    for my $stream (@$streams) {
+        close $stream or Test::Mutation::Error::raise( 'pipe-unclosable', reason => "$!" );
+    }
+    return;
+}
+
+sub _ready ( $channel, $clock ) {
+    my $reply = _frame_before( $channel, $clock, $STARTUP_SECONDS );
+    if ($reply) {
+        my ( $result, $custody, $value ) = @$reply;
+        return if $result == $READY && $custody <= 1 && $value == 0;
+        if ( $result == 0 ) {
+            local $! = $value;
+            return Test::Mutation::Error::raise( 'process-unstartable', reason => "$!" );
+        }
+    }
+    local $! = Errno::ETIMEDOUT();
+    return Test::Mutation::Error::raise( 'process-unstartable', reason => "$!" );
+}
+
+sub _abort_startup ( $custodian, $clock = Test::Mutation::Clock->new ) {
+    my $process = $SUPERVISOR->assert_return($custodian);
+    local $SIG{CHLD} = 'DEFAULT';
+    _send( $process->{channel}, 'A' );
+    my $until = $clock->now + $TERMINAL_SECONDS;
+    return _reap_supervisor( $process->{pid}, $process->{channel}, $clock, $until );
 }
 
 signature_for request => ( positional => [ $SUPERVISOR, Enum [qw(T K)] ], returns => Undef );
@@ -56,25 +117,32 @@ sub request ( $supervisor, $request ) {
     return;
 }
 
-signature_for finish => ( positional => [$SUPERVISOR], returns => Dict [ status => Int, requested => Bool ] );
+signature_for finish => (
+    positional => [ $SUPERVISOR, HasMethods [qw(now wait_for)], { default => sub { Test::Mutation::Clock->new } }, ],
+    returns    => Dict [ status => Int, requested => Bool ],
+);
 
-sub finish ($supervisor) {
-    my $reply = q{};
-    while ( length($reply) < $REPLY_SIZE ) {
-        my $part = _receive( $supervisor->{channel}, $REPLY_SIZE - length $reply );
-        last unless length $part;
-        $reply .= $part;
+sub finish ( $supervisor, $clock ) {
+    my $pid   = PosixChildPid->assert_return( $supervisor->{pid} );
+    my $until = $clock->now + $TERMINAL_SECONDS;
+    my ( $received, $reaped );
+    {
+        local $SIG{CHLD} = 'DEFAULT';
+        $received =
+          Test::Mutation::Try::attempt( sub { return _terminal_frame( $supervisor->{channel}, $clock, $until ) },
+            'interruption' );
+        if ( $supervisor->{guarded} && !exists $received->{error} ) {
+            _send( $supervisor->{channel}, 'R' );
+            $clock = Test::Mutation::Clock->new;
+            $until = $clock->now + $CUSTODY_HANDOFF_SECONDS;
+        }
+        my $reap = exists $received->{error} ? \&_reap_supervisor_after_read_error : \&_reap_supervisor;
+        $reaped = Test::Mutation::Try::attempt( sub { return $reap->( $pid, $supervisor->{channel}, $clock, $until ) },
+            'interruption' );
     }
-
-    my $pid = PosixChildPid->assert_return( $supervisor->{pid} );
-    my $waited;
-    do { $waited = waitpid( $pid, 0 ) } while $waited < 0 && $! == Errno::EINTR();
-    if ( $waited != $pid && $! != Errno::ECHILD() ) {
-        Test::Mutation::Error::raise( 'process-wait-failed', reason => "$!" );
-    }
-    if ( length($reply) != $REPLY_SIZE ) {
-        return Test::Mutation::Error::raise( 'process-wait-failed', reason => 'the supervisor ended without a result' );
-    }
+    die $reaped->{error}   if exists $reaped->{error};      ## no critic (ErrorHandling::RequireCarping)
+    die $received->{error} if exists $received->{error};    ## no critic (ErrorHandling::RequireCarping)
+    my $reply = $received->{value};
     my ( $result, $requested, $value ) = unpack 'CCN', $reply;
     return { status => $value, requested => $requested } if $result == 1;
     local $! = $value;
@@ -82,59 +150,542 @@ sub finish ($supervisor) {
     return Test::Mutation::Error::raise( 'process-wait-failed', reason => "$!" );
 }
 
-sub _serve ( $channel, $command, $streams, $linux = 0 ) {
-    my $session = POSIX::setsid();
-    return _reply( $channel, 0, 0, 0 + $! ) unless defined $session && $session == $$;
-
-    if ($linux) {
-        my $outcome = Test::Mutation::Try::with_cleanup(
-            sub { return _supervise( $channel, $command, $streams, 1 ) },
-            sub { return _reap_adopted() },
-        );
-        return _reply( $channel, @$outcome );
+sub _terminal_frame ( $channel, $clock = undef, $until = undef ) {
+    my $reply  = q{};
+    my $select = $clock ? IO::Select->new($channel) : undef;
+    while ( length($reply) < $REPLY_SIZE ) {
+        if ($clock) {
+            my $remaining = $until - $clock->now;
+            return _terminal_deadline_error() if $remaining <= 0;
+            next unless $clock->wait_for( $select, $remaining )->@*;
+        }
+        my $read = _read( $channel, $REPLY_SIZE - length $reply );
+        next if $read->{kind} eq 'retry';
+        if ( $read->{kind} eq 'error' ) {
+            local $! = $read->{error};
+            return Test::Mutation::Error::raise( 'process-wait-failed', reason => "$!" );
+        }
+        return Test::Mutation::Error::raise( 'process-wait-failed', reason => 'the supervisor ended without a result' )
+          if $read->{kind} eq 'eof';
+        $reply .= $read->{message};
     }
-    Test::Mutation::Try::with_cleanup(
-        sub { _reply( $channel, _supervise( $channel, $command, $streams, 0 )->@* ); return 1 },
-        sub { return _signal_group('KILL') } );
+    return $reply;
+}
+
+sub _reap_supervisor ( $pid, $channel = undef, $clock = undef, $until = undef ) {
+    return _blocking_reap_supervisor($pid) unless $clock;
+    my $select = IO::Select->new($channel);
+    while (1) {
+        my ( $waited, $status ) = _wait( $pid, POSIX::WNOHANG() );
+        return _completed_supervisor_reap( $pid, $waited, $status ) if $waited;
+        my $remaining = $until - $clock->now;
+        return _expire_supervisor( { pid => $pid, channel => $channel } ) if $remaining <= 0;
+        my $ready = $clock->wait_for( $select, $remaining );
+        next unless @$ready;
+        my $read = _read( $channel, 1 );
+        next                                   if $read->{kind} eq 'retry';
+        return _blocking_reap_supervisor($pid) if $read->{kind} eq 'eof';
+        return _expire_supervisor( { pid => $pid, channel => $channel } );
+    }
     return;
 }
 
+sub _reap_supervisor_after_read_error ( $pid, $channel, $clock, $until ) {
+    my $wait = IO::Select->new;
+    while (1) {
+        my ( $waited, $status ) = _wait( $pid, POSIX::WNOHANG() );
+        return _completed_supervisor_reap( $pid, $waited, $status ) if $waited;
+        my $remaining = $until - $clock->now;
+        return _expire_supervisor( { pid => $pid, channel => $channel } ) if $remaining <= 0;
+        my $pause = $remaining < $SUPERVISOR_REAP_RETRY_SECONDS ? $remaining : $SUPERVISOR_REAP_RETRY_SECONDS;
+        $clock->wait_for( $wait, $pause );
+    }
+    return;
+}
+
+sub _blocking_reap_supervisor ($pid) {
+    my ( $waited, $status ) = _wait( $pid, 0 );
+    return _completed_supervisor_reap( $pid, $waited, $status );
+}
+
+sub _completed_supervisor_reap ( $pid, $waited, $status ) {
+    if ( $waited != $pid ) {
+        local $! = $status;
+        return Test::Mutation::Error::raise( 'process-wait-failed', reason => "$!" );
+    }
+    return 1 if $status == 0;
+    return Test::Mutation::Error::raise( 'process-wait-failed', reason => 'the supervisor exited abnormally' );
+}
+
+sub _expire_supervisor ($custodian) {
+    my $process = $SUPERVISOR->assert_return($custodian);
+    _send( $process->{channel}, 'A' );
+    my $cleanup_clock = Test::Mutation::Clock->new;
+    my $until         = $cleanup_clock->now + $TERMINAL_SECONDS;
+    while (1) {
+        my ( $waited, $status ) = _wait( $process->{pid}, POSIX::WNOHANG() );
+        if ($waited) {
+            _completed_supervisor_reap( $process->{pid}, $waited, $status );
+            return _terminal_deadline_error();
+        }
+        if ( $cleanup_clock->now >= $until ) {
+            return _terminal_deadline_error();
+        }
+        Time::HiRes::sleep($DESCENDANT_RETRY_SECONDS);
+    }
+    return;
+}
+
+sub _custodian ( $driver, $command, $streams ) {
+    local $SIG{CHLD} = 'DEFAULT';
+    my $child_signals = POSIX::SigSet->new( POSIX::SIGCHLD() );
+    my $previous      = POSIX::SigSet->new;
+    return _custodian_start_error( $driver, 0 + $! )
+      unless defined POSIX::sigprocmask( POSIX::SIG_BLOCK(), $child_signals, $previous );
+    socketpair my $guard, my $session, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
+      or return _custodian_start_error( $driver, 0 + $! );
+    my $child = fork;
+    return _custodian_fork_error( $driver, $guard, $session, 0 + $! ) unless defined $child;
+    if ( !$child ) {
+        close $guard                                                       or POSIX::_exit(127);
+        close $driver                                                      or POSIX::_exit(127);
+        defined POSIX::sigprocmask( POSIX::SIG_UNBLOCK(), $child_signals ) or POSIX::_exit(127);
+        my $lifecycle = _lifecycle_owner();
+        my $served =
+          Test::Mutation::Try::attempt( sub { return _serve( $session, $command, $streams, undef, $lifecycle ) },
+            'interruption' );
+        POSIX::_exit( _session_exit( $served, $lifecycle ) );
+    }
+
+    my $pid = PosixChildPid->assert_return($child);
+    close $session or return _custodian_stop_after_error( $driver, $guard, $pid, 0 + $! );
+    my $partition_error = _partition_supervisor($streams);
+    return _custodian_stop_after_error( $driver, $guard, $pid, $partition_error )
+      if defined $partition_error;
+    return _guard_session( $driver, $guard, $pid, Test::Mutation::Clock->new );
+}
+
+sub _custodian_start_error ( $driver, $error ) {
+    _reply( $driver, 0, 0, $error || Errno::EIO() );
+    return _guard_release( $driver, 127 );
+}
+
+sub _custodian_fork_error ( $driver, $guard, $session, $error ) {
+    close $guard;
+    close $session;
+    return _custodian_start_error( $driver, $error );
+}
+
+sub _custodian_stop_after_error ( $driver, $guard, $pid, $error ) {
+    _reply( $driver, 0, 0, $error || Errno::EIO() );
+    my $stopped = _stop_session_supervisor($pid);
+    close $guard;
+    return _guard_release( $driver, $stopped->{kind} eq 'reaped' ? 0 : 127 );
+}
+
+sub _guard_session ( $driver, $session, $pid, $clock ) {
+    my $attempt =
+      Test::Mutation::Try::attempt( sub { return _guard_session_protocol( $driver, $session, $pid, $clock ) },
+        'interruption' );
+    return $attempt->{value} unless exists $attempt->{error};
+
+    my $cleanup = Test::Mutation::Try::attempt( sub { return _stop_session_supervisor($pid) }, 'interruption' );
+    return _raise_guard_session_error( $attempt->{error}, $cleanup );
+}
+
+sub _guard_session_protocol ( $driver, $session, $pid, $clock ) {
+    my $startup = _guard_startup_frame( $driver, $session, $pid, $clock );
+    return $startup->{status} if $startup->{kind} eq 'done';
+    my $frame = $startup->{frame};
+    return 127 unless _send( $driver, $frame );
+    my ( $result, undef, undef ) = unpack 'CCN', $frame;
+    if ( $result != $READY ) {
+        return _guard_terminal_release( $driver, $pid );
+    }
+
+    my $start = _guard_start_request( $driver, $session, $pid, $clock );
+    return $start->{status} if $start->{kind} eq 'done';
+    return _guard_running( $driver, $session, $pid );
+}
+
+sub _raise_guard_session_error ( $primary, $cleanup ) {
+    die $primary    ## no critic (ErrorHandling::RequireCarping)
+      if !exists $cleanup->{error}
+      && ref $cleanup->{value} eq 'HASH'
+      && $cleanup->{value}{kind} eq 'reaped';
+    die $primary    ## no critic (ErrorHandling::RequireCarping)
+      if Scalar::Util::blessed($primary) && $primary->isa('Test::Mutation::Interrupted');
+
+    my $primary_context = "$primary";
+    chomp $primary_context;
+    my $cleanup_context;
+    if ( exists $cleanup->{error} ) {
+        $cleanup_context = "$cleanup->{error}";
+        chomp $cleanup_context;
+    }
+    else {
+        local $! = $cleanup->{value}{error};
+        $cleanup_context = "$!";
+    }
+    return Test::Mutation::Error::raise( 'process-wait-failed',
+        reason => "$primary_context; session cleanup failed: $cleanup_context" );
+}
+
+sub _guard_startup_frame ( $driver, $session, $pid, $clock ) {
+    my $until  = $clock->now + $STARTUP_SECONDS;
+    my $events = IO::Select->new( $driver, $session );
+    my $frame  = q{};
+    while ( length($frame) < $REPLY_SIZE ) {
+        my $remaining = $until - $clock->now;
+        if ( $remaining <= 0 ) {
+            _reply( $driver, 0, 0, Errno::ETIMEDOUT() );
+            my $stopped = _stop_session_supervisor($pid);
+            return {
+                kind   => 'done',
+                status => _guard_release( $driver, $stopped->{kind} eq 'reaped' ? 0 : 127 )
+            };
+        }
+        my $ready = $clock->wait_for( $events, $remaining );
+        next unless @$ready;
+        for my $handle (@$ready) {
+            if ( $handle == $driver ) {
+                my $request = _custodian_receive( $driver, 1 );
+                next unless defined $request;
+                if ( !length($request) || $request eq 'A' ) {
+                    my $stopped = _stop_session_supervisor($pid);
+                    return { kind => 'done', status => $stopped->{kind} eq 'reaped' ? 0 : 127 };
+                }
+                my $stopped = _stop_session_supervisor($pid);
+                return { kind => 'done', status => 127 } if $stopped->{kind} eq 'reaped';
+                return { kind => 'done', status => 127 };
+            }
+            my $read = _read( $session, $REPLY_SIZE - length $frame );
+            next if $read->{kind} eq 'retry';
+            if ( $read->{kind} eq 'data' ) {
+                $frame .= $read->{message};
+                next;
+            }
+            if ( $read->{kind} eq 'error' ) {
+                return {
+                    kind   => 'done',
+                    status => _stop_after_session_read_error( $driver, $pid, 0, $read->{error} )
+                };
+            }
+            my $reaped = _reap_session_supervisor($pid);
+            _reply( $driver, 0, 0, Errno::EIO() );
+            return {
+                kind   => 'done',
+                status => _guard_release( $driver, $reaped->{kind} eq 'reaped' && $reaped->{status} == 0 ? 0 : 127 )
+            };
+        }
+    }
+    return { kind => 'frame', frame => $frame };
+}
+
+sub _guard_start_request ( $driver, $session, $pid, $clock ) {
+    my $request = _message_before( $driver, $clock, $STARTUP_SECONDS, 1, \&_custodian_receive );
+    if ( defined $request && $request eq 'S' && _send( $session, 'S' ) ) {
+        return { kind => 'started' };
+    }
+    my $stopped = _stop_session_supervisor($pid);
+    return { kind => 'done', status => $stopped->{kind} eq 'reaped' ? 0 : 127 };
+}
+
+sub _guard_running ( $driver, $session, $pid ) {
+    my $events = IO::Select->new( $driver, $session );
+    my $frame  = q{};
+    while (1) {
+        for my $handle ( $events->can_read ) {
+            if ( $handle == $driver ) {
+                my $request = _custodian_receive( $driver, 1 );
+                next unless defined $request;
+                if ( length($request) && ( $request eq 'T' || $request eq 'K' ) ) {
+                    next if _send( $session, $request );
+                }
+                my $stopped = _stop_session_supervisor($pid);
+                return $stopped->{kind} eq 'reaped' ? 0 : 127;
+            }
+            my $read = _read( $session, $REPLY_SIZE - length $frame );
+            next if $read->{kind} eq 'retry';
+            if ( $read->{kind} eq 'data' ) {
+                $frame .= $read->{message};
+                next if length($frame) < $REPLY_SIZE;
+                return 127 unless _send( $driver, $frame );
+                return _guard_terminal_release( $driver, $pid );
+            }
+            return _stop_after_session_read_error( $driver, $pid, 2, $read->{error} )
+              if $read->{kind} eq 'error';
+            my $reaped = _reap_session_supervisor($pid);
+            return $reaped->{kind} eq 'reaped' && $reaped->{status} == 0 ? 0 : 127;
+        }
+    }
+    return;
+}
+
+sub _guard_release ( $driver, $status ) {
+    my $release = _custodian_receive( $driver, 1 );
+    return $status if !defined $release || !length $release || $release eq 'R' || $release eq 'A';
+    return 127;
+}
+
+sub _stop_after_session_read_error ( $driver, $pid, $result, $error ) {
+    my $stopped = _stop_session_supervisor($pid);
+    _reply( $driver, $result, 0, $error );
+    return _guard_release( $driver, $stopped->{kind} eq 'reaped' ? 0 : 127 );
+}
+
+sub _guard_terminal_release ( $driver, $pid ) {
+    my $events   = IO::Select->new($driver);
+    my $released = 0;
+    my $status;
+    while (1) {
+        if ( !defined $status ) {
+            my ( $waited, $value ) = _wait( $pid, POSIX::WNOHANG() );
+            $status = $value if $waited == $pid;
+            return 127 if $waited < 0;
+        }
+        return $status == 0 ? 0 : 127 if $released && defined $status;
+        for my $handle ( $events->can_read(0.01) ) {
+            my $request = _custodian_receive( $handle, 1 );
+            next unless defined $request;
+            if ( length($request) && $request eq 'R' ) {
+                $released = 1;
+                next;
+            }
+            next if length($request) && ( $request eq 'T' || $request eq 'K' );
+            if ( !length($request) || $request eq 'A' ) {
+                return 0 if defined $status;
+                my $stopped = _stop_session_supervisor($pid);
+                return $stopped->{kind} eq 'reaped' ? 0 : 127;
+            }
+            return 127;
+        }
+    }
+    return;
+}
+
+sub _reap_session_supervisor ($child) {
+    my $pid = PosixChildPid->assert_return($child);
+    my ( $waited, $status ) = _wait( $pid, 0 );
+    return { kind => 'reaped', status => $status } if $waited == $pid;
+    return { kind => 'failed', error  => $status };
+}
+
+sub _stop_session_supervisor ($child) {
+    my $pid = PosixChildPid->assert_return($child);
+    my ( $waited, $status ) = _wait( $pid, POSIX::WNOHANG() );
+    return { kind => 'reaped', status => $status }         if $waited == $pid;
+    return { kind => 'failed', error  => $status }         if $waited < 0;
+    return { kind => 'failed', error  => Errno::ECHILD() } if $waited;
+    local $! = 0;
+    my $signaled = kill 'KILL', $pid;
+    my $error    = 0 + $!;
+    return { kind => 'failed', error => $error } if !$signaled && $error != Errno::ESRCH();
+    return _reap_session_supervisor($pid);
+}
+
+sub _terminal_deadline_error () {
+    local $! = Errno::ETIMEDOUT();
+    return Test::Mutation::Error::raise( 'process-wait-failed', reason => "$!" );
+}
+
+sub _serve ( $channel, $command, $streams, $linux = undef, $lifecycle = _lifecycle_owner() ) {
+    my $session = POSIX::setsid();
+    return _reply( $channel, 0, 0, 0 + $! )       unless defined $session && $session == $$;
+    $linux = Test::Mutation::Pool::Linux::adopt() unless defined $linux;
+    return unless _advance_lifecycle( $lifecycle, 'partitioned', 'send-ready', custody => $linux ? 1 : 0 );
+    return unless _reply( $channel, $READY, $linux ? 1 : 0, 0 );
+    my $start = _message_before( $channel, Test::Mutation::Clock->new, $STARTUP_SECONDS, 1 );
+    return unless defined $start && $start eq 'S';
+    return unless _advance_lifecycle( $lifecycle, 'start', 'start-command' );
+    return $linux
+      ? _serve_with_custody( $channel, $command, $streams, $lifecycle )
+      : _serve_without_custody( $channel, $command, $streams, $lifecycle );
+}
+
+sub _session_exit ( $attempt, $lifecycle ) {
+    return 127 if ref $attempt ne 'HASH' || exists $attempt->{error};
+    return 127 unless exists $attempt->{value} && $attempt->{value};
+    return 127 unless ref $lifecycle eq 'HASH' && ref $lifecycle->{state} eq 'HASH';
+    return $lifecycle->{state}{phase} eq 'closed' ? 0 : 127;
+}
+
+sub _serve_with_custody ( $channel, $command, $streams, $lifecycle ) {
+    my $outcome;
+    my $cleanup;
+    my $completed = Test::Mutation::Try::with_cleanup(
+        sub {
+            $outcome = _supervise( $channel, $command, $streams, 1 );
+            return $outcome;
+        },
+        sub {
+            _command_finished( $lifecycle, $outcome );
+            $cleanup = _cleanup_adopted(
+                sub {
+                    return _advance_lifecycle( $lifecycle, 'cleanup-retry', 'retry-cleanup' ) ? 1 : 0;
+                }
+            );
+            return;
+        },
+    );
+    return unless $lifecycle->{state};
+    my $event = $completed->[0] == 1 && $cleanup->{kind} eq 'drained' ? 'cleanup-drained' : 'cleanup-failed';
+    my $reply =
+      $completed->[0] == 1 && $completed->[2] == 0 && $cleanup->{kind} eq 'failed'
+      ? [ 2, $completed->[1], $cleanup->{error} ]
+      : $completed;
+    return _publish_terminal( $channel, $lifecycle, $event, $reply );
+}
+
+sub _serve_without_custody ( $channel, $command, $streams, $lifecycle ) {
+    my $outcome = _supervise( $channel, $command, $streams, 0 );
+    return unless _command_finished( $lifecycle, $outcome );
+    return _publish_terminal( $channel, $lifecycle, 'cleanup-unavailable', $outcome );
+}
+
+sub _command_finished ( $lifecycle, $outcome ) {
+    my $event = defined $outcome && $outcome->[0] == 1 ? 'command-reaped' : 'failure';
+    return _advance_lifecycle( $lifecycle, $event, 'begin-cleanup' );
+}
+
+sub _publish_terminal ( $channel, $lifecycle, $event, $reply ) {
+    return unless _advance_lifecycle( $lifecycle, $event, 'send-terminal' );
+    return unless _reply( $channel, @$reply );
+    return _advance_lifecycle( $lifecycle, 'reply-sent', 'exit' ) ? 1 : undef;
+}
+
+sub _lifecycle_owner ( $state = Test::Mutation::Pool::Posix::Lifecycle::initial() ) {
+    return { state => $state };
+}
+
+sub _advance_lifecycle ( $lifecycle, $event, $action, %fact ) {
+    return unless ref $lifecycle eq 'HASH' && exists $lifecycle->{state};
+    my $state      = $lifecycle->{state};
+    my $transition = Test::Mutation::Pool::Posix::Lifecycle::transition( $state, { type => $event, %fact } );
+    return unless $transition->{kind} eq 'transition' && $transition->{action} eq $action;
+    delete $lifecycle->{state};
+    $lifecycle->{state} = $transition->{state};
+    return 1;
+}
+
 sub _supervise ( $channel, $command, $streams, $linux ) {
-    pipe my $wake, my $woken or return [ 0, 0, 0 + $! ];
+    pipe my $wake,  my $woken   or return [ 0, 0, 0 + $! ];
+    pipe my $start, my $release or return [ 0, 0, 0 + $! ];
     return [ 0, 0, 0 + $! ] unless _nonblocking($woken);
     my $previous = POSIX::SigSet->new;
     return [ 0, 0, 0 + $! ]
       unless defined POSIX::sigprocmask( POSIX::SIG_BLOCK(), POSIX::SigSet->new( POSIX::SIGTERM() ), $previous );
-    local $SIG{CHLD} = sub { syswrite $woken, q{.}; return };
+    my $previous_child = POSIX::SigAction->new;
+    return [ 0, 0, 0 + $! ]
+      unless defined POSIX::sigaction( POSIX::SIGCHLD(), _child_action($woken), $previous_child );
     local $SIG{TERM} = sub { return };
     my $child = fork;
-    return [ 0, 0, 0 + $! ] unless defined $child;
+    my $attempt;
 
-    if ( !$child ) {
-        close $_ or POSIX::_exit(127) for $channel, $wake, $woken;
-        POSIX::_exit(127) if $linux && !setpgrp( 0, 0 );
-        local $SIG{TERM} = 'DEFAULT';
-        POSIX::_exit(127) unless defined POSIX::sigprocmask( POSIX::SIG_SETMASK(), $previous );
-        $command->();
-        POSIX::_exit(127);
+    if ( !defined $child ) {
+        $attempt = { value => [ 0, 0, 0 + $! ] };
     }
-    my $pid = PosixChildPid->assert_return($child);
-    setpgrp( $pid, $pid ) if $linux;
-    my $attempt = Test::Mutation::Try::attempt(
-        sub {
-            for my $stream (@$streams) {
-                close $stream or Test::Mutation::Error::raise( 'pipe-unclosable', reason => "$!" );
-            }
-            return [ _drive( $channel, $wake, $pid, $linux ) ];
-        },
-        'interruption'
-    );
+    elsif ( !$child ) {
+        _run_command_child( $channel, $wake, $woken, $start, $release, $previous, $command );
+    }
+    else {
+        $attempt = Test::Mutation::Try::attempt(
+            sub { return _supervise_command( $child, $channel, $wake, $start, $release, $streams, $linux ) },
+            'interruption' );
+    }
+    defined POSIX::sigaction( POSIX::SIGCHLD(), $previous_child )
+      or Test::Mutation::Error::raise( 'process-wait-failed', reason => "$!" );
+    die $attempt->{error} if exists $attempt->{error};    ## no critic (ErrorHandling::RequireCarping)
+    return $attempt->{value};
+}
+
+sub _child_action ($woken) {
+    my $action = POSIX::SigAction->new( _child_notifier($woken), POSIX::SigSet->new, POSIX::SA_NOCLDSTOP() );
+    $action->safe(1);
+    return $action;
+}
+
+sub _child_notifier ($woken) {
+    return sub {
+        local $! = 0;
+        while (1) {
+            my $written = syswrite $woken, q{.};
+            last if defined $written || $! != Errno::EINTR();
+        }
+        return;
+    };
+}
+
+sub _run_command_child ( $channel, $wake, $woken, $start, $release, $previous, $command ) {
+    close $_ or POSIX::_exit(127) for $channel, $wake, $woken, $release;
+    local $SIG{CHLD} = 'DEFAULT';
+    my $permission = _receive( $start, 1 );
+    close $start or POSIX::_exit(127);
+    POSIX::_exit(127) unless defined $permission && $permission eq 'S';
+    local $SIG{TERM} = 'DEFAULT';
+    POSIX::_exit(127) unless defined POSIX::sigprocmask( POSIX::SIG_SETMASK(), $previous );
+    $command->();
+    POSIX::_exit(127);
+    return;
+}
+
+sub _supervise_command ( $child, $channel, $wake, $start, $release, $streams, $linux ) {
+    my $pid     = PosixChildPid->assert_return($child);
+    my $started = _start_command( $pid, $start, $release, $streams );
+    return [ $started->{kind} eq 'start-error' ? 0 : 2, 0, $started->{error} ]
+      unless $started->{kind} eq 'started';
+    my $attempt =
+      Test::Mutation::Try::attempt( sub { return [ _drive( $channel, $wake, $pid, $linux ) ] }, 'interruption' );
     if ( exists $attempt->{error} ) {
         _force( $pid, $linux );
         return [ 2, 0, Errno::EIO() ];
     }
     my ( $waited, $status, $requested ) = $attempt->{value}->@*;
     return [ $waited > 0 ? 1 : 2, $requested, $status ];
+}
+
+sub _partition_supervisor ($streams) {
+    for my $stream (@$streams) {
+        return 0 + $! || Errno::EIO() unless close $stream;
+    }
+    return;
+}
+
+sub _start_command ( $pid, $start, $release, $streams = [] ) {
+    my $grouped = 0;
+    my $error;
+    if ( !close $start ) {
+        $error = 0 + $!;
+    }
+    elsif ( !_establish_command_group($pid) ) {
+        $error = 0 + $!;
+    }
+    else {
+        $grouped = 1;
+        my $partition_error = _partition_supervisor($streams);
+        if ( defined $partition_error ) {
+            $error = $partition_error;
+        }
+        elsif ( !_send( $release, 'S' ) || !close $release ) {
+            $error = 0 + $! || Errno::EIO();
+        }
+    }
+    return { kind => 'started' } unless defined $error;
+    close $release if defined fileno $release;
+    kill 'KILL', -$pid if $grouped;
+    kill 'KILL', $pid;
+    my ( $waited, $wait_error ) = _wait( $pid, 0 );
+    return { kind => 'wait-error',  error => $waited < 0 ? $wait_error : Errno::ECHILD() } if $waited != $pid;
+    return { kind => 'start-error', error => $error };
+}
+
+sub _establish_command_group ($pid) {
+    my $changed = setpgrp( $pid, $pid );
+    my $error   = 0 + $!;
+    my $group   = getpgrp($pid);
+    return 1 if $group == $pid;
+    $! = $changed ? Errno::EPERM() : $error || Errno::EPERM();    ## no critic (Variables::RequireLocalizedPunctuationVars)
+    return 0;
 }
 
 sub _drive ( $channel, $wake, $pid, $linux ) {
@@ -145,41 +696,49 @@ sub _drive ( $channel, $wake, $pid, $linux ) {
     my $events    = IO::Select->new( $wake, $channel );
     my $requested = 0;
     while (1) {
-        my ( $waited, $status ) = _observed( $pid, $linux );
+        my ( $waited, $status ) = $linux ? _observed($pid) : ( 0, 0 );
         return ( $waited, $status, $requested ) if $waited;
 
-        # A missed self-pipe edge cannot hide a child exit beyond one observation interval.
+        # Linux polls its observable child state, and the portable handler retries an interrupted self-pipe write.
         for my $ready ( $events->can_read($CHILD_OBSERVATION_INTERVAL) ) {
-            if ( $ready == $wake ) {
-                _receive( $wake, 64 );
-                next;
-            }
-            my $request = _receive( $channel, 1 );
-            next unless defined $request;
-            if ( $request eq 'T' ) {
-                ( $waited, $status ) = _observed( $pid, $linux );
-                return ( $waited, $status, $requested ) if $waited;
-                if ($linux) {
-                    my $acted = _signal_command( $pid, 'TERM' );
-                    $requested ||= $acted;
-                }
-                else {
-                    _signal_group('TERM');
-                    $requested = 1;
-                }
-                next;
-            }
-
-            my ( $forced_wait, $forced_status, $forced ) = _force( $pid, $linux );
-            return ( $forced_wait, $forced_status, $requested || $forced );
+            my $outcome = _drive_ready( $ready, $channel, $wake, $pid, $linux );
+            $requested ||= $outcome->{requested};
+            return ( $outcome->{waited}, $outcome->{status}, $requested ) if $outcome->{terminal};
         }
     }
     return;
 }
 
-sub _observed ( $pid, $linux ) {
-    return _wait( $pid, POSIX::WNOHANG() ) unless $linux;
-    return ( 0, 0 )                        unless Test::Mutation::Pool::Linux::exited($pid);
+sub _drive_ready ( $ready, $channel, $wake, $pid, $linux ) {
+    return _wake_observation( $wake, $pid, $linux ) if $ready == $wake;
+    my $request = _receive( $channel, 1 );
+    return { terminal => 0, requested => 0 } unless defined $request;
+    return _termination_request( $pid, $linux ) if $request eq 'T';
+    my ( $waited, $status, $requested ) = _force( $pid, $linux );
+    return { terminal => 1, waited => $waited, status => $status, requested => $requested };
+}
+
+sub _wake_observation ( $wake, $pid, $linux ) {
+    my $noticed = _receive( $wake, 64 );
+    return { terminal => 0, requested => 0 } if $linux || !defined $noticed || !length $noticed;
+    _signal_portable( $pid, 'KILL' );
+    my ( $waited, $status ) = _wait( $pid, POSIX::WNOHANG() );
+    return { terminal => $waited ? 1 : 0, waited => $waited, status => $status, requested => 0 };
+}
+
+sub _termination_request ( $pid, $linux ) {
+    if ($linux) {
+        my ( $waited, $status ) = _observed($pid);
+        return { terminal => 1, waited => $waited, status => $status, requested => 0 } if $waited;
+        my $requested = _signal_command( $pid, 'TERM' );
+        return { terminal => 0, requested => $requested };
+    }
+    my $requested = _signal_portable( $pid, 'TERM' );
+    return { terminal => 0, requested => $requested };
+}
+
+sub _observed ($pid) {
+    return ( 0, 0 ) unless Test::Mutation::Pool::Linux::exited($pid);
     _signal_command( $pid, 'KILL' );
     return _wait( $pid, 0 );
 }
@@ -191,13 +750,17 @@ sub _force ( $child, $linux ) {
         my ( $waited, $status ) = _wait( $pid, 0 );
         return ( $waited, $status, $requested );
     }
-    my ( $waited, $status ) = _wait( $pid, POSIX::WNOHANG() );
-    return ( $waited, $status, 0 ) if $waited;
-
-    # The supervisor alone can reap its command.
-    kill 'KILL', $pid;
-    ( $waited, $status ) = _wait( $pid, 0 );
+    my $requested = _signal_portable( $pid, 'KILL' );
+    kill 'KILL', $pid unless $requested;
+    my ( $waited, $status ) = _wait( $pid, 0 );
     return ( $waited, $status, 1 );
+}
+
+sub _signal_portable ( $child, $signal ) {
+    my $pid   = PosixChildPid->assert_return($child);
+    my $group = getpgrp($pid);
+    return 0 unless $group == $pid;
+    return kill $signal, -$pid;
 }
 
 sub _signal_command ( $child, $signal ) {
@@ -211,21 +774,95 @@ sub _signal_command ( $child, $signal ) {
     return $ended ? 0 : 1;
 }
 
-sub _reap_adopted () {
+sub _reap_adopted (
+    $clock = Test::Mutation::Clock->new,
+    $pause = sub ($seconds) { Time::HiRes::sleep($seconds) },
+    $retry = sub { return 1 }
+  )
+{
     local $SIG{CHLD} = 'DEFAULT';
-    my $until = Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) + 1;
-    while ( Test::Mutation::Pool::Linux::has_children() ) {
-        for my $child ( Test::Mutation::Pool::Linux::children()->@* ) {
-            my $pid = PosixChildPid->assert_return($child);
-            my ($waited) = _wait( $pid, POSIX::WNOHANG() );
-            kill 'KILL', $pid if !$waited;
-        }
-        last unless Test::Mutation::Pool::Linux::has_children();
-        return Test::Mutation::Error::raise( 'process-wait-failed', reason => 'the supervisor still has live children' )
-          if Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) >= $until;
-        Time::HiRes::sleep(0.005);
+    my $until = $clock->now + $DESCENDANT_CLEANUP_SECONDS;
+    while (1) {
+        my $presence = _descendant_presence( $clock, $until );
+        return $presence unless $presence->{kind} eq 'present';
+        my $snapshot = _descendant_snapshot( $clock, $until );
+        return $snapshot if $snapshot->{kind} eq 'failed';
+        my $reaped = _reap_descendant_snapshot( $snapshot->{children}, $clock, $until );
+        return $reaped if $reaped->{kind} eq 'failed';
+        $presence = _descendant_presence( $clock, $until );
+        return $presence                                   unless $presence->{kind} eq 'present';
+        return { kind => 'failed', error => Errno::EIO() } unless $retry->();
+        return _descendant_deadline_error() if _descendant_deadline_reached( $clock, $until );
+        $pause->($DESCENDANT_RETRY_SECONDS);
+        return _descendant_deadline_error() if _descendant_deadline_reached( $clock, $until );
     }
     return;
+}
+
+sub _descendant_presence ( $clock, $until ) {
+    return _descendant_deadline_error() if _descendant_deadline_reached( $clock, $until );
+    my $presence = Test::Mutation::Pool::Linux::child_presence();
+    return _descendant_deadline_error() if _descendant_deadline_reached( $clock, $until );
+    return { kind => 'failed', error => $presence->{error} } if $presence->{kind} eq 'failed';
+    return { kind => 'drained' }                             if $presence->{kind} eq 'empty';
+    return { kind => 'present' };
+}
+
+sub _descendant_snapshot ( $clock, $until ) {
+    return _descendant_deadline_error() if _descendant_deadline_reached( $clock, $until );
+    my $snapshot = Test::Mutation::Pool::Linux::child_snapshot();
+    return _descendant_deadline_error() if _descendant_deadline_reached( $clock, $until );
+    return $snapshot;
+}
+
+sub _reap_descendant_snapshot ( $children, $clock, $until ) {
+    for my $child (@$children) {
+        my $reaped = _reap_descendant( $child, $clock, $until );
+        return $reaped if $reaped->{kind} eq 'failed';
+    }
+    return { kind => 'continued' };
+}
+
+sub _reap_descendant ( $child, $clock, $until ) {
+    return _descendant_deadline_error() if _descendant_deadline_reached( $clock, $until );
+    my $pid = PosixChildPid->assert_return($child);
+    my ( $waited, $value ) = _wait( $pid, POSIX::WNOHANG() );
+    return _descendant_deadline_error() if _descendant_deadline_reached( $clock, $until );
+    return { kind => 'continued' }      if $waited == $pid;
+    return _signal_descendant( $pid, $clock, $until ) unless $waited;
+    return { kind => 'failed', error => $value } if $waited < 0;
+    return { kind => 'failed', error => Errno::ECHILD() };
+}
+
+sub _signal_descendant ( $pid, $clock, $until ) {
+    my $signaled     = kill 'KILL', $pid;
+    my $signal_error = 0 + $!;
+    return _descendant_deadline_error() if _descendant_deadline_reached( $clock, $until );
+    return { kind => 'failed', error => $signal_error } if !$signaled && $signal_error != Errno::ESRCH();
+    return { kind => 'continued' };
+}
+
+sub _descendant_deadline_reached ( $clock, $until ) {
+    return $clock->now >= $until;
+}
+
+sub _descendant_deadline_error () {
+    return { kind => 'failed', error => Errno::ETIMEDOUT() };
+}
+
+sub _cleanup_adopted ( $retry = sub { return 1 } ) {
+    my $attempt = Test::Mutation::Try::attempt(
+        sub {
+            return _reap_adopted( Test::Mutation::Clock->new, sub ($seconds) { Time::HiRes::sleep($seconds) }, $retry );
+        },
+        'interruption'
+    );
+    return { kind => 'failed', error => Errno::EIO() } if exists $attempt->{error};
+    my $cleanup = $attempt->{value};
+    return $cleanup if ref $cleanup eq 'HASH' && $cleanup->{kind} eq 'drained';
+    return $cleanup
+      if ref $cleanup eq 'HASH' && $cleanup->{kind} eq 'failed' && $cleanup->{error};
+    return { kind => 'failed', error => Errno::EIO() };
 }
 
 sub _wait ( $pid, $flags ) {
@@ -235,14 +872,7 @@ sub _wait ( $pid, $flags ) {
 }
 
 sub _reply ( $channel, $result, $requested, $value ) {
-    _send( $channel, pack 'CCN', $result, $requested, $value );
-    return;
-}
-
-sub _signal_group ($signal) {
-    my $pid = PosixChildPid->assert_return($$);
-    kill $signal, -$pid if getpgrp(0) == $pid;
-    return;
+    return _send( $channel, pack 'CCN', $result, $requested, $value );
 }
 
 sub _send ( $channel, $message ) {
@@ -250,10 +880,10 @@ sub _send ( $channel, $message ) {
     while ( length $message ) {
         my $written = syswrite $channel, $message;
         next if !defined $written && $! == Errno::EINTR();
-        last unless $written;
+        return 0 unless $written;
         substr $message, 0, $written, q{};
     }
-    return;
+    return 1;
 }
 
 sub _fcntl ( $handle, $operation, $argument ) {
@@ -269,10 +899,53 @@ sub _nonblocking ($handle) {
 }
 
 sub _receive ( $channel, $size ) {
+    return _receive_outcome( _read( $channel, $size ) );
+}
+
+sub _custodian_receive ( $channel, $size ) {
+    return _receive_outcome( _read( $channel, $size ) );
+}
+
+sub _receive_outcome ($read) {
+    return     if $read->{kind} eq 'retry';
+    return q{} if $read->{kind} eq 'eof';
+    if ( $read->{kind} eq 'error' ) {
+        local $! = $read->{error};
+        return Test::Mutation::Error::raise( 'process-wait-failed', reason => "$!" );
+    }
+    return $read->{message};
+}
+
+sub _read ( $channel, $size ) {
     my ( $count, $message );
     do { $count = sysread $channel, $message, $size } while !defined $count && $! == Errno::EINTR();
-    return if !defined $count && ( $! == Errno::EAGAIN() || $! == Errno::EWOULDBLOCK() );
-    return $count ? $message : q{};
+    return { kind => 'retry' } if !defined $count && ( $! == Errno::EAGAIN() || $! == Errno::EWOULDBLOCK() );
+    return { kind => 'error', error => 0 + $! } unless defined $count;
+    return { kind => 'eof' }                    unless $count;
+    return { kind => 'data', message => $message };
+}
+
+sub _message_before ( $channel, $clock, $seconds, $size, $receive = \&_receive ) {
+    my $until   = $clock->now + $seconds;
+    my $select  = IO::Select->new($channel);
+    my $message = q{};
+    while ( length($message) < $size ) {
+        my $remaining = $until - $clock->now;
+        return if $remaining <= 0;
+        my $ready = $clock->wait_for( $select, $remaining );
+        next unless @$ready;
+        my $part = $receive->( $channel, $size - length $message );
+        next   unless defined $part;
+        return unless length $part;
+        $message .= $part;
+    }
+    return $message;
+}
+
+sub _frame_before ( $channel, $clock, $seconds ) {
+    my $message = _message_before( $channel, $clock, $seconds, $REPLY_SIZE );
+    return unless defined $message;
+    return [ unpack 'CCN', $message ];
 }
 
 1;
@@ -287,8 +960,9 @@ Test::Mutation::Pool::Posix - supervise a test in a dedicated POSIX session
 
 =head2 start
 
-Starts a supervisor for the command and closes the other controllers in the supervisor.
-The optional stream handles stay open in the command and close in the supervisor.
+Starts a supervisor and waits until it owns a dedicated session.
+The supervisor closes every other controller before it reports readiness.
+The driver then closes the optional stream handles and sends C<START>, so the command cannot run before endpoint ownership is partitioned.
 Returns the controller and the supervisor's PID for reaping.
 
 =head2 request
