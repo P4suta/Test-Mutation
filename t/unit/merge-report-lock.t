@@ -1,0 +1,65 @@
+use v5.36;
+use Test2::V0;
+use Errno      ();
+use Fcntl      qw(LOCK_SH);
+use File::Temp ();
+use lib 't/contract/lib', 't/e2e/lib';
+use Fixture qw(write_file);
+use Samples;
+use Test::Mutation::CLI;
+use Test::Mutation::Report::Json;
+use Test::Mutation::Report::Publication;
+
+my $directory = File::Temp::tempdir( CLEANUP => 1 );
+my $path      = "$directory/mutation.json";
+my $result    = Samples::result( statuses => ['Killed'] );
+write_file( $path, Test::Mutation::Report::Json::render( $result, high => 80, low => 60 ) );
+
+my $lock = File::Temp->new();
+my @request;
+no warnings 'redefine';
+local *Test::Mutation::Report::Publication::directory_lock = sub (@arguments) {
+    @request = @arguments;
+    return { outcome => 'Acquired', mode => 'Shared', handle => $lock };
+};
+
+my $read = Test::Mutation::CLI->can('_read_report')->( $path, $directory );
+is $read->entries->[0]{status}, 'Killed',              'the merge reader returns the parsed report';
+is \@request,     [ $directory, LOCK_SH, $directory ], 'the merge reader holds a shared parent-directory lock';
+is fileno($lock), undef,                               'the merge reader explicitly releases its directory lock';
+
+{
+
+    ## no critic (Modules::RequireFilenameMatchesPackage)
+    package Local::ObservedReportLock;
+    ## use critic
+    sub TIEHANDLE ( $class, $failure ) { return bless { failure => $failure }, $class }
+
+    sub CLOSE ($self) {
+        $main::lock_released = 1;
+        return 1 unless $self->{failure};
+        $! = Errno::EIO();    ## no critic (Variables::RequireLocalizedPunctuationVars)
+        return 0;
+    }
+}
+
+our $lock_released = 0;    ## no critic (Variables::ProhibitPackageVars)
+write_file( $path, "not a report\n" );
+tie *observed_lock, 'Local::ObservedReportLock', 0;
+local *Test::Mutation::Report::Publication::directory_lock =
+  sub (@) { return { outcome => 'Acquired', mode => 'Shared', handle => \*observed_lock } };
+like dies { Test::Mutation::CLI->can('_read_report')->( $path, $directory ) },
+  qr/\Q$path\E: the text is no JSON document/,
+  'a malformed report remains the primary read failure';
+is $lock_released, 1, 'the merge reader releases its lock after a primary failure';
+
+$lock_released = 0;
+write_file( $path, Test::Mutation::Report::Json::render( $result, high => 80, low => 60 ) );
+tie *failed_lock, 'Local::ObservedReportLock', 1;
+local *Test::Mutation::Report::Publication::directory_lock =
+  sub (@) { return { outcome => 'Acquired', mode => 'Shared', handle => \*failed_lock } };
+like dies { Test::Mutation::CLI->can('_read_report')->( $path, $directory ) }, qr/cannot close \Q$directory\E:/,
+  'a failed merge-reader lock release reaches the command';
+is $lock_released, 1, 'the failed close was attempted';
+
+done_testing;
