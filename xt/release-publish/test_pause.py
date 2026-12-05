@@ -256,7 +256,7 @@ class Pause(unittest.TestCase):
     def test_published_bytes_make_publication_idempotent_before_loading_credentials(
         self,
     ):
-        for content, code in [(CONTENT, 0), (b"different original", 1)]:
+        for content, code in [(CONTENT, 0), (b"different original", 6)]:
             with self.subTest(code=code):
                 self.server.requests.clear()
                 self.server.replies[PUBLISHED] = (200, content)
@@ -284,10 +284,35 @@ class Pause(unittest.TestCase):
                 self.server.requests.clear()
                 self.server.replies["/api/upload"] = response
                 result = self.run_adapter("publish", self.archive, DIGEST, token=TOKEN)
-                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.returncode, 5)
                 self.assertIn(b"reconcile", result.stderr)
                 self.assertNotIn(TOKEN.encode(), result.stdout + result.stderr)
                 self.assertEqual([r[0] for r in self.server.requests].count("POST"), 1)
+
+    def test_duplicate_response_converges_only_through_the_exact_public_receipt(self):
+        self.author()
+        for content, expected in [(CONTENT, 0), (b"different original", 1)]:
+            with self.subTest(expected=expected):
+                self.server.requests.clear()
+                self.server.replies[PUBLISHED] = (404, b"")
+                self.server.replies["/api/upload"] = (
+                    409,
+                    b'{"error":"Duplicated"}',
+                )
+                submitted = self.run_adapter(
+                    "publish",
+                    self.archive,
+                    DIGEST,
+                    token=TOKEN,
+                )
+                self.assertEqual(submitted.returncode, 5)
+                self.server.replies[PUBLISHED] = (200, content)
+                reconciled = self.run_adapter("reconcile", self.archive, DIGEST)
+                self.assertEqual(reconciled.returncode, expected, reconciled.stderr)
+                self.assertEqual(
+                    [request[0] for request in self.server.requests].count("POST"),
+                    1,
+                )
 
     def test_provider_rejection_is_distinct_from_an_unconfirmed_upload(self):
         self.author()
@@ -299,7 +324,7 @@ class Pause(unittest.TestCase):
                     json.dumps({"error": error}).encode(),
                 )
                 result = self.run_adapter("publish", self.archive, DIGEST, token=TOKEN)
-                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.returncode, 4)
                 self.assertIn(b"rejected", result.stderr)
 
     def test_publication_checks_permissions_before_submitting(self):
@@ -310,7 +335,7 @@ class Pause(unittest.TestCase):
             b'{"module_name":"Test::Mutation","owner":"OTHER","co_maintainers":[]}',
         )
         result = self.run_adapter("publish", self.archive, DIGEST, token=TOKEN)
-        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.returncode, 6)
         self.assertEqual(
             [entry[1] for entry in self.server.requests],
             [PUBLISHED, AUTHOR, PERMISSION],
