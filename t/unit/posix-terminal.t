@@ -49,35 +49,30 @@ sub stalled_terminal ($message) {
     my $pid = fork;
     die "fork stalled supervisor: $!" unless defined $pid;
     if ( !$pid ) {
-        close $driver or POSIX::_exit(125);
-        close $ready  or POSIX::_exit(125);
+        close $driver                                         or POSIX::_exit(125);
+        close $ready                                          or POSIX::_exit(125);
         syswrite( $supervisor, $message ) == length($message) or POSIX::_exit(125);
-        syswrite( $announced, q{.} ) == 1                  or POSIX::_exit(125);
+        syswrite( $announced, q{.} ) == 1                     or POSIX::_exit(125);
         kill 'STOP', $$;
         POSIX::_exit(0);
     }
-    close $supervisor or die "close stalled supervisor: $!";
-    close $announced  or die "close stalled terminal announcement: $!";
+    close $supervisor                           or die "close stalled supervisor: $!";
+    close $announced                            or die "close stalled terminal announcement: $!";
     sysread( $ready, my $announcement, 1 ) == 1 or die "read stalled terminal announcement: $!";
-    close $ready or die "close stalled terminal gate: $!";
+    close $ready                                or die "close stalled terminal gate: $!";
     waitpid( $pid, POSIX::WUNTRACED() ) == $pid or die "observe stalled supervisor: $!";
     return { pid => $pid, channel => $driver };
 }
 
 sub terminal_clock () {
     return ManualClock->new(
-        steps => [
-            sub { return 1 },
-            sub ( $clock, $seconds, @ ) { return $clock->move($seconds) },
-        ],
+        steps => [ sub { return 1 }, sub ( $clock, $seconds, @ ) { return $clock->move($seconds) }, ],
         limit => 2,
     );
 }
 
-for my $case (
-    [ 'partial frame', substr( pack( 'CCN', 1, 0, 0 ), 0, 1 ) ],
-    [ 'live supervisor', pack( 'CCN', 1, 0, 0 ) ],
-  )
+for my $case ( [ 'partial frame', substr( pack( 'CCN', 1, 0, 0 ), 0, 1 ) ],
+    [ 'live supervisor', pack( 'CCN', 1, 0, 0 ) ], )
 {
     my ( $name, $message ) = @$case;
     subtest "$name shares the terminal deadline with exact reaping" => sub {
@@ -103,7 +98,7 @@ for my $case (
 
         is $error, object { call id => 'process-wait-failed'; call message => match qr/\Q$timeout\E/ },
           'the shared deadline reports its operating-system reason';
-        is $waited, -1, 'the deadline reaped the exact stalled supervisor before returning';
+        is $waited,       -1,       'the deadline reaped the exact stalled supervisor before returning';
         is $clock->asked, [ 1, 1 ], 'frame and reap observation consume one shared deadline';
     };
 }

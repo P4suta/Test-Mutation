@@ -328,9 +328,9 @@ subtest 'shutting down while output drains respects completed and newly reaped c
     is $draining->{status}, 0, 'the completed command has a result';
     ok !$finished->( $draining, $clock->now ), 'the first output stream is still draining';
     $end_all->($pool);
-    is channel_bytes($completed_peer), q{},                  'the completed command receives no shutdown request';
-    is channel_bytes($active_peer),    'T',                  'the running command receives its own graceful request';
-    is $exiting->{status},             0,                    'the second result arrived during the grace period';
+    is channel_bytes($completed_peer), q{}, 'the completed command receives no shutdown request';
+    is channel_bytes($active_peer),    'T', 'the running command receives its own graceful request';
+    is $exiting->{status},             0,   'the second result arrived during the grace period';
     is \@requests, [ [ wait => 51, POSIX::WNOHANG() ], [ wait => 52, POSIX::WNOHANG() ] ],
       'neither reassigned identifier received a signal';
 };

@@ -69,13 +69,13 @@ subtest 'portable child observation distinguishes a stopped command from an exit
     my $exited = waitpid $pid, 0;
     my @exit_notifications = IO::Select->new($wake)->can_read(1);
     defined POSIX::sigaction( POSIX::SIGCHLD(), $previous ) or die "restore child-observation action: $!";
-    close $wake  or die "close child-observation reader: $!";
-    close $woken or die "close child-observation writer: $!";
+    close $wake                                             or die "close child-observation reader: $!";
+    close $woken                                            or die "close child-observation writer: $!";
 
-    is $stopped, $pid, 'the native wait confirmed the stopped state';
-    is \@stopped_notifications, [], 'a stopped command produces no exit observation';
-    is $exited, $pid, 'the resumed command remains available for exact reaping';
-    is scalar @exit_notifications, 1, 'the command exit produces one observable wake';
+    is $stopped,                   $pid, 'the native wait confirmed the stopped state';
+    is \@stopped_notifications,    [],   'a stopped command produces no exit observation';
+    is $exited,                    $pid, 'the resumed command remains available for exact reaping';
+    is scalar @exit_notifications, 1,    'the command exit produces one observable wake';
 };
 
 subtest 'group validation failure cannot release the command' => sub {
