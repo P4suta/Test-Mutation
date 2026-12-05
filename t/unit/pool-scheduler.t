@@ -21,6 +21,13 @@ use Test::Mutation::Pool;
 
 my $flush = Test::Mutation::Pool->can('_flush');
 
+subtest 'an empty checkpoint queue reports no transition' => sub {
+    my @checkpoints;
+    my $pool = { slots => {}, clock => Local::SchedulerClock->new(10) };
+
+    is $flush->( $pool, \@checkpoints ), 0, 'no completed checkpoint is reported';
+};
+
 subtest 'one turn attempts only the checkpoints present at its start' => sub {
     my @checkpoints;
     my $attempts = 0;
@@ -37,6 +44,77 @@ subtest 'one turn attempts only the checkpoints present at its start' => sub {
     is $attempts,                                 1,     'the initial checkpoint was attempted once';
     is scalar @checkpoints,                       1,     'the replacement remains pending';
     is $flush->( $pool, \@checkpoints ),          1,     'completing work is reported as one transition';
+};
+
+subtest 'a blocked checkpoint stops the current turn' => sub {
+    my @attempts;
+    my @checkpoints = ( sub { push @attempts, 'blocked'; return 0 }, sub { push @attempts, 'later'; return 1 }, );
+    my $pool        = { slots => {}, clock => Local::SchedulerClock->new(10) };
+
+    is $flush->( $pool, \@checkpoints ), 0,           'the blocked checkpoint reports no transition';
+    is \@attempts,                       ['blocked'], 'no later checkpoint is attempted in the same turn';
+    is scalar @checkpoints,              2,           'the blocked checkpoint remains at the front';
+};
+
+subtest 'a completed checkpoint reopens an exhausted source' => sub {
+    my @checkpoints;
+    my $calls = 0;
+
+    my $count = Test::Mutation::Pool::run(
+        jobs        => 1,
+        checkpoints => \@checkpoints,
+        next        => sub {
+            $calls++;
+            push @checkpoints, sub { return 1 }
+              if $calls == 1;
+            return;
+        },
+        done => sub { die 'unexpected task completion' },
+    );
+
+    is $count, 0, 'no task ran';
+    is $calls, 2, 'the source is queried again after the checkpoint completes';
+};
+
+subtest 'a finished slot releases its streams before it leaves the pool' => sub {
+    my $slot = { task => {} };
+    my ( $pending, $closed ) = ( $slot->{task}, 0 );
+
+    no warnings 'redefine';                                                         ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+    local *Test::Mutation::Pool::_channels = sub { return ( 1, undef, undef ) };    ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::_start    = sub ( $pool, $task ) {                 ## no critic (Variables::ProtectPrivateVars)
+        $pool->{slots}{ Scalar::Util::refaddr($slot) } = $slot;
+        return;
+    };
+    local *Test::Mutation::Pool::_turn          = sub { return 0 };                 ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::_finished      = sub { return 1 };                 ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::_close_streams = sub { $closed++; return };        ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::_result        = sub { return {} };                ## no critic (Variables::ProtectPrivateVars)
+
+    is Test::Mutation::Pool::run(
+        jobs => 1,
+        next => sub { my $task = $pending; $pending = undef; return $task },
+        done => sub { return },
+      ),
+      1,
+      'the finished slot is reported';
+    is $closed, 1, 'the finished slot releases its streams exactly once';
+};
+
+subtest 'a malformed task is rejected before a process starts' => sub {
+    my $pool = {
+        clock   => Local::SchedulerClock->new(10),
+        work    => { spawns => 0 },
+        windows => 0,
+        slots   => {},
+        owners  => {},
+    };
+
+    no warnings 'redefine';                                                    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+    local *Test::Mutation::Pool::_spawn = sub { return { handles => {} } };    ## no critic (Variables::ProtectPrivateVars)
+
+    like dies { Test::Mutation::Pool->can('_start')->( $pool, {} ) }, qr/requires key "command"/,
+      'task validation rejects the malformed command';
 };
 
 subtest 'a deferred checkpoint reports no progress before its retry instant' => sub {
