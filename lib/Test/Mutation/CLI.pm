@@ -755,7 +755,7 @@ sub _read_report ( $path, $root ) {
     );
     my $released = Test::Mutation::Try::attempt( sub { return _release_merge_lock( $lock, $display ) } );
     my $failure  = _locked_operation_failure( $read->{error}, $released->{error} );
-    die $failure if defined $failure;                                                     ## no critic (ErrorHandling::RequireCarping)
+    die $failure if defined $failure;    ## no critic (ErrorHandling::RequireCarping)
     return $read->{value};
 }
 

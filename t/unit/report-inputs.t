@@ -417,8 +417,8 @@ subtest 'a failed directory read retains its lock release failure' => sub {
     local *Test::Mutation::Report::Publication::directory_lock =
       sub (@) { return { outcome => 'Acquired', lock => \$held } };
     local *Test::Mutation::Report::Publication::validate_reader = sub (@) { return 1 };
-    local *Test::Mutation::Report::Publication::outputs      = sub (@) { die $primary };
-    local *Test::Mutation::Report::Publication::release_lock = sub (@) { ++$released; die $release };
+    local *Test::Mutation::Report::Publication::outputs         = sub (@) { die $primary };
+    local *Test::Mutation::Report::Publication::release_lock    = sub (@) { ++$released; die $release };
     ## use critic
     my $failure = dies {
         Test::Mutation::Store::Key->can('_directory_files')

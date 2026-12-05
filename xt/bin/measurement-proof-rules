@@ -282,7 +282,8 @@ $unchecked_publication_lock = ProofRules::replace_in_perl_subroutine(
 );
 write_report_compiler_rules( 'UncheckedPublicationCapability', publication => $unchecked_publication_lock );
 my $unchecked_reader_identity = ProofRules::replace_in_perl_subroutine(
-    $cli_source, '_read_report',
+    $cli_source,
+    '_read_report',
     "            Test::Mutation::Report::Publication::validate_reader( \$lock, \$directory, \$display );\n"
       . "            my \$report = _read_report_file( \$path, \$absolute );",
     "            my \$report = _read_report_file( \$path, \$absolute );"

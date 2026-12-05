@@ -32,11 +32,11 @@ local *Test::Mutation::Report::Publication::validate_reader = sub (@arguments) {
 
 my $status =
   Test::Mutation::CLI->can('_previous_report')->( $directory, sub ($prior) { return $prior->entries->[0]{status} } );
-is $status,       'Killed',                            'the reader returns the selected prior measurement';
-is \@request,     [ $directory, LOCK_SH, $directory ], 'the reader holds a shared directory lock';
+is $status, 'Killed', 'the reader returns the selected prior measurement';
+is \@request, [ $directory, LOCK_SH, $directory ], 'the reader holds a shared directory lock';
 is \@validation, [ [ $lock, $directory, $directory ], [ $lock, $directory, $directory ] ],
   'the prior-report reader validates its directory generation before and after inspection';
-is fileno($lock), undef,                               'the reader explicitly releases its directory lock';
+is fileno($lock), undef, 'the reader explicitly releases its directory lock';
 
 {
 

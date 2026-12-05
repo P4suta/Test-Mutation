@@ -2557,14 +2557,13 @@ subtest 'report and compiler boundaries are source-bound proof obligations' => s
     like $model, qr/structure PublicationLock/,        'publication authority has an independent capability model';
     like $model, qr/theorem unauthorizedLockCannotPublish/,
       'the capability model rejects unissued, shared, dead, and foreign lock evidence';
-    like $model, qr/inductive PublicationPhase/, 'the publication model exposes each format installation phase';
+    like $model, qr/inductive PublicationPhase/,  'the publication model exposes each format installation phase';
     like $model, qr/def lockedReaderObservation/, 'the reader model observes a directory generation under its lock';
     like $model, qr/theorem lockedReaderObservesOneGeneration/,
       'an authorized locked reader cannot observe mixed report generations';
     like $model, qr/theorem identityMismatchCannotObserve/,
       'a replaced directory cannot satisfy a locked reader observation';
-    like $model, qr/theorem forkedCapabilityCannotObserve/,
-      'a forked process cannot use inherited reader authority';
+    like $model, qr/theorem forkedCapabilityCannotObserve/, 'a forked process cannot use inherited reader authority';
     like $model, qr/theorem productionBoundariesAreSourceBound/,
       'the report and compiler model consumes production source predicates';
 

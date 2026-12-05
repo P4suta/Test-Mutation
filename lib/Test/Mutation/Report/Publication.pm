@@ -117,7 +117,7 @@ sub _directory_identity ( $directory, $display ) {
 
 sub _state ($lock) {
     my $state = $LOCKS{$lock};
-    Test::Mutation::Error::raise('report-lock-invalid') unless $state;
+    Test::Mutation::Error::raise('report-lock-invalid')         unless $state;
     Test::Mutation::Error::raise('report-lock-foreign-process') unless $state->{issuer} == $$;
     return $state;
 }

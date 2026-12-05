@@ -32,11 +32,11 @@ local *Test::Mutation::Report::Publication::validate_reader = sub (@arguments) {
 };
 
 my $read = Test::Mutation::CLI->can('_read_report')->( $path, $directory );
-is $read->entries->[0]{status}, 'Killed',              'the merge reader returns the parsed report';
-is \@request,     [ $directory, LOCK_SH, $directory ], 'the merge reader holds a shared parent-directory lock';
+is $read->entries->[0]{status}, 'Killed', 'the merge reader returns the parsed report';
+is \@request, [ $directory, LOCK_SH, $directory ], 'the merge reader holds a shared parent-directory lock';
 is \@validation, [ [ $lock, $directory, $directory ], [ $lock, $directory, $directory ] ],
   'the merge reader validates its directory generation before and after inspection';
-is fileno($lock), undef,                               'the merge reader explicitly releases its directory lock';
+is fileno($lock), undef, 'the merge reader explicitly releases its directory lock';
 
 {
 

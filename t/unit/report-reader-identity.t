@@ -34,7 +34,7 @@ sub replaced_while_locking ($read) {
 
     my $old = Samples::result( statuses => ['Killed'] );
     my $new = Samples::result( statuses => ['Survived'] );
-    write_file( "$directory/mutation.json", Test::Mutation::Report::Json::render( $old, high => 80, low => 60 ) );
+    write_file( "$directory/mutation.json",   Test::Mutation::Report::Json::render( $old, high => 80, low => 60 ) );
     write_file( "$replacement/mutation.json", Test::Mutation::Report::Json::render( $new, high => 80, low => 60 ) );
 
     pipe my $request_reader, my $request_writer or die "create replacement request pipe: $!";
@@ -93,12 +93,8 @@ subtest 'prior-report selection rejects a replacement for its locked directory' 
 subtest 'input discovery rejects a replacement for its locked report directory' => sub {
     my $failure = replaced_while_locking(
         sub ($directory) {
-            return Test::Mutation::Store::Key->can('_directory_files')->(
-                $directory,
-                q{},
-                { candidates => { 'mutation.json' => 1 }, outputs_only => 0 },
-                {}
-            );
+            return Test::Mutation::Store::Key->can('_directory_files')
+              ->( $directory, q{}, { candidates => { 'mutation.json' => 1 }, outputs_only => 0 }, {} );
         }
     );
     like $failure, qr/report lock does not own/, 'the input reader rejects another directory generation';

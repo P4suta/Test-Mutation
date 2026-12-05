@@ -707,12 +707,12 @@ like raised( sub { measured( { %builder_files, 'Build.PL' => "die qq{broken buil
 subtest 'report lock failures preserve transaction state and secondary context' => sub {
     require Test::Mutation::Report::Publication::Failure;
     my $invalid  = dies { Test::Mutation::Error::raise('report-lock-invalid') };
-    my $foreign = dies { Test::Mutation::Error::raise('report-lock-foreign-process') };
+    my $foreign  = dies { Test::Mutation::Error::raise('report-lock-foreign-process') };
     my $mismatch = dies {
         Test::Mutation::Error::raise( 'report-lock-mismatch', path => 'mutation.json' );
     };
-    my $released      = dies { Test::Mutation::Error::raise('report-lock-released') };
-    my $shared        = dies { Test::Mutation::Error::raise('report-lock-shared') };
+    my $released = dies { Test::Mutation::Error::raise('report-lock-released') };
+    my $shared   = dies { Test::Mutation::Error::raise('report-lock-shared') };
     like $foreign, qr/different process/, 'a foreign lock capability identifies its issuing process boundary';
     my $indeterminate = Test::Mutation::Report::Publication::Failure->new(
         outcome  => 'Indeterminate',

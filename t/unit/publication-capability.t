@@ -33,7 +33,7 @@ sub child_result ($action) {
     while (1) {
         my $size = sysread $reader, my $chunk, 4096;
         die "read capability result: $!" unless defined $size;
-        last unless $size;
+        last                             unless $size;
         $text .= $chunk;
     }
     close $reader or die "close capability result: $!";

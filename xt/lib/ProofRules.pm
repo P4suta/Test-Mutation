@@ -3301,10 +3301,9 @@ sub report_compiler_boundary_lean (
     my $compiler_inputs      = body( $runner,      '_compiler_inputs' );
     my $backup_removal       = q{Test::Mutation::Error::raise('file-unremovable',path=>$backup->{path},reason=>"$!")};
     my $backup_removal_count = () = $publication_text =~ /\Q$backup_removal\E/g;
-    my $locked_critical_sections_do_not_fork = !grep {
-        index( $_, 'fork' ) >= 0 || index( $_, 'Pool::' ) >= 0
-    } ( $file_reports, $previous_report, $read_report, $directory_files );
-    my %rule                 = (
+    my $locked_critical_sections_do_not_fork = !grep { index( $_, 'fork' ) >= 0 || index( $_, 'Pool::' ) >= 0 }
+      ( $file_reports, $previous_report, $read_report, $directory_files );
+    my %rule = (
         opaquePublicationCapability => index( $publication_text, 'fieldhashmy%LOCKS;' ) >= 0
           && in_order(
             $publication_text, 'my$token=0;',
@@ -3313,15 +3312,13 @@ sub report_compiler_boundary_lean (
           )
           && index( $lock_text, 'subnew' ) < 0
           && index( $lock_text, '->{' ) < 0,
-        issuedPublicationCapability => in_order(
-            $state, 'my$state=$LOCKS{$lock};',
-            q{Test::Mutation::Error::raise('report-lock-invalid')unless$state;}
-          )
+        issuedPublicationCapability => in_order( $state, 'my$state=$LOCKS{$lock};',
+            q{Test::Mutation::Error::raise('report-lock-invalid')unless$state;} )
           && index( $authorize,       'my$state=_live_state($lock);' ) >= 0
           && index( $validate_reader, 'my$state=_live_state($lock);' ) >= 0
           && index( $release_lock,    'my$state=_state($lock);' ) >= 0,
-        livePublicationCapability => index( $live_state,
-            'unless$state->{active}&&_handle_live($state->{handle});' ) >= 0,
+        livePublicationCapability => index( $live_state, 'unless$state->{active}&&_handle_live($state->{handle});' ) >=
+          0,
         exclusivePublicationCapability =>
           index( $authorize, q{Test::Mutation::Error::raise('report-lock-shared')unless$state->{exclusive};} ) >= 0,
         ownedPublicationDirectory               => index( $authorize, 'unless$identityeq$state->{identity};' ) >= 0,
@@ -3331,8 +3328,8 @@ sub report_compiler_boundary_lean (
             'my$released=close$handle;'
         ),
         capabilityIssuerChecked => index( $publication_text, 'issuer=>$$' ) >= 0
-          && index( $state, q{Test::Mutation::Error::raise('report-lock-foreign-process')unless$state->{issuer}==$$;} ) >=
-          0
+          && index( $state, q{Test::Mutation::Error::raise('report-lock-foreign-process')unless$state->{issuer}==$$;} )
+          >= 0
           && index( $authorize,       'my$state=_live_state($lock);' ) >= 0
           && index( $validate_reader, 'my$state=_live_state($lock);' ) >= 0
           && index( $release_lock,    'my$state=_state($lock);' ) >= 0,
@@ -3350,12 +3347,9 @@ sub report_compiler_boundary_lean (
           && count_fragment( $directory_files,
             'Test::Mutation::Report::Publication::validate_reader($lock,$directory,$directory)' ) == 2,
         publicationInstallsEveryFormat => in_order(
-            $publish,
-            'formy$output(@$outputs){',
-            'push@entries,',
-            'formy$entry(@entries){',
-            '_rename($entry->{stage},$entry->{path},$entry->{name});',
-            '$entry->{installed}=1;'
+            $publish,                                                  'formy$output(@$outputs){',
+            'push@entries,',                                           'formy$entry(@entries){',
+            '_rename($entry->{stage},$entry->{path},$entry->{name});', '$entry->{installed}=1;'
         ),
         lockedCriticalSectionsDoNotFork => $locked_critical_sections_do_not_fork,
         primaryFailureClassified => index( $publish, "return{outcome=>'Unchanged',primary=>\$prepared->{error}};" ) >=
