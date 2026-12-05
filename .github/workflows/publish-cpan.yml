@@ -94,7 +94,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: draft stage >> "$GITHUB_OUTPUT"
       - id: credential
-        if: steps.stage.outputs.action == 'prepare'
+        if: steps.stage.outputs.action != 'reconcile'
         uses: DopplerHQ/secrets-fetch-action@451892f16195f9ac360e1a5bcbf0b5fd0e957534 # v2.0.0
         with:
           auth-method: token
@@ -102,7 +102,7 @@ jobs:
           inject-env-vars: false
       - id: preflight
         name: Check token delivery and indexing permissions
-        if: steps.stage.outputs.action == 'prepare'
+        if: steps.stage.outputs.action != 'reconcile'
         env:
           PAUSE_TOKEN: ${{ steps.credential.outputs.PAUSE_TOKEN }}
         run: pause preflight
@@ -112,15 +112,43 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: draft claim >> "$GITHUB_OUTPUT"
+      - id: begin
+        name: Record the submission attempt
+        if: steps.stage.outputs.action != 'reconcile'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: draft begin >> "$GITHUB_OUTPUT"
       - id: submit
         name: Submit the original archive to PAUSE
-        if: steps.claim.outputs.action == 'submit'
+        if: steps.begin.outputs.action == 'submit'
+        shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           PAUSE_TOKEN: ${{ steps.credential.outputs.PAUSE_TOKEN }}
           ORIGINAL_SHA256: ${{ steps.stage.outputs.sha256 }}
-        run: pause publish "$CPAN_STAGING_DIR/$CPAN_ARCHIVE_NAME" "$ORIGINAL_SHA256"
+        run: |
+          if pause publish "$CPAN_STAGING_DIR/$CPAN_ARCHIVE_NAME" "$ORIGINAL_SHA256"; then
+            status=0
+          else
+            status=$?
+          fi
+          case "$status" in
+            0) outcome=accepted ;;
+            3) outcome=pending ;;
+            4|6)
+              draft retry-rejected
+              exit "$status"
+              ;;
+            5) outcome=ambiguous ;;
+            *) exit "$status" ;;
+          esac
+          printf 'outcome=%s\n' "$outcome" >> "$GITHUB_OUTPUT"
       - id: reconcile
         name: Wait for the matching public archive and CPAN Index
+        if: >-
+          steps.stage.outputs.action == 'reconcile' ||
+          steps.begin.outputs.action == 'reconcile' ||
+          steps.submit.outputs.outcome != ''
         shell: bash
         env:
           ORIGINAL_SHA256: ${{ steps.stage.outputs.sha256 }}
