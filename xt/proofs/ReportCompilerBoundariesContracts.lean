@@ -26,6 +26,7 @@ example :
       ReportCompilerBoundaryRules.primaryFailurePrecedesReleaseFailure = true ∧
       ReportCompilerBoundaryRules.mergeReaderUsesSharedLock = true ∧
       ReportCompilerBoundaryRules.mergeReaderReleasesAfterFailure = true ∧
+      ReportCompilerBoundaryRules.lockedReadersPreserveFailures = true ∧
       ReportCompilerBoundaryRules.compilerCandidatesCanonicalized = true ∧
       ReportCompilerBoundaryRules.pathDependencyCachedAfterRequire = true ∧
       ReportCompilerBoundaryRules.privatePathDependencySkipped = true :=
@@ -58,6 +59,7 @@ example :
 #print axioms ReportCompilerBoundaries.primaryFailurePrecedenceIsSourceBound
 #print axioms ReportCompilerBoundaries.mergeSharedLockIsSourceBound
 #print axioms ReportCompilerBoundaries.mergeFailureReleaseIsSourceBound
+#print axioms ReportCompilerBoundaries.lockedReaderFailureContextIsSourceBound
 #print axioms ReportCompilerBoundaries.compilerCandidateIdentityIsSourceBound
 #print axioms ReportCompilerBoundaries.pathDependencyCacheOrderIsSourceBound
 #print axioms ReportCompilerBoundaries.privatePathDependencySkipIsSourceBound

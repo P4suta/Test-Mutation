@@ -3267,7 +3267,7 @@ sub cache_verification_lean ( $store_source, $runner_source ) {
 }
 
 sub report_compiler_boundary_lean ( $publication_source, $lock_source, $failure_source,
-    $cli_source, $compiler_source, $runner_source )
+    $cli_source, $compiler_source, $runner_source, $store_key_source )
 {
     my $publication          = PPI::Document->new( \$publication_source ) || die 'cannot parse report publication';
     my $lock                 = PPI::Document->new( \$lock_source )        || die 'cannot parse publication lock';
@@ -3275,6 +3275,7 @@ sub report_compiler_boundary_lean ( $publication_source, $lock_source, $failure_
     my $cli                  = PPI::Document->new( \$cli_source )         || die 'cannot parse command line interface';
     my $compiler             = PPI::Document->new( \$compiler_source )    || die 'cannot parse compiler input observer';
     my $runner               = PPI::Document->new( \$runner_source )      || die 'cannot parse runner';
+    my $store_key            = PPI::Document->new( \$store_key_source )   || die 'cannot parse store key';
     my $publication_text     = compact($publication);
     my $lock_text            = compact($lock);
     my $transaction_text     = compact($transaction);
@@ -3284,7 +3285,11 @@ sub report_compiler_boundary_lean ( $publication_source, $lock_source, $failure_
     my $file_reports         = body( $cli,         '_file_reports' );
     my $failure              = body( $cli,         '_publication_failure' );
     my $render_failure       = body( $cli,         '_failure' );
+    my $locked_failure       = body( $transaction, 'from_locked_operation' );
+    my $locked_operation     = body( $cli,         '_locked_operation_failure' );
+    my $previous_report      = body( $cli,         '_previous_report' );
     my $read_report          = body( $cli,         '_read_report' );
+    my $directory_files      = body( $store_key,   '_directory_files' );
     my $load_path            = body( $compiler,    '_load_windows_path' );
     my $modules              = body( $compiler,    '_modules' );
     my $compiler_inputs      = body( $runner,      '_compiler_inputs' );
@@ -3328,11 +3333,16 @@ sub report_compiler_boundary_lean ( $publication_source, $lock_source, $failure_
           && in_order(
             $failure,
             'my$primary=exists$published->{primary}?$published->{primary}:$published->{cleanup};',
+            'my$release=$released->{error};',
+            'returnif!defined$primary&&!defined$release;',
+            'if(!defined$primary){',
+            'outcome=>$published->{outcome},',
+            'primary=>$release',
             'Test::Mutation::Report::Publication::Failure->new(',
             'outcome=>$published->{outcome},',
             'primary=>$primary,',
             'rollback=>$published->{rollback},',
-            'release=>$released->{error}'
+            'release=>$release'
           )
           && in_order(
             $render_failure,
@@ -3346,7 +3356,13 @@ sub report_compiler_boundary_lean ( $publication_source, $lock_source, $failure_
           ),
         primaryFailurePrecedesReleaseFailure => in_order(
             $file_reports,
-            'my$published=Test::Mutation::Report::Publication::publish($lock,\@staged);',
+            'my$transaction=Test::Mutation::Try::attempt(',
+            '$output{$format}=_stage_report(',
+            'Test::Mutation::Report::Publication::stage_receipt(',
+            '$public_started=1;',
+            'returnTest::Mutation::Report::Publication::publish($lock,\@staged);',
+            'my$published=',
+            "outcome=>\$public_started?'Indeterminate':'Unchanged',primary=>\$transaction->{error}",
             'my$released=Test::Mutation::Try::attempt(sub{return_release_report_lock($lock,$directory)});',
             'my$failure=_publication_failure($published,$released);',
             'die$failureifdefined$failure;'
@@ -3362,9 +3378,31 @@ sub report_compiler_boundary_lean ( $publication_source, $lock_source, $failure_
             $read_report,
             'my$read=Test::Mutation::Try::attempt(sub{return_read_report_file($path,$absolute)});',
             'my$released=Test::Mutation::Try::attempt(sub{return_release_merge_lock($lock,$display)});',
-            'die$read->{error}ifexists$read->{error};',
-            'die$released->{error}ifexists$released->{error};'
+            'my$failure=_locked_operation_failure($read->{error},$released->{error});',
+            'die$failureifdefined$failure;'
         ),
+        lockedReadersPreserveFailures => in_order(
+            $locked_failure,
+            'return$releaseif!defined$primary;',
+            'return$primaryif!defined$release;',
+            "return\$class->new(outcome=>'Unchanged',primary=>\$primary,release=>\$release);"
+          )
+          && index( $locked_operation,
+            'Test::Mutation::Report::Publication::Failure->from_locked_operation($primary,$release)' ) >= 0
+          && in_order(
+            $previous_report,
+            'my$read=Test::Mutation::Try::attempt(',
+            'Test::Mutation::Report::Publication::release_lock($lock,$directory)',
+            'my$failure=_locked_operation_failure($read->{error},$released->{error});',
+            'die$failureifdefined$failure;'
+          )
+          && in_order(
+            $directory_files,
+            'my$read=Test::Mutation::Try::attempt(',
+            'Test::Mutation::Report::Publication::release_lock($lock,$directory)',
+            'Test::Mutation::Report::Publication::Failure->from_locked_operation(',
+            'die$failureifdefined$failure;'
+          ),
         compilerCandidatesCanonicalized => in_order(
             $compiler_inputs,
             '$path=Test::Mutation::Tree::physical($path);',

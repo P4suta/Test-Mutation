@@ -19,6 +19,7 @@ my $publication_lock_source    = Test::Mutation::Source::read_bytes('lib/Test/Mu
 my $publication_failure_source = Test::Mutation::Source::read_bytes('lib/Test/Mutation/Report/Publication/Failure.pm');
 my $cli_source                 = Test::Mutation::Source::read_bytes('lib/Test/Mutation/CLI.pm');
 my $compiler_input_source      = Test::Mutation::Source::read_bytes('lib/Test/Mutation/CompilerInputs.pm');
+my $store_key_source           = Test::Mutation::Source::read_bytes('lib/Test/Mutation/Store/Key.pm');
 my $script_directory           = File::Basename::dirname( Cwd::abs_path(__FILE__) );
 my $windows_baseline_directory = File::Spec->catdir( $script_directory, '..', 'proofs', 'baselines', 'native' );
 my $windows_xs_baseline =
@@ -74,12 +75,14 @@ my %report_compiler_source = (
     failure     => $publication_failure_source,
     cli         => $cli_source,
     compiler    => $compiler_input_source,
-    runner      => $source{Runner}
+    runner      => $source{Runner},
+    store_key   => $store_key_source
 );
 
 sub write_report_compiler_rules ( $name, %override ) {
     my %input = ( %report_compiler_source, %override );
-    my $rules = ProofRules::report_compiler_boundary_lean( @input{qw(publication lock failure cli compiler runner)} );
+    my $rules =
+      ProofRules::report_compiler_boundary_lean( @input{qw(publication lock failure cli compiler runner store_key)} );
     open my $output, '>:encoding(UTF-8)', "$ARGV[0]/$name.lean" or die "create $name: $!";
     print {$output} $rules or die "write $name: $!";
     close $output          or die "close $name: $!";
@@ -309,7 +312,7 @@ my $lost_publication_context = ProofRules::replace_in_perl_subroutine(
 );
 $lost_publication_context = ProofRules::replace_in_perl_subroutine(
     $lost_publication_context, '_publication_failure',
-    'release  => $released->{error}',
+    'release  => $release',
     'release  => undef'
 );
 $lost_publication_context = ProofRules::replace_in_perl_subroutine(
@@ -318,6 +321,12 @@ $lost_publication_context = ProofRules::replace_in_perl_subroutine(
     'primary  => $released->{error}'
 );
 write_report_compiler_rules( 'LostPublicationFailureContext', cli => $lost_publication_context );
+my $lost_locked_reader_context = ProofRules::replace_in_perl_subroutine(
+    $publication_failure_source, 'from_locked_operation',
+    'release => $release',
+    'release => undef'
+);
+write_report_compiler_rules( 'LostLockedReaderFailureContext', failure => $lost_locked_reader_context );
 my $exclusive_merge_reader =
   ProofRules::replace_in_perl_subroutine( $cli_source, '_read_report', 'LOCK_SH', 'LOCK_EX' );
 write_report_compiler_rules( 'UnlockedMergeReportRead', cli => $exclusive_merge_reader );

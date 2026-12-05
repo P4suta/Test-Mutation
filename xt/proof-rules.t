@@ -2539,10 +2539,11 @@ subtest 'report and compiler boundaries are source-bound proof obligations' => s
             Test::Mutation::Source::read_bytes('lib/Test/Mutation/Report/Publication/Failure.pm'),
             Test::Mutation::Source::read_bytes('lib/Test/Mutation/CLI.pm'),
             Test::Mutation::Source::read_bytes('lib/Test/Mutation/CompilerInputs.pm'),
-            $source{Runner}
+            $source{Runner},
+            Test::Mutation::Source::read_bytes('lib/Test/Mutation/Store/Key.pm')
         );
         for my $rule (
-            qw(opaquePublicationCapability issuedPublicationCapability livePublicationCapability exclusivePublicationCapability ownedPublicationDirectory publicationReleaseInvalidatesCapability primaryFailureClassified rollbackFailureClassified cleanupFailureClassified publicationFailureContextPreserved primaryFailurePrecedesReleaseFailure mergeReaderUsesSharedLock mergeReaderReleasesAfterFailure compilerCandidatesCanonicalized pathDependencyCachedAfterRequire privatePathDependencySkipped)
+            qw(opaquePublicationCapability issuedPublicationCapability livePublicationCapability exclusivePublicationCapability ownedPublicationDirectory publicationReleaseInvalidatesCapability primaryFailureClassified rollbackFailureClassified cleanupFailureClassified publicationFailureContextPreserved primaryFailurePrecedesReleaseFailure mergeReaderUsesSharedLock mergeReaderReleasesAfterFailure lockedReadersPreserveFailures compilerCandidatesCanonicalized pathDependencyCachedAfterRequire privatePathDependencySkipped)
           )
         {
             like $boundary_rules, qr/def \Q$rule\E : Bool := true/, "$rule is bound to the production source";
@@ -2567,7 +2568,7 @@ subtest 'report and compiler boundaries are source-bound proof obligations' => s
     like $checker, qr/ReportCompilerBoundaryRules/,       'the checker compiles the production boundary rules';
     like $checker, qr/ReportCompilerBoundariesContracts/, 'the checker verifies the boundary theorem axioms';
     for my $variant (
-        qw(ForgeablePublicationLock UncheckedPublicationCapability LostPrimaryPublicationFailure LostRollbackPublicationFailure MisclassifiedCleanupFailure LostPublicationFailureContext UnlockedMergeReportRead UnreleasedFailedMergeRead UncanonicalCompilerInput PrematurePathDependencyCache PrivatePathDependencyStopsCollection)
+        qw(ForgeablePublicationLock UncheckedPublicationCapability LostPrimaryPublicationFailure LostRollbackPublicationFailure MisclassifiedCleanupFailure LostPublicationFailureContext LostLockedReaderFailureContext UnlockedMergeReportRead UnreleasedFailedMergeRead UncanonicalCompilerInput PrematurePathDependencyCache PrivatePathDependencyStopsCollection)
       )
     {
         like $checker, qr/\Q$variant\E/, "$variant has a checked counterexample";

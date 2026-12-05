@@ -102,7 +102,7 @@ verify_axioms( 'CacheVerificationContracts', 'CacheVerification',
 report_compiler_rules('ReportCompilerBoundaryRules');
 checked('ReportCompilerBoundaries');
 verify_axioms( 'ReportCompilerBoundariesContracts', 'ReportCompilerBoundaries',
-    qw(lockOutcomeExhaustive successfulPublicationIff unavailableLockPreservesGeneration unauthorizedLockCannotPublish completedPublicationIsOneGeneration postCommitCleanupPreservesCommittedGeneration recoveredPrimaryFailureIsUnchanged unrecoveredRollbackIsIndeterminate failureRolesRemainDistinct compilerInputPermutation aliasesHaveOneIdentity compilerProbePermutation privateDependencyDoesNotStopCollection terminalAdviceExhaustive opaquePublicationCapabilityIsSourceBound issuedPublicationCapabilityIsSourceBound livePublicationCapabilityIsSourceBound exclusivePublicationCapabilityIsSourceBound ownedPublicationDirectoryIsSourceBound publicationReleaseInvalidationIsSourceBound primaryFailureClassificationIsSourceBound rollbackFailureClassificationIsSourceBound cleanupFailureClassificationIsSourceBound publicationFailureContextIsSourceBound primaryFailurePrecedenceIsSourceBound mergeSharedLockIsSourceBound mergeFailureReleaseIsSourceBound compilerCandidateIdentityIsSourceBound pathDependencyCacheOrderIsSourceBound privatePathDependencySkipIsSourceBound productionBoundariesAreSourceBound)
+    qw(lockOutcomeExhaustive successfulPublicationIff unavailableLockPreservesGeneration unauthorizedLockCannotPublish completedPublicationIsOneGeneration postCommitCleanupPreservesCommittedGeneration recoveredPrimaryFailureIsUnchanged unrecoveredRollbackIsIndeterminate failureRolesRemainDistinct compilerInputPermutation aliasesHaveOneIdentity compilerProbePermutation privateDependencyDoesNotStopCollection terminalAdviceExhaustive opaquePublicationCapabilityIsSourceBound issuedPublicationCapabilityIsSourceBound livePublicationCapabilityIsSourceBound exclusivePublicationCapabilityIsSourceBound ownedPublicationDirectoryIsSourceBound publicationReleaseInvalidationIsSourceBound primaryFailureClassificationIsSourceBound rollbackFailureClassificationIsSourceBound cleanupFailureClassificationIsSourceBound publicationFailureContextIsSourceBound primaryFailurePrecedenceIsSourceBound mergeSharedLockIsSourceBound mergeFailureReleaseIsSourceBound lockedReaderFailureContextIsSourceBound compilerCandidateIdentityIsSourceBound pathDependencyCacheOrderIsSourceBound privatePathDependencySkipIsSourceBound productionBoundariesAreSourceBound)
 );
 system( 'leanchecker',
     qw(Rules Measurement Contracts BoundedProcessCaptureRules BoundedProcessCapture BoundedProcessCaptureContracts) )
@@ -734,6 +734,7 @@ for my $case (
     [ LostRollbackPublicationFailure       => 'rollbackFailureClassificationIsSourceBound' ],
     [ MisclassifiedCleanupFailure          => 'cleanupFailureClassificationIsSourceBound' ],
     [ LostPublicationFailureContext        => 'publicationFailureContextIsSourceBound' ],
+    [ LostLockedReaderFailureContext       => 'lockedReaderFailureContextIsSourceBound' ],
     [ UnlockedMergeReportRead              => 'mergeSharedLockIsSourceBound' ],
     [ UnreleasedFailedMergeRead            => 'mergeFailureReleaseIsSourceBound' ],
     [ UncanonicalCompilerInput             => 'compilerCandidateIdentityIsSourceBound' ],

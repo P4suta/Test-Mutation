@@ -204,6 +204,10 @@ theorem mergeFailureReleaseIsSourceBound :
     ReportCompilerBoundaryRules.mergeReaderReleasesAfterFailure = true := by
   simp [ReportCompilerBoundaryRules.mergeReaderReleasesAfterFailure]
 
+theorem lockedReaderFailureContextIsSourceBound :
+    ReportCompilerBoundaryRules.lockedReadersPreserveFailures = true := by
+  simp [ReportCompilerBoundaryRules.lockedReadersPreserveFailures]
+
 abbrev Path := String
 
 def compilerInputs (insideKnownRoot : Path → Prop) (physical : Path → Path)
@@ -273,6 +277,7 @@ theorem productionBoundariesAreSourceBound :
       ReportCompilerBoundaryRules.primaryFailurePrecedesReleaseFailure = true ∧
       ReportCompilerBoundaryRules.mergeReaderUsesSharedLock = true ∧
       ReportCompilerBoundaryRules.mergeReaderReleasesAfterFailure = true ∧
+      ReportCompilerBoundaryRules.lockedReadersPreserveFailures = true ∧
       ReportCompilerBoundaryRules.compilerCandidatesCanonicalized = true ∧
       ReportCompilerBoundaryRules.pathDependencyCachedAfterRequire = true ∧
       ReportCompilerBoundaryRules.privatePathDependencySkipped = true := by
@@ -289,6 +294,7 @@ theorem productionBoundariesAreSourceBound :
     ReportCompilerBoundaryRules.primaryFailurePrecedesReleaseFailure,
     ReportCompilerBoundaryRules.mergeReaderUsesSharedLock,
     ReportCompilerBoundaryRules.mergeReaderReleasesAfterFailure,
+    ReportCompilerBoundaryRules.lockedReadersPreserveFailures,
     ReportCompilerBoundaryRules.compilerCandidatesCanonicalized,
     ReportCompilerBoundaryRules.pathDependencyCachedAfterRequire,
     ReportCompilerBoundaryRules.privatePathDependencySkipped]
