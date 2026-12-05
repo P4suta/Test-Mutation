@@ -4,6 +4,7 @@ use Digest::SHA ();
 use Errno       ();
 use File::Temp  ();
 use Fcntl       qw(LOCK_EX LOCK_SH);
+use Test::Mutation::Windows::Path;
 
 ## no critic (Variables::ProhibitPackageVars)
 our (
@@ -11,6 +12,14 @@ our (
     $lock_released, $rename_denials, $short_stage_write,    $unlink_at,   $unlink_calls,
 );
 ## use critic
+
+sub path_spelling ($path) {
+    return $^O eq 'MSWin32' ? Test::Mutation::Windows::Path::forward_slashes($path) : $path;
+}
+
+sub same_path ( $left, $right ) {
+    return path_spelling($left) eq path_spelling($right);
+}
 
 BEGIN {    ## no critic (Subroutines::ProhibitExcessComplexity)
     no warnings 'once';
@@ -24,10 +33,12 @@ BEGIN {    ## no critic (Subroutines::ProhibitExcessComplexity)
     };
     *CORE::GLOBAL::rename = sub : prototype($$) ( $source, $target ) {
         my $denied = (
-            !$rename_denials && ( ( defined $deny_source && $source eq $deny_source )
-                || ( defined $deny_target && $target eq $deny_target ) )
+            !$rename_denials && ( ( defined $deny_source && same_path( $source, $deny_source ) )
+                || ( defined $deny_target && same_path( $target, $deny_target ) ) )
           )
-          || ( ( $rename_denials || 0 ) == 1 && defined $deny_rollback_source && $source eq $deny_rollback_source );
+          || ( ( $rename_denials || 0 ) == 1
+            && defined $deny_rollback_source
+            && same_path( $source, $deny_rollback_source ) );
         return CORE::rename( $source, $target ) unless $denied;
         $rename_denials++;
         $! = Errno::EACCES();    ## no critic (Variables::RequireLocalizedPunctuationVars)
@@ -44,7 +55,7 @@ BEGIN {    ## no critic (Subroutines::ProhibitExcessComplexity)
     };
     *CORE::GLOBAL::unlink = sub : prototype(@) (@paths) {
         my $caller = ( caller 1 )[3] || 'main';
-        my $backup = @paths == 1 && $paths[0] =~ m{/[.]mutation-backup-};
+        my $backup = @paths == 1 && path_spelling( $paths[0] ) =~ m{/[.]mutation-backup-};
         if ( defined $unlink_at && $backup && $caller =~ /::Publication::/ && ++$unlink_calls == $unlink_at ) {
             $! = Errno::EACCES();    ## no critic (Variables::RequireLocalizedPunctuationVars)
             return 0;
@@ -223,7 +234,7 @@ subtest 'an exclusive capability owns an external target through its logical rep
 
     is $error,                               undef, 'the logical report path supplies the publication authority';
     is $outcome, { outcome => 'Committed' }, 'the linked target receives a committed publication';
-    is readlink($logical),                   $target, 'publication preserves the logical report link';
+    is path_spelling( readlink($logical) ),  path_spelling($target), 'publication preserves the logical report link';
     is Test::Mutation::Source::read_bytes($target), "next generation\n",
       'publication replaces the target selected by the logical path';
 };
@@ -289,7 +300,8 @@ subtest 'a retargeted logical report path invalidates its staged destination' =>
 
     is $outcome->{outcome}, 'Unchanged', 'a retargeted link changes no public path';
     like $outcome->{primary}, qr/report lock does not own/, 'the refusal identifies the changed binding';
-    is readlink($logical), $changed_target, 'publication preserves the replacement link';
+    is path_spelling( readlink($logical) ), path_spelling($changed_target),
+      'publication preserves the replacement link';
     is Test::Mutation::Source::read_bytes($initial_target), "first generation\n",
       'the destination selected during staging remains unchanged';
     is Test::Mutation::Source::read_bytes($changed_target), "second generation\n",
