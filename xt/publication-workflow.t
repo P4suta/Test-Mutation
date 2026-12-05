@@ -34,12 +34,12 @@ sub select_candidate (%extra) {
 sub read_text ($path) {
     return q{} unless -f $path;
     open my $handle, '<', $path or die "Cannot read $path: $!";
-    local $/;
+    local $/ = undef;
     return <$handle> // q{};
 }
 
 sub submit_with_status ($pause_status) {
-    my $case = File::Temp::tempdir( CLEANUP => 1 );
+    my $case    = File::Temp::tempdir( CLEANUP => 1 );
     my %command = (
         pause => qq{#!/bin/sh\nexit "\$PAUSE_STATUS"\n},
         draft => qq{#!/bin/sh\nprintf '%s\\n' "\$*" >> "\$DRAFT_CALLS"\n},
@@ -116,11 +116,9 @@ subtest 'only a newly reserved submission can send the Perl archive' => sub {
     is $steps{preflight}{if}, $steps{credential}{if}, 'a first submission checks the credential';
     is $steps{claim}{if}, q{steps.stage.outputs.action == 'prepare'},
       'an unclaimed archive is reserved after preflight';
-    is $steps{begin}{if}, $steps{credential}{if},
-      'a recoverable claim receives a durable submission marker';
+    is $steps{begin}{if}, $steps{credential}{if}, 'a recoverable claim receives a durable submission marker';
     like $steps{begin}{run}, qr/draft begin/, 'the controller records an attempted submission';
-    is $steps{submit}{if}, q{steps.begin.outputs.action == 'submit'},
-      'only a newly recorded attempt may submit';
+    is $steps{submit}{if}, q{steps.begin.outputs.action == 'submit'}, 'only a newly recorded attempt may submit';
     like $steps{submit}{run}, qr/draft retry-rejected/,
       'a definite pre-submission failure or rejection releases the attempt';
     like $steps{submit}{run}, qr/GITHUB_OUTPUT/,
@@ -144,15 +142,15 @@ subtest 'only a newly reserved submission can send the Perl archive' => sub {
 subtest 'submission outcomes follow recoverable transitions' => sub {
     for my $case ( [ 0 => 'accepted' ], [ 3 => 'pending' ], [ 5 => 'ambiguous' ] ) {
         my ( $status, $output, $calls ) = submit_with_status( $case->[0] );
-        is $status, 0, "submission status $case->[0] continues to reconciliation";
+        is $status, 0,                      "submission status $case->[0] continues to reconciliation";
         is $output, "outcome=$case->[1]\n", "submission status $case->[0] records $case->[1]";
-        is $calls, q{}, "submission status $case->[0] keeps the attempt marker";
+        is $calls,  q{},                    "submission status $case->[0] keeps the attempt marker";
     }
     for my $pause_status ( 4, 6 ) {
         my ( $status, $output, $calls ) = submit_with_status($pause_status);
-        is $status, $pause_status, "submission status $pause_status fails the publication";
-        is $output, q{}, "submission status $pause_status cannot enter reconciliation";
-        is $calls, "retry-rejected\n", "submission status $pause_status releases the attempt marker";
+        is $status, $pause_status,      "submission status $pause_status fails the publication";
+        is $output, q{},                "submission status $pause_status cannot enter reconciliation";
+        is $calls,  "retry-rejected\n", "submission status $pause_status releases the attempt marker";
     }
 };
 

@@ -94,9 +94,9 @@ subtest 'a claim and a submission attempt are separate transitions' => sub {
     local %ENV = setup();
     like invoke('stage'), qr/^action=prepare$/m, 'the verified archive is ready for a reservation';
     is read_file( $ENV{FAKE_REMOTE} . "/$name" ), $bytes, 'the draft receives the tested file';
-    like invoke('claim'), qr/^action=submit$/m, 'creating the checksum reserves one upload';
-    like invoke('stage'), qr/^action=submit$/m, 'a cancelled job can resume before any submission attempt';
-    like invoke('begin'), qr/^action=submit$/m, 'the first attempt records its intent before posting';
+    like invoke('claim'), qr/^action=submit$/m,    'creating the checksum reserves one upload';
+    like invoke('stage'), qr/^action=submit$/m,    'a cancelled job can resume before any submission attempt';
+    like invoke('begin'), qr/^action=submit$/m,    'the first attempt records its intent before posting';
     like invoke('begin'), qr/^action=reconcile$/m, 'a second attempt only checks the registry';
     like invoke('stage'), qr/^action=reconcile$/m, 'a restarted attempted submission checks the registry';
     is read_file( $ENV{FAKE_REMOTE} . "/$name.sha256" ), "$digest  $name\n", 'the receipt names the archive digest';
@@ -318,7 +318,7 @@ subtest 'an existing public release is fully reverified without mutation' => sub
     ok defined invoke('finish'), 'the matching public release verifies successfully';
     like read_file("$remote/reconciliations"), qr/^reconcile .*\Q$name\E \Q$digest\E$/m,
       'the public release verifies the original archive and digest';
-    ok !-e "$remote/edits", 'verification does not edit a public release';
+    ok !-e "$remote/edits",       'verification does not edit a public release';
     ok !-e "$remote/delete-used", 'verification does not delete a public asset';
 };
 
