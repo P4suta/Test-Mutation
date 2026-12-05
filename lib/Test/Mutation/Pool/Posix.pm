@@ -173,48 +173,100 @@ sub _serve ( $channel, $command, $streams, $linux = undef ) {
         );
         return _reply( $channel, @$outcome );
     }
-    Test::Mutation::Try::with_cleanup(
-        sub { _reply( $channel, _supervise( $channel, $command, $streams, 0 )->@* ); return 1 },
-        sub { return _signal_group('KILL') } );
-    return;
+    my $outcome = _supervise( $channel, $command, $streams, 0 );
+    return _reply( $channel, @$outcome );
 }
 
 sub _supervise ( $channel, $command, $streams, $linux ) {
-    pipe my $wake, my $woken or return [ 0, 0, 0 + $! ];
+    pipe my $wake,  my $woken   or return [ 0, 0, 0 + $! ];
+    pipe my $start, my $release or return [ 0, 0, 0 + $! ];
     return [ 0, 0, 0 + $! ] unless _nonblocking($woken);
     my $previous = POSIX::SigSet->new;
     return [ 0, 0, 0 + $! ]
       unless defined POSIX::sigprocmask( POSIX::SIG_BLOCK(), POSIX::SigSet->new( POSIX::SIGTERM() ), $previous );
-    local $SIG{CHLD} = sub { syswrite $woken, q{.}; return };
+    local $SIG{CHLD} = _child_notifier($woken);
     local $SIG{TERM} = sub { return };
     my $child = fork;
-    return [ 0, 0, 0 + $! ] unless defined $child;
+    return [ 0, 0, 0 + $! ]                                                              unless defined $child;
+    _run_command_child( $channel, $wake, $woken, $start, $release, $previous, $command ) unless $child;
+    return _supervise_command( $child, $channel, $wake, $start, $release, $streams, $linux );
+}
 
-    if ( !$child ) {
-        close $_ or POSIX::_exit(127) for $channel, $wake, $woken;
-        POSIX::_exit(127) if $linux && !setpgrp( 0, 0 );
-        local $SIG{TERM} = 'DEFAULT';
-        POSIX::_exit(127) unless defined POSIX::sigprocmask( POSIX::SIG_SETMASK(), $previous );
-        $command->();
-        POSIX::_exit(127);
-    }
+sub _child_notifier ($woken) {
+    return sub {
+        local $! = 0;
+        while (1) {
+            my $written = syswrite $woken, q{.};
+            last if defined $written || $! != Errno::EINTR();
+        }
+        return;
+    };
+}
+
+sub _run_command_child ( $channel, $wake, $woken, $start, $release, $previous, $command ) {
+    close $_ or POSIX::_exit(127) for $channel, $wake, $woken, $release;
+    my $permission = _receive( $start, 1 );
+    close $start or POSIX::_exit(127);
+    POSIX::_exit(127) unless defined $permission && $permission eq 'S';
+    local $SIG{TERM} = 'DEFAULT';
+    POSIX::_exit(127) unless defined POSIX::sigprocmask( POSIX::SIG_SETMASK(), $previous );
+    $command->();
+    POSIX::_exit(127);
+    return;
+}
+
+sub _supervise_command ( $child, $channel, $wake, $start, $release, $streams, $linux ) {
     my $pid = PosixChildPid->assert_return($child);
-    setpgrp( $pid, $pid ) if $linux;
-    my $attempt = Test::Mutation::Try::attempt(
-        sub {
-            for my $stream (@$streams) {
-                close $stream or Test::Mutation::Error::raise( 'pipe-unclosable', reason => "$!" );
-            }
-            return [ _drive( $channel, $wake, $pid, $linux ) ];
-        },
-        'interruption'
-    );
+    return [ 0, 0, 0 + $! ] unless _start_command( $pid, $start, $release );
+    my $attempt =
+      Test::Mutation::Try::attempt( sub { return _close_streams_and_drive( $streams, $channel, $wake, $pid, $linux ) },
+        'interruption' );
     if ( exists $attempt->{error} ) {
         _force( $pid, $linux );
         return [ 2, 0, Errno::EIO() ];
     }
     my ( $waited, $status, $requested ) = $attempt->{value}->@*;
     return [ $waited > 0 ? 1 : 2, $requested, $status ];
+}
+
+sub _close_streams_and_drive ( $streams, $channel, $wake, $pid, $linux ) {
+    for my $stream (@$streams) {
+        close $stream or Test::Mutation::Error::raise( 'pipe-unclosable', reason => "$!" );
+    }
+    return [ _drive( $channel, $wake, $pid, $linux ) ];
+}
+
+sub _start_command ( $pid, $start, $release ) {
+    my $grouped = 0;
+    my $error;
+    if ( !close $start ) {
+        $error = 0 + $!;
+    }
+    elsif ( !_establish_command_group($pid) ) {
+        $error = 0 + $!;
+    }
+    else {
+        $grouped = 1;
+        if ( !_send( $release, 'S' ) || !close $release ) {
+            $error = 0 + $! || Errno::EIO();
+        }
+    }
+    return 1 unless defined $error;
+    close $release if defined fileno $release;
+    kill 'KILL', -$pid if $grouped;
+    kill 'KILL', $pid;
+    _wait( $pid, 0 );
+    $! = $error;    ## no critic (Variables::RequireLocalizedPunctuationVars)
+    return 0;
+}
+
+sub _establish_command_group ($pid) {
+    my $changed = setpgrp( $pid, $pid );
+    my $error   = 0 + $!;
+    my $group   = getpgrp($pid);
+    return 1 if $group == $pid;
+    $! = $changed ? Errno::EPERM() : $error || Errno::EPERM();    ## no critic (Variables::RequireLocalizedPunctuationVars)
+    return 0;
 }
 
 sub _drive ( $channel, $wake, $pid, $linux ) {
@@ -225,41 +277,49 @@ sub _drive ( $channel, $wake, $pid, $linux ) {
     my $events    = IO::Select->new( $wake, $channel );
     my $requested = 0;
     while (1) {
-        my ( $waited, $status ) = _observed( $pid, $linux );
+        my ( $waited, $status ) = $linux ? _observed($pid) : ( 0, 0 );
         return ( $waited, $status, $requested ) if $waited;
 
-        # A missed self-pipe edge cannot hide a child exit beyond one observation interval.
+        # Linux polls its observable child state, and the portable handler retries an interrupted self-pipe write.
         for my $ready ( $events->can_read($CHILD_OBSERVATION_INTERVAL) ) {
-            if ( $ready == $wake ) {
-                _receive( $wake, 64 );
-                next;
-            }
-            my $request = _receive( $channel, 1 );
-            next unless defined $request;
-            if ( $request eq 'T' ) {
-                ( $waited, $status ) = _observed( $pid, $linux );
-                return ( $waited, $status, $requested ) if $waited;
-                if ($linux) {
-                    my $acted = _signal_command( $pid, 'TERM' );
-                    $requested ||= $acted;
-                }
-                else {
-                    _signal_group('TERM');
-                    $requested = 1;
-                }
-                next;
-            }
-
-            my ( $forced_wait, $forced_status, $forced ) = _force( $pid, $linux );
-            return ( $forced_wait, $forced_status, $requested || $forced );
+            my $outcome = _drive_ready( $ready, $channel, $wake, $pid, $linux );
+            $requested ||= $outcome->{requested};
+            return ( $outcome->{waited}, $outcome->{status}, $requested ) if $outcome->{terminal};
         }
     }
     return;
 }
 
-sub _observed ( $pid, $linux ) {
-    return _wait( $pid, POSIX::WNOHANG() ) unless $linux;
-    return ( 0, 0 )                        unless Test::Mutation::Pool::Linux::exited($pid);
+sub _drive_ready ( $ready, $channel, $wake, $pid, $linux ) {
+    return _wake_observation( $wake, $pid, $linux ) if $ready == $wake;
+    my $request = _receive( $channel, 1 );
+    return { terminal => 0, requested => 0 } unless defined $request;
+    return _termination_request( $pid, $linux ) if $request eq 'T';
+    my ( $waited, $status, $requested ) = _force( $pid, $linux );
+    return { terminal => 1, waited => $waited, status => $status, requested => $requested };
+}
+
+sub _wake_observation ( $wake, $pid, $linux ) {
+    my $noticed = _receive( $wake, 64 );
+    return { terminal => 0, requested => 0 } if $linux || !defined $noticed || !length $noticed;
+    _signal_portable( $pid, 'KILL' );
+    my ( $waited, $status ) = _wait( $pid, POSIX::WNOHANG() );
+    return { terminal => $waited ? 1 : 0, waited => $waited, status => $status, requested => 0 };
+}
+
+sub _termination_request ( $pid, $linux ) {
+    if ($linux) {
+        my ( $waited, $status ) = _observed($pid);
+        return { terminal => 1, waited => $waited, status => $status, requested => 0 } if $waited;
+        my $requested = _signal_command( $pid, 'TERM' );
+        return { terminal => 0, requested => $requested };
+    }
+    my $requested = _signal_portable( $pid, 'TERM' );
+    return { terminal => 0, requested => $requested };
+}
+
+sub _observed ($pid) {
+    return ( 0, 0 ) unless Test::Mutation::Pool::Linux::exited($pid);
     _signal_command( $pid, 'KILL' );
     return _wait( $pid, 0 );
 }
@@ -271,13 +331,17 @@ sub _force ( $child, $linux ) {
         my ( $waited, $status ) = _wait( $pid, 0 );
         return ( $waited, $status, $requested );
     }
-    my ( $waited, $status ) = _wait( $pid, POSIX::WNOHANG() );
-    return ( $waited, $status, 0 ) if $waited;
-
-    # The supervisor alone can reap its command.
-    kill 'KILL', $pid;
-    ( $waited, $status ) = _wait( $pid, 0 );
+    my $requested = _signal_portable( $pid, 'KILL' );
+    kill 'KILL', $pid unless $requested;
+    my ( $waited, $status ) = _wait( $pid, 0 );
     return ( $waited, $status, 1 );
+}
+
+sub _signal_portable ( $child, $signal ) {
+    my $pid   = PosixChildPid->assert_return($child);
+    my $group = getpgrp($pid);
+    return 0 unless $group == $pid;
+    return kill $signal, -$pid;
 }
 
 sub _signal_command ( $child, $signal ) {
@@ -316,12 +380,6 @@ sub _wait ( $pid, $flags ) {
 
 sub _reply ( $channel, $result, $requested, $value ) {
     return _send( $channel, pack 'CCN', $result, $requested, $value );
-}
-
-sub _signal_group ($signal) {
-    my $pid = PosixChildPid->assert_return($$);
-    kill $signal, -$pid if getpgrp(0) == $pid;
-    return;
 }
 
 sub _send ( $channel, $message ) {

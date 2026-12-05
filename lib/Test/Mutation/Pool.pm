@@ -539,8 +539,9 @@ On Windows, each task starts in a job object and an I/O completion port wakes th
 Both waits end at the nearest deadline.
 
 The pool ends a task that exceeds its time limit, that prints more than its output limit, or that asked to stop at its first failure.
-On POSIX systems the supervisor signals the command's group and kills remaining members after half a second of grace.
-On supported Linux systems it owns a separate command group and reaps descendants that the kernel assigns to it.
+On POSIX systems each command starts only after the supervisor validates its dedicated process group.
+The supervisor signals that group and kills remaining members before it reaps the command leader.
+On supported Linux systems it also reaps descendants that the kernel assigns to it.
 When cleanup cannot establish ownership of a detached descendant, its lease keeps the workspace in place.
 On Windows the job contains the root process and all its descendants until the pool releases them.
 Windows also terminates those processes when the driver exits unexpectedly and its last job handle closes.

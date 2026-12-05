@@ -79,15 +79,15 @@ subtest 'a pipe that does not close stops the pool' => sub {
 };
 
 subtest 'a supervisor error ends the child and cannot return to the driver' => sub {
-    my $path    = script( 'supervisor-error.t', 'select undef, undef, undef, 0.02 while -e $0;' );
-    my $driver  = $$;
-    my $read    = Test::Mutation::Pool::Posix->can('_receive');
-    my $startup = 1;
-    my $error   = do {
+    my $path   = script( 'supervisor-error.t', 'select undef, undef, undef, 0.02 while -e $0;' );
+    my $driver = $$;
+    my $read   = Test::Mutation::Pool::Posix->can('_receive');
+    my %reads;
+    my $error = do {
         no warnings qw(once redefine);
         ## no critic (Variables::ProtectPrivateVars)
         local *Test::Mutation::Pool::Posix::_receive = sub (@args) {
-            return $read->(@args)          if $$ != $driver && $startup--;
+            return $read->(@args)          if $$ != $driver && !$reads{$$}++;
             die "failed controller read\n" if $$ != $driver;
             return $read->(@args);
         };

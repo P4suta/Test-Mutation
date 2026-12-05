@@ -16,11 +16,15 @@ for my $custody ( 0, 1 ) {
     syswrite( $driver, 'S' ) == 1 or die "send ordered START: $!";
     my @event;
     no warnings 'redefine';
-    local *POSIX::setsid                              = sub { return $$ };
-    local *Test::Mutation::Pool::Posix::_supervise    = sub { push @event, 'command-reaped'; return [ 1, 0, 0 ] };    ## no critic (Variables::ProtectPrivateVars)
-    local *Test::Mutation::Pool::Posix::_signal_group = sub { push @event, 'cleanup';        return };                ## no critic (Variables::ProtectPrivateVars)
-    local *Test::Mutation::Pool::Posix::_reap_adopted = sub { push @event, 'cleanup';        return };                ## no critic (Variables::ProtectPrivateVars)
-    local *Test::Mutation::Pool::Posix::_reply        = sub ( $channel, $kind, @value ) {                             ## no critic (Variables::ProtectPrivateVars)
+    local *POSIX::setsid                           = sub { return $$ };
+    local *Test::Mutation::Pool::Posix::_supervise = sub ( $channel, $command, $streams, $linux ) {    ## no critic (Variables::ProtectPrivateVars)
+        push @event, 'command-reaped';
+        push @event, 'cleanup' if !$linux;
+        return [ 1, 0, 0 ];
+    };
+    local *Test::Mutation::Pool::Posix::_signal_group = sub { push @event, 'late-cleanup'; return };    ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Posix::_reap_adopted = sub { push @event, 'cleanup';      return };    ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Posix::_reply        = sub ( $channel, $kind, @value ) {               ## no critic (Variables::ProtectPrivateVars)
         push @event, $kind == 3 ? 'ready' : 'terminal';
         return $reply->( $channel, $kind, @value );
     };

@@ -116,13 +116,13 @@ subtest 'a false controller readiness cannot block child observation' => sub {
     my $polls = 0;
     my @result;
     no warnings 'redefine';
-    local *Test::Mutation::Pool::Posix::_observed = sub ( $pid, $linux ) {    ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Posix::_observed = sub ($pid) {    ## no critic (Variables::ProtectPrivateVars)
         return ++$polls == 1 ? ( 0, 0 ) : ( $pid, 7 << 8 );
     };
     local *IO::Select::can_read = sub { return $worker };
     local $SIG{ALRM} = sub { die "controller read blocked\n" };
     alarm 2;
-    my $error = dies { @result = $drive->( $worker, $wake, 52, 0 ) };
+    my $error = dies { @result = $drive->( $worker, $wake, 52, 1 ) };
     alarm 0;
     is $error,   undef,             'the false readiness returns to child observation';
     is \@result, [ 52, 7 << 8, 0 ], 'the observed child keeps its status without a request';
@@ -137,13 +137,13 @@ subtest 'a false wake readiness cannot block child observation' => sub {
     my $polls = 0;
     my @result;
     no warnings 'redefine';
-    local *Test::Mutation::Pool::Posix::_observed = sub ( $pid, $linux ) {    ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Posix::_observed = sub ($pid) {    ## no critic (Variables::ProtectPrivateVars)
         return ++$polls == 1 ? ( 0, 0 ) : ( $pid, 7 << 8 );
     };
     local *IO::Select::can_read = sub { return $wake };
     local $SIG{ALRM} = sub { die "wake read blocked\n" };
     alarm 2;
-    my $error = dies { @result = $drive->( $worker, $wake, 52, 0 ) };
+    my $error = dies { @result = $drive->( $worker, $wake, 52, 1 ) };
     alarm 0;
     is $error,   undef,             'the false readiness returns to child observation';
     is \@result, [ 52, 7 << 8, 0 ], 'the observed child keeps its status without a request';
@@ -157,7 +157,7 @@ subtest 'a consumed wake cannot hide a later child exit' => sub {
     my $drive = Test::Mutation::Pool::Posix->can('_drive');
     my ( $polls, @waits, @result );
     no warnings 'redefine';
-    local *Test::Mutation::Pool::Posix::_observed = sub ( $pid, $linux ) {    ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Posix::_observed = sub ($pid) {    ## no critic (Variables::ProtectPrivateVars)
         return ++$polls == 1 ? ( 0, 0 ) : ( $pid, 7 << 8 );
     };
     local *IO::Select::can_read = sub ( $select, $seconds = undef ) {
@@ -166,14 +166,14 @@ subtest 'a consumed wake cannot hide a later child exit' => sub {
         return;
     };
 
-    my $error = dies { @result = $drive->( $worker, $wake, 52, 0 ) };
+    my $error = dies { @result = $drive->( $worker, $wake, 52, 1 ) };
     is $error,   undef,             'the missing notification returns to child observation';
     is \@result, [ 52, 7 << 8, 0 ], 'the child exit keeps its status without another event';
     is $polls,   2,                 'the supervisor observes the child after the bounded wait';
     is \@waits,  [1],               'the readiness wait has a one-second observation bound';
 };
 
-subtest 'the supervisor signals its own group and its unreaped command' => sub {
+subtest 'the supervisor signals the validated command group before reaping its leader' => sub {
     posix_channels() or return;
     my $mask                = POSIX->can('sigprocmask');
     my $termination_blocked = sub {
@@ -192,29 +192,26 @@ subtest 'the supervisor signals its own group and its unreaped command' => sub {
     };
     local *POSIX::setsid = sub { return $PROCESS_ID };
     local *POSIX::_exit  = sub { die "unexpected exit from the simulated supervisor\n" };    ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Posix::_start_command = sub { return 1 };                   ## no critic (Variables::ProtectPrivateVars)
     my $serve = Test::Mutation::Pool::Posix->can('_serve');
     for my $case (
-        [ 'T',   42, 2,     1, [ [ signal => 'TERM', -42 ], [ signal => 'KILL', -42 ] ] ],
-        [ 'K',   42, undef, 1, [ [ signal => 'KILL', 52 ], [ signal => 'KILL', -42 ] ] ],
-        [ undef, 42, undef, 1, [ [ signal => 'KILL', 52 ], [ signal => 'KILL', -42 ] ] ],
-        [ 'K',   42, 1,     0, [ [ signal => 'KILL', -42 ] ] ],
-        [ 'T',   42, 1,     0, [ [ signal => 'KILL', -42 ] ] ],
-        [ 'T',   91, 2,     1, [] ],
+        [ 'T',   52, 1, [ [ signal => 'TERM', -52 ], [ signal => 'KILL', -52 ] ], [ 52, 52 ] ],
+        [ 'K',   52, 1, [ [ signal => 'KILL', -52 ] ],                            [52] ],
+        [ undef, 52, 1, [ [ signal => 'KILL', -52 ] ],                            [52] ],
+        [ 'T',   91, 1, [ [ signal => 'KILL',  52 ] ],                            [ 52, 52 ] ],
       )
     {
-        my ( $request, $group, $running_polls, $requested, $expected ) = @$case;
+        my ( $request, $group, $requested, $expected, $groups ) = @$case;
         my ( $process, $worker ) = controller($PROCESS_ID);
         syswrite( $process->{channel}, 'S' ) == 1 or die "send START: $!";
         Test::Mutation::Pool::Posix::request( $process, $request ) if defined $request;
         shutdown $process->{channel}, 1 or die "shutdown controller: $!";
         @requests = ();
         local $kernel{group} = $group;
-        my ( $polls, $reaped ) = ( 0, 0 );
+        my $reaped = 0;
         local $kernel{wait} = sub ( $pid, $flags ) {
             die "wait for unrelated PID $pid\n" unless $pid == $kernel{fork};
-            die "wait after PID reuse\n"   if $reaped;
-            die "too many command waits\n" if ++$polls > 4;
-            return 0 if $flags == POSIX::WNOHANG() && ( !defined $running_polls || $polls <= $running_polls );
+            die "wait after PID reuse\n" if $reaped;
             $reaped = 1;
             record_request( reaped => $pid );
             $CHILD_ERROR = 7 << 8;    ## no critic (Variables::RequireLocalizedPunctuationVars)
@@ -230,8 +227,8 @@ subtest 'the supervisor signals its own group and its unreaped command' => sub {
             isnt abs $event->[2], 52, 'a reused command identifier receives no signal'
               if $reassigned && $event->[0] eq 'signal';
         }
-        is [ grep { $_->[0] eq 'group' && $_->[1] != 0 } @requests ], [],
-          'only the current process group was inspected';
+        is [ map { $_->[1] } grep { $_->[0] eq 'group' } @requests ], $groups,
+          'only the validated command group was inspected';
         my $ready = q{};
         sysread( $process->{channel}, $ready, 6 ) == 6 or die "read READY: $!";
         is [ unpack 'CCN', $ready ], [ 3, 0, 0 ], 'READY reports unavailable descendant custody on this path';
@@ -300,12 +297,11 @@ subtest 'reserved and out-of-range process identifiers never reach the operating
         is \@requests, [], 'neither a signal nor a wait reached the operating system';
     }
     is -s $channel->filename, 0, 'no request was written';
-    my $group = Test::Mutation::Pool::Posix->can('_signal_group');
+    my $group = Test::Mutation::Pool::Posix->can('_signal_portable');
     for my $pid ( -1, 0, 1, 4_294_967_295 ) {
-        local $PROCESS_ID = $pid;
         @requests = ();
-        ok dies { $group->('TERM') }, 'an invalid session leader cannot signal a group';
-        is \@requests, [], 'the group identity check precedes operating system access';
+        ok dies { $group->( $pid, 'TERM' ) }, 'an invalid command cannot signal a group';
+        is \@requests, [], 'the command identity check precedes operating system access';
     }
 };
 
