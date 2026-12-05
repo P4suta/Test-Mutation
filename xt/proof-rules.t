@@ -281,6 +281,50 @@ subtest 'the source check follows the supervisor and its direct child' => sub {
       'an inherited handler must signal the checked recipient';
 };
 
+subtest 'the READY session protocol has one deadline and a total terminal result' => sub {
+    for my $rule (
+        qw(custodianOwnsStartDeadline sessionEofHasTypedFailure sessionFailurePublishPrecedesExit failedStartHasTypedFailure)
+      )
+    {
+        like $rules, qr/def \Q$rule\E : Bool := true/, "$rule is bound to the production protocol";
+    }
+
+    my @counterexample = (
+        [
+            'SessionStartDeadline', '_serve',
+            'my $start = _receive( $channel, 1 );',
+            'my $start = _message_before( $channel, Test::Mutation::Clock->new, $STARTUP_SECONDS, 1, \&_receive );',
+            'custodianOwnsStartDeadline'
+        ],
+        [
+            'DroppedSessionEofReply',                                  '_guard_running',
+            'return _guard_unreported_session_exit( $driver, $pid );', 'return 0;',
+            'sessionEofHasTypedFailure'
+        ],
+        [
+            'DroppedSessionFailureRelease',         '_guard_report_session_failure',
+            'return _guard_release( $driver, 0 );', 'return 0;',
+            'sessionFailurePublishPrecedesExit'
+        ],
+        [
+            'DroppedStartFailureReply',
+            '_guard_start_request',
+            q{return { kind => 'done', status => _guard_report_session_failure( $driver, $stopped ) };},
+            q{return { kind => 'done', status => $stopped->{kind} eq 'reaped' ? 0 : 127 };},
+            'failedStartHasTypedFailure'
+        ],
+    );
+    for my $case (@counterexample) {
+        my ( $name, $subroutine, $from, $to, $rule ) = @$case;
+        my %variant = (
+            %source,
+            'Pool/Posix' => ProofRules::replace_in_perl_subroutine( $source{'Pool/Posix'}, $subroutine, $from, $to )
+        );
+        like ProofRules::lean( \%variant ), qr/def \Q$rule\E : Bool := false/,
+          "$name reaches its source-bound formal rule";
+    }
+};
+
 subtest 'false readiness cannot enter a blocking read' => sub {
     my %changed = %source;
     $changed{'Pool/Posix'} =~ s/_nonblocking\(\$handle\)/defined fileno(\$handle)/
