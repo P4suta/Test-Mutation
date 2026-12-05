@@ -2,7 +2,7 @@ package Test::Mutation::Report::Publication::Failure;
 use v5.36;
 use Moo;
 use Types::Standard qw(Defined Enum Maybe);
-use Type::Params qw(signature_for);
+use Type::Params    qw(signature_for);
 
 use overload q{""} => sub ( $self, @ ) { return "$self->{primary}" }, fallback => 1;
 
