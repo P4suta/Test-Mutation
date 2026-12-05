@@ -495,7 +495,7 @@ sub _serve ( $channel, $command, $streams, $linux = undef, $lifecycle = _lifecyc
     $linux = Test::Mutation::Pool::Linux::adopt() unless defined $linux;
     return unless _advance_lifecycle( $lifecycle, 'partitioned', 'send-ready', custody => $linux ? 1 : 0 );
     return unless _reply( $channel, $READY, $linux ? 1 : 0, 0 );
-    my $start = _message_before( $channel, Test::Mutation::Clock->new, $STARTUP_SECONDS, 1 );
+    my $start = _receive( $channel, 1 );
     return unless defined $start && $start eq 'S';
     return unless _advance_lifecycle( $lifecycle, 'start', 'start-command' );
     return $linux
