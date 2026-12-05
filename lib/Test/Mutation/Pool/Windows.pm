@@ -107,9 +107,8 @@ signature_for release_observation => ( method => InstanceOf [__PACKAGE__], posit
 
 sub release_observation ( $self, $process ) {
     my $address = Scalar::Util::refaddr($process);
-    my $owner   = $self->{observations}{$address};
+    my $owner   = delete $self->{observations}{$address};
     Test::Mutation::Witness::release_native_handle($owner) if $owner;
-    delete $self->{observations}{$address};
     return;
 }
 
