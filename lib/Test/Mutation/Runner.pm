@@ -392,6 +392,16 @@ sub _release ( $run, $job ) {
     return;
 }
 
+sub _defined_once (@values) {
+    my ( %seen, @unique );
+    for my $value (@values) {
+        next if !defined $value || exists $seen{$value};
+        $seen{$value} = 1;
+        push @unique, $value;
+    }
+    return @unique;
+}
+
 sub _retire_baseline_references ($run) {
     my $free     = delete $run->{free}     || {};
     my $controls = delete $run->{controls} || {};
@@ -399,8 +409,7 @@ sub _retire_baseline_references ($run) {
     push @roots, map { $_->{root} } @$_ for values %$free;
     push @roots, map { $_->{root} } grep { defined $_->{root} } values %$controls;
     push @roots, delete $run->{pristine};
-    my %seen;
-    _discard( grep { defined && !$seen{$_}++ } @roots );
+    _discard( _defined_once(@roots) );
     $run->{free}     = {};
     $run->{controls} = {};
     return;
