@@ -11,6 +11,7 @@ use Types::Standard qw(ArrayRef Bool CodeRef Dict HashRef InstanceOf Int Maybe O
 use Type::Params    qw(signature_for);
 use Test::Mutation::Attribution;
 use Test::Mutation::Build;
+use Test::Mutation::CommandOutcome;
 use Test::Mutation::Config;
 use Test::Mutation::Store;
 use Test::Mutation::Store::History;
@@ -1020,6 +1021,29 @@ sub _write_mutant ( $run, $source, $mutant, $root, $raw = 0 ) {
     return ( $file, $spec, $stale );
 }
 
+sub _run_command_outcome ( $run, $command, $where ) {
+    if ( $^O eq 'MSWin32' ) {
+        return Test::Mutation::CommandOutcome::from_wait(
+            Test::Mutation::Pool::Windows::run_command( $command, $where ) );
+    }
+    my $lease = Test::Mutation::Workspace::Processes::inherit( $run->{workspace}->directory . '/processes' );
+
+    # A command that cannot start ends exec with one line of the tool, and the warning of Perl would add another.
+    no warnings 'exec';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+    my $previous = Cwd::getcwd();
+    chdir $where or Test::Mutation::Error::raise( 'test-directory-closed', directory => $where, reason => "$!" );
+    return Test::Mutation::Try::with_cleanup(
+        sub {
+            my $status = system { $command->[0] } $command->@*;
+            return Test::Mutation::CommandOutcome::from_wait( [ $status, $! == Errno::ENOENT(), "$!" ] );
+        },
+        sub {
+            chdir $previous
+              or Test::Mutation::Error::raise( 'test-directory-closed', directory => $previous, reason => "$!" );
+        },
+    );
+}
+
 signature_for run_command => (
     positional => [
         InstanceOf ['Test::Mutation::Config'],
@@ -1055,23 +1079,7 @@ sub run_command ( $config, $source, $mutant, $command ) {
         )->{env};
         delete $environment->@{qw(HARNESS_ACTIVE HARNESS_VERSION)};
         local %ENV = ( %ENV, $environment->%* );
-        return Test::Mutation::Pool::Windows::run_command( $command, $where ) if $^O eq 'MSWin32';
-        my $lease = Test::Mutation::Workspace::Processes::inherit( $run->{workspace}->directory . '/processes' );
-
-        # A command that cannot start ends exec with one line of the tool, and the warning of Perl would add another.
-        no warnings 'exec';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
-        my $previous = Cwd::getcwd();
-        chdir $where or Test::Mutation::Error::raise( 'test-directory-closed', directory => $where, reason => "$!" );
-        return Test::Mutation::Try::with_cleanup(
-            sub {
-                my $status = system { $command->[0] } $command->@*;
-                return [ $status, $! == Errno::ENOENT(), "$!" ];
-            },
-            sub {
-                chdir $previous
-                  or Test::Mutation::Error::raise( 'test-directory-closed', directory => $previous, reason => "$!" );
-            },
-        );
+        return _run_command_outcome( $run, $command, $where );
     };
 
     # A signal for the tool alone waits while the command runs, and it ends the work once the work directory is gone.
@@ -1080,13 +1088,12 @@ sub run_command ( $config, $source, $mutant, $command ) {
             Test::Mutation::Try::with_cleanup( $work, sub { _release_workspace($run) } );
         }
     );
-    my ( $status, $missing, $reason ) = $ran->@*;
-    if ( $status == -1 ) {
-        Test::Mutation::Error::raise( 'command-not-found',    command => $command->[0], reason => $reason ) if $missing;
-        Test::Mutation::Error::raise( 'command-not-runnable', command => $command->[0], reason => $reason );
+    if ( $ran->{kind} eq 'launch-failed' ) {
+        Test::Mutation::Error::raise( 'command-not-found', command => $command->[0], reason => $ran->{reason} )
+          if $ran->{missing};
+        Test::Mutation::Error::raise( 'command-not-runnable', command => $command->[0], reason => $ran->{reason} );
     }
-    return 128 + ( $status & 127 ) if $status & 127;
-    return $status >> 8;
+    return Int->assert_return( Test::Mutation::CommandOutcome::public_status($ran) );
 }
 
 sub _launch ( $run, $root, $tmp, $source, %task ) {

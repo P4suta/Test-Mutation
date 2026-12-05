@@ -1,6 +1,8 @@
 use v5.36;
 use Test2::V0;
 use Test::Mutation::CommandOutcome;
+use Test::Mutation::Pool::Windows;
+use Test::Mutation::Runner;
 
 subtest 'wait results form one exhaustive command outcome' => sub {
     my @cases = (
@@ -24,6 +26,19 @@ subtest 'the wait boundary rejects malformed tuples and outcomes' => sub {
       'a partial wait result cannot become an outcome';
     like dies { Test::Mutation::CommandOutcome::public_status( { kind => 'other' } ) }, qr/type constraint|parameter/,
       'an unknown outcome cannot reach the public mapping';
+};
+
+subtest 'the Windows adapter forwards its result through the common outcome' => sub {
+    local $^O = 'MSWin32';
+    my @calls;
+    no warnings 'redefine';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+    local *Test::Mutation::Pool::Windows::run_command = sub ( $command, $cwd ) {
+        push @calls, [ [@$command], $cwd ];
+        return [ 37 << 8, 0, q{} ];
+    };
+    my $outcome = Test::Mutation::Runner->can('_run_command_outcome')->( {}, [ 'program', 'argument' ], 'C:\work' );
+    is $outcome, { kind => 'exited', status => 37 }, 'the adapter preserves the Windows exit status';
+    is \@calls, [ [ [ 'program', 'argument' ], 'C:\work' ] ], 'the selected adapter receives the command once';
 };
 
 done_testing;
