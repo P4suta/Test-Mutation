@@ -52,13 +52,25 @@ is [ $retrying->@{qw(kind action)}, $retrying->{state}{phase}, $retrying->{state
 
 my $terminal = step( $retrying->{state}, 'cleanup-drained' );
 is [ $terminal->@{qw(kind action)}, $terminal->{state}{phase}, $terminal->{state}{terminal_replies} ],
-  [ 'transition', 'send-terminal', 'terminal', 1 ],
-  'verified drainage permits one terminal reply';
+  [ 'transition', 'send-terminal', 'terminal', 0 ],
+  'verified drainage permits a terminal reply';
 
 my $closed = step( $terminal->{state}, 'reply-sent' );
 is [ $closed->@{qw(kind action)}, $closed->{state}{phase}, $closed->{state}{terminal_replies} ],
   [ 'transition', 'exit', 'closed', 1 ],
-  'sending the terminal reply closes the lifecycle';
+  'the successful terminal effect records one reply and closes the lifecycle';
+
+my $failed_cleaning = step( $running->{state}, 'failure' );
+is [ $failed_cleaning->@{qw(kind action)}, $failed_cleaning->{state}->@{qw(phase direct_reaped)} ],
+  [ 'transition', 'begin-cleanup', 'cleaning', 0 ],
+  'a primary failure enters cleanup without claiming an exact reap';
+is step( $failed_cleaning->{state}, 'cleanup-drained' ),
+  { kind => 'invalid-transition', phase => 'cleaning', event => 'cleanup-drained' },
+  'drainage cannot hide an unconfirmed direct reap';
+my $failed_terminal = step( $failed_cleaning->{state}, 'cleanup-failed' );
+is [ $failed_terminal->@{qw(kind action)}, $failed_terminal->{state}->@{qw(phase terminal_replies)} ],
+  [ 'transition', 'send-terminal', 'terminal', 0 ],
+  'a cleanup failure permits one typed terminal error';
 
 my $unowned_ready    = step( $initial,          'partitioned', custody => 0 )->{state};
 my $unowned_running  = step( $unowned_ready,    'start' )->{state};
@@ -69,11 +81,12 @@ is [ $unowned_terminal->@{qw(kind action)}, $unowned_terminal->{state}{terminal_
   'a platform without verified custody reports unavailable cleanup once';
 
 my @phase = qw(partitioning ready running cleaning terminal closed failed);
-my @event = qw(partitioned start command-reaped cleanup-retry cleanup-drained cleanup-unavailable reply-sent failure);
+my @event =
+  qw(partitioned start command-reaped cleanup-retry cleanup-drained cleanup-failed cleanup-unavailable reply-sent failure);
 my %legal = map { $_ => 1 } qw(
   partitioning/partitioned partitioning/failure ready/start ready/failure
-  running/command-reaped running/failure cleaning/cleanup-retry
-  cleaning/cleanup-drained cleaning/cleanup-unavailable terminal/reply-sent
+  running/command-reaped running/failure cleaning/cleanup-retry cleaning/cleanup-drained
+  cleaning/cleanup-failed cleaning/cleanup-unavailable terminal/reply-sent
 );
 
 for my $phase (@phase) {
@@ -81,7 +94,7 @@ for my $phase (@phase) {
         my $state = { $initial->%*, phase => $phase };
         $state->{custody}          = $event eq 'cleanup-unavailable' ? 0 : 1 if $phase ne 'partitioning';
         $state->{direct_reaped}    = 1 if $phase =~ /\A(?:cleaning|terminal|closed)\z/;
-        $state->{terminal_replies} = 1 if $phase =~ /\A(?:terminal|closed)\z/;
+        $state->{terminal_replies} = 1 if $phase eq 'closed';
         my %fact = $event eq 'partitioned' ? ( custody => 1 ) : ();
         my $got  = step( $state, $event, %fact );
         is $got->{kind}, $legal{"$phase/$event"} ? 'transition' : 'invalid-transition',
