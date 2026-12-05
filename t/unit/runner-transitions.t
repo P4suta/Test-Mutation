@@ -142,4 +142,37 @@ subtest 'verification inspects the full observation sequence after malformed row
     }
 };
 
+## no critic (Subroutines::ProtectPrivateSubs)
+subtest 'publication changes memory only after durability succeeds' => sub {
+    my $mutant = bless { id => 'bbbbbbbbbbbb' }, 'Local::VerificationMutant';
+    my $entry  = { mutant => $mutant, status => 'Survived' };
+    my $run;
+    $run = { listener => sub ( $name, $payload ) { push @{ $run->{events} }, [ $name, $payload ]; return } };
+    my $cache      = { path => 'cache' };
+    my $entries    = {};
+    my $unfinished = { $mutant->id => { mutant => $mutant } };
+    my @saved      = ( 0, 1 );
+    my @waits;
+    no warnings qw(redefine);                                                                                          ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+    local *Test::Mutation::Runner::_save_observation = sub ( $actual_run, $actual_cache, $actual_entry, $may_wait ) {  ## no critic (Variables::ProtectPrivateVars)
+        push @waits, $may_wait;
+        return shift @saved;
+    };
+    my $checkpoint = Test::Mutation::Runner::_publish_finished( $run, $cache, $entry, $entries, $unfinished );
+
+    is $checkpoint->(0), 0, 'a failed durability attempt remains pending';
+    is $entries, {}, 'a failed durability attempt changes no published entry';
+    ok exists $unfinished->{ $mutant->id }, 'a failed durability attempt remains unfinished';
+    is $run->{events}, undef, 'a failed durability attempt emits no completion event';
+
+    is $checkpoint->(1),          1,      'a durable result acknowledges completion';
+    is $entries->{ $mutant->id }, $entry, 'the durable result enters memory once';
+    ok !exists $unfinished->{ $mutant->id }, 'the durable result leaves unfinished work';
+    is $run->{events}, [ [ 'mutant', $entry ] ], 'the durable result emits one completion event';
+
+    is $checkpoint->(0), 1,                        'a repeated checkpoint acknowledges the published result';
+    is \@waits,          [ 0, 1 ],                 'the repeated checkpoint performs no extra durable write';
+    is $run->{events},   [ [ 'mutant', $entry ] ], 'the repeated checkpoint emits no duplicate event';
+};
+
 done_testing;
