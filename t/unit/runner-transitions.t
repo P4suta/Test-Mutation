@@ -114,8 +114,8 @@ subtest 'retiring baseline references discards each defined root once' => sub {
 
     Test::Mutation::Runner::_retire_baseline_references($run);
     is \@discarded, [qw(copy control)], 'cleanup preserves first occurrence order without undefined roots';
-    is $run->{free},     {}, 'no retired copy remains available';
-    is $run->{controls}, {}, 'no retired control remains available';
+    ok !exists $run->{free},     'the retired copy pool is absent';
+    ok !exists $run->{controls}, 'the retired control proofs are absent';
     ok !exists $run->{pristine}, 'no retired pristine root remains available';
 };
 

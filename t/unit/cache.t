@@ -716,6 +716,8 @@ PERL
             return $refreshed;
         };
         local *Test::Mutation::Runner::_begin_in_place = sub ( $context, $base ) {
+            ok !exists $context->{free},     'the refreshed baseline starts without the retired copy pool';
+            ok !exists $context->{controls}, 'the refreshed baseline starts without retired control proofs';
             push @in_place_preparations, $base;
             return;
         };
@@ -754,7 +756,7 @@ PERL
         ok !-d $stale_copy,     'the retry removes copies made from the pre-refresh tree';
         ok !-d $stale_control,  'the retry removes a retained control root made from the pre-refresh tree';
         ok !-d $stale_pristine, 'the retry removes the pre-refresh source shared by control proofs';
-        is $run->{free}, {}, 'the retry leaves no pre-refresh copy available for a fresh job';
+        ok !exists $run->{free}, 'the retry leaves no pre-refresh copy pool available for a fresh job';
         is \@control_states, [ [] ], 'the fresh queue starts without a proof from the pre-refresh baseline';
         is \@control_proofs, [ [ $refreshed, 't/detect.t' ] ], 'a failed fresh test rebuilds its control proof';
         is $run->{controls}, { 't/detect.t' => { same => 1 } }, 'only the proof rebuilt after refresh remains';
