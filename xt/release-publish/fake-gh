@@ -90,7 +90,7 @@ if ( $command eq 'api' ) {
             defined $label or exit 2;
             $label =~ s/\Alabel=//;
             write_file( "$file.label", $label );
-            exit 1 if unlink "$root/$file.patch-fail-after";
+            exit 1                      if unlink "$root/$file.patch-fail-after";
             say asset_row( $file, $id ) if grep { $_ eq '--jq' } @ARGV;
         }
         elsif ( grep { $_ eq 'DELETE' } @ARGV ) {

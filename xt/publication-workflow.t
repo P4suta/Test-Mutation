@@ -113,8 +113,7 @@ subtest 'only a newly reserved submission can send the Perl archive' => sub {
       'verify, reserve and durably mark the archive before submission';
     is $steps{recover}{if}, q{steps.stage.outputs.action == 'recover'},
       'a durable provider outcome resumes cleanup before another attempt';
-    like $steps{recover}{run}, qr/draft retry-rejected/,
-      'recovery removes an outcome marker idempotently';
+    like $steps{recover}{run}, qr/draft retry-rejected/, 'recovery removes an outcome marker idempotently';
     is $steps{credential}{if}, q{steps.stage.outputs.action != 'reconcile'},
       'a claim without a submission attempt may recover its credential';
     is $steps{preflight}{if}, $steps{credential}{if}, 'a first submission checks the credential';
@@ -152,10 +151,9 @@ subtest 'submission outcomes follow recoverable transitions' => sub {
     }
     for my $case ( [ 1 => 'not-submitted' ], [ 4 => 'rejected' ], [ 6 => 'not-submitted' ] ) {
         my ( $status, $output, $calls ) = submit_with_status( $case->[0] );
-        is $status, $case->[0], "submission status $case->[0] fails the publication";
-        is $output, q{}, "submission status $case->[0] cannot enter reconciliation";
-        is $calls, "retry-rejected $case->[1]\n",
-          "submission status $case->[0] records $case->[1] before cleanup";
+        is $status, $case->[0],                    "submission status $case->[0] fails the publication";
+        is $output, q{},                           "submission status $case->[0] cannot enter reconciliation";
+        is $calls,  "retry-rejected $case->[1]\n", "submission status $case->[0] records $case->[1] before cleanup";
     }
 };
 

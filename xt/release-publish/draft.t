@@ -123,7 +123,7 @@ subtest 'a retry outcome survives an asset deletion failure' => sub {
     invoke('claim');
     invoke('begin');
     write_file( "$remote/$name.submission.delete-fail-before", 1 );
-    is invoke( 'retry-rejected', 'rejected' ), undef, 'the first cleanup reports the provider failure';
+    is invoke( 'retry-rejected', 'rejected' ),      undef, 'the first cleanup reports the provider failure';
     is read_file("$remote/$name.submission.label"), "$source:rejected", 'the rejection remains durable';
     like invoke('stage'), qr/^action=recover$/m, 'a restarted job resumes the safe cleanup';
     ok defined invoke('retry-rejected'), 'cleanup resumes without repeating the provider request';

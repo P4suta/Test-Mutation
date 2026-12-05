@@ -4,7 +4,9 @@ use File::Path qw(make_path);
 use File::Spec ();
 
 my ( $output, $root ) = @ARGV;
-defined $output && @ARGV <= 2 or die "usage: $0 OUTPUT [SOURCE_ROOT]\n";
+if ( !defined $output || @ARGV > 2 ) {
+    die "usage: $0 OUTPUT [SOURCE_ROOT]\n";
+}
 $root //= q{.};
 
 sub read_file ($path) {

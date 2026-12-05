@@ -21,7 +21,7 @@ sub read_file ($path) {
 sub write_file ( $path, $contents ) {
     open my $handle, '>:raw', $path or die "write $path: $!";
     print {$handle} $contents or die "write $path: $!";
-    close $handle or die "close $path: $!";
+    close $handle             or die "close $path: $!";
     return;
 }
 
@@ -54,34 +54,38 @@ subtest 'production publication rules generate one source-bound Lean module' => 
     is $status, 0, 'the production sources satisfy the proof extractor';
     ok -f $rules, 'the extractor writes the publication rules';
     my $source = -f $rules ? read_file($rules) : q{};
-    like $source, qr/def rejectedCode : Nat := 4/, 'the provider rejection code reaches Lean';
-    like $source, qr/def ambiguousCode : Nat := 5/, 'the ambiguous provider code reaches Lean';
-    like $source, qr/def notSubmittedCode : Nat := 6/, 'the no-request code reaches Lean';
-    like $source, qr/def cleanupCodes : List Nat := \[1, 4, 6\]/,
-      'the workflow cleanup cases reach Lean';
-    like $source, qr/def durableRetryStates : Bool := true/,
-      'the typed durable retry states reach Lean';
+    like $source, qr/def rejectedCode : Nat := 4/,                'the provider rejection code reaches Lean';
+    like $source, qr/def ambiguousCode : Nat := 5/,               'the ambiguous provider code reaches Lean';
+    like $source, qr/def notSubmittedCode : Nat := 6/,            'the no-request code reaches Lean';
+    like $source, qr/def cleanupCodes : List Nat := \[1, 4, 6\]/, 'the workflow cleanup cases reach Lean';
+    like $source, qr/def durableRetryStates : Bool := true/,      'the typed durable retry states reach Lean';
 };
 
 subtest 'source drift is rejected before proof checking' => sub {
     my @case = (
         [
-            'draft state', 'xt/release-publish/draft.rs',
+            'draft state',
+            'xt/release-publish/draft.rs',
             'PublicationState::Rejected | PublicationState::NotSubmitted => "recover"',
             'PublicationState::Rejected | PublicationState::NotSubmitted => "reconcile"'
         ],
         [
-            'invalid candidate outcome', 'xt/release-publish/pause.rs',
+            'invalid candidate outcome',
+            'xt/release-publish/pause.rs',
             'Err(error) if command == "publish" => Err(Failure::NotSubmitted(error))',
             'Err(error) if command == "publish" => Err(Failure::Invalid(error))'
         ],
         [
-            'workflow cleanup codes', '.github/workflows/publish-cpan.yml',
-            '1|6) outcome=not-submitted ;;', '6) outcome=not-submitted ;;'
+            'workflow cleanup codes',
+            '.github/workflows/publish-cpan.yml',
+            '1|6) outcome=not-submitted ;;',
+            '6) outcome=not-submitted ;;'
         ],
         [
-            'durable cleanup command', '.github/workflows/publish-cpan.yml',
-            'draft retry-rejected "$outcome"', 'draft retry-rejected'
+            'durable cleanup command',
+            '.github/workflows/publish-cpan.yml',
+            'draft retry-rejected "$outcome"',
+            'draft retry-rejected'
         ],
     );
     for my $case (@case) {
@@ -95,9 +99,9 @@ subtest 'source drift is rejected before proof checking' => sub {
 
 subtest 'the maintained proof gate checks publication transitions' => sub {
     my $runner = read_file('xt/bin/check-measurement-proofs');
-    like $runner, qr/Publication[.]lean/, 'the proof runner copies the publication model';
+    like $runner, qr/Publication[.]lean/,          'the proof runner copies the publication model';
     like $runner, qr/PublicationContracts[.]lean/, 'the proof runner copies the publication contracts';
-    like $runner, qr/publication-proof-rules/, 'the proof runner extracts production publication rules';
+    like $runner, qr/publication-proof-rules/,     'the proof runner extracts production publication rules';
     my $checker = read_file('xt/proofs/check.pl');
     like $checker, qr/checked\('Publication'\)/, 'the kernel checks the publication model';
     like $checker, qr/verify_axioms\( 'PublicationContracts', 'Publication'/,
