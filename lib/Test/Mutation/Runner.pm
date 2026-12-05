@@ -1898,6 +1898,20 @@ sub _record_observation ( $run, $job ) {
     return;
 }
 
+sub _confirmation_transition ( $explicit, $first, $trial ) {
+    if ( defined $first ) {
+        return { kind => 'complete', verdict => Test::Mutation::Verdict::confirm( $first, $trial ) };
+    }
+    if ( $explicit && ( $trial->{status} eq 'Killed' || $trial->{status} eq 'Survived' ) ) {
+        return {
+            kind    => 'repeat',
+            first   => $trial,
+            verdict => Test::Mutation::Verdict::start(),
+        };
+    }
+    return { kind => 'complete', verdict => $trial };
+}
+
 sub _after_task ( $run, $baseline, $task, $result ) {
     my $job  = $task->{payload}{job};
     my $kind = $task->{payload}{kind};
@@ -1929,19 +1943,18 @@ sub _after_task ( $run, $baseline, $task, $result ) {
         _record_observation( $run, $job );
         return _next_test( $run, $job, $baseline )
           if !defined $job->{verdict}{status} && $job->{index} < $job->{tests}->@*;
-        my $trial = Test::Mutation::Verdict::conclude( $job->{verdict} );
-        if ( my $first = delete $job->{first} ) {
-            $job->{verdict} = Test::Mutation::Verdict::confirm( $first, $trial );
-        }
-        elsif ( $run->{config}->mutant->@* && ( $trial->{status} eq 'Killed' || $trial->{status} eq 'Survived' ) ) {
+        my $trial      = Test::Mutation::Verdict::conclude( $job->{verdict} );
+        my $first      = delete $job->{first};
+        my $transition = _confirmation_transition( !!$run->{config}->mutant->@*, $first, $trial );
+        $job->{verdict} = $transition->{verdict};
+        if ( $transition->{kind} eq 'repeat' ) {
             _release( $run, $job );
 
             # A failed restore retires the slot, so confirmation starts from a new copy of the reference tree.
             delete $job->{restore_error};
             delete $job->{spec};
-            $job->{first}   = $trial;
-            $job->{index}   = 0;
-            $job->{verdict} = Test::Mutation::Verdict::start();
+            $job->{first} = $transition->{first};
+            $job->{index} = 0;
             return _next_test( $run, $job, $baseline );
         }
     }
