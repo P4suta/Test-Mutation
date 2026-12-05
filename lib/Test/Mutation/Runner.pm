@@ -19,6 +19,7 @@ use Test::Mutation::Error;
 use Test::Mutation::Event;
 use Test::Mutation::Git;
 use Test::Mutation::Message;
+use Test::Mutation::NativePath;
 use Test::Mutation::Launch;
 use Test::Mutation::Once;
 use Test::Mutation::Pool;
@@ -838,9 +839,8 @@ signature_for shim_text => ( positional => [Str], returns => Str );
 
 sub shim_text ($generation) {
     my $text   = _generation_text( $SHIM_FILE, $generation );
-    my $driver = $^X;
-    utf8::encode($driver) if utf8::is_utf8($driver);
-    my $hex = unpack 'H*', $driver;
+    my $driver = Test::Mutation::NativePath::bytes($^X);
+    my $hex    = unpack 'H*', $driver;
     $text =~ s/^my \$IDENTITY_PERL;(?=\r?$)/my \$IDENTITY_PERL = pack 'H*', '$hex';/m;
     $text = _with_windows_code_page($text) if $^O eq 'MSWin32';
     $text =~ s/^my \$GENERATION = 0;(?=\r?$)/my \$GENERATION = $generation;/m
