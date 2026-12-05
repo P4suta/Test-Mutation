@@ -2543,7 +2543,7 @@ subtest 'report and compiler boundaries are source-bound proof obligations' => s
             Test::Mutation::Source::read_bytes('lib/Test/Mutation/Store/Key.pm')
         );
         for my $rule (
-            qw(opaquePublicationCapability issuedPublicationCapability livePublicationCapability exclusivePublicationCapability ownedPublicationDirectory publicationReleaseInvalidatesCapability primaryFailureClassified rollbackFailureClassified cleanupFailureClassified publicationFailureContextPreserved primaryFailurePrecedesReleaseFailure mergeReaderUsesSharedLock mergeReaderReleasesAfterFailure lockedReadersPreserveFailures compilerCandidatesCanonicalized pathDependencyCachedAfterRequire privatePathDependencySkipped)
+            qw(opaquePublicationCapability issuedPublicationCapability livePublicationCapability exclusivePublicationCapability ownedPublicationDirectory publicationReleaseInvalidatesCapability capabilityIssuerChecked readerDirectoryIdentityChecked publicationInstallsEveryFormat lockedCriticalSectionsDoNotFork primaryFailureClassified rollbackFailureClassified cleanupFailureClassified publicationFailureContextPreserved primaryFailurePrecedesReleaseFailure mergeReaderUsesSharedLock mergeReaderReleasesAfterFailure lockedReadersPreserveFailures compilerCandidatesCanonicalized pathDependencyCachedAfterRequire privatePathDependencySkipped)
           )
         {
             like $boundary_rules, qr/def \Q$rule\E : Bool := true/, "$rule is bound to the production source";
@@ -2557,6 +2557,14 @@ subtest 'report and compiler boundaries are source-bound proof obligations' => s
     like $model, qr/structure PublicationLock/,        'publication authority has an independent capability model';
     like $model, qr/theorem unauthorizedLockCannotPublish/,
       'the capability model rejects unissued, shared, dead, and foreign lock evidence';
+    like $model, qr/inductive PublicationPhase/, 'the publication model exposes each format installation phase';
+    like $model, qr/def lockedReaderObservation/, 'the reader model observes a directory generation under its lock';
+    like $model, qr/theorem lockedReaderObservesOneGeneration/,
+      'an authorized locked reader cannot observe mixed report generations';
+    like $model, qr/theorem identityMismatchCannotObserve/,
+      'a replaced directory cannot satisfy a locked reader observation';
+    like $model, qr/theorem forkedCapabilityCannotObserve/,
+      'a forked process cannot use inherited reader authority';
     like $model, qr/theorem productionBoundariesAreSourceBound/,
       'the report and compiler model consumes production source predicates';
 
@@ -2568,7 +2576,7 @@ subtest 'report and compiler boundaries are source-bound proof obligations' => s
     like $checker, qr/ReportCompilerBoundaryRules/,       'the checker compiles the production boundary rules';
     like $checker, qr/ReportCompilerBoundariesContracts/, 'the checker verifies the boundary theorem axioms';
     for my $variant (
-        qw(ForgeablePublicationLock UncheckedPublicationCapability LostPrimaryPublicationFailure LostRollbackPublicationFailure MisclassifiedCleanupFailure LostPublicationFailureContext LostLockedReaderFailureContext UnlockedMergeReportRead UnreleasedFailedMergeRead UncanonicalCompilerInput PrematurePathDependencyCache PrivatePathDependencyStopsCollection)
+        qw(ForgeablePublicationLock UncheckedPublicationCapability UncheckedReaderDirectoryIdentity PartialReportInstallation ForkedPublicationCapability ForkingLockedCriticalSection LostPrimaryPublicationFailure LostRollbackPublicationFailure MisclassifiedCleanupFailure LostPublicationFailureContext LostLockedReaderFailureContext UnlockedMergeReportRead UnreleasedFailedMergeRead UncanonicalCompilerInput PrematurePathDependencyCache PrivatePathDependencyStopsCollection)
       )
     {
         like $checker, qr/\Q$variant\E/, "$variant has a checked counterexample";
