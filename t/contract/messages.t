@@ -39,7 +39,11 @@ BEGIN {
           : CORE::sysread( $stream, $$buffer, $length );
     };
     *CORE::GLOBAL::waitpid = sub : prototype($$) ( $pid, $flags ) {
-        if ( $failing{waitpid} && $$ != $failing{waitpid} && caller eq 'Test::Mutation::Pool::Posix' ) {
+        if (   $failing{waitpid}
+            && $$ != $failing{waitpid}
+            && getpgrp() == $$
+            && caller eq 'Test::Mutation::Pool::Posix' )
+        {
             $pid = PosixChildPid->assert_return($pid);
             CORE::waitpid( $pid, 0 ) == $pid or die "reap the fixture command: $!";
         }
