@@ -415,25 +415,21 @@ sub _terminal_deadline_error () {
 }
 
 sub _serve ( $channel, $command, $streams, $linux = undef ) {
-    my $state   = Test::Mutation::Pool::Posix::Lifecycle::initial();
-    my $session = POSIX::setsid();
-    return _reply( $channel, 0, 0, 0 + $! ) unless defined $session && $session == $$;
+    my $lifecycle = _lifecycle_owner();
+    my $session   = POSIX::setsid();
+    return _reply( $channel, 0, 0, 0 + $! )       unless defined $session && $session == $$;
     $linux = Test::Mutation::Pool::Linux::adopt() unless defined $linux;
-    my $ready = Test::Mutation::Pool::Posix::Lifecycle::transition( $state,
-        { type => 'partitioned', custody => $linux ? 1 : 0 } );
-    return unless $ready->{kind} eq 'transition' && $ready->{action} eq 'send-ready';
+    return unless _advance_lifecycle( $lifecycle, 'partitioned', 'send-ready', custody => $linux ? 1 : 0 );
     return unless _reply( $channel, $READY, $linux ? 1 : 0, 0 );
     my $start = _message_before( $channel, Test::Mutation::Clock->new, $STARTUP_SECONDS, 1 );
     return unless defined $start && $start eq 'S';
-    my $running = Test::Mutation::Pool::Posix::Lifecycle::transition( $ready->{state}, { type => 'start' } );
-    return unless $running->{kind} eq 'transition' && $running->{action} eq 'start-command';
-    $state = $running->{state};
+    return unless _advance_lifecycle( $lifecycle, 'start', 'start-command' );
     return $linux
-      ? _serve_with_custody( $channel, $command, $streams, $state )
-      : _serve_without_custody( $channel, $command, $streams, $state );
+      ? _serve_with_custody( $channel, $command, $streams, $lifecycle )
+      : _serve_without_custody( $channel, $command, $streams, $lifecycle );
 }
 
-sub _serve_with_custody ( $channel, $command, $streams, $state ) {
+sub _serve_with_custody ( $channel, $command, $streams, $lifecycle ) {
     my $outcome;
     my $cleanup;
     my $completed = Test::Mutation::Try::with_cleanup(
@@ -442,52 +438,53 @@ sub _serve_with_custody ( $channel, $command, $streams, $state ) {
             return $outcome;
         },
         sub {
-            $state   = _command_finished( $state, $outcome );
+            _command_finished( $lifecycle, $outcome );
             $cleanup = _cleanup_adopted(
                 sub {
-                    my $retry = _advance_lifecycle( $state, 'cleanup-retry', 'retry-cleanup' );
-                    return 0 unless $retry;
-                    $state = $retry;
-                    return 1;
+                    return _advance_lifecycle( $lifecycle, 'cleanup-retry', 'retry-cleanup' ) ? 1 : 0;
                 }
             );
             return;
         },
     );
-    return unless $state;
+    return unless $lifecycle->{state};
     my $event = $completed->[0] == 1 && $cleanup->{kind} eq 'drained' ? 'cleanup-drained' : 'cleanup-failed';
     my $reply =
       $completed->[0] == 1 && $completed->[2] == 0 && $cleanup->{kind} eq 'failed'
       ? [ 2, $completed->[1], $cleanup->{error} ]
       : $completed;
-    return _publish_terminal( $channel, $state, $event, $reply );
+    return _publish_terminal( $channel, $lifecycle, $event, $reply );
 }
 
-sub _serve_without_custody ( $channel, $command, $streams, $state ) {
+sub _serve_without_custody ( $channel, $command, $streams, $lifecycle ) {
     my $outcome = _supervise( $channel, $command, $streams, 0 );
-    $state = _command_finished( $state, $outcome );
-    return unless $state;
-    return _publish_terminal( $channel, $state, 'cleanup-unavailable', $outcome );
+    return unless _command_finished( $lifecycle, $outcome );
+    return _publish_terminal( $channel, $lifecycle, 'cleanup-unavailable', $outcome );
 }
 
-sub _command_finished ( $state, $outcome ) {
+sub _command_finished ( $lifecycle, $outcome ) {
     my $event = defined $outcome && $outcome->[0] == 1 ? 'command-reaped' : 'failure';
-    return _advance_lifecycle( $state, $event, 'begin-cleanup' );
+    return _advance_lifecycle( $lifecycle, $event, 'begin-cleanup' );
 }
 
-sub _publish_terminal ( $channel, $state, $event, $reply ) {
-    my $terminal = _advance_lifecycle( $state, $event, 'send-terminal' );
-    return unless $terminal;
+sub _publish_terminal ( $channel, $lifecycle, $event, $reply ) {
+    return unless _advance_lifecycle( $lifecycle, $event, 'send-terminal' );
     return unless _reply( $channel, @$reply );
-    my $closed = _advance_lifecycle( $terminal, 'reply-sent', 'exit' );
-    return defined $closed ? 1 : undef;
+    return _advance_lifecycle( $lifecycle, 'reply-sent', 'exit' ) ? 1 : undef;
 }
 
-sub _advance_lifecycle ( $state, $event, $action ) {
-    return unless $state;
-    my $transition = Test::Mutation::Pool::Posix::Lifecycle::transition( $state, { type => $event } );
+sub _lifecycle_owner ( $state = Test::Mutation::Pool::Posix::Lifecycle::initial() ) {
+    return { state => $state };
+}
+
+sub _advance_lifecycle ( $lifecycle, $event, $action, %fact ) {
+    return unless ref $lifecycle eq 'HASH' && exists $lifecycle->{state};
+    my $state      = $lifecycle->{state};
+    my $transition = Test::Mutation::Pool::Posix::Lifecycle::transition( $state, { type => $event, %fact } );
     return unless $transition->{kind} eq 'transition' && $transition->{action} eq $action;
-    return $transition->{state};
+    delete $lifecycle->{state};
+    $lifecycle->{state} = $transition->{state};
+    return 1;
 }
 
 sub _supervise ( $channel, $command, $streams, $linux ) {
