@@ -135,11 +135,12 @@ subtest 'a command reaped before its deadline keeps its result while the supervi
         return $sent;
     };
     local *Test::Mutation::Pool::Posix::request = sub ( $process, $cause ) {
-        $request->( $process, $cause );
         push @requests, $cause;
         if ( $cause eq 'T' ) {
-            syswrite( $parent, 'T' ) == 1 or die "release reply: $!";
+            syswrite( $parent, 'T' ) == 1                       or die "release reply: $!";
+            IO::Select->new( $process->{channel} )->can_read(3) or die "await delayed reply\n";
         }
+        $request->( $process, $cause );
         return;
     };
     my $clock =
