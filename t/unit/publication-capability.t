@@ -61,12 +61,21 @@ subtest 'a forged lock object cannot authorize publication' => sub {
 };
 
 subtest 'a capability cannot outlive its underlying handle' => sub {
-    my $handle   = File::Temp->new( DIR => $directory );
-    my @identity = stat $directory;
+    my ( $handle, $identity );
+    if ( $^O eq 'MSWin32' ) {
+        require Test::Mutation::Report::Windows;
+        $handle   = Test::Mutation::Report::Windows::directory_lock( $directory, LOCK_EX, $directory );
+        $identity = Test::Mutation::Report::Windows::directory_identity($handle);
+    }
+    else {
+        $handle = File::Temp->new( DIR => $directory );
+        my @identity = stat $directory;
+        $identity = join q{:}, @identity[ 0, 1 ];
+    }
     no warnings 'redefine';
     ## no critic (Variables::ProtectPrivateVars)
     local *Test::Mutation::Report::Publication::_directory_handle =
-      sub (@) { return { handle => $handle, identity => join( q{:}, @identity[ 0, 1 ] ) } };    ## no critic (Subroutines::ProtectPrivateSubs)
+      sub (@) { return { handle => $handle, identity => $identity } };    ## no critic (Subroutines::ProtectPrivateSubs)
     ## use critic
     my $acquired = Test::Mutation::Report::Publication::directory_lock( $directory, LOCK_EX, $directory );
     close $handle or die "close injected handle: $!";
