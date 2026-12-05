@@ -175,4 +175,81 @@ subtest 'publication changes memory only after durability succeeds' => sub {
     is $run->{events},   [ [ 'mutant', $entry ] ], 'the repeated checkpoint emits no duplicate event';
 };
 
+## no critic (Subroutines::ProtectPrivateSubs)
+subtest 'observation transitions separate normal and detector phases' => sub {
+    my $mutant  = bless { id => 'cccccccccccc' }, 'Local::VerificationMutant';
+    my $outcome = sub ($result) {
+        return {
+            test        => 't/example.t',
+            result      => $result,
+            served      => 1,
+            load_failed => 0,
+            bypassed    => 0,
+            syntax      => undef,
+        };
+    };
+    my @cases = (
+        [ 'normal observation',  undef,  'pass', undef,   0, 1, 1 ],
+        [ 'successful detector', 'hint', 'fail', undef,   1, 1, 1 ],
+        [ 'failed detector',     'hint', 'pass', undef,   1, 0, 0 ],
+        [ 'failed restore',      'hint', 'fail', 'error', 1, 0, 0 ],
+    );
+
+    for my $case (@cases) {
+        my ( $label, $detector, $result, $restore_error, $releases, $index, $observations ) = @$case;
+        my $job = {
+            mutant   => $mutant,
+            tests    => ['t/example.t'],
+            index    => 0,
+            verdict  => Test::Mutation::Verdict::start(),
+            duration => 0,
+            outcome  => $outcome->($result),
+            defined $detector      ? ( detector      => $detector )      : (),
+            defined $restore_error ? ( restore_error => $restore_error ) : (),
+        };
+        my $run = { stats => {} };
+        my $released;
+        no warnings qw(redefine);                                                 ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+        local *Test::Mutation::Runner::_release = sub { ++$released; return };    ## no critic (Variables::ProtectPrivateVars)
+
+        Test::Mutation::Runner::_record_observation( $run, $job );
+        is $released || 0, $releases, "$label has the intended release effect";
+        is $job->{index},  $index,    "$label has the intended progress";
+        my $recorded = 0;
+        $recorded += @$_ for @{ $job->{observations} || [] };
+        is $recorded, $observations, "$label retains only accepted observations";
+    }
+};
+
+## no critic (Subroutines::ProtectPrivateSubs)
+subtest 'the task adapter records one observation before continuing' => sub {
+    my $mutant = bless { id => 'dddddddddddd' }, 'Local::VerificationMutant';
+    my $config = Test::Mutation::Settings::of_call( { root => '.' } );
+    my $job    = {
+        mutant   => $mutant,
+        tests    => ['t/example.t'],
+        index    => 0,
+        verdict  => Test::Mutation::Verdict::start(),
+        duration => 0,
+        outcome  => {
+            test        => 't/example.t',
+            result      => 'pass',
+            served      => 1,
+            load_failed => 0,
+            bypassed    => 0,
+            syntax      => undef,
+        },
+    };
+    my $run  = { config  => $config };
+    my $task = { payload => { job => $job, kind => 'test' } };
+    no warnings qw(redefine);                                                           ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+    local *Test::Mutation::Runner::_after_test = sub { return };                        ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Runner::_next_test  = sub { return 'unexpected repeat' };    ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Runner::_next_code  = sub { return 'done' };                 ## no critic (Variables::ProtectPrivateVars)
+
+    is Test::Mutation::Runner::_after_task( $run, {}, $task, {} ), 'done', 'the completed observation continues';
+    is $job->{index},                                              1,      'the adapter advances the test index once';
+    is $job->{observations}, [ [ $job->{outcome} ] ], 'the adapter retains the completed outcome once';
+};
+
 done_testing;
