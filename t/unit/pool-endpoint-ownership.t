@@ -47,6 +47,7 @@ subtest 'one registered endpoint has exactly one slot owner' => sub {
     my $pool              = { select  => $selector, owners => {} };
     $register->( $pool, $original_owner );
 
+    is $selector->{added}, [ Scalar::Util::refaddr($read) ], 'the selector observes the registered identity';
     is dies { $register->( $pool, $conflicting_owner ) }, object { call id => 'process-unstartable' },
       'a second slot cannot claim the registered identity';
     is $pool->{owners}{ Scalar::Util::refaddr($read) }, [ $original_owner, 'output' ],
