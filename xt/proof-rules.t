@@ -2524,6 +2524,46 @@ subtest 'proofs have independent generated inputs' => sub {
       'the cache proof permits publication only after accepted agreement';
 };
 
+subtest 'report and compiler boundaries are source-bound proof obligations' => sub {
+    my $builder = ProofRules->can('report_compiler_boundary_lean');
+    ok $builder, 'the proof rules expose the report and compiler boundary model';
+    if ($builder) {
+        my $rules = $builder->(
+            Test::Mutation::Source::read_bytes('lib/Test/Mutation/Report/Publication.pm'),
+            Test::Mutation::Source::read_bytes('lib/Test/Mutation/CLI.pm'),
+            Test::Mutation::Source::read_bytes('lib/Test/Mutation/CompilerInputs.pm'),
+            $source{Runner}
+        );
+        for my $rule (
+            qw(exclusivePublicationLock primaryFailureClassified rollbackFailureClassified cleanupFailureClassified primaryFailurePrecedesReleaseFailure mergeReaderUsesSharedLock mergeReaderReleasesAfterFailure compilerCandidatesCanonicalized pathDependencyCachedAfterRequire privatePathDependencySkipped)
+          )
+        {
+            like $rules, qr/def \Q$rule\E : Bool := true/, "$rule is bound to the production source";
+        }
+    }
+
+    my $model = Test::Mutation::Source::read_bytes('xt/proofs/ReportCompilerBoundaries.lean');
+    like $model, qr/inductive PrimaryFault/,            'primary faults have an independent model';
+    like $model, qr/inductive RollbackFault/,           'rollback faults have an independent model';
+    like $model, qr/inductive PostCommitCleanupFault/,  'post-commit cleanup faults have an independent model';
+    like $model, qr/theorem productionBoundariesAreSourceBound/,
+      'the report and compiler model consumes production source predicates';
+
+    my $runner = Test::Mutation::Source::read_bytes('xt/bin/check-measurement-proofs');
+    like $runner, qr/ReportCompilerBoundaries[.]lean/, 'the proof runner includes the boundary model';
+    like $runner, qr/ReportCompilerBoundariesContracts[.]lean/, 'the proof runner includes its contract examples';
+
+    my $checker = Test::Mutation::Source::read_bytes('xt/proofs/check.pl');
+    like $checker, qr/ReportCompilerBoundaryRules/,     'the checker compiles the production boundary rules';
+    like $checker, qr/ReportCompilerBoundariesContracts/, 'the checker verifies the boundary theorem axioms';
+    for my $variant (
+        qw(NonExclusivePublicationLock LostPrimaryPublicationFailure LostRollbackPublicationFailure MisclassifiedCleanupPublicationFailure ReleaseFailureMasksPrimary UnlockedMergeReportRead UnreleasedFailedMergeRead UncanonicalCompilerInput PrematurePathDependencyCache PrivatePathDependencyStopsCollection)
+      )
+    {
+        like $checker, qr/\Q$variant\E/, "$variant has a checked counterexample";
+    }
+};
+
 Gate::checked( 'production modules linked to the proof', scalar keys %source, at_least => 7 );
 
 my $tasks = TOML::Tiny::from_toml( Test::Mutation::Source::read_bytes('mise.toml') )->{tasks};
