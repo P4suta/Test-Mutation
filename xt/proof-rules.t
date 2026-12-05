@@ -2331,16 +2331,21 @@ subtest 'proofs have independent generated inputs' => sub {
       'the proof runner includes the Windows capture contracts';
     like $runner, qr/CacheVerification\.lean/,          'the proof runner includes the cache verification model';
     like $runner, qr/CacheVerificationContracts\.lean/, 'the proof runner includes the cache verification contracts';
+    like $runner, qr/timeout --kill-after=5 300 perl check[.]pl/,
+      'the expanded source-bound counterexample gate remains bounded';
+    ok index( $runner, "set -eu\n" ) >= 0, 'the proof runner stops at the first failed command';
 
-    my $checker          = Test::Mutation::Source::read_bytes('xt/proofs/check.pl');
+    my $checker = Test::Mutation::Source::read_bytes('xt/proofs/check.pl');
+    ok index( $checker, 'die "$module failed ($status)\n$output" if $status;' ) >= 0,
+      'a failed baseline Lean module reaches the caller without waiting for counterexamples';
     my $checker_document = PPI::Document->new( \$checker ) or die 'cannot parse the proof checker';
     my %dispatch_count;
     for my $constructor ( @{ $checker_document->find('PPI::Structure::Constructor') || [] } ) {
         my $row = join q{}, map { $_->content } grep { $_->significant } $constructor->tokens;
         ++$dispatch_count{$1} if $row =~ /\A\[([A-Z]\w*)=>/;
     }
-    my %baseline =
-      map { $_ => 1 } qw(Rules BoundedProcessCaptureRules BoundedWindowsProcessCaptureRules CacheVerificationRules);
+    my %baseline = map { $_ => 1 }
+      qw(Rules BoundedProcessCaptureRules BoundedWindowsProcessCaptureRules CacheVerificationRules ReportCompilerBoundaryRules);
     for my $path ( sort glob "$directory/*.lean" ) {
         my ($variant) = $path =~ m{/([^/]+)[.]lean\z};
         next if !defined $variant || $baseline{$variant};
@@ -2528,36 +2533,41 @@ subtest 'report and compiler boundaries are source-bound proof obligations' => s
     my $builder = ProofRules->can('report_compiler_boundary_lean');
     ok $builder, 'the proof rules expose the report and compiler boundary model';
     if ($builder) {
-        my $rules = $builder->(
+        my $boundary_rules = $builder->(
             Test::Mutation::Source::read_bytes('lib/Test/Mutation/Report/Publication.pm'),
+            Test::Mutation::Source::read_bytes('lib/Test/Mutation/Report/Publication/Lock.pm'),
+            Test::Mutation::Source::read_bytes('lib/Test/Mutation/Report/Publication/Failure.pm'),
             Test::Mutation::Source::read_bytes('lib/Test/Mutation/CLI.pm'),
             Test::Mutation::Source::read_bytes('lib/Test/Mutation/CompilerInputs.pm'),
             $source{Runner}
         );
         for my $rule (
-            qw(exclusivePublicationLock primaryFailureClassified rollbackFailureClassified cleanupFailureClassified primaryFailurePrecedesReleaseFailure mergeReaderUsesSharedLock mergeReaderReleasesAfterFailure compilerCandidatesCanonicalized pathDependencyCachedAfterRequire privatePathDependencySkipped)
+            qw(opaquePublicationCapability issuedPublicationCapability livePublicationCapability exclusivePublicationCapability ownedPublicationDirectory publicationReleaseInvalidatesCapability primaryFailureClassified rollbackFailureClassified cleanupFailureClassified publicationFailureContextPreserved primaryFailurePrecedesReleaseFailure mergeReaderUsesSharedLock mergeReaderReleasesAfterFailure compilerCandidatesCanonicalized pathDependencyCachedAfterRequire privatePathDependencySkipped)
           )
         {
-            like $rules, qr/def \Q$rule\E : Bool := true/, "$rule is bound to the production source";
+            like $boundary_rules, qr/def \Q$rule\E : Bool := true/, "$rule is bound to the production source";
         }
     }
 
     my $model = Test::Mutation::Source::read_bytes('xt/proofs/ReportCompilerBoundaries.lean');
-    like $model, qr/inductive PrimaryFault/,            'primary faults have an independent model';
-    like $model, qr/inductive RollbackFault/,           'rollback faults have an independent model';
-    like $model, qr/inductive PostCommitCleanupFault/,  'post-commit cleanup faults have an independent model';
+    like $model, qr/inductive PrimaryFault/,           'primary faults have an independent model';
+    like $model, qr/inductive RollbackFault/,          'rollback faults have an independent model';
+    like $model, qr/inductive PostCommitCleanupFault/, 'post-commit cleanup faults have an independent model';
+    like $model, qr/structure PublicationLock/,        'publication authority has an independent capability model';
+    like $model, qr/theorem unauthorizedLockCannotPublish/,
+      'the capability model rejects unissued, shared, dead, and foreign lock evidence';
     like $model, qr/theorem productionBoundariesAreSourceBound/,
       'the report and compiler model consumes production source predicates';
 
     my $runner = Test::Mutation::Source::read_bytes('xt/bin/check-measurement-proofs');
-    like $runner, qr/ReportCompilerBoundaries[.]lean/, 'the proof runner includes the boundary model';
+    like $runner, qr/ReportCompilerBoundaries[.]lean/,          'the proof runner includes the boundary model';
     like $runner, qr/ReportCompilerBoundariesContracts[.]lean/, 'the proof runner includes its contract examples';
 
     my $checker = Test::Mutation::Source::read_bytes('xt/proofs/check.pl');
-    like $checker, qr/ReportCompilerBoundaryRules/,     'the checker compiles the production boundary rules';
+    like $checker, qr/ReportCompilerBoundaryRules/,       'the checker compiles the production boundary rules';
     like $checker, qr/ReportCompilerBoundariesContracts/, 'the checker verifies the boundary theorem axioms';
     for my $variant (
-        qw(NonExclusivePublicationLock LostPrimaryPublicationFailure LostRollbackPublicationFailure MisclassifiedCleanupPublicationFailure ReleaseFailureMasksPrimary UnlockedMergeReportRead UnreleasedFailedMergeRead UncanonicalCompilerInput PrematurePathDependencyCache PrivatePathDependencyStopsCollection)
+        qw(ForgeablePublicationLock UncheckedPublicationCapability LostPrimaryPublicationFailure LostRollbackPublicationFailure MisclassifiedCleanupFailure LostPublicationFailureContext UnlockedMergeReportRead UnreleasedFailedMergeRead UncanonicalCompilerInput PrematurePathDependencyCache PrivatePathDependencyStopsCollection)
       )
     {
         like $checker, qr/\Q$variant\E/, "$variant has a checked counterexample";

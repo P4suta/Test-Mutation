@@ -1,4 +1,5 @@
 import Std
+import ReportCompilerBoundaryRules
 
 namespace ReportCompilerBoundaries
 
@@ -12,18 +13,38 @@ theorem lockOutcomeExhaustive (outcome : LockOutcome) :
     outcome = .acquired ∨ outcome = .busy ∨ outcome = .failed := by
   cases outcome <;> simp
 
-inductive TransactionFault where
+structure PublicationLock where
+  issued : Bool
+  exclusive : Bool
+  live : Bool
+  ownsDirectory : Bool
+  deriving DecidableEq, Repr
+
+def authorized (lock : PublicationLock) : Bool :=
+  lock.issued && lock.exclusive && lock.live && lock.ownsDirectory
+
+def validLock : PublicationLock := ⟨true, true, true, true⟩
+
+inductive PrimaryFault where
   | none
-  | close
-  | backup
+  | prepare
   | install
-  | rollback
+  deriving DecidableEq, Repr
+
+inductive RollbackFault where
+  | none
+  | failed
+  deriving DecidableEq, Repr
+
+inductive PostCommitCleanupFault where
+  | none
+  | failed
   deriving DecidableEq, Repr
 
 inductive TransactionOutcome where
   | committed
   | unchanged
-  | recoveryFailed
+  | indeterminate
   deriving DecidableEq, Repr
 
 structure Generation where
@@ -40,40 +61,148 @@ inductive PublishedState where
 structure TransactionResult where
   outcome : TransactionOutcome
   state : PublishedState
+  primaryFailed : Bool
+  rollbackFailed : Bool
+  cleanupFailed : Bool
   deriving DecidableEq, Repr
 
-def publish (lock : LockOutcome) (fault : TransactionFault)
+def cleanupFaultPresent : PostCommitCleanupFault → Bool
+  | .none => false
+  | .failed => true
+
+def unchanged (previous : Generation) : TransactionResult :=
+  ⟨.unchanged, .coherent previous, false, false, false⟩
+
+def publish (outcome : LockOutcome) (lock : PublicationLock) (primary : PrimaryFault)
+    (rollback : RollbackFault) (cleanup : PostCommitCleanupFault)
     (previous staged : Generation) : TransactionResult :=
-  match lock, fault with
-  | .acquired, .none => ⟨.committed, .coherent staged⟩
-  | .acquired, .rollback => ⟨.recoveryFailed, .indeterminate⟩
-  | .acquired, _ => ⟨.unchanged, .coherent previous⟩
-  | .busy, _ => ⟨.unchanged, .coherent previous⟩
-  | .failed, _ => ⟨.unchanged, .coherent previous⟩
+  match outcome with
+  | .acquired =>
+      if authorized lock then
+        match primary, rollback with
+        | .none, _ =>
+            ⟨.committed, .coherent staged, false, false, cleanupFaultPresent cleanup⟩
+        | .prepare, _ =>
+            ⟨.unchanged, .coherent previous, true, false, false⟩
+        | .install, .none =>
+            ⟨.unchanged, .coherent previous, true, false, false⟩
+        | .install, .failed =>
+            ⟨.indeterminate, .indeterminate, true, true, false⟩
+      else unchanged previous
+  | .busy => unchanged previous
+  | .failed => unchanged previous
 
-theorem successfulPublicationIff (lock : LockOutcome) (fault : TransactionFault)
+theorem successfulPublicationIff (outcome : LockOutcome) (lock : PublicationLock)
+    (primary : PrimaryFault)
+    (rollback : RollbackFault) (cleanup : PostCommitCleanupFault)
     (previous staged : Generation) :
-    (publish lock fault previous staged).outcome = .committed ↔
-      lock = .acquired ∧ fault = .none := by
-  cases lock <;> cases fault <;> simp [publish]
+    (publish outcome lock primary rollback cleanup previous staged).outcome = .committed ↔
+      outcome = .acquired ∧ authorized lock = true ∧ primary = .none := by
+  cases outcome <;>
+    cases lock with
+    | mk issued exclusive live ownsDirectory =>
+      cases issued <;> cases exclusive <;> cases live <;> cases ownsDirectory <;>
+        cases primary <;> cases rollback <;> cases cleanup <;>
+          simp [publish, authorized, unchanged]
 
-theorem unavailableLockPreservesGeneration (lock : LockOutcome)
-    (fault : TransactionFault) (previous staged : Generation)
-    (unavailable : lock = .busy ∨ lock = .failed) :
-    publish lock fault previous staged = ⟨.unchanged, .coherent previous⟩ := by
+theorem unavailableLockPreservesGeneration (outcome : LockOutcome) (lock : PublicationLock)
+    (primary : PrimaryFault) (rollback : RollbackFault)
+    (cleanup : PostCommitCleanupFault) (previous staged : Generation)
+    (unavailable : outcome = .busy ∨ outcome = .failed) :
+    publish outcome lock primary rollback cleanup previous staged = unchanged previous := by
   rcases unavailable with busy | failed
   · subst busy
     simp [publish]
   · subst failed
     simp [publish]
 
+theorem unauthorizedLockCannotPublish (outcome : LockOutcome) (lock : PublicationLock)
+    (primary : PrimaryFault) (rollback : RollbackFault)
+    (cleanup : PostCommitCleanupFault) (previous staged : Generation)
+    (unauthorized : authorized lock = false) :
+    publish outcome lock primary rollback cleanup previous staged = unchanged previous := by
+  cases outcome <;> simp [publish, unauthorized]
+
 theorem completedPublicationIsOneGeneration (previous staged : Generation) :
-    publish .acquired .none previous staged = ⟨.committed, .coherent staged⟩ := by
+    publish .acquired validLock .none .none .none previous staged =
+      ⟨.committed, .coherent staged, false, false, false⟩ := by
   rfl
 
-theorem unrecoveredRollbackCertifiesNoGeneration (previous staged : Generation) :
-    publish .acquired .rollback previous staged = ⟨.recoveryFailed, .indeterminate⟩ := by
+theorem postCommitCleanupPreservesCommittedGeneration (previous staged : Generation) :
+    publish .acquired validLock .none .none .failed previous staged =
+      ⟨.committed, .coherent staged, false, false, true⟩ := by
   rfl
+
+theorem recoveredPrimaryFailureIsUnchanged (previous staged : Generation) :
+    publish .acquired validLock .install .none .none previous staged =
+      ⟨.unchanged, .coherent previous, true, false, false⟩ := by
+  rfl
+
+theorem unrecoveredRollbackIsIndeterminate (previous staged : Generation) :
+    publish .acquired validLock .install .failed .none previous staged =
+      ⟨.indeterminate, .indeterminate, true, true, false⟩ := by
+  rfl
+
+theorem failureRolesRemainDistinct (previous staged : Generation) :
+    let recovered := publish .acquired validLock .install .none .none previous staged
+    let unrecovered := publish .acquired validLock .install .failed .none previous staged
+    let cleanup := publish .acquired validLock .none .none .failed previous staged
+    recovered.primaryFailed = true ∧ recovered.rollbackFailed = false ∧
+      unrecovered.primaryFailed = true ∧ unrecovered.rollbackFailed = true ∧
+      cleanup.primaryFailed = false ∧ cleanup.cleanupFailed = true := by
+  simp [publish, cleanupFaultPresent, authorized, validLock]
+
+theorem opaquePublicationCapabilityIsSourceBound :
+    ReportCompilerBoundaryRules.opaquePublicationCapability = true := by
+  simp [ReportCompilerBoundaryRules.opaquePublicationCapability]
+
+theorem issuedPublicationCapabilityIsSourceBound :
+    ReportCompilerBoundaryRules.issuedPublicationCapability = true := by
+  simp [ReportCompilerBoundaryRules.issuedPublicationCapability]
+
+theorem livePublicationCapabilityIsSourceBound :
+    ReportCompilerBoundaryRules.livePublicationCapability = true := by
+  simp [ReportCompilerBoundaryRules.livePublicationCapability]
+
+theorem exclusivePublicationCapabilityIsSourceBound :
+    ReportCompilerBoundaryRules.exclusivePublicationCapability = true := by
+  simp [ReportCompilerBoundaryRules.exclusivePublicationCapability]
+
+theorem ownedPublicationDirectoryIsSourceBound :
+    ReportCompilerBoundaryRules.ownedPublicationDirectory = true := by
+  simp [ReportCompilerBoundaryRules.ownedPublicationDirectory]
+
+theorem publicationReleaseInvalidationIsSourceBound :
+    ReportCompilerBoundaryRules.publicationReleaseInvalidatesCapability = true := by
+  simp [ReportCompilerBoundaryRules.publicationReleaseInvalidatesCapability]
+
+theorem primaryFailureClassificationIsSourceBound :
+    ReportCompilerBoundaryRules.primaryFailureClassified = true := by
+  simp [ReportCompilerBoundaryRules.primaryFailureClassified]
+
+theorem rollbackFailureClassificationIsSourceBound :
+    ReportCompilerBoundaryRules.rollbackFailureClassified = true := by
+  simp [ReportCompilerBoundaryRules.rollbackFailureClassified]
+
+theorem cleanupFailureClassificationIsSourceBound :
+    ReportCompilerBoundaryRules.cleanupFailureClassified = true := by
+  simp [ReportCompilerBoundaryRules.cleanupFailureClassified]
+
+theorem publicationFailureContextIsSourceBound :
+    ReportCompilerBoundaryRules.publicationFailureContextPreserved = true := by
+  simp [ReportCompilerBoundaryRules.publicationFailureContextPreserved]
+
+theorem primaryFailurePrecedenceIsSourceBound :
+    ReportCompilerBoundaryRules.primaryFailurePrecedesReleaseFailure = true := by
+  simp [ReportCompilerBoundaryRules.primaryFailurePrecedesReleaseFailure]
+
+theorem mergeSharedLockIsSourceBound :
+    ReportCompilerBoundaryRules.mergeReaderUsesSharedLock = true := by
+  simp [ReportCompilerBoundaryRules.mergeReaderUsesSharedLock]
+
+theorem mergeFailureReleaseIsSourceBound :
+    ReportCompilerBoundaryRules.mergeReaderReleasesAfterFailure = true := by
+  simp [ReportCompilerBoundaryRules.mergeReaderReleasesAfterFailure]
 
 abbrev Path := String
 
@@ -117,6 +246,52 @@ theorem privateDependencyDoesNotStopCollection (dependency candidate : Path)
     (different : candidate ≠ dependency) :
     candidate ∈ visibleCompilerInputs dependency [dependency, candidate] := by
   simp [visibleCompilerInputs, different]
+
+theorem compilerCandidateIdentityIsSourceBound :
+    ReportCompilerBoundaryRules.compilerCandidatesCanonicalized = true := by
+  simp [ReportCompilerBoundaryRules.compilerCandidatesCanonicalized]
+
+theorem pathDependencyCacheOrderIsSourceBound :
+    ReportCompilerBoundaryRules.pathDependencyCachedAfterRequire = true := by
+  simp [ReportCompilerBoundaryRules.pathDependencyCachedAfterRequire]
+
+theorem privatePathDependencySkipIsSourceBound :
+    ReportCompilerBoundaryRules.privatePathDependencySkipped = true := by
+  simp [ReportCompilerBoundaryRules.privatePathDependencySkipped]
+
+theorem productionBoundariesAreSourceBound :
+    ReportCompilerBoundaryRules.opaquePublicationCapability = true ∧
+      ReportCompilerBoundaryRules.issuedPublicationCapability = true ∧
+      ReportCompilerBoundaryRules.livePublicationCapability = true ∧
+      ReportCompilerBoundaryRules.exclusivePublicationCapability = true ∧
+      ReportCompilerBoundaryRules.ownedPublicationDirectory = true ∧
+      ReportCompilerBoundaryRules.publicationReleaseInvalidatesCapability = true ∧
+      ReportCompilerBoundaryRules.primaryFailureClassified = true ∧
+      ReportCompilerBoundaryRules.rollbackFailureClassified = true ∧
+      ReportCompilerBoundaryRules.cleanupFailureClassified = true ∧
+      ReportCompilerBoundaryRules.publicationFailureContextPreserved = true ∧
+      ReportCompilerBoundaryRules.primaryFailurePrecedesReleaseFailure = true ∧
+      ReportCompilerBoundaryRules.mergeReaderUsesSharedLock = true ∧
+      ReportCompilerBoundaryRules.mergeReaderReleasesAfterFailure = true ∧
+      ReportCompilerBoundaryRules.compilerCandidatesCanonicalized = true ∧
+      ReportCompilerBoundaryRules.pathDependencyCachedAfterRequire = true ∧
+      ReportCompilerBoundaryRules.privatePathDependencySkipped = true := by
+  simp [ReportCompilerBoundaryRules.opaquePublicationCapability,
+    ReportCompilerBoundaryRules.issuedPublicationCapability,
+    ReportCompilerBoundaryRules.livePublicationCapability,
+    ReportCompilerBoundaryRules.exclusivePublicationCapability,
+    ReportCompilerBoundaryRules.ownedPublicationDirectory,
+    ReportCompilerBoundaryRules.publicationReleaseInvalidatesCapability,
+    ReportCompilerBoundaryRules.primaryFailureClassified,
+    ReportCompilerBoundaryRules.rollbackFailureClassified,
+    ReportCompilerBoundaryRules.cleanupFailureClassified,
+    ReportCompilerBoundaryRules.publicationFailureContextPreserved,
+    ReportCompilerBoundaryRules.primaryFailurePrecedesReleaseFailure,
+    ReportCompilerBoundaryRules.mergeReaderUsesSharedLock,
+    ReportCompilerBoundaryRules.mergeReaderReleasesAfterFailure,
+    ReportCompilerBoundaryRules.compilerCandidatesCanonicalized,
+    ReportCompilerBoundaryRules.pathDependencyCachedAfterRequire,
+    ReportCompilerBoundaryRules.privatePathDependencySkipped]
 
 inductive NoVerdictReason where
   | loadedAroundHook

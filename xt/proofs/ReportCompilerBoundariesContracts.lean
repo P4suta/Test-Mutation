@@ -1,0 +1,64 @@
+import ReportCompilerBoundaries
+
+open ReportCompilerBoundaries
+
+example (previous staged : Generation) :
+    publish .acquired validLock .none .none .failed previous staged =
+      ⟨.committed, .coherent staged, false, false, true⟩ :=
+  postCommitCleanupPreservesCommittedGeneration previous staged
+
+example (previous staged : Generation) :
+    publish .acquired validLock .install .failed .none previous staged =
+      ⟨.indeterminate, .indeterminate, true, true, false⟩ :=
+  unrecoveredRollbackIsIndeterminate previous staged
+
+example :
+    ReportCompilerBoundaryRules.opaquePublicationCapability = true ∧
+      ReportCompilerBoundaryRules.issuedPublicationCapability = true ∧
+      ReportCompilerBoundaryRules.livePublicationCapability = true ∧
+      ReportCompilerBoundaryRules.exclusivePublicationCapability = true ∧
+      ReportCompilerBoundaryRules.ownedPublicationDirectory = true ∧
+      ReportCompilerBoundaryRules.publicationReleaseInvalidatesCapability = true ∧
+      ReportCompilerBoundaryRules.primaryFailureClassified = true ∧
+      ReportCompilerBoundaryRules.rollbackFailureClassified = true ∧
+      ReportCompilerBoundaryRules.cleanupFailureClassified = true ∧
+      ReportCompilerBoundaryRules.publicationFailureContextPreserved = true ∧
+      ReportCompilerBoundaryRules.primaryFailurePrecedesReleaseFailure = true ∧
+      ReportCompilerBoundaryRules.mergeReaderUsesSharedLock = true ∧
+      ReportCompilerBoundaryRules.mergeReaderReleasesAfterFailure = true ∧
+      ReportCompilerBoundaryRules.compilerCandidatesCanonicalized = true ∧
+      ReportCompilerBoundaryRules.pathDependencyCachedAfterRequire = true ∧
+      ReportCompilerBoundaryRules.privatePathDependencySkipped = true :=
+  productionBoundariesAreSourceBound
+
+#print axioms ReportCompilerBoundaries.lockOutcomeExhaustive
+#print axioms ReportCompilerBoundaries.successfulPublicationIff
+#print axioms ReportCompilerBoundaries.unavailableLockPreservesGeneration
+#print axioms ReportCompilerBoundaries.unauthorizedLockCannotPublish
+#print axioms ReportCompilerBoundaries.completedPublicationIsOneGeneration
+#print axioms ReportCompilerBoundaries.postCommitCleanupPreservesCommittedGeneration
+#print axioms ReportCompilerBoundaries.recoveredPrimaryFailureIsUnchanged
+#print axioms ReportCompilerBoundaries.unrecoveredRollbackIsIndeterminate
+#print axioms ReportCompilerBoundaries.failureRolesRemainDistinct
+#print axioms ReportCompilerBoundaries.compilerInputPermutation
+#print axioms ReportCompilerBoundaries.aliasesHaveOneIdentity
+#print axioms ReportCompilerBoundaries.compilerProbePermutation
+#print axioms ReportCompilerBoundaries.privateDependencyDoesNotStopCollection
+#print axioms ReportCompilerBoundaries.terminalAdviceExhaustive
+#print axioms ReportCompilerBoundaries.opaquePublicationCapabilityIsSourceBound
+#print axioms ReportCompilerBoundaries.issuedPublicationCapabilityIsSourceBound
+#print axioms ReportCompilerBoundaries.livePublicationCapabilityIsSourceBound
+#print axioms ReportCompilerBoundaries.exclusivePublicationCapabilityIsSourceBound
+#print axioms ReportCompilerBoundaries.ownedPublicationDirectoryIsSourceBound
+#print axioms ReportCompilerBoundaries.publicationReleaseInvalidationIsSourceBound
+#print axioms ReportCompilerBoundaries.primaryFailureClassificationIsSourceBound
+#print axioms ReportCompilerBoundaries.rollbackFailureClassificationIsSourceBound
+#print axioms ReportCompilerBoundaries.cleanupFailureClassificationIsSourceBound
+#print axioms ReportCompilerBoundaries.publicationFailureContextIsSourceBound
+#print axioms ReportCompilerBoundaries.primaryFailurePrecedenceIsSourceBound
+#print axioms ReportCompilerBoundaries.mergeSharedLockIsSourceBound
+#print axioms ReportCompilerBoundaries.mergeFailureReleaseIsSourceBound
+#print axioms ReportCompilerBoundaries.compilerCandidateIdentityIsSourceBound
+#print axioms ReportCompilerBoundaries.pathDependencyCacheOrderIsSourceBound
+#print axioms ReportCompilerBoundaries.privatePathDependencySkipIsSourceBound
+#print axioms ReportCompilerBoundaries.productionBoundariesAreSourceBound

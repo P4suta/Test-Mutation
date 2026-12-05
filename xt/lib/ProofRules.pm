@@ -3266,6 +3266,127 @@ sub cache_verification_lean ( $store_source, $runner_source ) {
       'end CacheVerificationRules', q{};
 }
 
+sub report_compiler_boundary_lean ( $publication_source, $lock_source, $failure_source,
+    $cli_source, $compiler_source, $runner_source )
+{
+    my $publication          = PPI::Document->new( \$publication_source ) || die 'cannot parse report publication';
+    my $lock                 = PPI::Document->new( \$lock_source )        || die 'cannot parse publication lock';
+    my $transaction          = PPI::Document->new( \$failure_source )     || die 'cannot parse publication failure';
+    my $cli                  = PPI::Document->new( \$cli_source )         || die 'cannot parse command line interface';
+    my $compiler             = PPI::Document->new( \$compiler_source )    || die 'cannot parse compiler input observer';
+    my $runner               = PPI::Document->new( \$runner_source )      || die 'cannot parse runner';
+    my $publication_text     = compact($publication);
+    my $lock_text            = compact($lock);
+    my $transaction_text     = compact($transaction);
+    my $publish              = body( $publication, 'publish' );
+    my $release_lock         = body( $publication, 'release_lock' );
+    my $authorize            = body( $publication, '_authorize' );
+    my $file_reports         = body( $cli,         '_file_reports' );
+    my $failure              = body( $cli,         '_publication_failure' );
+    my $render_failure       = body( $cli,         '_failure' );
+    my $read_report          = body( $cli,         '_read_report' );
+    my $load_path            = body( $compiler,    '_load_windows_path' );
+    my $modules              = body( $compiler,    '_modules' );
+    my $compiler_inputs      = body( $runner,      '_compiler_inputs' );
+    my $backup_removal       = q{Test::Mutation::Error::raise('file-unremovable',path=>$backup->{path},reason=>"$!")};
+    my $backup_removal_count = () = $publication_text =~ /\Q$backup_removal\E/g;
+    my %rule                 = (
+        opaquePublicationCapability => index( $publication_text, 'fieldhashmy%LOCKS;' ) >= 0
+          && in_order(
+            $publication_text, 'my$token=0;',
+            q{my$lock=bless\$token,'Test::Mutation::Report::Publication::Lock';},
+            '$LOCKS{$lock}={active=>1,exclusive=>$exclusive,handle=>$handle,identity=>$identity};'
+          )
+          && index( $lock_text, 'subnew' ) < 0
+          && index( $lock_text, '->{' ) < 0,
+        issuedPublicationCapability => in_order(
+            $authorize, 'my$state=$LOCKS{$lock};',
+            q{Test::Mutation::Error::raise('report-lock-invalid')unless$state;}
+        ),
+        livePublicationCapability => index( $authorize, 'unless$state->{active}&&_handle_live($state->{handle});' ) >=
+          0,
+        exclusivePublicationCapability =>
+          index( $authorize, q{Test::Mutation::Error::raise('report-lock-shared')unless$state->{exclusive};} ) >= 0,
+        ownedPublicationDirectory               => index( $authorize, 'unless$identityeq$state->{identity};' ) >= 0,
+        publicationReleaseInvalidatesCapability => in_order(
+            $release_lock,         'my$state=$LOCKS{$lock};',
+            '$state->{active}=0;', 'my$handle=delete$state->{handle};',
+            'my$released=close$handle;'
+        ),
+        primaryFailureClassified => index( $publish, "return{outcome=>'Unchanged',primary=>\$prepared->{error}};" ) >=
+          0 && index( $publish, "return{outcome=>'Unchanged',primary=>\$attempt->{error}};" ) >= 0,
+        rollbackFailureClassified => in_order( $publish, 'ifexists$rollback->{error};',
+            "return{outcome=>'Unchanged',primary=>\$attempt->{error}};" )
+          && index( $publish,
+            "return{outcome=>'Indeterminate',primary=>\$attempt->{error},rollback=>\$rollback->{error}}" ) >= 0,
+        cleanupFailureClassified => index( $publish, "return{outcome=>'Committed',cleanup=>\$cleanup->{error}};" ) >= 0
+          && $backup_removal_count == 2,
+        publicationFailureContextPreserved => index( $transaction_text, 'hasoutcome=>' ) >= 0
+          && index( $transaction_text, 'hasprimary=>' ) >= 0
+          && index( $transaction_text, 'hasrollback=>' ) >= 0
+          && index( $transaction_text, 'hasrelease=>' ) >= 0
+          && in_order(
+            $failure,
+            'my$primary=exists$published->{primary}?$published->{primary}:$published->{cleanup};',
+            'Test::Mutation::Report::Publication::Failure->new(',
+            'outcome=>$published->{outcome},',
+            'primary=>$primary,',
+            'rollback=>$published->{rollback},',
+            'release=>$released->{error}'
+          )
+          && in_order(
+            $render_failure,
+            'my$failure=_failure($error->primary,$command);',
+            q{Committed=>'report-publication-committed'},
+            q{Indeterminate=>'report-publication-indeterminate'},
+            q{Unchanged=>'report-publication-unchanged'},
+            '$error->rollback',
+            '$error->release',
+            '$failure->{text}.=joinq{},map{Test::Mutation::Message::line($_)}@context;'
+          ),
+        primaryFailurePrecedesReleaseFailure => in_order(
+            $file_reports,
+            'my$published=Test::Mutation::Report::Publication::publish($lock,\@staged);',
+            'my$released=Test::Mutation::Try::attempt(sub{return_release_report_lock($lock,$directory)});',
+            'my$failure=_publication_failure($published,$released);',
+            'die$failureifdefined$failure;'
+          )
+          && in_order(
+            $render_failure,    'my$failure=_failure($error->primary,$command);',
+            '$error->rollback', '$error->release'
+          ),
+        mergeReaderUsesSharedLock =>
+          index( $read_report, 'Test::Mutation::Report::Publication::directory_lock($directory,LOCK_SH,$display)' ) >=
+          0,
+        mergeReaderReleasesAfterFailure => in_order(
+            $read_report,
+            'my$read=Test::Mutation::Try::attempt(sub{return_read_report_file($path,$absolute)});',
+            'my$released=Test::Mutation::Try::attempt(sub{return_release_merge_lock($lock,$display)});',
+            'die$read->{error}ifexists$read->{error};',
+            'die$released->{error}ifexists$released->{error};'
+        ),
+        compilerCandidatesCanonicalized => in_order(
+            $compiler_inputs,
+            '$path=Test::Mutation::Tree::physical($path);',
+            'returnunlessdefined$path;',
+            'nextifgrep{Test::Mutation::Tree::contains($_,$path)}@roots;',
+            'my$digest=_compiler_input_digest($run,$path);',
+            '$inputs{$path}=$digest;'
+        ),
+        pathDependencyCachedAfterRequire => in_order(
+            $load_path,
+            "my\$dependency=defined\$WINDOWS_PATH_FILE?\$WINDOWS_PATH_FILE:'Test/Mutation/Windows/LexicalPath.pm';",
+            'require$dependency;', '$path_dependency=$dependency;'
+        ),
+        privatePathDependencySkipped => in_order(
+            $modules, 'nextifdefined$path_dependency&&$nameeq$path_dependency;', 'my$file=_absolute($loaded);'
+        ),
+    );
+    return join "\n", 'namespace ReportCompilerBoundaryRules',
+      ( map { _boolean_rule( $_, $rule{$_} ) } sort keys %rule ),
+      'end ReportCompilerBoundaryRules', q{};
+}
+
 sub lean ($source) {
     my %doc = map { $_ => PPI::Document->new( \$source->{$_} ) || die "cannot parse $_" } keys %$source;
     check_cleanup_owner( $doc{Try} );
