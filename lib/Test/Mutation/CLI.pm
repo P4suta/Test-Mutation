@@ -439,14 +439,20 @@ sub _release_report_lock ( $lock, $directory ) {
 
 sub _publication_failure ( $published, $released ) {
     my $primary = exists $published->{primary} ? $published->{primary} : $published->{cleanup};
-    return $released->{error} if !defined $primary && exists $released->{error};
-    return                    if !defined $primary;
+    my $release = $released->{error};
+    return if !defined $primary && !defined $release;
     require Test::Mutation::Report::Publication::Failure;
+    if ( !defined $primary ) {
+        return Test::Mutation::Report::Publication::Failure->new(
+            outcome => $published->{outcome},
+            primary => $release
+        );
+    }
     return Test::Mutation::Report::Publication::Failure->new(
         outcome  => $published->{outcome},
         primary  => $primary,
         rollback => $published->{rollback},
-        release  => $released->{error}
+        release  => $release
     );
 }
 
@@ -460,33 +466,42 @@ sub _file_reports ( $result, $config, $formats ) {
     die "blocking report directory lock was busy\n" if $attempt->{outcome} eq 'Busy';
     my $lock = $attempt->{lock};
     my %output;
-
-    for my $format (@$formats) {
-        my $name = $FILE_REPORT{$format};
-        $output{$format} = _stage_report( "$target/$name", "$directory/$name" );
-    }
-    my @thresholds = ( high => $config->threshold_high, low => $config->threshold_low );
-    if ( $output{html} ) {
-        require Test::Mutation::Report::Html;
-        Test::Mutation::Report::Html::stream(
-            $result, @thresholds,
-            write => $output{html}{write},
-            $output{json} ? ( write_json => $output{json}{write} ) : ()
-        );
-    }
-    else {
-        require Test::Mutation::Report::Json;
-        Test::Mutation::Report::Json::stream( $result, @thresholds, write => $output{json}{write} );
-    }
-    my @staged;
-    for my $format (@$formats) {
-        my $report = $output{$format};
-        push @staged, { path => $report->{path}, name => $report->{name}, file => $report->{file} };
-    }
-    my %digests = map { $FILE_REPORT{$_} => $output{$_}{digest}->hexdigest } @$formats;
-    my $receipt = Test::Mutation::Report::Publication::stage_receipt( $config->root, $target, \%digests );
-    push @staged, $receipt if $receipt;
-    my $published = Test::Mutation::Report::Publication::publish( $lock, \@staged );
+    my $public_started = 0;
+    my $transaction    = Test::Mutation::Try::attempt(
+        sub {
+            for my $format (@$formats) {
+                my $name = $FILE_REPORT{$format};
+                $output{$format} = _stage_report( "$target/$name", "$directory/$name" );
+            }
+            my @thresholds = ( high => $config->threshold_high, low => $config->threshold_low );
+            if ( $output{html} ) {
+                require Test::Mutation::Report::Html;
+                Test::Mutation::Report::Html::stream(
+                    $result, @thresholds,
+                    write => $output{html}{write},
+                    $output{json} ? ( write_json => $output{json}{write} ) : ()
+                );
+            }
+            else {
+                require Test::Mutation::Report::Json;
+                Test::Mutation::Report::Json::stream( $result, @thresholds, write => $output{json}{write} );
+            }
+            my @staged;
+            for my $format (@$formats) {
+                my $report = $output{$format};
+                push @staged, { path => $report->{path}, name => $report->{name}, file => $report->{file} };
+            }
+            my %digests = map { $FILE_REPORT{$_} => $output{$_}{digest}->hexdigest } @$formats;
+            my $receipt = Test::Mutation::Report::Publication::stage_receipt( $config->root, $target, \%digests );
+            push @staged, $receipt if $receipt;
+            $public_started = 1;
+            return Test::Mutation::Report::Publication::publish( $lock, \@staged );
+        }
+    );
+    my $published =
+      exists $transaction->{value}
+      ? $transaction->{value}
+      : { outcome => $public_started ? 'Indeterminate' : 'Unchanged', primary => $transaction->{error} };
     my $released  = Test::Mutation::Try::attempt( sub { return _release_report_lock( $lock, $directory ) } );
     my $failure   = _publication_failure( $published, $released );
     die $failure if defined $failure;    ## no critic (ErrorHandling::RequireCarping)

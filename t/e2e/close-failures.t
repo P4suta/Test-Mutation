@@ -133,8 +133,13 @@ like $errors,
         return $release->( $lock, $display );
     };
     my ( $exit, $diagnostic, $output ) = command( 'merge', @reports, '--format', 'json', '--report-dir', 'whole' );
-    is [ $exit, $diagnostic =~ s/: [^:\n]+\n\z//r, $output ], [ 5, 'mutation: cannot close whole', q{} ],
-      'the command reports a failed release of the report lock before announcing the files';
+    is [ $exit, $diagnostic, $output ],
+      [
+        5,
+        "mutation: cannot close whole: injected failure\nmutation: report publication committed the new generation\n",
+        q{}
+      ],
+      'the command reports a failed release and the committed state before announcing the files';
 }
 
 {

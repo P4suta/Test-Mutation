@@ -344,8 +344,8 @@ my @ROWS = (
     [
         'report-publication-committed',
         'environment',
-        'report publication committed the new generation before cleanup failed',
-        'The report files are current, but a private backup remains.'
+        'report publication committed the new generation',
+        'The report files are current, but cleanup or lock release failed.'
     ],
     [
         'report-publication-indeterminate',
