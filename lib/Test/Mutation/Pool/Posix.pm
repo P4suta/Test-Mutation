@@ -244,11 +244,10 @@ sub _run_command_child ( $channel, $wake, $woken, $start, $release, $previous, $
 
 sub _supervise_command ( $child, $channel, $wake, $start, $release, $streams, $linux ) {
     my $pid     = PosixChildPid->assert_return($child);
-    my $started = _start_command( $pid, $start, $release );
+    my $started = _start_command( $pid, $start, $release, $streams );
     return [ $started->{kind} eq 'start-error' ? 0 : 2, 0, $started->{error} ]
       unless $started->{kind} eq 'started';
-    my $attempt =
-      Test::Mutation::Try::attempt( sub { return _close_streams_and_drive( $streams, $channel, $wake, $pid, $linux ) },
+    my $attempt = Test::Mutation::Try::attempt( sub { return [ _drive( $channel, $wake, $pid, $linux ) ] },
         'interruption' );
     if ( exists $attempt->{error} ) {
         _force( $pid, $linux );
@@ -258,14 +257,14 @@ sub _supervise_command ( $child, $channel, $wake, $start, $release, $streams, $l
     return [ $waited > 0 ? 1 : 2, $requested, $status ];
 }
 
-sub _close_streams_and_drive ( $streams, $channel, $wake, $pid, $linux ) {
+sub _partition_supervisor ($streams) {
     for my $stream (@$streams) {
-        close $stream or Test::Mutation::Error::raise( 'pipe-unclosable', reason => "$!" );
+        return 0 + $! || Errno::EIO() unless close $stream;
     }
-    return [ _drive( $channel, $wake, $pid, $linux ) ];
+    return;
 }
 
-sub _start_command ( $pid, $start, $release ) {
+sub _start_command ( $pid, $start, $release, $streams = [] ) {
     my $grouped = 0;
     my $error;
     if ( !close $start ) {
@@ -276,7 +275,11 @@ sub _start_command ( $pid, $start, $release ) {
     }
     else {
         $grouped = 1;
-        if ( !_send( $release, 'S' ) || !close $release ) {
+        my $partition_error = _partition_supervisor($streams);
+        if ( defined $partition_error ) {
+            $error = $partition_error;
+        }
+        elsif ( !_send( $release, 'S' ) || !close $release ) {
             $error = 0 + $! || Errno::EIO();
         }
     }
