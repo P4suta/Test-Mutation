@@ -400,24 +400,30 @@ sub _guard_running ( $driver, $session, $pid ) {
         for my $handle ( $events->can_read ) {
             if ( $handle == $driver ) {
                 my $request = _custodian_receive( $driver, 1 );
-                next unless defined $request;
-                if ( length($request) && ( $request eq 'T' || $request eq 'K' ) ) {
-                    next if _send( $session, $request );
+                if ( defined $request ) {
+                    my $accepted = length($request) && ( $request eq 'T' || $request eq 'K' );
+                    if ( !$accepted || !_send( $session, $request ) ) {
+                        my $stopped = _stop_session_supervisor($pid);
+                        return $stopped->{kind} eq 'reaped' ? 0 : 127;
+                    }
                 }
-                my $stopped = _stop_session_supervisor($pid);
-                return $stopped->{kind} eq 'reaped' ? 0 : 127;
             }
-            my $read = _read( $session, $REPLY_SIZE - length $frame );
-            next if $read->{kind} eq 'retry';
-            if ( $read->{kind} eq 'data' ) {
-                $frame .= $read->{message};
-                next if length($frame) < $REPLY_SIZE;
-                return 127 unless _send( $driver, $frame );
-                return _guard_terminal_release( $driver, $pid );
+            else {
+                my $read = _read( $session, $REPLY_SIZE - length $frame );
+                if ( $read->{kind} eq 'data' ) {
+                    $frame .= $read->{message};
+                    if ( length($frame) >= $REPLY_SIZE ) {
+                        return 127 unless _send( $driver, $frame );
+                        return _guard_terminal_release( $driver, $pid );
+                    }
+                }
+                elsif ( $read->{kind} eq 'error' ) {
+                    return _stop_after_session_read_error( $driver, $pid, 2, $read->{error} );
+                }
+                elsif ( $read->{kind} ne 'retry' ) {
+                    return _guard_unreported_session_exit( $driver, $pid );
+                }
             }
-            return _stop_after_session_read_error( $driver, $pid, 2, $read->{error} )
-              if $read->{kind} eq 'error';
-            return _guard_unreported_session_exit( $driver, $pid );
         }
     }
     return;
