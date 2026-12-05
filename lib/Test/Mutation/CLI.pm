@@ -337,10 +337,9 @@ sub _run ( $invocation, $world ) {
     my $config   = $invocation->{config};
     my $listener = _progress( $invocation, $world );
     my $options  = { reports => 1, summary => $world->{env}{GITHUB_STEP_SUMMARY} };
-    $options->{paths}                = $invocation->{paths}                      if exists $invocation->{paths};
-    $options                         = { selection => $invocation->{selection} } if $invocation->{selection};
-    $options->{detector_hints}       = $world->{detector_hints}                  if exists $world->{detector_hints};
-    $options->{report_mutant_starts} = 1 if exists $world->{measurement_observer};
+    $options->{paths}                = $invocation->{paths}     if exists $invocation->{paths};
+    $options->{detector_hints}       = $world->{detector_hints} if exists $world->{detector_hints};
+    $options->{report_mutant_starts} = 1                        if exists $world->{measurement_observer};
     my $result = Test::Mutation::Runner::run( $config, $listener, $options );
     _report( $result, $config, $world, $listener );
     return _concluded( $result, $config->min_score, $world );
