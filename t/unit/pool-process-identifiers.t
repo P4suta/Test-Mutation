@@ -118,29 +118,17 @@ subtest 'finishing a supervisor retries EINTR and preserves other wait results' 
     }
 };
 
-subtest 'an inherited SIGCHLD reaper is rejected before command custody' => sub {
+subtest 'startup abort stays on the control channel after custody loss' => sub {
     posix_channels() or return;
-    local $kernel{fork} = 52;
-    my $started = 0;
-    no warnings 'redefine';
-    local *POSIX::sigaction = sub ( $signal, $action, $previous = undef ) {
-        if ($previous) {
-            $previous->handler( sub { waitpid -1, POSIX::WNOHANG() } );
-            $previous->mask( POSIX::SigSet->new );
-            $previous->flags(0);
-        }
-        return 0;
-    };
-    local *Test::Mutation::Pool::Posix::_supervise_command = sub {    ## no critic (Variables::ProtectPrivateVars)
-        $started++;
-        return [ 1, 0, 0 ];
-    };
+    my ( $process, $peer ) = controller(42);
+    local $kernel{wait} = supervisor_waits( [ 42, Errno::ECHILD(), POSIX::WNOHANG() ] );
     @requests = ();
 
-    is Test::Mutation::Pool::Posix->can('_supervise')->( undef, sub { return }, [], 0 ),
-      [ 0, 0, Errno::EBUSY() ], 'the supervisor refuses a competing child reaper';
-    is $started, 0, 'the command was not forked without exclusive wait custody';
-    is [ grep { $_->[0] eq 'signal' } @requests ], [], 'the rejected custody sent no numeric signal';
+    is dies { Test::Mutation::Pool::Posix->can('_abort_startup')->($process) },
+      object { call id => 'process-wait-failed' }, 'lost exact custody remains an abort failure';
+    my $message = IO::Select->new($peer)->can_read(0) ? channel_bytes($peer) : undef;
+    is $message, 'A', 'the cooperative abort uses the owned control channel';
+    is [ grep { $_->[0] eq 'signal' } @requests ], [], 'the lost numeric identifier receives no signal';
 };
 
 subtest 'a false controller readiness cannot block child observation' => sub {
