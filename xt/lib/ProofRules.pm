@@ -915,6 +915,7 @@ sub supervisor_guards ($posix) {
 
 sub session_protocol_rules ($posix) {
     my $serve      = body( $posix, '_serve' );
+    my $before     = body( $posix, '_message_before' );
     my $start      = body( $posix, '_guard_start_request' );
     my $running    = body( $posix, '_guard_running' );
     my $unreported = body( $posix, '_guard_unreported_session_exit' );
@@ -928,17 +929,24 @@ sub session_protocol_rules ($posix) {
             q@if(defined$request&&$requesteq'S'){@,
             q@return{kind=>'started'}if_send($session,'S');@
           ),
+        expiredStartChecksQueue => in_order(
+            $before,                'my$remaining=$until-$clock->now;',
+            'if($remaining<=0){',   '$ready=[$select->can_read(0)];',
+            'returnunless@$ready;', 'my$part=$receive->($channel,$size-length$message);'
+          )
+          && count_fragment( $before, '$select->can_read(0)' ) == 1,
         sessionEofHasTypedFailure => in_order(
             $running,
-            q@return_stop_after_session_read_error($driver,$pid,2,$read->{error})if$read->{kind}eq'error';@,
-            'return_guard_unreported_session_exit($driver,$pid);'
+            '_stop_after_session_read_error($driver,$pid,2,$read->{error})',
+            '_guard_unreported_session_exit($driver,$pid)'
           )
           && $unreported eq
           '{my$reaped=_reap_session_supervisor($pid);return_guard_report_session_failure($driver,$reaped);}',
-        sessionFailurePublishPrecedesExit => in_order(
-            $report,                                            q@return127unless$reaped->{kind}eq'reaped';@,
-            'return127unless_reply($driver,2,0,Errno::EIO());', 'return_guard_release($driver,0);'
-        ),
+        sessionFailurePublishPrecedesExit =>
+          in_order( $report, '_reply($driver,2,0,Errno::EIO())', 'return_guard_release($driver,0);' ),
+        sessionFailureRejectsLostReap => count_fragment( $report, q@return127unless$reaped->{kind}eq'reaped';@ ) == 1,
+        sessionFailureRejectsFailedReply =>
+          count_fragment( $report, 'return127unless_reply($driver,2,0,Errno::EIO());' ) == 1,
         failedStartHasTypedFailure => in_order(
             $start,
             q@return{kind=>'started'}if_send($session,'S');@,

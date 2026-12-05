@@ -89,7 +89,7 @@ sub verify_axioms ( $module, $namespace, @obligations ) {
 rules('Rules');
 checked('Measurement');
 verify_axioms( 'Contracts', 'Measurement',
-    qw(shardPosition sameVerdicts preparedBound twoConfirmations specificProcessTargets falseReadinessRetriesObservation lostWakeRetriesObservationWithinBound readySessionWaitsForCustodianStart sessionEofPublishesTypedFailure sessionFailurePrecedesCustodianExit failedStartPublishesTypedFailure passiveProcessTargets exactCustodianTarget dedicatedSessionIdentity ownedGroupTarget unreapedCommandTarget reservedCommandGroup liveCommandFallback confirmedAdoptedChild exhaustedChildWait compactCoverageMembership coverageMergeCommutative coverageMergeAssociative coverageMergeIdempotent compactedRunCountBound)
+    qw(shardPosition sameVerdicts preparedBound twoConfirmations specificProcessTargets falseReadinessRetriesObservation lostWakeRetriesObservationWithinBound readySessionWaitsForCustodianStart queuedStartRemainsObservableAtDeadline sessionEofPublishesTypedFailure sessionFailurePrecedesCustodianExit lostSessionReapCannotExitCleanly failedSessionReplyCannotExitCleanly failedStartPublishesTypedFailure passiveProcessTargets exactCustodianTarget dedicatedSessionIdentity ownedGroupTarget unreapedCommandTarget reservedCommandGroup liveCommandFallback confirmedAdoptedChild exhaustedChildWait compactCoverageMembership coverageMergeCommutative coverageMergeAssociative coverageMergeIdempotent compactedRunCountBound)
 );
 capture_rules('BoundedProcessCaptureRules');
 checked('BoundedProcessCapture');
@@ -166,8 +166,11 @@ for my $case (
     [ UnboundedLostWakeObservation          => 'lostWakeRetriesObservationWithinBound' ],
     [ PrecedingUnboundedLostWakeObservation => 'lostWakeRetriesObservationWithinBound' ],
     [ SessionStartDeadline                  => 'readySessionWaitsForCustodianStart' ],
+    [ DroppedExpiredStartQueueCheck         => 'queuedStartRemainsObservableAtDeadline' ],
     [ DroppedSessionEofReply                => 'sessionEofPublishesTypedFailure' ],
     [ DroppedSessionFailureRelease          => 'sessionFailurePrecedesCustodianExit' ],
+    [ CleanExitAfterLostSessionReap         => 'lostSessionReapCannotExitCleanly' ],
+    [ CleanExitAfterFailedSessionReply      => 'failedSessionReplyCannotExitCleanly' ],
     [ DroppedStartFailureReply              => 'failedStartPublishesTypedFailure' ],
     [ ForeignSession                        => 'dedicatedSessionIdentity' ],
     [ ForeignGroup                          => 'ownedGroupTarget' ],

@@ -190,12 +190,25 @@ for my $case (
         'my $start = _message_before( $channel, Test::Mutation::Clock->new, $STARTUP_SECONDS, 1, \&_receive );'
     ],
     [
+        DroppedExpiredStartQueueCheck => 'Pool/Posix',
+        '$ready = [ $select->can_read(0) ];', '$ready = [];'
+    ],
+    [
         DroppedSessionEofReply => 'Pool/Posix',
         'return _guard_unreported_session_exit( $driver, $pid );', 'return 0;'
     ],
     [
         DroppedSessionFailureRelease => 'Pool/Posix',
         'return _guard_release( $driver, 0 );', 'return 0;'
+    ],
+    [
+        CleanExitAfterLostSessionReap => 'Pool/Posix',
+        q{return 127 unless $reaped->{kind} eq 'reaped';}, q{return unless $reaped->{kind} eq 'reaped';}
+    ],
+    [
+        CleanExitAfterFailedSessionReply => 'Pool/Posix',
+        q{return 127 unless _reply( $driver, 2, 0, Errno::EIO() );},
+        q{return unless _reply( $driver, 2, 0, Errno::EIO() );}
     ],
     [
         DroppedStartFailureReply => 'Pool/Posix',

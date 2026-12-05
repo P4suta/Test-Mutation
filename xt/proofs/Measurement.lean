@@ -130,6 +130,17 @@ def afterReadySessionClock : ReadySessionState :=
 theorem readySessionWaitsForCustodianStart : afterReadySessionClock = .waiting := by
   simp [afterReadySessionClock, custodianOwnsStartDeadline]
 
+inductive ExpiredStartObservation where
+  | queued
+  | lost
+  deriving DecidableEq
+
+def afterExpiredStartWithQueuedMessage : ExpiredStartObservation :=
+  if expiredStartChecksQueue = true then .queued else .lost
+
+theorem queuedStartRemainsObservableAtDeadline : afterExpiredStartWithQueuedMessage = .queued := by
+  simp [afterExpiredStartWithQueuedMessage, expiredStartChecksQueue]
+
 inductive SessionTerminalObservation where
   | typedFailure
   | missingResult
@@ -156,6 +167,23 @@ def sessionFailureEffects : List SessionFailureEffect :=
 theorem sessionFailurePrecedesCustodianExit :
     sessionFailureEffects = [.publishFailure, .awaitRelease, .exit] := by
   simp [sessionFailureEffects, sessionFailurePublishPrecedesExit]
+
+inductive SessionFailureExit where
+  | failed
+  | clean
+  deriving DecidableEq
+
+def afterLostSessionReap : SessionFailureExit :=
+  if sessionFailureRejectsLostReap = true then .failed else .clean
+
+theorem lostSessionReapCannotExitCleanly : afterLostSessionReap = .failed := by
+  simp [afterLostSessionReap, sessionFailureRejectsLostReap]
+
+def afterFailedSessionReply : SessionFailureExit :=
+  if sessionFailureRejectsFailedReply = true then .failed else .clean
+
+theorem failedSessionReplyCannotExitCleanly : afterFailedSessionReply = .failed := by
+  simp [afterFailedSessionReply, sessionFailureRejectsFailedReply]
 
 def afterFailedStart : SessionTerminalObservation :=
   if failedStartHasTypedFailure = true then .typedFailure else .missingResult

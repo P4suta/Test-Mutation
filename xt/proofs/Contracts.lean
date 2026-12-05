@@ -49,11 +49,20 @@ example : afterLostWake = .observing :=
 example : afterReadySessionClock = .waiting :=
   readySessionWaitsForCustodianStart
 
+example : afterExpiredStartWithQueuedMessage = .queued :=
+  queuedStartRemainsObservableAtDeadline
+
 example : afterSessionEof = .typedFailure :=
   sessionEofPublishesTypedFailure
 
 example : sessionFailureEffects = [.publishFailure, .awaitRelease, .exit] :=
   sessionFailurePrecedesCustodianExit
+
+example : afterLostSessionReap = .failed :=
+  lostSessionReapCannotExitCleanly
+
+example : afterFailedSessionReply = .failed :=
+  failedSessionReplyCannotExitCleanly
 
 example : afterFailedStart = .typedFailure :=
   failedStartPublishesTypedFailure
@@ -111,8 +120,11 @@ example (error noChild : Int) (nonzero : noChild ≠ 0) (listing : List Int) :
 #print axioms Measurement.falseReadinessRetriesObservation
 #print axioms Measurement.lostWakeRetriesObservationWithinBound
 #print axioms Measurement.readySessionWaitsForCustodianStart
+#print axioms Measurement.queuedStartRemainsObservableAtDeadline
 #print axioms Measurement.sessionEofPublishesTypedFailure
 #print axioms Measurement.sessionFailurePrecedesCustodianExit
+#print axioms Measurement.lostSessionReapCannotExitCleanly
+#print axioms Measurement.failedSessionReplyCannotExitCleanly
 #print axioms Measurement.failedStartPublishesTypedFailure
 #print axioms Measurement.passiveProcessTargets
 #print axioms Measurement.exactCustodianTarget
