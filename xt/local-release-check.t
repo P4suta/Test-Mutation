@@ -2,6 +2,7 @@ use v5.36;
 use Test2::V0;
 use Cwd        ();
 use File::Temp ();
+use Time::HiRes ();
 use TOML::Tiny ();
 use lib 't/lib', 't/e2e/lib';
 use Fixture qw(write_file);
@@ -196,6 +197,18 @@ subtest 'a memory event invalidates a successful self measurement' => sub {
     is $run->( "oom\noom_kill 0\n", $normal, 0 ), [ 1, q{} ], 'a malformed counter cannot authorize a report';
     is $run->( "max 1\n",           $normal, 0 ), [ 1, q{} ], 'a missing counter refuses to start the measurement';
     is Test::Mutation::Source::read_bytes($counters), "max 1\n", 'the child cannot run without memory accounting';
+
+    write_file( $counters, $normal );
+    my $completed = "$scratch/memory-command-completed";
+    my $command = 'printf "%s" "$2" > "$1"; sleep 3; printf done > "$3"';
+    my $started = Time::HiRes::time();
+    my $aborted = run_in_project( 'sh', '-c', 'log=$1; shift; "$@" > "$log"',
+        'fixture', $log, 'sh', $guard, $counters, 'sh', '-c', $command, 'child', $counters,
+        "oom 1\noom_kill 0\nmax 0\n", $completed );
+    my $elapsed = Time::HiRes::time() - $started;
+    is $aborted->[0], 1, 'a memory event fails a running measurement';
+    cmp_ok $elapsed, '<', 2.5, 'the memory event stops the measurement before its command finishes';
+    ok !-e $completed, 'the stopped measurement cannot complete later work';
 };
 subtest 'the local release tasks run a cold measurement in a bounded container' => sub {
     my $config = TOML::Tiny::from_toml( Test::Mutation::Source::read_bytes('mise.toml') );
