@@ -27,6 +27,27 @@ sub mtime ($path) {
     return $modified / 10_000_000;
 }
 
+sub windows_snapshot ($ticks) {
+    return ( "\0" x 8 ) . reverse( pack 'Q>', $ticks ) . ( "\0" x 44 );
+}
+
+subtest 'Windows product freshness is total over availability and time order' => sub {
+    my $current = Test::Mutation::Build->can('_windows_product_is_current');
+    my $older   = windows_snapshot(10);
+    my $newer   = windows_snapshot(20);
+    for my $case (
+        [ 'missing product', undef,  $older, 0 ],
+        [ 'missing input',   $older, undef,  0 ],
+        [ 'older product',   $older, $newer, 0 ],
+        [ 'equal product',   $older, $older, 1 ],
+        [ 'newer product',   $newer, $older, 1 ],
+      )
+    {
+        my ( $label, $product, $input, $expected ) = @$case;
+        is $current->( $product, $input ), $expected, "$label has one freshness result";
+    }
+};
+
 subtest 'a platform-specific XS input requires a build only on its platform' => sub {
     my $root = directory();
     write_file( "$root/Makefile.PL", '1;' );
