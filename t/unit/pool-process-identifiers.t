@@ -131,6 +131,33 @@ subtest 'startup abort stays on the control channel after custody loss' => sub {
     is [ grep { $_->[0] eq 'signal' } @requests ], [], 'the lost numeric identifier receives no signal';
 };
 
+subtest 'terminal expiry stays on the control channel' => sub {
+    posix_channels() or return;
+    my ( $process, $peer ) = controller(42);
+    local $kernel{wait} = supervisor_waits( [ 42, undef, POSIX::WNOHANG() ] );
+    @requests = ();
+
+    is dies { Test::Mutation::Pool::Posix->can('_expire_supervisor')->($process) },
+      object { call id => 'process-wait-failed' }, 'terminal expiry retains its typed deadline';
+    is channel_bytes($peer), 'A', 'terminal expiry asks the custodian to stop';
+    is [ grep { $_->[0] eq 'signal' } @requests ], [], 'the driver never signals the custodian identifier';
+};
+
+subtest 'the custodian stops only its unreaped direct supervisor' => sub {
+    my $stop = Test::Mutation::Pool::Posix->can('_stop_session_supervisor');
+    local $kernel{wait} = supervisor_waits( [ 42, Errno::ECHILD(), POSIX::WNOHANG() ] );
+    @requests = ();
+    is $stop->(42), { kind => 'failed', error => Errno::ECHILD() }, 'lost custody fails closed';
+    is [ grep { $_->[0] eq 'signal' } @requests ], [], 'lost custody prevents every numeric signal';
+
+    local $kernel{wait} = supervisor_waits( [ 42, 0, POSIX::WNOHANG() ], [ 42, undef, 0 ] );
+    @requests = ();
+    is $stop->(42), { kind => 'reaped', status => 0 }, 'the direct child is reaped after the stop';
+    is \@requests,
+      [ [ wait => 42, POSIX::WNOHANG() ], [ signal => 'KILL', 42 ], [ wait => 42, 0 ] ],
+      'the custodian confirms live custody before signaling and reaps the same child';
+};
+
 subtest 'a false controller readiness cannot block child observation' => sub {
     posix_channels() or return;
     socketpair my $controller, my $worker, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0 or die "socketpair: $!";
