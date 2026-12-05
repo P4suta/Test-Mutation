@@ -353,6 +353,7 @@ pub(crate) fn run(pause: &str, cpan: &str, metacpan: &str, protocol: &str) -> Ex
         }).map_err(Failure::Invalid),
         [command, path, digest] if command == "reconcile" || command == "publish" => {
             match Archive::read(path, digest) {
+                Err(error) if command == "publish" => Err(Failure::NotSubmitted(error)),
                 Err(error) => Err(Failure::Invalid(error)),
                 Ok(archive) => match (command.as_str(), reconcile(cpan, protocol, &archive)) {
                     ("reconcile", Ok(outcome)) => Ok(outcome),
