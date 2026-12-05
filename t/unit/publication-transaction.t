@@ -53,7 +53,8 @@ BEGIN {    ## no critic (Subroutines::ProhibitExcessComplexity)
     };
 }
 
-use lib 't/contract/lib', 't/e2e/lib';
+use lib 't/lib', 't/contract/lib', 't/e2e/lib';
+use Capability;
 use Fixture qw(write_file);
 use Samples;
 use Test::Mutation::CLI;
@@ -177,6 +178,41 @@ subtest 'an exclusive capability owns one directory identity' => sub {
     my $primary = $outcome->{primary} || q{};
     like $primary, qr/report lock does not own/, 'the refusal identifies the ownership mismatch';
     ok !-e "$foreign/mutation.json", 'the foreign public path remains unchanged';
+};
+
+subtest 'an exclusive capability owns an external target through its logical report path' => sub {
+    seed();
+    my $foreign = File::Temp::tempdir( CLEANUP => 1 );
+    my $target  = write_file( "$foreign/published.json", "preceding generation\n" );
+    my $logical = "$directory/linked.json";
+    my $linked  = eval { symlink $target, $logical } ? 1 : 0;
+    return unless Capability::has( 'file-symlinks', $linked, 'the account cannot create a file symbolic link' );
+
+    my $output = Test::Mutation::CLI->can('_stage_report')->( $logical, 'reports/linked.json' );
+    $output->{write}->("next generation\n");
+    my $locked = acquire(LOCK_EX);
+    my ( $outcome, $error );
+    eval {
+        $outcome = Test::Mutation::Report::Publication::publish(
+            capability($locked),
+            [
+                {
+                    path         => $output->{path},
+                    logical_path => $logical,
+                    name         => $output->{name},
+                    file         => $output->{file}
+                }
+            ]
+        );
+        1;
+    } or $error = $@;
+    release_lock($locked);
+
+    is $error, undef, 'the logical report path supplies the publication authority';
+    is $outcome, { outcome => 'Committed' }, 'the linked target receives a committed publication';
+    is readlink($logical), $target, 'publication preserves the logical report link';
+    is Test::Mutation::Source::read_bytes($target), "next generation\n",
+      'publication replaces the target selected by the logical path';
 };
 
 subtest 'a released capability cannot authorize publication' => sub {
