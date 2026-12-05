@@ -187,6 +187,18 @@ subtest 'a recovered primary failure has an unchanged outcome' => sub {
     is stable(),                $before,               'the typed outcome agrees with the restored files';
 };
 
+subtest 'a backup placeholder removal failure preserves its private path' => sub {
+    my $before = seed();
+    local $unlink_at    = 1;
+    local $unlink_calls = 0;
+    my ( undef, $outcome ) = transaction();
+    is $outcome->{outcome},     'Unchanged',        'a failed preparation leaves the preceding generation unchanged';
+    is $outcome->{primary}->id, 'file-unremovable', 'placeholder cleanup reports its remove operation';
+    like $outcome->{primary}, qr{cannot remove \Q$directory/.mutation-backup-\E},
+      'placeholder cleanup preserves the private path that resisted removal';
+    is stable(), $before, 'a failed placeholder removal changes no public path';
+};
+
 subtest 'a failed rollback has an indeterminate outcome' => sub {
     seed();
     my $rollback = dies {
