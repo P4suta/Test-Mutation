@@ -196,7 +196,7 @@ subtest 'observation transitions separate normal and detector phases' => sub {
     );
 
     for my $case (@cases) {
-        my ( $label, $detector, $result, $restore_error, $releases, $index, $observations ) = @$case;
+        my ( $label, $detector, $result, $release_error, $releases, $index, $observations ) = @$case;
         my $job = {
             mutant   => $mutant,
             tests    => ['t/example.t'],
@@ -204,13 +204,16 @@ subtest 'observation transitions separate normal and detector phases' => sub {
             verdict  => Test::Mutation::Verdict::start(),
             duration => 0,
             outcome  => $outcome->($result),
-            defined $detector      ? ( detector      => $detector )      : (),
-            defined $restore_error ? ( restore_error => $restore_error ) : (),
+            defined $detector ? ( detector => $detector ) : (),
         };
         my $run = { stats => {} };
         my $released;
-        no warnings qw(redefine);                                                 ## no critic (TestingAndDebugging::ProhibitNoWarnings)
-        local *Test::Mutation::Runner::_release = sub { ++$released; return };    ## no critic (Variables::ProtectPrivateVars)
+        no warnings qw(redefine);                          ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+        local *Test::Mutation::Runner::_release = sub {    ## no critic (Variables::ProtectPrivateVars)
+            ++$released;
+            $job->{restore_error} = $release_error if defined $release_error;
+            return;
+        };
 
         Test::Mutation::Runner::_record_observation( $run, $job );
         is $released || 0, $releases, "$label has the intended release effect";
