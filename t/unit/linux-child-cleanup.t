@@ -5,15 +5,6 @@ use POSIX ();
 use lib 't/lib';
 use Capability;
 
-sub Local::CleanupClock::new ( $class, @times ) {
-    return bless { times => \@times }, $class;
-}
-
-sub Local::CleanupClock::now ($self) {
-    return shift $self->{times}->@* if $self->{times}->@* > 1;
-    return $self->{times}[0];
-}
-
 sub Local::BoundaryClock::new ( $class, $now = 0 ) {
     return bless { now => $now }, $class;
 }
@@ -100,13 +91,20 @@ subtest 'an adopted child signal failure preserves the operating system reason' 
 };
 
 subtest 'adopted child cleanup has one monotonic retry budget' => sub {
-    my $clock  = Local::CleanupClock->new( 0, 0.5, 1 );
+    my $clock  = Local::BoundaryClock->new;
     my $sleeps = 0;
     no warnings qw(once redefine);
     local *Test::Mutation::Pool::Linux::has_children = sub { return 1 };     ## no critic (Variables::ProtectPrivateVars)
     local *Test::Mutation::Pool::Linux::children     = sub { return [] };    ## no critic (Variables::ProtectPrivateVars)
 
-    is Test::Mutation::Pool::Posix->can('_reap_adopted')->( $clock, sub { $sleeps++; return } ),
+    is Test::Mutation::Pool::Posix->can('_reap_adopted')->(
+        $clock,
+        sub {
+            $sleeps++;
+            $clock->move(1);
+            return;
+        }
+      ),
       { kind => 'failed', error => Errno::ETIMEDOUT() }, 'a child table that never drains reaches the typed deadline';
     is $sleeps, 1, 'the shared deadline bounds every empty snapshot retry';
 };
