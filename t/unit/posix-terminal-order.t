@@ -109,4 +109,30 @@ subtest 'a terminal authorization is consumed by its first effect' => sub {
     is $owner->{state}{phase}, 'closed', 'the effect owner retains the closed lifecycle';
 };
 
+subtest 'the session exit reflects both attempt outcome and terminal phase' => sub {
+    my $session_exit = Test::Mutation::Pool::Posix->can('_session_exit');
+    my $closed       = Test::Mutation::Pool::Posix->can('_lifecycle_owner')->(
+        {
+            phase            => 'closed',
+            custody          => 0,
+            direct_reaped    => 1,
+            terminal_replies => 1,
+        }
+    );
+    my $running = Test::Mutation::Pool::Posix->can('_lifecycle_owner')->(
+        {
+            phase            => 'running',
+            custody          => 0,
+            direct_reaped    => 0,
+            terminal_replies => 0,
+        }
+    );
+
+    is $session_exit->( { value => 1 }, $closed ), 0, 'a completed terminal effect permits a clean session exit';
+    is $session_exit->( { error => "injected session failure\n" }, $closed ), 127,
+      'an exception remains visible after terminal state';
+    is $session_exit->( { value => 1 }, $running ), 127,
+      'a returned attempt cannot bypass an incomplete terminal phase';
+};
+
 done_testing;
