@@ -4,6 +4,15 @@ use Test::Mutation::Runner;
 use Test::Mutation::Settings;
 use Test::Mutation::Verdict;
 
+## no critic (Modules::RequireFilenameMatchesPackage)
+{
+
+    package Local::VerificationMutant;
+
+    sub id ($self) { return $self->{id} }
+}
+## use critic
+
 sub killed () {
     return Test::Mutation::Verdict::step(
         Test::Mutation::Verdict::start(),
@@ -108,6 +117,29 @@ subtest 'retiring baseline references discards each defined root once' => sub {
     is $run->{free},     {}, 'no retired copy remains available';
     is $run->{controls}, {}, 'no retired control remains available';
     ok !exists $run->{pristine}, 'no retired pristine root remains available';
+};
+
+## no critic (Subroutines::ProtectPrivateSubs)
+subtest 'verification inspects the full observation sequence after malformed rows' => sub {
+    my $expected = bless { id => 'aaaaaaaaaaaa' }, 'Local::VerificationMutant';
+    my $unknown  = bless { id => 'xxxxxxxxxxxx' }, 'Local::VerificationMutant';
+    my $cached   = { status => 'Survived', reason => undef, by => undef };
+    my $changed  = { mutant => $expected, status => 'Killed', reason => undef, by => 't/example.t' };
+    my $same     = { mutant        => $expected, $cached->%* };
+    my $entries  = { $expected->id => $cached,   $unknown->id => $cached };
+    my @cases    = (
+        [ 'missing mutant',   [ {},                                  $changed ] ],
+        [ 'unknown mutant',   [ { mutant => $unknown, $cached->%* }, $changed ] ],
+        [ 'duplicate mutant', [ $same,                               $same ] ],
+    );
+
+    for my $case (@cases) {
+        my ( $label, $observations ) = @$case;
+        my $outcome = Test::Mutation::Runner::_verification_outcome( [ $expected->id ], $observations, $entries );
+        is $outcome->{complete}, 0, "$label prevents cache acceptance";
+        is $outcome->{changed_id}, $label eq 'duplicate mutant' ? undef : $expected->id,
+          "$label does not hide a later changed verdict";
+    }
 };
 
 done_testing;
