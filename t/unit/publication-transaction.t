@@ -135,6 +135,31 @@ sub release_lock ($locked) {
     return Test::Mutation::Report::Publication::release_lock( capability($locked), $directory );
 }
 
+subtest 'a staging failure releases the lock and retains a release failure' => sub {
+    seed();
+    my $primary = dies {
+        Test::Mutation::Error::raise( 'file-unwritable', path => 'staging', reason => 'injected primary' );
+    };
+    my $release = dies {
+        Test::Mutation::Error::raise( 'file-unclosable', path => 'reports', reason => 'injected release' );
+    };
+    my $released = 0;
+    my $held     = q{};
+    no warnings 'redefine';
+    ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Report::Publication::directory_lock =
+      sub (@) { return { outcome => 'Acquired', lock => \$held } };
+    local *Test::Mutation::CLI::_stage_report = sub (@) { die $primary };    ## no critic (Subroutines::ProtectPrivateSubs)
+    local *Test::Mutation::Report::Publication::release_lock = sub (@) { ++$released; die $release };
+    ## use critic
+    my $failure = dies { publish() };
+    isa_ok $failure, ['Test::Mutation::Report::Publication::Failure'];
+    is $failure->outcome, 'Unchanged', 'a pre-publication failure certifies the preceding generation';
+    is $failure->primary, $primary,    'the staging failure remains primary';
+    is $failure->release, $release,    'the release failure remains secondary context';
+    is $released,         1,           'the acquired lock receives one release attempt';
+};
+
 subtest 'an exclusive lock owns a committed publication outcome' => sub {
     seed();
     my ( $locked, $outcome ) = transaction();

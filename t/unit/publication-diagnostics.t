@@ -36,4 +36,14 @@ is Test::Mutation::CLI->can('_failure')->( $unchanged, 'run' ),
   },
   'an unchanged publication reports its known state without inventing a rollback failure';
 
+my $committed = Test::Mutation::CLI->can('_publication_failure')->( { outcome => 'Committed' }, { error => $release } );
+is Test::Mutation::CLI->can('_failure')->( $committed, 'run' ),
+  {
+    status => 5,
+    text   => join( q{},
+        "mutation: cannot close reports: injected\n",
+        "mutation: report publication committed the new generation\n" )
+  },
+  'a release failure after commit retains the known committed state';
+
 done_testing;
