@@ -151,6 +151,23 @@ subtest 'the cleanup deadline bounds the number of child operations' => sub {
     is \@waited, [$pid], 'the deadline prevents the next child operation';
 };
 
+subtest 'Linux observation errno remains typed through cleanup' => sub {
+    my $cleanup = Test::Mutation::Pool::Posix->can('_reap_adopted');
+    for my $case ( [ presence => Errno::EACCES() ], [ snapshot => Errno::ENOMEM() ], ) {
+        my ( $boundary, $error ) = @$case;
+        no warnings qw(once redefine);
+        local *Test::Mutation::Pool::Linux::child_presence = sub {    ## no critic (Variables::ProtectPrivateVars)
+            return { kind => 'failed', error => $error } if $boundary eq 'presence';
+            return { kind => 'present' };
+        };
+        local *Test::Mutation::Pool::Linux::child_snapshot = sub {    ## no critic (Variables::ProtectPrivateVars)
+            return { kind => 'failed', error => $error };
+        };
+
+        is $cleanup->(), { kind => 'failed', error => $error }, "$boundary preserves its operating-system errno";
+    }
+};
+
 subtest 'a descendant cleanup errno crosses the supervisor boundary' => sub {
     no warnings 'redefine';
     local *Test::Mutation::Pool::Linux::adopt         = sub { return 1 };              ## no critic (Variables::ProtectPrivateVars)
