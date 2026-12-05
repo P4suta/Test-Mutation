@@ -41,8 +41,9 @@ use Test::Mutation::Try;
 
 our $VERSION = '0.001';
 
-my $TYPED        = InstanceOf ['Test::Mutation::Error'];
-my $INTERRUPTION = InstanceOf ['Test::Mutation::Interrupted'];
+my $TYPED               = InstanceOf ['Test::Mutation::Error'];
+my $INTERRUPTION        = InstanceOf ['Test::Mutation::Interrupted'];
+my $PUBLICATION_FAILURE = InstanceOf ['Test::Mutation::Report::Publication::Failure'];
 
 # The command that mutation exec runs owns every other status, so exec reports its own failures with the statuses of env.
 # A command that exists nowhere or that the system refuses to run has a status of its own, and every other failure has 125.
@@ -192,6 +193,25 @@ sub _operands ( $row, $parsed ) {
 
 # What an exception calls for: the exit status and the line for standard error.
 sub _failure ( $error, $command ) {
+    if ( $PUBLICATION_FAILURE->check($error) ) {
+        my $failure = _failure( $error->primary, $command );
+        my %state   = (
+            Committed     => 'report-publication-committed',
+            Indeterminate => 'report-publication-indeterminate',
+            Unchanged     => 'report-publication-unchanged'
+        );
+        my @context = ( Test::Mutation::Message::text_of( $state{ $error->outcome } ) );
+        push @context,
+          Test::Mutation::Message::text_of( 'report-publication-rollback-failed',
+            failure => _secondary_failure( $error->rollback, $command ) )
+          if defined $error->rollback;
+        push @context,
+          Test::Mutation::Message::text_of( 'report-lock-release-failed',
+            failure => _secondary_failure( $error->release, $command ) )
+          if defined $error->release;
+        $failure->{text} .= join q{}, map { Test::Mutation::Message::line($_) } @context;
+        return $failure;
+    }
     return { status => $error->exit_status, text => Test::Mutation::Message::line( $error->message ) }
       if $INTERRUPTION->check($error);
     my ( $kind, $text, $id ) =
@@ -200,6 +220,12 @@ sub _failure ( $error, $command ) {
       : ( 'internal', Test::Mutation::Message::text_of( 'internal-error', text => _first_line($error) ), q{} );
     my $outcome = $command eq 'exec' ? $OF_EXEC_COMMAND{$id} || $IN_EXEC{$kind} || $kind : $kind;
     return { status => Test::Mutation::Exit::of($outcome), text => Test::Mutation::Message::line($text) };
+}
+
+sub _secondary_failure ( $error, $command ) {
+    my $text   = _failure( $error, $command )->{text};
+    my ($line) = split /\n/, $text;
+    return $line =~ s/\Amutation: //r;
 }
 
 signature_for plan => ( named => [ argv => ArrayRef [Str], world => $WORLD ], returns => $INVOCATION );
@@ -411,11 +437,17 @@ sub _release_report_lock ( $lock, $directory ) {
     return Test::Mutation::Report::Publication::release_lock( $lock, $directory );
 }
 
-sub _publication_failure ($published) {
-    return $published->{primary}  if exists $published->{primary};
-    return $published->{cleanup}  if exists $published->{cleanup};
-    return $published->{rollback} if exists $published->{rollback};
-    return;
+sub _publication_failure ( $published, $released ) {
+    my $primary = exists $published->{primary} ? $published->{primary} : $published->{cleanup};
+    return $released->{error} if !defined $primary && exists $released->{error};
+    return                    if !defined $primary;
+    require Test::Mutation::Report::Publication::Failure;
+    return Test::Mutation::Report::Publication::Failure->new(
+        outcome  => $published->{outcome},
+        primary  => $primary,
+        rollback => $published->{rollback},
+        release  => $released->{error}
+    );
 }
 
 sub _file_reports ( $result, $config, $formats ) {
@@ -456,9 +488,8 @@ sub _file_reports ( $result, $config, $formats ) {
     push @staged, $receipt if $receipt;
     my $published = Test::Mutation::Report::Publication::publish( $lock, \@staged );
     my $released  = Test::Mutation::Try::attempt( sub { return _release_report_lock( $lock, $directory ) } );
-    my $failure   = _publication_failure($published);
-    die $failure           if defined $failure;             ## no critic (ErrorHandling::RequireCarping)
-    die $released->{error} if exists $released->{error};    ## no critic (ErrorHandling::RequireCarping)
+    my $failure   = _publication_failure( $published, $released );
+    die $failure if defined $failure;    ## no critic (ErrorHandling::RequireCarping)
     return map { $output{$_}{name} } @$formats;
 }
 

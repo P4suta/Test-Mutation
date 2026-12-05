@@ -119,8 +119,10 @@ is [ $status, $errors =~ s/: [^:\n]+\n\z//r ], [ 5, 'mutation: cannot close part
 ( $status, $errors ) =
   failing_in( qr/::Publication::_prepare\z/,
     sub { command( 'merge', @reports, '--format', 'json', '--report-dir', 'whole' ) } );
-is [ $status, $errors =~ s/: [^:\n]+\n\z//r ], [ 5, 'mutation: cannot close whole/mutation.json' ],
-  'a report file that does not close after the write fails the command';
+is $status, 5, 'a report file that does not close after the write fails the command';
+like $errors,
+  qr{\Amutation: cannot close whole/mutation[.]json: [^\n]+\nmutation: report publication left the preceding generation unchanged\n\z},
+  'the close failure remains the headline above the unchanged outcome';
 
 {
     my $release = \&Test::Mutation::Report::Publication::release_lock;

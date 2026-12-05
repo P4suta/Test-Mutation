@@ -342,6 +342,35 @@ my @ROWS = (
         'report lock is not exclusive', 'A report transaction needs exclusive ownership of its directory.'
     ],
     [
+        'report-publication-committed',
+        'environment',
+        'report publication committed the new generation before cleanup failed',
+        'The report files are current, but a private backup remains.'
+    ],
+    [
+        'report-publication-indeterminate',
+        'environment',
+        'report publication left the public generation indeterminate',
+        'Publication and rollback both failed, so the visible files may belong to different generations.'
+    ],
+    [
+        'report-publication-unchanged',
+        'environment',
+        'report publication left the preceding generation unchanged',
+        'Publication failed and restored every preceding report file.'
+    ],
+    [
+        'report-publication-rollback-failed',
+        'environment',
+        'rollback also failed: {failure}',
+        'The rollback failure follows the primary publication failure without replacing it.'
+    ],
+    [
+        'report-lock-release-failed', 'environment',
+        'report lock release also failed: {failure}',
+        'The lock-release failure follows the primary publication failure without replacing it.'
+    ],
+    [
         'file-unrenamable',               'environment',
         'cannot rename {path}: {reason}', 'A file that the tool wrote cannot take its final name.'
     ],
