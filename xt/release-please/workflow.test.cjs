@@ -17,7 +17,10 @@ test("only protected main proposals and authentic merged drafts reach their own 
 		branches: ["main"],
 		types: ["closed"],
 	});
-	assert.deepEqual(workflow.permissions, { contents: "read" });
+	assert.deepEqual(workflow.permissions, {
+		contents: "read",
+		statuses: "read",
+	});
 	const { prepare, publish } = workflow.jobs;
 	assert.equal(prepare.environment, "release-please");
 	assert.match(prepare.if, /pull_request\.merged/);
@@ -41,7 +44,23 @@ test("only protected main proposals and authentic merged drafts reach their own 
 		expression("steps.credentials.outputs.GITHUB_APP_PRIVATE_KEY"),
 	);
 	const install = prepare.steps.findIndex((s) => s.run?.includes("npm ci"));
-	assert.ok(install >= 0 && install < prepare.steps.indexOf(doppler));
+	const local = prepare.steps.find((s) => s.id === "local");
+	assert.equal(local.if, expression("github.event_name == 'pull_request'"));
+	assert.equal(local.run, "bash xt/bin/verify-local-release-check");
+	assert.deepEqual(local.env, {
+		GH_TOKEN: expression("github.token"),
+		SOURCE_SHA: expression("github.sha"),
+		REPOSITORY_OWNER_ID: expression("github.repository_owner_id"),
+	});
+	const checkout = prepare.steps.findIndex((s) =>
+		s.uses?.startsWith("actions/checkout@"),
+	);
+	assert.ok(
+		checkout >= 0 &&
+			checkout < prepare.steps.indexOf(local) &&
+			prepare.steps.indexOf(local) < install &&
+			install < prepare.steps.indexOf(doppler),
+	);
 	assert.match(prepare.steps[install].run, /--ignore-scripts/);
 	assert.deepEqual(publish.permissions, {
 		contents: "write",
