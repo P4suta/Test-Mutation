@@ -75,6 +75,7 @@ sub run ($arg) {
         select  => $windows || IO::Select->new($wake),
         windows => $windows,
         slots   => {},
+        owners  => {},
     };
     my $exhausted   = 0;
     my $completed   = 0;
@@ -157,7 +158,6 @@ sub _channels () {
 sub _watch ( $windows, $woken, $turns, $end ) {
     my $work = sub { Test::Mutation::Try::with_cleanup( $turns, $end ) };
     return $work->() if $windows;
-    local $SIG{CHLD} = sub { syswrite $woken, q{.}; return };
     return Test::Mutation::Signals::waking( $woken, $work );
 }
 
@@ -187,7 +187,19 @@ sub _start ( $pool, $task ) {
     my $slot = $pool->{windows} ? _start_windows( $pool, $task, $now ) : _spawn( $pool, $task, $now );
     $pool->{work}{spawns}++;
     $pool->{slots}{ Scalar::Util::refaddr($slot) } = $slot;
-    $pool->{select}->add( values $slot->{handles}->%* ) unless $pool->{windows};
+    _register_endpoints( $pool, $slot ) unless $pool->{windows};
+    return;
+}
+
+sub _register_endpoints ( $pool, $slot ) {
+    for my $name ( keys $slot->{handles}->%* ) {
+        my $handle   = $slot->{handles}{$name};
+        my $identity = Scalar::Util::refaddr($handle);
+        Test::Mutation::Error::raise( 'process-unstartable', reason => 'a selector endpoint already has an owner' )
+          if exists $pool->{owners}{$identity};
+        $pool->{owners}{$identity} = [ $slot, $name ];
+        $pool->{select}->add($handle);
+    }
     return;
 }
 
@@ -279,11 +291,14 @@ sub _take ( $pool, $handle ) {
 }
 
 sub _owner ( $pool, $handle ) {
-    my $number = fileno $handle;
-    for my $slot ( values $pool->{slots}->%* ) {
-        my ($name) = grep { fileno( $slot->{handles}{$_} ) == $number } keys $slot->{handles}->%*;
-        return ( $slot, $name ) if defined $name;
-    }
+    my $owner = $pool->{owners}{ Scalar::Util::refaddr($handle) };
+    return $owner ? @$owner : ();
+}
+
+sub _unregister_endpoint ( $pool, $handle ) {
+    my $identity = Scalar::Util::refaddr($handle);
+    return unless delete $pool->{owners}{$identity};
+    $pool->{select}->remove($handle);
     return;
 }
 
@@ -364,7 +379,7 @@ sub _reaped ( $slot, $now ) {
 }
 
 sub _collect ( $pool, $slot ) {
-    $pool->{select}->remove( $slot->{handles}{control} );
+    _unregister_endpoint( $pool, $slot->{handles}{control} );
     $slot->{collecting} = 1;
     my $result = Test::Mutation::Pool::Posix::finish( $slot->{process} );
     $slot->{status}           = $result->{status};
@@ -389,7 +404,7 @@ sub _close_streams ( $pool, $slot ) {
         return;
     }
     for my $handle ( values $slot->{handles}->%* ) {
-        $pool->{select}->remove($handle);
+        _unregister_endpoint( $pool, $handle );
         close $handle or Test::Mutation::Error::raise( 'pipe-unclosable', reason => "$!" );
     }
     return;

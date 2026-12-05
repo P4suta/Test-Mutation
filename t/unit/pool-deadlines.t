@@ -306,12 +306,12 @@ PERL
     release_script($lost);
 };
 
-# The test prints nothing, and a process outside its group holds its pipes, so only the signal of its end can wake the pool.
-subtest 'the end of a test whose pipes another process holds wakes the pool at once' => sub {
+# The test prints nothing, and a process outside its group holds its pipes, so only the terminal frame can wake the pool.
+subtest 'the terminal frame wakes a pool while another process holds the command pipes' => sub {
     Capability::has(
         'posix-processes',
         $^O ne 'MSWin32',
-        'POSIX SIGCHLD wakes the pool while another process holds its pipes'
+        'the POSIX controller wakes the pool while another process holds the command pipes'
     ) or return;
     no warnings 'redefine';
     local *Test::Mutation::Pool::Linux::adopt = sub { return 0 };

@@ -267,8 +267,11 @@ subtest 'shutting down while output drains respects completed and newly reaped c
         slots  => { completed => $draining, active => $exiting },
         clock  => $clock,
         wake   => $wake,
-        select => IO::Select->new( $wake, $output, $completed_process->{channel}, $active_process->{channel} ),
+        select => IO::Select->new($wake),
+        owners => {},
     };
+    Test::Mutation::Pool->can('_register_endpoints')->( $pool, $draining );
+    Test::Mutation::Pool->can('_register_endpoints')->( $pool, $exiting );
     local $kernel{wait} = supervisor_waits( [ 51, Errno::ECHILD() ], [ 52, Errno::ECHILD() ] );
     my $finished = Test::Mutation::Pool->can('_finished');
     my $end_all  = Test::Mutation::Pool->can('_end_all');

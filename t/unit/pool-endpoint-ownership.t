@@ -41,15 +41,16 @@ subtest 'one registered endpoint has exactly one slot owner' => sub {
     return unless $register;
 
     pipe my $read, my $write or die "pipe: $!";
-    my $selector = bless { added => [], removed => [] }, 'Local::EndpointSelector';
-    my $first    = { handles => { output => $read } };
-    my $second   = { handles => { errors => $read } };
-    my $pool     = { select  => $selector, owners => {} };
-    $register->( $pool, $first );
+    my $selector          = bless { added => [], removed => [] }, 'Local::EndpointSelector';
+    my $original_owner    = { handles => { output => $read } };
+    my $conflicting_owner = { handles => { errors => $read } };
+    my $pool              = { select  => $selector, owners => {} };
+    $register->( $pool, $original_owner );
 
-    is dies { $register->( $pool, $second ) }, object { call id => 'process-unstartable' },
+    is dies { $register->( $pool, $conflicting_owner ) }, object { call id => 'process-unstartable' },
       'a second slot cannot claim the registered identity';
-    is $pool->{owners}{ Scalar::Util::refaddr($read) }, [ $first, 'output' ], 'the first owner remains authoritative';
+    is $pool->{owners}{ Scalar::Util::refaddr($read) }, [ $original_owner, 'output' ],
+      'the original owner remains authoritative';
     close $read  or die "close reader: $!";
     close $write or die "close writer: $!";
 };
