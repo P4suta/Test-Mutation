@@ -65,6 +65,73 @@ my $fragmented_error = do {
 is $fragmented_error, undef, 'the fragmented terminal frame completes within its bound';
 is $fragmented, { status => 9, requested => 1 }, 'finish reconstructs one fragmented terminal frame';
 
+subtest 'the custodian relays exactly one fragmented terminal frame' => sub {
+    socketpair my $driver, my $custodian, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
+      or die "create fragmented driver socket: $!";
+    socketpair my $guard, my $session, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
+      or die "create fragmented session socket: $!";
+    syswrite( $session, q{.} ) == 1 or die "make fragmented session readable: $!";
+    my $first = pack 'CCN', 1, 1, 9;
+    my $wire  = substr( $first, 1 ) . pack( 'CCN', 2, 0, 17 );
+    my ( $first_read, @sizes, @relayed, @released );
+    no warnings 'redefine';
+    local *Test::Mutation::Pool::Posix::_read = sub ( $handle, $size ) {    ## no critic (Variables::ProtectPrivateVars)
+        push @sizes, $size;
+        return { kind => 'data', message => substr( $first, 0, 1 ) } unless $first_read++;
+        return { kind => 'eof' }                                     unless length $wire;
+        return { kind => 'data', message => substr( $wire, 0, $size, q{} ) };
+    };
+    local *Test::Mutation::Pool::Posix::_send = sub ( $handle, $message ) {    ## no critic (Variables::ProtectPrivateVars)
+        push @relayed, $message;
+        return 1;
+    };
+    local *Test::Mutation::Pool::Posix::_guard_terminal_release = sub ( $handle, $pid ) {    ## no critic (Variables::ProtectPrivateVars)
+        push @released, $pid;
+        return 23;
+    };
+
+    is Test::Mutation::Pool::Posix->can('_guard_running')->( $custodian, $guard, 42 ), 23,
+      'the completed frame enters terminal release';
+    is \@sizes,    [ 6, 5 ], 'each session read is bounded by the missing frame bytes';
+    is \@relayed,  [$first], 'the next frame remains outside the relayed terminal result';
+    is \@released, [42],     'one complete frame starts one terminal release';
+
+    close $session   or die "close fragmented session: $!";
+    close $guard     or die "close fragmented guard: $!";
+    close $custodian or die "close fragmented custodian: $!";
+    close $driver    or die "close fragmented driver: $!";
+};
+
+subtest 'a failed terminal relay fails the custodian' => sub {
+    socketpair my $driver, my $custodian, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
+      or die "create failed-relay driver socket: $!";
+    socketpair my $guard, my $session, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
+      or die "create failed-relay session socket: $!";
+    syswrite( $session, q{.} ) == 1 or die "make failed-relay session readable: $!";
+    my ( $relays, $releases );
+    no warnings 'redefine';
+    local *Test::Mutation::Pool::Posix::_read = sub {    ## no critic (Variables::ProtectPrivateVars)
+        return { kind => 'data', message => pack 'CCN', 1, 0, 0 };
+    };
+    local *Test::Mutation::Pool::Posix::_send = sub {    ## no critic (Variables::ProtectPrivateVars)
+        $relays++;
+        return 0;
+    };
+    local *Test::Mutation::Pool::Posix::_guard_terminal_release = sub {    ## no critic (Variables::ProtectPrivateVars)
+        $releases++;
+        return 0;
+    };
+
+    is Test::Mutation::Pool::Posix->can('_guard_running')->( $custodian, $guard, 42 ), 127,
+      'a broken driver channel cannot become a clean custodian exit';
+    is [ $relays || 0, $releases || 0 ], [ 1, 0 ], 'terminal release follows only a successful relay';
+
+    close $session   or die "close failed-relay session: $!";
+    close $guard     or die "close failed-relay guard: $!";
+    close $custodian or die "close failed-relay custodian: $!";
+    close $driver    or die "close failed-relay driver: $!";
+};
+
 sub stop_terminal_session ( $custodian, $guard, $announced, $supervisor, $message ) {
     close $custodian or POSIX::_exit(125);
     close $guard     or POSIX::_exit(125);
