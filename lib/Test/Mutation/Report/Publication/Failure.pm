@@ -14,6 +14,12 @@ has primary  => ( is => 'ro', isa => Defined, required => 1 );
 has rollback => ( is => 'ro', isa => Maybe [Defined] );
 has release  => ( is => 'ro', isa => Maybe [Defined] );
 
+sub from_locked_operation ( $class, $primary, $release ) {
+    return $release if !defined $primary;
+    return $primary if !defined $release;
+    return $class->new( outcome => 'Unchanged', primary => $primary, release => $release );
+}
+
 1;
 
 __END__
@@ -24,7 +30,7 @@ Test::Mutation::Report::Publication::Failure - a report transaction failure and 
 
 =head1 DESCRIPTION
 
-A value keeps the primary transaction failure separate from rollback and lock-release failures.
+A value keeps the primary transaction or read failure separate from rollback and lock-release failures.
 The command uses the primary failure for its headline and status, then reports the other failures as context.
 
 =cut

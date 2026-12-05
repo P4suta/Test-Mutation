@@ -456,6 +456,11 @@ sub _publication_failure ( $published, $released ) {
     );
 }
 
+sub _locked_operation_failure ( $primary, $release ) {
+    require Test::Mutation::Report::Publication::Failure;
+    return Test::Mutation::Report::Publication::Failure->from_locked_operation( $primary, $release );
+}
+
 sub _file_reports ( $result, $config, $formats ) {
     require Test::Mutation::Report::Publication;
     my $directory = $config->report_dir;
@@ -546,8 +551,8 @@ sub _previous_report ( $directory, $select ) {
     );
     my $released = Test::Mutation::Try::attempt(
         sub { return Test::Mutation::Report::Publication::release_lock( $lock, $directory ) } );
-    die $read->{error}     if exists $read->{error};        ## no critic (ErrorHandling::RequireCarping)
-    die $released->{error} if exists $released->{error};    ## no critic (ErrorHandling::RequireCarping)
+    my $failure = _locked_operation_failure( $read->{error}, $released->{error} );
+    die $failure if defined $failure;    ## no critic (ErrorHandling::RequireCarping)
     return $read->{value}{selected};
 }
 
@@ -740,8 +745,8 @@ sub _read_report ( $path, $root ) {
     my $lock     = $locked->{lock};
     my $read     = Test::Mutation::Try::attempt( sub { return _read_report_file( $path, $absolute ) } );
     my $released = Test::Mutation::Try::attempt( sub { return _release_merge_lock( $lock, $display ) } );
-    die $read->{error}     if exists $read->{error};                                      ## no critic (ErrorHandling::RequireCarping)
-    die $released->{error} if exists $released->{error};                                  ## no critic (ErrorHandling::RequireCarping)
+    my $failure = _locked_operation_failure( $read->{error}, $released->{error} );
+    die $failure if defined $failure;    ## no critic (ErrorHandling::RequireCarping)
     return $read->{value};
 }
 
