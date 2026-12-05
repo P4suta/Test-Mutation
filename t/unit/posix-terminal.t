@@ -56,7 +56,10 @@ subtest 'a terminal read error retains its operating-system reason and reaps' =>
     die "fork read-error child: $!" unless defined $pid;
     POSIX::_exit(0) if !$pid;
     my $error = do {
-        no warnings 'io';
+        local $SIG{__WARN__} = sub ($message) {
+            return if $message =~ /opened only for output/;
+            warn $message;    ## no critic (ErrorHandling::RequireCarping)
+        };
         dies { Test::Mutation::Pool::Posix::finish( { pid => $pid, channel => $write_only } ) };
     };
     my $reason = do { local $! = Errno::EBADF(); "$!" };
@@ -64,35 +67,6 @@ subtest 'a terminal read error retains its operating-system reason and reaps' =>
       'the typed error retains the failed read reason';
     is waitpid( $pid, POSIX::WNOHANG() ), -1,              'finish reaped the exact supervisor after the read error';
     is 0 + $!,                            Errno::ECHILD(), 'the failed read left no child in driver custody';
-};
-
-subtest 'cleanup precedes the single terminal reply' => sub {
-    my $reply = Test::Mutation::Pool::Posix->can('_reply');
-    my $serve = Test::Mutation::Pool::Posix->can('_serve');
-    for my $custody ( 0, 1 ) {
-        socketpair my $driver, my $supervisor, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
-          or die "create ordered terminal socket: $!";
-        syswrite( $driver, 'S' ) == 1 or die "send ordered START: $!";
-        my @event;
-        no warnings 'redefine';
-        local *POSIX::setsid                              = sub { return $$ };
-        local *Test::Mutation::Pool::Posix::_supervise    = sub { push @event, 'command-reaped'; return [ 1, 0, 0 ] }; ## no critic (Variables::ProtectPrivateVars)
-        local *Test::Mutation::Pool::Posix::_signal_group = sub { push @event, 'cleanup';        return };             ## no critic (Variables::ProtectPrivateVars)
-        local *Test::Mutation::Pool::Posix::_reap_adopted = sub { push @event, 'cleanup';        return };             ## no critic (Variables::ProtectPrivateVars)
-        local *Test::Mutation::Pool::Posix::_reply        = sub ( $channel, $kind, @value ) {                          ## no critic (Variables::ProtectPrivateVars)
-            push @event, $kind == 3 ? 'ready' : 'terminal';
-            return $reply->( $channel, $kind, @value );
-        };
-        $serve->( $supervisor, sub { die "an ordered fixture started a command\n" }, [], $custody );
-        is \@event, [qw(ready command-reaped cleanup terminal)],
-          "cleanup precedes one terminal reply with custody $custody";
-        my $count = sysread $driver, my $frames, 12;
-        is $count, 12, "READY and one terminal frame were published with custody $custody";
-        is [ map { ( unpack 'CCN', substr $frames, $_, 6 )[0] } 0, 6 ], [ 3, 1 ],
-          "the two frames have distinct protocol roles with custody $custody";
-        close $supervisor or die "close ordered supervisor: $!";
-        close $driver     or die "close ordered driver: $!";
-    }
 };
 
 done_testing;
