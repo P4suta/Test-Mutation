@@ -7,35 +7,33 @@ date: 2026-11-29
 ## Context
 
 A reaped PID can identify another process.
-A file listing can include an unlocked lease.
+Inherited control endpoints can prevent supervisor EOF.
+Terminal publication can precede process cleanup.
 
 ## Decision
 
-Start each POSIX task under a supervisor that leads a dedicated session.
-The supervisor receives requests through a private socket and signals its own group.
-Read reported descriptors without blocking and retry child observation after `EAGAIN`.
-Keep signal wake writes nonblocking.
-Bound every readiness wait and reobserve the direct child after the bound.
-Keep each workspace until the original lease accepts an exclusive lock.
-Fail the measurement when cleanup can't verify the lease.
-[Superseded descendant lookup](own-every-temporary-file-in-one-workspace-outside-the-project.md)
+Start each POSIX task under a dedicated session supervisor.
+Partition driver, supervisor, and command endpoints before command start.
+Send `READY` after session and Linux custody setup.
+Close transferred driver endpoints before sending `START` within a monotonic deadline.
+Do not fork the command before `START`.
+Place every POSIX command in a validated group and signal it before reaping its leader.
+Publish one terminal frame after exact direct-child reaping and verified Linux drainage through `ECHILD`.
+Retain the same Linux subreaper across finite retry epochs.
+Report non-Linux descendant custody as unavailable.
+Keep one selector with identity-based handle ownership.
+Retain each workspace until its lease verifies release.
 
 ## Alternatives
 
-`waitid` with `WNOWAIT` leaves the child waitable, so another thread can still reap it before the signal.
-[POSIX wait](https://man7.org/linux/man-pages/man3/waitid.3p.html)
-
-Process handles also require evidence of task membership.
+Post-reap group signals risk PID reuse.
 
 ## Consequences
 
-Each POSIX task starts one extra process.
-An escaped descendant can keep its workspace lease.
+Permanent Linux observation failure retains custody until the isolation deadline.
 
 ## Confirmation
 
-Check exit, timeout, cancellation, reaping, and an escaped lease holder.
-Model signal targets and supervisor lifetime in Lean.
-Inject false readiness for both descriptors and reject a blocking-read Lean counterexample.
-Reject an unbounded lost-wake wait in the Lean counterexample campaign.
+Test endpoint partitioning, startup bounds, fragmented frames, exact reaping, cleanup retries, and selector ownership.
+Bind startup order, signal targets, terminal cardinality, and retry bounds to Lean counterexamples.
 Revisit when supported systems provide stable task handles.
