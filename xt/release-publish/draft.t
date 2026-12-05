@@ -134,7 +134,9 @@ subtest 'staging recovers an interrupted reservation before one submission' => s
     is invoke('claim'), undef, 'the checksum upload failed';
     like invoke('stage'), qr/^action=prepare$/m,   'a retry can reserve the candidate';
     like invoke('claim'), qr/^action=submit$/m,    'the completed reservation permits one submission';
-    like invoke('claim'), qr/^action=reconcile$/m, 'the next claim only checks the registry';
+    like invoke('claim'), qr/^action=submit$/m,    'the durable claim remains recoverable before an attempt';
+    like invoke('begin'), qr/^action=submit$/m,    'the first attempt consumes the recoverable claim';
+    like invoke('begin'), qr/^action=reconcile$/m, 'the next attempt only checks the registry';
     ok !-e "$remote/$name.deleted", 'the original archive was preserved';
     is read_file("$remote/$name.sha256.deleted"), 11, 'only the incomplete receipt was removed';
 };
@@ -148,7 +150,7 @@ subtest 'a completed upload wins over an earlier incomplete observation' => sub 
         write_file( "$remote/$file.interrupt", 1 );
         is invoke( $receipt ? 'claim' : 'stage' ), undef, 'the previous request was interrupted';
         write_file( "$remote/$file.complete", $receipt ? "$digest  $name\n" : $bytes );
-        my $expected = $receipt ? 'reconcile' : 'prepare';
+        my $expected = $receipt ? 'submit' : 'prepare';
         like invoke('stage'), qr/^action=\Q$expected\E$/m, 'the completed asset determines the next action';
         ok !-e "$remote/$file.deleted", 'the completed upload keeps its asset ID and bytes';
     }
@@ -172,7 +174,7 @@ subtest 'the asset endpoint can confirm a receipt before the collection catches 
     write_file( "$remote/$name.sha256.interrupt", 1 );
     is invoke('claim'), undef, 'the receipt request was interrupted';
     write_file( "$remote/$name.sha256.complete-at-asset", "$digest  $name\n" );
-    like invoke('stage'), qr/^action=reconcile$/m, 'the accepted receipt bars a second submission';
+    like invoke('stage'), qr/^action=submit$/m, 'the accepted receipt can resume before an attempt';
     ok !-e "$remote/$name.sha256.deleted", 'the completed receipt remains attached';
 };
 
@@ -221,6 +223,7 @@ subtest 'a completed receipt protects its archive during recovery' => sub {
     my $remote = $ENV{FAKE_REMOTE};
     invoke('stage');
     invoke('claim');
+    invoke('begin');
     starter( "$remote/$name", $source );
     is invoke('stage'), undef, 'a reservation and an incomplete original have inconsistent states';
     ok !-e "$remote/delete-used", 'both remote assets were retained';
@@ -231,6 +234,7 @@ subtest 'recovery keeps the original verified bytes' => sub {
     local %ENV = setup();
     invoke('stage');
     invoke('claim');
+    invoke('begin');
     write_file( $ENV{CPAN_CANDIDATE_DIR} . "/$name", 'different bytes from the same source' );
     local $ENV{CPAN_ARCHIVE_SHA256} = sha256_hex('different bytes from the same source');
     my $recovered = invoke('stage');
