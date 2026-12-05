@@ -191,20 +191,25 @@ sub _supervise ( $channel, $command, $streams, $linux ) {
     my $previous_child = POSIX::SigAction->new;
     return [ 0, 0, 0 + $! ]
       unless defined POSIX::sigaction( POSIX::SIGCHLD(), _child_action($woken), $previous_child );
-    return Test::Mutation::Try::with_cleanup(
-        sub {
-            local $SIG{TERM} = sub { return };
-            my $child = fork;
-            return [ 0, 0, 0 + $! ] unless defined $child;
-            _run_command_child( $channel, $wake, $woken, $start, $release, $previous, $command ) unless $child;
-            return _supervise_command( $child, $channel, $wake, $start, $release, $streams, $linux );
-        },
-        sub {
-            defined POSIX::sigaction( POSIX::SIGCHLD(), $previous_child )
-              or Test::Mutation::Error::raise( 'process-wait-failed', reason => "$!" );
-            return;
-        }
-    );
+    local $SIG{TERM} = sub { return };
+    my $child = fork;
+    my $attempt;
+    if ( !defined $child ) {
+        $attempt = { value => [ 0, 0, 0 + $! ] };
+    }
+    elsif ( !$child ) {
+        _run_command_child( $channel, $wake, $woken, $start, $release, $previous, $command );
+    }
+    else {
+        $attempt = Test::Mutation::Try::attempt(
+            sub { return _supervise_command( $child, $channel, $wake, $start, $release, $streams, $linux ) },
+            'interruption'
+        );
+    }
+    defined POSIX::sigaction( POSIX::SIGCHLD(), $previous_child )
+      or Test::Mutation::Error::raise( 'process-wait-failed', reason => "$!" );
+    die $attempt->{error} if exists $attempt->{error};    ## no critic (ErrorHandling::RequireCarping)
+    return $attempt->{value};
 }
 
 sub _child_action ($woken) {
