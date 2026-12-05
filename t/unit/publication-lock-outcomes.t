@@ -35,4 +35,23 @@ is $failed->{error}, object { call id => 'directory-unopenable'; call message =>
   'the failed outcome retains the typed error';
 is [ sort keys %{$failed} ], [qw(error outcome)], 'a failed outcome owns no handle';
 
+subtest 'a blocking request returns one capability or raises one typed failure' => sub {
+    my $blocking = Test::Mutation::Report::Publication->can('blocking_directory_lock');
+    ok $blocking, 'the publication boundary owns blocking outcome interpretation' or return;
+
+    my $lock = $blocking->( $directory, LOCK_SH, $directory );
+    isa_ok $lock, ['Test::Mutation::Report::Publication::Lock'], 'an acquired outcome returns its capability';
+    Test::Mutation::Report::Publication::release_lock( $lock, $directory );
+
+    is dies { $blocking->( "$directory/missing", LOCK_EX, 'shown' ) },
+      object { call id => 'directory-unopenable'; call message => match qr/shown/ },
+      'a failed outcome raises its typed acquisition error';
+
+    no warnings 'redefine';
+    local *Test::Mutation::Report::Publication::directory_lock = sub (@) { return { outcome => 'Busy' } };
+    is dies { $blocking->( $directory, LOCK_SH, 'shown' ) },
+      object { call id => 'report-lock-busy'; call message => match qr/shown/ },
+      'a busy outcome from a blocking request raises an invariant error';
+};
+
 done_testing;
