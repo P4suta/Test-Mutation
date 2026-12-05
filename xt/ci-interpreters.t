@@ -40,6 +40,9 @@ my @maintained = qw(
   t/unit/bounded-command-capture.t
   t/unit/windows-events.t
   t/unit/build.t
+  t/unit/native-path.t
+  t/unit/command-outcome.t
+  t/unit/runner-transitions.t
   t/unit/publication-capability.t
   t/unit/publication-transaction.t
   t/unit/publication-diagnostics.t
