@@ -183,7 +183,25 @@ for my $case (
         ForeignGroup => 'Pool/Posix',
         'return 0 unless $group == $pid;', 'return 0 unless $group != $pid;'
     ],
-    [ ForeignSession => 'Pool/Posix', '$session == $$',                '$session != $$' ],
+    [ ForeignSession => 'Pool/Posix', '$session == $$', '$session != $$' ],
+    [
+        SessionStartDeadline => 'Pool/Posix',
+        'my $start = _receive( $channel, 1 );',
+        'my $start = _message_before( $channel, Test::Mutation::Clock->new, $STARTUP_SECONDS, 1, \&_receive );'
+    ],
+    [
+        DroppedSessionEofReply => 'Pool/Posix',
+        'return _guard_unreported_session_exit( $driver, $pid );', 'return 0;'
+    ],
+    [
+        DroppedSessionFailureRelease => 'Pool/Posix',
+        'return _guard_release( $driver, 0 );', 'return 0;'
+    ],
+    [
+        DroppedStartFailureReply => 'Pool/Posix',
+        q{return { kind => 'done', status => _guard_report_session_failure( $driver, $stopped ) };},
+        q{return { kind => 'done', status => $stopped->{kind} eq 'reaped' ? 0 : 127 };}
+    ],
     [ DifferentChild => 'Pool/Linux', 'return 1 if $reported == $pid', 'return 1 if $reported != $pid' ],
     [
         FailedChildWait => 'Pool/Posix',
