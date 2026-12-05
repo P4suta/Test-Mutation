@@ -61,18 +61,17 @@ sub start ( $command, $controllers, $streams, $clock ) {
         return $started->{value};
     }
 
-    my $served = Test::Mutation::Try::attempt(
+    Test::Mutation::Try::attempt(
         sub {
             close $host or POSIX::_exit(127);
             for my $controller (@$controllers) {
                 close $controller or POSIX::_exit(127);
             }
-            _serve( $worker, $command, $streams );
-            return 1;
+            return _serve( $worker, $command, $streams );
         },
         'interruption'
     );
-    POSIX::_exit( exists $served->{value} ? 0 : 127 );
+    POSIX::_exit(0);
     return;
 }
 
@@ -148,10 +147,13 @@ sub _terminal_frame ($channel) {
 }
 
 sub _reap_supervisor ($pid) {
-    my ( $waited, $value ) = _wait( $pid, 0 );
-    return 1 if $waited == $pid;
-    local $! = $value;
-    return Test::Mutation::Error::raise( 'process-wait-failed', reason => "$!" );
+    my ( $waited, $status ) = _wait( $pid, 0 );
+    if ( $waited != $pid ) {
+        local $! = $status;
+        return Test::Mutation::Error::raise( 'process-wait-failed', reason => "$!" );
+    }
+    return 1 if $status == 0;
+    return Test::Mutation::Error::raise( 'process-wait-failed', reason => 'the supervisor exited abnormally' );
 }
 
 sub _serve ( $channel, $command, $streams, $linux = undef ) {

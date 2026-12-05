@@ -67,8 +67,11 @@ sub supervisor_waits (@results) {
     return sub ( $pid, $flags ) {
         die "unexpected supervisor wait for PID $pid\n" if !@results || $flags != 0 || $results[0][0] != $pid;
         my $error = ( shift @results )->[1];
-        return $pid unless defined $error;
-        $OS_ERROR = $error;    ## no critic (Variables::RequireLocalizedPunctuationVars)
+        if ( !defined $error ) {
+            $CHILD_ERROR = 0;    ## no critic (Variables::RequireLocalizedPunctuationVars)
+            return $pid;
+        }
+        $OS_ERROR = $error;      ## no critic (Variables::RequireLocalizedPunctuationVars)
         return -1;
     };
 }
