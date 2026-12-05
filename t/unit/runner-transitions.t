@@ -148,8 +148,8 @@ subtest 'publication changes memory only after durability succeeds' => sub {
     my $entry  = { mutant => $mutant, status => 'Survived' };
     my $run;
     $run = { listener => sub ( $name, $payload ) { push @{ $run->{events} }, [ $name, $payload ]; return } };
-    my $cache      = { path => 'cache' };
-    my $entries    = {};
+    my $cache      = { path        => 'cache' };
+    my $entries    = { $mutant->id => undef };
     my $unfinished = { $mutant->id => { mutant => $mutant } };
     my @saved      = ( 0, 1 );
     my @waits;
@@ -161,7 +161,7 @@ subtest 'publication changes memory only after durability succeeds' => sub {
     my $checkpoint = Test::Mutation::Runner::_publish_finished( $run, $cache, $entry, $entries, $unfinished );
 
     is $checkpoint->(0), 0, 'a failed durability attempt remains pending';
-    is $entries, {}, 'a failed durability attempt changes no published entry';
+    is $entries, { $mutant->id => undef }, 'a failed durability attempt preserves the unpublished reservation';
     ok exists $unfinished->{ $mutant->id }, 'a failed durability attempt remains unfinished';
     is $run->{events}, undef, 'a failed durability attempt emits no completion event';
 
