@@ -26,8 +26,8 @@ subtest 'the private custodian normalizes inherited child actions' => sub {
         local $SIG{CHLD} = 'IGNORE';
         is complete_command(), { status => 0, requested => 0 }, 'SIG_IGN cannot auto-reap the held custodian';
     }
-  SKIP: {
-        skip 'SA_NOCLDWAIT is unavailable', 1 unless POSIX->can('SA_NOCLDWAIT');
+    {
+        Capability::has( 'sa-nocldwait', POSIX->can('SA_NOCLDWAIT'), 'SA_NOCLDWAIT is unavailable' ) or return;
         my $previous = POSIX::SigAction->new;
         my $action   = POSIX::SigAction->new( sub { return }, POSIX::SigSet->new, POSIX::SA_NOCLDWAIT() );
         defined POSIX::sigaction( POSIX::SIGCHLD(), $action, $previous ) or die "install SA_NOCLDWAIT: $!";
