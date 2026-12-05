@@ -72,14 +72,10 @@ sub _windows_product_is_current ( $current, $input ) {
 }
 
 sub _is_current ( $product, $source ) {
-    if ( $Config{osname} eq 'MSWin32' ) {
+    if ( $^O eq 'MSWin32' ) {
         my $current = Test::Mutation::Windows::FileTime::snapshot($product);
         my $input   = Test::Mutation::Windows::FileTime::snapshot($source);
-        return
-             defined $current
-          && defined $input
-          && Test::Mutation::Windows::FileTime::modified($current)
-          ge Test::Mutation::Windows::FileTime::modified($input);
+        return _windows_product_is_current( $current, $input );
     }
     my $current = ( Time::HiRes::stat($product) )[9];
     my $input   = ( Time::HiRes::stat($source) )[9];
