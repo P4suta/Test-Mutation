@@ -70,7 +70,7 @@ subtest 'a capability cannot outlive its underlying handle' => sub {
 };
 
 subtest 'a forked process cannot use its inherited capability' => sub {
-    return unless Capability::has( 'posix-processes', $^O ne 'MSWin32', 'the test needs native fork inheritance' );
+    return if !Capability::has( 'posix-processes', $^O ne 'MSWin32', 'the test needs native fork inheritance' );
     my $acquired = Test::Mutation::Report::Publication::directory_lock( $directory, LOCK_EX, $directory );
     is $acquired->{outcome}, 'Acquired', 'the parent acquires exclusive publication authority';
     my $lock = $acquired->{lock};

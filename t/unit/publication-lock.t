@@ -77,7 +77,7 @@ subtest 'a bounded process observes publication locks' => sub {
 };
 
 subtest 'a forked child keeps an inherited kernel lock alive until exit' => sub {
-    return unless Capability::has( 'posix-processes', $^O ne 'MSWin32', 'the test needs native fork inheritance' );
+    return if !Capability::has( 'posix-processes', $^O ne 'MSWin32', 'the test needs native fork inheritance' );
     my $inherited = File::Temp::tempdir( CLEANUP => 1 );
     my $lock      = take( $inherited, LOCK_EX );
     pipe my $reader, my $writer or die "create inherited lock pipe: $!";
