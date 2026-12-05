@@ -141,4 +141,31 @@ for my $case ( [ empty => q{} ], [ partial => q{..} ] ) {
     };
 }
 
+subtest 'session failure publication requires exact reap custody' => sub {
+    my $replies = 0;
+    no warnings 'redefine';
+    local *Test::Mutation::Pool::Posix::_reply = sub {    ## no critic (Variables::ProtectPrivateVars)
+        $replies++;
+        return 1;
+    };
+
+    is Test::Mutation::Pool::Posix->can('_guard_report_session_failure')->( undef, { kind => 'failed' } ), 127,
+      'lost reap custody fails the custodian';
+    is $replies, 0, 'lost custody cannot publish a terminal result';
+};
+
+subtest 'session failure publication must reach the driver' => sub {
+    my $releases = 0;
+    no warnings 'redefine';
+    local *Test::Mutation::Pool::Posix::_reply         = sub { return 0 };    ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Posix::_guard_release = sub {                ## no critic (Variables::ProtectPrivateVars)
+        $releases++;
+        return 0;
+    };
+
+    is Test::Mutation::Pool::Posix->can('_guard_report_session_failure')->( undef, { kind => 'reaped' } ), 127,
+      'a failed terminal write fails the custodian';
+    is $releases, 0, 'a failed terminal write cannot begin release';
+};
+
 done_testing;
