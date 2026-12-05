@@ -3266,8 +3266,11 @@ sub cache_verification_lean ( $store_source, $runner_source ) {
       'end CacheVerificationRules', q{};
 }
 
-sub report_compiler_boundary_lean ( $publication_source, $lock_source, $failure_source,
-    $cli_source, $compiler_source, $runner_source, $store_key_source )
+## no critic (Subroutines::ProhibitExcessComplexity)
+sub report_compiler_boundary_lean (
+    $publication_source, $lock_source,   $failure_source, $cli_source,
+    $compiler_source,    $runner_source, $store_key_source
+  )
 {
     my $publication          = PPI::Document->new( \$publication_source ) || die 'cannot parse report publication';
     my $lock                 = PPI::Document->new( \$lock_source )        || die 'cannot parse publication lock';
@@ -3424,6 +3427,7 @@ sub report_compiler_boundary_lean ( $publication_source, $lock_source, $failure_
       ( map { _boolean_rule( $_, $rule{$_} ) } sort keys %rule ),
       'end ReportCompilerBoundaryRules', q{};
 }
+## use critic
 
 sub lean ($source) {
     my %doc = map { $_ => PPI::Document->new( \$source->{$_} ) || die "cannot parse $_" } keys %$source;

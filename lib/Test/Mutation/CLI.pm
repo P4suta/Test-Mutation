@@ -507,8 +507,8 @@ sub _file_reports ( $result, $config, $formats ) {
       exists $transaction->{value}
       ? $transaction->{value}
       : { outcome => $public_started ? 'Indeterminate' : 'Unchanged', primary => $transaction->{error} };
-    my $released  = Test::Mutation::Try::attempt( sub { return _release_report_lock( $lock, $directory ) } );
-    my $failure   = _publication_failure( $published, $released );
+    my $released = Test::Mutation::Try::attempt( sub { return _release_report_lock( $lock, $directory ) } );
+    my $failure  = _publication_failure( $published, $released );
     die $failure if defined $failure;    ## no critic (ErrorHandling::RequireCarping)
     return map { $output{$_}{name} } @$formats;
 }
@@ -745,8 +745,8 @@ sub _read_report ( $path, $root ) {
     my $lock     = $locked->{lock};
     my $read     = Test::Mutation::Try::attempt( sub { return _read_report_file( $path, $absolute ) } );
     my $released = Test::Mutation::Try::attempt( sub { return _release_merge_lock( $lock, $display ) } );
-    my $failure = _locked_operation_failure( $read->{error}, $released->{error} );
-    die $failure if defined $failure;    ## no critic (ErrorHandling::RequireCarping)
+    my $failure  = _locked_operation_failure( $read->{error}, $released->{error} );
+    die $failure if defined $failure;                                                     ## no critic (ErrorHandling::RequireCarping)
     return $read->{value};
 }
 

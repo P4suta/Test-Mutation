@@ -149,7 +149,7 @@ subtest 'a staging failure releases the lock and retains a release failure' => s
     ## no critic (Variables::ProtectPrivateVars)
     local *Test::Mutation::Report::Publication::directory_lock =
       sub (@) { return { outcome => 'Acquired', lock => \$held } };
-    local *Test::Mutation::CLI::_stage_report = sub (@) { die $primary };    ## no critic (Subroutines::ProtectPrivateSubs)
+    local *Test::Mutation::CLI::_stage_report                = sub (@) { die $primary };                ## no critic (Subroutines::ProtectPrivateSubs)
     local *Test::Mutation::Report::Publication::release_lock = sub (@) { ++$released; die $release };
     ## use critic
     my $failure = dies { publish() };

@@ -244,8 +244,8 @@ sub _directory_files ( $directory, $relative, $reports, $skip ) {
     my $released = Test::Mutation::Try::attempt(
         sub { return Test::Mutation::Report::Publication::release_lock( $lock, $directory ) } );
     require Test::Mutation::Report::Publication::Failure;
-    my $failure = Test::Mutation::Report::Publication::Failure->from_locked_operation(
-        $read->{error}, $released->{error} );
+    my $failure =
+      Test::Mutation::Report::Publication::Failure->from_locked_operation( $read->{error}, $released->{error} );
     die $failure if defined $failure;    ## no critic (ErrorHandling::RequireCarping)
     return $read->{value}->@*;
 }

@@ -75,7 +75,7 @@ my $combined = dies { Test::Mutation::CLI->can('_read_report')->( $path, $direct
 isa_ok $combined, ['Test::Mutation::Report::Publication::Failure'];
 is $combined->outcome, 'Unchanged', 'a failed read changes no report generation';
 like $combined->primary, qr/\Q$path\E: the text is no JSON document/, 'the read failure remains primary';
-like $combined->release, qr/cannot close \Q$directory\E:/, 'the release failure remains secondary context';
+like $combined->release, qr/cannot close \Q$directory\E:/,            'the release failure remains secondary context';
 is $lock_released, 1, 'the combined failure still attempts release';
 
 done_testing;

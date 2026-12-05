@@ -53,11 +53,11 @@ my @maintained = qw(
   t/shim/harness.t
   t/shim/load-state.t
 );
+
 for my $test (@maintained) {
     ok -f $test, "the maintained Windows test exists: $test";
 }
-for my $test ( @native, @maintained )
-{
+for my $test ( @native, @maintained ) {
     like $smoke, qr/\Q$test\E/, "the Windows smoke includes $test";
 }
 my $tasks = TOML::Tiny::from_toml( Test::Mutation::Source::read_bytes('mise.toml') )->{tasks};
