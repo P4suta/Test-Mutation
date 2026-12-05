@@ -93,6 +93,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: draft stage >> "$GITHUB_OUTPUT"
+      - id: recover
+        name: Resume a confirmed retry transition
+        if: steps.stage.outputs.action == 'recover'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: draft retry-rejected
       - id: credential
         if: steps.stage.outputs.action != 'reconcile'
         uses: DopplerHQ/secrets-fetch-action@451892f16195f9ac360e1a5bcbf0b5fd0e957534 # v2.0.0
@@ -135,12 +141,16 @@ jobs:
           case "$status" in
             0) outcome=accepted ;;
             3) outcome=pending ;;
-            4|6)
-              draft retry-rejected
-              exit "$status"
-              ;;
+            1|6) outcome=not-submitted ;;
+            4) outcome=rejected ;;
             5) outcome=ambiguous ;;
             *) exit "$status" ;;
+          esac
+          case "$outcome" in
+            rejected|not-submitted)
+              draft retry-rejected "$outcome"
+              exit "$status"
+              ;;
           esac
           printf 'outcome=%s\n' "$outcome" >> "$GITHUB_OUTPUT"
       - id: reconcile
