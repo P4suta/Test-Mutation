@@ -46,20 +46,20 @@ subtest 'compiler inputs resolve candidates without resolving known physical roo
     my $work    = "$directory/work";
     my $physical_workspace =
       Test::Mutation::Workspace->new( directory => $work, _lock => File::Temp->new( DIR => $directory ) );
-    my @candidates = ( "$project/link", "$work/input" );
+    my @candidates = ( "$project/link", "$work/input", "$directory/alias" );
     write_file( "$directory/inputs", join( "\n", ( map { unpack 'H*', $_ } @candidates ), '.', q{} ) );
     my @resolved;
     no warnings 'redefine';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
     ## no critic (Subroutines::ProtectPrivateSubs Variables::ProtectPrivateVars)
     local *Test::Mutation::Tree::physical = sub ($path) {
         push @resolved, $path;
-        return $path eq "$project/link" ? "$directory/external/input" : $path;
+        return $path eq "$project/link" || $path eq "$directory/alias" ? "$directory/external/input" : $path;
     };
     local *Test::Mutation::Runner::_compiler_input_digest = sub ( $, $path ) { return "digest of $path" };
     my $inputs = Test::Mutation::Runner::_compiler_inputs( { project => $project, workspace => $physical_workspace },
         $directory, {} );
     is $inputs, { "$directory/external/input" => "digest of $directory/external/input" },
-      'a link leaving the project is external while a physical workspace input stays covered';
+      'aliases share one external identity while a physical workspace input stays covered';
     is \@resolved, \@candidates, 'only recorded candidates need physical resolution';
     ## use critic
 };
