@@ -1580,14 +1580,17 @@ sub _verification_outcome ( $sample, $observations, $entries ) {
             $valid = 0;
             next;
         }
-        $valid = 0 if $seen{$id}++;
-        delete $remaining{$id};
+        if ( exists $seen{$id} ) { $valid = 0 }
+        else {
+            $seen{$id} = 1;
+            delete $remaining{$id};
+        }
         my $cached  = $entries->{$id};
         my $changed = grep {
             my ( $before, $after ) = ( $cached->{$_}, $observation->{$_} );
             defined $before ? !defined $after || $before ne $after : defined $after;
         } qw(status reason by);
-        $changed_id //= $id if $changed;
+        $changed_id = $id if $changed && !defined $changed_id;
     }
     return { changed_id => $changed_id, complete => $valid && !keys %remaining };
 }
