@@ -6,36 +6,35 @@ date: 2026-12-05
 
 ## Context
 
-PID reuse can retarget signals.
-Inherited `SIGCHLD` actions can consume children.
-Cleanup and terminal effects need finite, linear bounds.
+`SIGCHLD` inheritance and PID reuse threaten custody.
+Cleanup and terminal effects require finite, linear bounds.
 
 ## Decision
 
-Run each task as driver, private custodian, session supervisor, and command.
-The driver never sends a numeric process signal.
-The custodian defaults and blocks `SIGCHLD`.
-The session supervisor unblocks it.
-The custodian signals and reaps only its confirmed direct child.
-Hold the custodian until the driver's default-action reap.
-Publish one terminal frame after bounded cleanup.
-Check one deadline around every Linux observation and child operation.
-Carry observation `errno` in a typed outcome.
-Consume lifecycle authorization at each effect.
+Use a driver-custodian-supervisor-command chain.
+The driver sends no numeric signal.
+The custodian normalizes and blocks `SIGCHLD` before forking a supervisor, then signals and reaps only its unreaped direct child.
+Hold the custodian for the driver's default-action reap.
+A complete frame starts a fresh monotonic handoff deadline.
+A partial frame retains the semantic deadline.
+Accept late `T` and `K`, then send `A` when handoff expires.
+Publish once after bounded cleanup.
+Bound Linux operations, preserve typed `errno`, and consume lifecycle authorization.
 
 ## Alternatives
 
 Driver signals risk PID reuse.
-Cooperative stopping alone can't bound an unresponsive supervisor.
+Cooperation alone can't bound an unresponsive supervisor.
 
 ## Consequences
 
-Each active task adds one process and one socket.
+Each task adds one process and socket.
 External custodian reaping fails closed with `ECHILD`.
 
 ## Confirmation
 
-Confirm with [custodian tests](../../t/unit/posix-custodian.t), [terminal tests](../../t/unit/posix-terminal.t), and [cleanup tests](../../t/unit/linux-child-cleanup.t).
-The source-bound proof must establish `DriverSignal = empty` and `CustodianSignal(pid)` only for an unreaped direct child.
-Counterexamples cover PID reuse, large snapshots, state reuse, terminal exceptions, and lost `errno`.
+Confirm with [custodian](../../t/unit/posix-custodian.t), [terminal](../../t/unit/posix-terminal.t), and [cleanup](../../t/unit/linux-child-cleanup.t) tests.
+Bind the proof to `finish`, `_guard_terminal_release`, `_stop_session_supervisor`, `_reap_adopted`, and `_advance_lifecycle`.
+Prove `DriverSignal = empty` and `CustodianSignal(pid)` only for an unreaped direct child.
+Counterexamples cover PID reuse, large snapshots, state reuse, terminal exceptions, late requests, stalled handoff, and lost `errno`.
 Revisit when portable stable process handles become available.
