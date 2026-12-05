@@ -943,9 +943,15 @@ sub _message_before ( $channel, $clock, $seconds, $size, $receive = \&_receive )
     my $message = q{};
     while ( length($message) < $size ) {
         my $remaining = $until - $clock->now;
-        return if $remaining <= 0;
-        my $ready = $clock->wait_for( $select, $remaining );
-        next unless @$ready;
+        my $ready;
+        if ( $remaining <= 0 ) {
+            $ready = [ $select->can_read(0) ];
+            return unless @$ready;
+        }
+        else {
+            $ready = $clock->wait_for( $select, $remaining );
+            next unless @$ready;
+        }
         my $part = $receive->( $channel, $size - length $message );
         next   unless defined $part;
         return unless length $part;
