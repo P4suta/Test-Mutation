@@ -188,12 +188,29 @@ sub _supervise ( $channel, $command, $streams, $linux ) {
     my $previous = POSIX::SigSet->new;
     return [ 0, 0, 0 + $! ]
       unless defined POSIX::sigprocmask( POSIX::SIG_BLOCK(), POSIX::SigSet->new( POSIX::SIGTERM() ), $previous );
-    local $SIG{CHLD} = _child_notifier($woken);
-    local $SIG{TERM} = sub { return };
-    my $child = fork;
-    return [ 0, 0, 0 + $! ]                                                              unless defined $child;
-    _run_command_child( $channel, $wake, $woken, $start, $release, $previous, $command ) unless $child;
-    return _supervise_command( $child, $channel, $wake, $start, $release, $streams, $linux );
+    my $previous_child = POSIX::SigAction->new;
+    return [ 0, 0, 0 + $! ]
+      unless defined POSIX::sigaction( POSIX::SIGCHLD(), _child_action($woken), $previous_child );
+    return Test::Mutation::Try::with_cleanup(
+        sub {
+            local $SIG{TERM} = sub { return };
+            my $child = fork;
+            return [ 0, 0, 0 + $! ] unless defined $child;
+            _run_command_child( $channel, $wake, $woken, $start, $release, $previous, $command ) unless $child;
+            return _supervise_command( $child, $channel, $wake, $start, $release, $streams, $linux );
+        },
+        sub {
+            defined POSIX::sigaction( POSIX::SIGCHLD(), $previous_child )
+              or Test::Mutation::Error::raise( 'process-wait-failed', reason => "$!" );
+            return;
+        }
+    );
+}
+
+sub _child_action ($woken) {
+    my $action = POSIX::SigAction->new( _child_notifier($woken), POSIX::SigSet->new, POSIX::SA_NOCLDSTOP() );
+    $action->safe(1);
+    return $action;
 }
 
 sub _child_notifier ($woken) {
@@ -209,6 +226,7 @@ sub _child_notifier ($woken) {
 
 sub _run_command_child ( $channel, $wake, $woken, $start, $release, $previous, $command ) {
     close $_ or POSIX::_exit(127) for $channel, $wake, $woken, $release;
+    local $SIG{CHLD} = 'DEFAULT';
     my $permission = _receive( $start, 1 );
     close $start or POSIX::_exit(127);
     POSIX::_exit(127) unless defined $permission && $permission eq 'S';
