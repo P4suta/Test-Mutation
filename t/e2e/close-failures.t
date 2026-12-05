@@ -117,7 +117,7 @@ is [ $status, $errors =~ s/: [^:\n]+\n\z//r ], [ 5, 'mutation: cannot close part
 }
 
 ( $status, $errors ) =
-  failing_in( qr/::CLI::_publish_report\z/,
+  failing_in( qr/::Publication::publish\z/,
     sub { command( 'merge', @reports, '--format', 'json', '--report-dir', 'whole' ) } );
 is [ $status, $errors =~ s/: [^:\n]+\n\z//r ], [ 5, 'mutation: cannot close whole/mutation.json' ],
   'a report file that does not close after the write fails the command';

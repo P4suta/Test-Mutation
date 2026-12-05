@@ -436,7 +436,12 @@ sub _file_reports ( $result, $config, $formats ) {
         require Test::Mutation::Report::Json;
         Test::Mutation::Report::Json::stream( $result, @thresholds, write => $output{json}{write} );
     }
-    _publish_report( $output{$_} ) for @$formats;
+    my @staged;
+    for my $format (@$formats) {
+        my $report = $output{$format};
+        push @staged, { path => $report->{path}, name => $report->{name}, file => $report->{file} };
+    }
+    Test::Mutation::Report::Publication::publish( \@staged );
     my %digests = map { $FILE_REPORT{$_} => $output{$_}{digest}->hexdigest } @$formats;
     Test::Mutation::Report::Publication::record( $config->root, $target, \%digests );
     close $lock or Test::Mutation::Error::raise( 'file-unclosable', path => $directory, reason => "$!" );
@@ -531,14 +536,6 @@ sub _stage_report ( $path, $name ) {
               or Test::Mutation::Error::raise( 'file-unwritable', path => $name, reason => "$!" );
         }
     };
-}
-
-sub _publish_report ($output) {
-    my $file = $output->{file};
-    close $file or Test::Mutation::Error::raise( 'file-unclosable', path => $output->{name}, reason => "$!" );
-    rename $file->filename, $output->{path}
-      or Test::Mutation::Error::raise( 'file-unrenamable', path => $output->{name}, reason => "$!" );
-    return;
 }
 
 sub _ended ( $world, $status, $text ) {

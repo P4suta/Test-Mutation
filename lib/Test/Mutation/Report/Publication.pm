@@ -2,6 +2,7 @@ package Test::Mutation::Report::Publication;
 use v5.36;
 use Digest::SHA     ();
 use Fcntl           qw(LOCK_EX LOCK_NB O_CREAT O_EXCL O_NOFOLLOW O_NONBLOCK O_RDONLY O_RDWR SEEK_SET S_ISREG);
+use File::Temp      ();
 use Types::Standard qw(ArrayRef Dict Enum GlobRef HashRef InstanceOf Int Maybe Optional Str StrMatch Undef);
 use Type::Params    qw(signature_for);
 use Test::Mutation::Error;
@@ -20,7 +21,8 @@ my $ERROR     = InstanceOf ['Test::Mutation::Error'];
 my $LOCK =
   Dict [ outcome => Enum ['Acquired'], handle => GlobRef ] | Dict [ outcome => Enum ['Busy'] ] |
   Dict [ outcome => Enum ['Failed'],   error  => $ERROR ];
-my $BUSY = bless {}, __PACKAGE__ . '::Busy';
+my $STAGED = Dict [ path => Str, name => Str, file => InstanceOf ['File::Temp'] ];
+my $BUSY   = bless {}, __PACKAGE__ . '::Busy';
 
 signature_for directory_lock => ( positional => [ Str, Int, Str ], returns => $LOCK );
 
@@ -51,6 +53,88 @@ sub _directory_handle ( $directory, $mode, $display ) {
     return if $mode & LOCK_NB && ( $!{EWOULDBLOCK} || $!{EAGAIN} );
     return Test::Mutation::Error::raise( 'file-unwritable', path => $display, reason => "$!" ) if $mode & LOCK_EX;
     return Test::Mutation::Error::raise( 'file-unreadable', path => $display, reason => "$!" );
+}
+
+sub _rename ( $source, $target, $name ) {
+    rename $source, $target or Test::Mutation::Error::raise( 'file-unrenamable', path => $name, reason => "$!" );
+    return 1;
+}
+
+sub _rollback ( $entries, $backups ) {
+    my @errors;
+    for my $entry ( reverse @$entries ) {
+        next unless $entry->{installed};
+        my $attempt =
+          Test::Mutation::Try::attempt( sub { return _rename( $entry->{path}, $entry->{stage}, $entry->{name} ) } );
+        push @errors, $attempt->{error} if exists $attempt->{error};
+    }
+    for my $backup ( reverse @$backups ) {
+        next unless $backup->{moved};
+        my $attempt =
+          Test::Mutation::Try::attempt( sub { return _rename( $backup->{path}, $backup->{target}, $backup->{name} ) } );
+        push @errors, $attempt->{error} if exists $attempt->{error};
+    }
+    die $errors[0] if @errors;    ## no critic (ErrorHandling::RequireCarping)
+    return;
+}
+
+signature_for publish => ( positional => [ ArrayRef [$STAGED] ], returns => Undef );
+
+sub publish ($outputs) {
+    my @entries;
+    for my $output (@$outputs) {
+        push @entries,
+          {
+            path  => $output->{path},
+            name  => $output->{name},
+            file  => $output->{file},
+            stage => $output->{file}->filename
+          };
+    }
+    for my $entry (@entries) {
+        close $entry->{file}
+          or Test::Mutation::Error::raise( 'file-unclosable', path => $entry->{name}, reason => "$!" );
+    }
+
+    my @backups;
+    for my $entry ( grep { -f $_->{path} || -l $_->{path} } @entries ) {
+        my $parent = Test::Mutation::Tree::parent( $entry->{path} );
+        my $file   = File::Temp->new(
+            TEMPLATE => "$parent/.mutation-backup-XXXXXXXXXX",
+            PERMS    => oct '600'
+        );
+        close $file or Test::Mutation::Error::raise( 'file-unclosable', path => $entry->{name}, reason => "$!" );
+        push @backups,
+          { target => $entry->{path}, path => $file->filename, name => $entry->{name}, file => $file, moved => 0 };
+    }
+    for my $backup (@backups) {
+        unlink $backup->{path}
+          or Test::Mutation::Error::raise( 'file-unrenamable', path => $backup->{name}, reason => "$!" );
+        $backup->{file}->unlink_on_destroy(0);
+    }
+
+    my $attempt = Test::Mutation::Try::attempt(
+        sub {
+            for my $backup (@backups) {
+                _rename( $backup->{target}, $backup->{path}, $backup->{name} );
+                $backup->{moved} = 1;
+            }
+            for my $entry (@entries) {
+                _rename( $entry->{stage}, $entry->{path}, $entry->{name} );
+                $entry->{installed} = 1;
+            }
+            return 1;
+        }
+    );
+    if ( exists $attempt->{error} ) {
+        _rollback( \@entries, \@backups );
+        die $attempt->{error};    ## no critic (ErrorHandling::RequireCarping)
+    }
+    for my $backup (@backups) {
+        unlink $backup->{path}
+          or Test::Mutation::Error::raise( 'file-unrenamable', path => $backup->{name}, reason => "$!" );
+    }
+    return;
 }
 
 sub _seal ( $relative, @digests ) {
@@ -148,6 +232,11 @@ The result is C<Acquired> with its handle, C<Busy> for a conflicting nonblocking
 =head2 names
 
 Returns the names a publisher can change while holding its directory lock.
+
+=head2 publish
+
+Closes every staged report before replacing any public path.
+If a backup or install fails, restores the preceding set of reports before returning the error.
 
 =head2 record
 
