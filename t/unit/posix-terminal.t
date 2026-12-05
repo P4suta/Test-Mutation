@@ -11,9 +11,10 @@ use Test::Mutation::Pool::Posix;
 
 Capability::need( 'posix-processes', $^O ne 'MSWin32', 'the POSIX terminal protocol uses fork and local sockets' );
 
+## no critic (Modules::RequireFilenameMatchesPackage)
 {
 
-    package StaticWaitClock;
+    package Local::StaticWaitClock;
 
     sub new ($class) {
         return bless { waits => 0 }, $class;
@@ -32,6 +33,7 @@ Capability::need( 'posix-processes', $^O ne 'MSWin32', 'the POSIX terminal proto
         return $self->{waits};
     }
 }
+## use critic
 
 sub fragmented_terminal () {
     socketpair my $driver, my $supervisor, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
@@ -236,7 +238,7 @@ subtest 'EOF is typed after the exact supervisor is reaped' => sub {
 };
 
 subtest 'read-error reaping advances through the injected wait seam' => sub {
-    my $clock = StaticWaitClock->new;
+    my $clock = Local::StaticWaitClock->new;
     my @waits = ( [ 0, 0 ], [ 42, 0 ] );
     my ( $error, $reaped );
     no warnings 'redefine';
