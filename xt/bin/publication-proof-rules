@@ -25,9 +25,27 @@ sub require_fragment ( $source, $fragment, $name ) {
     return;
 }
 
-my $draft    = source('xt/release-publish/draft.rs');
-my $pause    = source('xt/release-publish/pause.rs');
-my $workflow = source('.github/workflows/publish-cpan.yml');
+my $draft                = source('xt/release-publish/draft.rs');
+my $pause                = source('xt/release-publish/pause.rs');
+my $workflow             = source('.github/workflows/publish-cpan.yml');
+my $stage_reconciliation = join "\n",
+  'PublicationState::Attempted',
+  '                | PublicationState::PublishedClaimed',
+  '                | PublicationState::PublishedAttempted => "reconcile",';
+my $claim_reconciliation = join "\n",
+  'PublicationState::Attempted',
+  '            | PublicationState::PublishedClaimed',
+  '            | PublicationState::PublishedAttempted => println!("action=reconcile"),',
+  '            PublicationState::Empty => {';
+my $begin_submission = join "\n",
+  'self.check_submission(&release, &digest)?;',
+  '                println!("action=submit");';
+my $begin_reconciliation = join "\n",
+  'PublicationState::Attempted',
+  '            | PublicationState::PublishedClaimed',
+  '            | PublicationState::PublishedAttempted => println!("action=reconcile"),',
+  '            PublicationState::Empty',
+  '            | PublicationState::Staged';
 
 for my $contract (
     [
@@ -39,8 +57,14 @@ for my $contract (
         $draft, 'PublicationState::Rejected | PublicationState::NotSubmitted => "recover"',
         'durable retry stage action'
     ],
-    [ $draft, 'format!("label={}:rejected", self.sha)',                              'durable rejected label' ],
-    [ $draft, 'format!("label={}:not-submitted", self.sha)',                         'durable not-submitted label' ],
+    [ $draft, 'PublicationState::Claimed => "submit",', 'stage claimed submission action' ],
+    [ $draft, $stage_reconciliation,                    'stage attempted and public reconciliation action' ],
+    [ $draft, 'PublicationState::Claimed => println!("action=submit"),', 'claim claimed submission action' ],
+    [ $draft, $claim_reconciliation,                         'claim attempted and public reconciliation action' ],
+    [ $draft, $begin_submission,                             'begin claimed submission action' ],
+    [ $draft, $begin_reconciliation,                         'begin attempted and public reconciliation action' ],
+    [ $draft, 'format!("label={}:rejected", self.sha)',      'durable rejected label' ],
+    [ $draft, 'format!("label={}:not-submitted", self.sha)', 'durable not-submitted label' ],
     [ $draft, 'let deletion = output("gh", &["api", "--method", "DELETE", &path]);', 'reconciled cleanup' ],
     [ $pause, 'Self::Rejected(_) => 4',                                              'provider rejection exit code' ],
     [ $pause, 'Self::Ambiguous(_) => 5',                                             'ambiguous provider exit code' ],
