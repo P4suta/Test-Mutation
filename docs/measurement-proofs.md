@@ -87,6 +87,23 @@ When another thread reaps children of the controller, the wait proof establishes
 Tests exercise real sockets and workspace leases.
 Substitutes for process calls check external reaping and reject invalid targets without sending signals.
 
+### POSIX session completion
+
+After partitioning inherited endpoints, the session supervisor publishes its readiness record and waits for the custodian's decision.
+The custodian owns the only start deadline.
+When the deadline expires, the custodian performs one nonblocking readiness check before it rejects the handoff.
+An already queued start request remains observable after a scheduling delay.
+
+After the start request, the custodian accepts only termination or force requests from the driver.
+It relays exactly one complete terminal frame and doesn't consume bytes from a later frame.
+A session end-of-file event and a failed start transfer require an exact child reap followed by a typed I/O error result.
+The custodian waits for driver release only after the result reaches the driver.
+A lost reap or failed result write gives the custodian a nonzero exit, so a clean channel close can't replace a terminal result.
+
+The Lean model proves the queued start observation, typed end-of-file result, publication order, and both nonzero failure exits.
+Source-bound counterexamples remove each decision independently and must fail only its corresponding theorem.
+Targeted mutation testing exercises the same branches through the public and private protocols.
+
 The Linux path requires an x86-64 or AArch64 LP64 build and a dedicated supervisor that verifies its child subreaper registration before running the command.
 The command starts in its own process group within the supervisor's session.
 Before signaling the group, the supervisor uses `waitid(P_PID)` with `WNOWAIT` to check its direct child without consuming the exit status.
