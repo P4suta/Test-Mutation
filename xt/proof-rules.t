@@ -2594,6 +2594,55 @@ subtest 'report and compiler boundaries are source-bound proof obligations' => s
     }
 };
 
+subtest 'self-measurement memory boundaries are source-bound proof obligations' => sub {
+    my $builder = ProofRules->can('self_measurement_memory_lean');
+    ok $builder, 'the proof rules expose the self-measurement memory boundary model';
+    if ($builder) {
+        my $memory_rules = $builder->(
+            Test::Mutation::Source::read_bytes('xt/realworld/Dockerfile'),
+            Test::Mutation::Source::read_bytes('xt/bin/measure-self-in-container'),
+            Test::Mutation::Source::read_bytes('xt/bin/run-with-memory-check')
+        );
+        for my $rule (
+            qw(perProcessAddressSpaceBound aggregateMemoryBound liveCountersObserved readFailureStopsAndReaps changedCountersStopAndReap exactChildStopTarget boundedStopEscalation terminalReapRequired reportRequiresMemoryCheck)
+          )
+        {
+            like $memory_rules, qr/def \Q$rule\E : Bool := true/, "$rule is bound to the production source";
+        }
+        like $memory_rules, qr/def processAddressSpaceBytes : Nat := 1073741824/,
+          'the proof input preserves the per-process address-space limit';
+        like $memory_rules, qr/def containerMemoryBytes : Nat := 4294967296/,
+          'the proof input preserves the aggregate container memory limit';
+    }
+
+    my $model = 'xt/proofs/SelfMeasurementMemory.lean';
+    ok -f $model, 'the self-measurement memory model exists';
+    if ( -f $model ) {
+        my $text = Test::Mutation::Source::read_bytes($model);
+        like $text, qr/inductive CounterObservation/,      'memory counter outcomes have an exhaustive model';
+        like $text, qr/theorem changedCountersFailClosed/, 'a changed counter formally stops a running measurement';
+        like $text, qr/theorem unreadableCountersFailClosed/,
+          'an unreadable counter formally stops a running measurement';
+        like $text, qr/theorem stopSequenceAlwaysReaps/, 'bounded escalation formally ends with exact reaping';
+        like $text, qr/theorem productionMemoryBoundariesAreSourceBound/,
+          'the memory model consumes production source predicates';
+    }
+
+    my $runner = Test::Mutation::Source::read_bytes('xt/bin/check-measurement-proofs');
+    like $runner, qr/SelfMeasurementMemory[.]lean/,          'the proof runner includes the memory model';
+    like $runner, qr/SelfMeasurementMemoryContracts[.]lean/, 'the proof runner includes the memory contracts';
+
+    my $checker = Test::Mutation::Source::read_bytes('xt/proofs/check.pl');
+    like $checker, qr/SelfMeasurementMemoryRules/,     'the checker compiles the production memory rules';
+    like $checker, qr/SelfMeasurementMemoryContracts/, 'the checker verifies the memory theorem axioms';
+    for my $variant (
+        qw(UnboundedMeasurementProcess UnboundedMeasurementContainer DeferredMemoryObservation MemoryReadFailureDoesNotStopChild MemoryChangeDoesNotStopChild GroupMemorySignal BlockingMemoryStop MemoryStopDoesNotReap ReportWithoutMemoryCheck)
+      )
+    {
+        like $checker, qr/\Q$variant\E/, "$variant has a checked counterexample";
+    }
+};
+
 Gate::checked( 'production modules linked to the proof', scalar keys %source, at_least => 7 );
 
 my $tasks = TOML::Tiny::from_toml( Test::Mutation::Source::read_bytes('mise.toml') )->{tasks};
