@@ -100,7 +100,13 @@ sub staged () {
         my $text   = "next $name\n";
         $output->{write}->($text);
         $digests{$name} = Digest::SHA::sha256_hex($text);
-        push @staged, { path => $output->{path}, name => $output->{name}, file => $output->{file} };
+        push @staged,
+          {
+            path         => $output->{path},
+            logical_path => $output->{logical_path},
+            name         => $output->{name},
+            file         => $output->{file}
+          };
     }
     my $receipt = Test::Mutation::Report::Publication::stage_receipt( $root, $directory, \%digests );
     push @staged, $receipt if $receipt;
@@ -125,7 +131,14 @@ sub staged_in ($target_directory) {
     my $path   = "$target_directory/mutation.json";
     my $output = Test::Mutation::CLI->can('_stage_report')->( $path, $path );
     $output->{write}->("foreign generation\n");
-    return [ { path => $output->{path}, name => $output->{name}, file => $output->{file} } ];
+    return [
+        {
+            path         => $output->{path},
+            logical_path => $output->{logical_path},
+            name         => $output->{name},
+            file         => $output->{file}
+        }
+    ];
 }
 
 sub capability ($locked) {
@@ -208,9 +221,9 @@ subtest 'an exclusive capability owns an external target through its logical rep
     } or $error = $@;
     release_lock($locked);
 
-    is $error, undef, 'the logical report path supplies the publication authority';
+    is $error,                               undef, 'the logical report path supplies the publication authority';
     is $outcome, { outcome => 'Committed' }, 'the linked target receives a committed publication';
-    is readlink($logical), $target, 'publication preserves the logical report link';
+    is readlink($logical),                   $target, 'publication preserves the logical report link';
     is Test::Mutation::Source::read_bytes($target), "next generation\n",
       'publication replaces the target selected by the logical path';
 };
@@ -219,7 +232,7 @@ subtest 'a logical report path cannot authorize a different resolved destination
     seed();
     my $foreign = File::Temp::tempdir( CLEANUP => 1 );
     my $target  = write_file( "$foreign/published.json", "preceding generation\n" );
-    my $forged  = write_file( "$foreign/forged.json", "foreign generation\n" );
+    my $forged  = write_file( "$foreign/forged.json",    "foreign generation\n" );
     my $logical = "$directory/forged-link.json";
     my $linked  = eval { symlink $target, $logical } ? 1 : 0;
     return unless Capability::has( 'file-symlinks', $linked, 'the account cannot create a file symbolic link' );
@@ -244,24 +257,23 @@ subtest 'a logical report path cannot authorize a different resolved destination
     like $outcome->{primary}, qr/report lock does not own/, 'the refusal identifies the ownership mismatch';
     is Test::Mutation::Source::read_bytes($target), "preceding generation\n",
       'the destination selected by the logical path remains unchanged';
-    is Test::Mutation::Source::read_bytes($forged), "foreign generation\n",
-      'the forged destination remains unchanged';
+    is Test::Mutation::Source::read_bytes($forged), "foreign generation\n", 'the forged destination remains unchanged';
 };
 
 subtest 'a retargeted logical report path invalidates its staged destination' => sub {
     seed();
-    my $foreign = File::Temp::tempdir( CLEANUP => 1 );
-    my $first   = write_file( "$foreign/first.json", "first generation\n" );
-    my $second  = write_file( "$foreign/second.json", "second generation\n" );
-    my $logical = "$directory/retargeted-link.json";
-    my $linked  = eval { symlink $first, $logical } ? 1 : 0;
+    my $foreign        = File::Temp::tempdir( CLEANUP => 1 );
+    my $initial_target = write_file( "$foreign/first.json",  "first generation\n" );
+    my $changed_target = write_file( "$foreign/second.json", "second generation\n" );
+    my $logical        = "$directory/retargeted-link.json";
+    my $linked         = eval { symlink $initial_target, $logical } ? 1 : 0;
     return unless Capability::has( 'file-symlinks', $linked, 'the account cannot create a file symbolic link' );
 
     my $locked = acquire(LOCK_EX);
     my $output = Test::Mutation::CLI->can('_stage_report')->( $logical, 'reports/retargeted-link.json' );
     $output->{write}->("replacement generation\n");
     unlink $logical or die "unlink staged report link: $!";
-    symlink $second, $logical or die "retarget staged report link: $!";
+    symlink $changed_target, $logical or die "retarget staged report link: $!";
     my $outcome = Test::Mutation::Report::Publication::publish(
         capability($locked),
         [
@@ -277,10 +289,10 @@ subtest 'a retargeted logical report path invalidates its staged destination' =>
 
     is $outcome->{outcome}, 'Unchanged', 'a retargeted link changes no public path';
     like $outcome->{primary}, qr/report lock does not own/, 'the refusal identifies the changed binding';
-    is readlink($logical), $second, 'publication preserves the replacement link';
-    is Test::Mutation::Source::read_bytes($first), "first generation\n",
+    is readlink($logical), $changed_target, 'publication preserves the replacement link';
+    is Test::Mutation::Source::read_bytes($initial_target), "first generation\n",
       'the destination selected during staging remains unchanged';
-    is Test::Mutation::Source::read_bytes($second), "second generation\n",
+    is Test::Mutation::Source::read_bytes($changed_target), "second generation\n",
       'the destination selected after staging remains unchanged';
 };
 

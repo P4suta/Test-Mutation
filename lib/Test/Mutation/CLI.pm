@@ -493,7 +493,13 @@ sub _file_reports ( $result, $config, $formats ) {
             my @staged;
             for my $format (@$formats) {
                 my $report = $output{$format};
-                push @staged, { path => $report->{path}, name => $report->{name}, file => $report->{file} };
+                push @staged,
+                  {
+                    path         => $report->{path},
+                    logical_path => $report->{logical_path},
+                    name         => $report->{name},
+                    file         => $report->{file}
+                  };
             }
             my %digests = map { $FILE_REPORT{$_} => $output{$_}{digest}->hexdigest } @$formats;
             my $receipt = Test::Mutation::Report::Publication::stage_receipt( $config->root, $target, \%digests );
@@ -593,7 +599,8 @@ sub _report_to_github ( $result, $world, $config ) {
 sub _stage_report ( $path, $name ) {
     require Digest::SHA;
     require Encode;
-    $path = Cwd::abs_path($path) if -l $path;
+    my $logical_path = $path;
+    $path = Test::Mutation::Tree::physical($path) if -l $path;
     my $parent    = Test::Mutation::Tree::parent($path);
     my $temporary = File::Temp->new( TEMPLATE => "$parent/.mutation-report-XXXXXXXXXX", PERMS => oct '666' );
     if ( -f $path ) {
@@ -602,11 +609,12 @@ sub _stage_report ( $path, $name ) {
     }
     my $digest = Digest::SHA->new(256);
     return {
-        path   => $path,
-        name   => $name,
-        file   => $temporary,
-        digest => $digest,
-        write  => sub ($chunk) {
+        path         => $path,
+        logical_path => $logical_path,
+        name         => $name,
+        file         => $temporary,
+        digest       => $digest,
+        write        => sub ($chunk) {
             my $bytes = Encode::encode( 'UTF-8', $chunk );
             my $size  = syswrite $temporary, $bytes;
             Test::Mutation::Error::raise( 'file-unwritable', path => $name, reason => "$!" )

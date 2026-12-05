@@ -24,7 +24,7 @@ my $CAPABILITY = InstanceOf ['Test::Mutation::Report::Publication::Lock'];
 my $ACQUIRED   = Dict [ outcome => Enum ['Acquired'], lock => $CAPABILITY ];
 my $LOCK =
   $ACQUIRED | Dict [ outcome => Enum ['Busy'] ] | Dict [ outcome => Enum ['Failed'], error => $ERROR ];
-my $STAGED = Dict [ path => Str, name => Str, file => InstanceOf ['File::Temp'] ];
+my $STAGED = Dict [ path => Str, logical_path => Str, name => Str, file => InstanceOf ['File::Temp'] ];
 my $PUBLICATION =
   Dict [ outcome => Enum ['Committed'] ] | Dict [ outcome => Enum ['Committed'], cleanup => Defined ] |
   Dict [ outcome => Enum ['Unchanged'],     primary => Defined ] |
@@ -152,10 +152,14 @@ sub _authorize ( $lock, $entries ) {
     my $state = _live_state($lock);
     Test::Mutation::Error::raise('report-lock-shared') unless $state->{exclusive};
     for my $entry (@$entries) {
-        my $parent   = Test::Mutation::Tree::parent( $entry->{path} );
+        my $parent   = Test::Mutation::Tree::parent( $entry->{logical_path} );
         my $identity = _directory_identity( $parent, $entry->{name} );
         Test::Mutation::Error::raise( 'report-lock-mismatch', path => $entry->{name} )
           unless $identity eq $state->{identity};
+        my $destination = $entry->{logical_path};
+        $destination = Test::Mutation::Tree::physical($destination) if -l $destination;
+        Test::Mutation::Error::raise( 'report-lock-mismatch', path => $entry->{name} )
+          unless defined $destination && $destination eq $entry->{path};
     }
     return 1;
 }
@@ -227,10 +231,11 @@ sub publish ( $lock, $outputs ) {
     for my $output (@$outputs) {
         push @entries,
           {
-            path  => $output->{path},
-            name  => $output->{name},
-            file  => $output->{file},
-            stage => $output->{file}->filename
+            path         => $output->{path},
+            logical_path => $output->{logical_path},
+            name         => $output->{name},
+            file         => $output->{file},
+            stage        => $output->{file}->filename
           };
     }
     my @backups;
@@ -378,7 +383,7 @@ sub stage_receipt ( $root, $directory, $digests ) {
     my $size = syswrite $file, $text;
     Test::Mutation::Error::raise( 'file-unwritable', path => $path, reason => "$!" )
       if !defined $size || $size != length $text;
-    return { path => $path, name => $path, file => $file };
+    return { path => $path, logical_path => $path, name => $path, file => $file };
 }
 
 signature_for record => ( positional => [ Str, Str, $RECORD ], returns => Undef );

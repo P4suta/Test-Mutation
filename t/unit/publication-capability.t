@@ -13,7 +13,14 @@ my $directory = File::Temp::tempdir( CLEANUP => 1 );
 sub staged () {
     my $file = File::Temp->new( DIR => $directory, TEMPLATE => '.publication-stage-XXXXXXXXXX' );
     print {$file} "replacement\n" or die "write staged report: $!";
-    return [ { path => "$directory/mutation.json", name => 'mutation.json', file => $file } ];
+    return [
+        {
+            path         => "$directory/mutation.json",
+            logical_path => "$directory/mutation.json",
+            name         => 'mutation.json',
+            file         => $file
+        }
+    ];
 }
 
 sub child_result ($action) {
