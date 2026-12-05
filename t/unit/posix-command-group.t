@@ -2,6 +2,7 @@ use v5.36;
 use Test2::V0;
 use Errno      ();
 use File::Temp ();
+use IO::Select ();
 use POSIX      ();
 use lib 't/lib';
 use Capability;
@@ -44,6 +45,37 @@ subtest 'a portable command owns its process group' => sub {
     my ( $pid, $group ) = split ' ', $record;
     is $result->{status}, 0, 'the portable command exited cleanly';
     ok $count && $pid == $group, 'the command PID is its validated process-group identifier';
+};
+
+subtest 'portable child observation distinguishes a stopped command from an exited command' => sub {
+    my $child_action = Test::Mutation::Pool::Posix->can('_child_action');
+    ok $child_action, 'the supervisor exposes one explicit child-observation action';
+    return unless $child_action;
+
+    pipe my $wake, my $woken or die "create child-observation pipe: $!";
+    my $previous = POSIX::SigAction->new;
+    defined POSIX::sigaction( POSIX::SIGCHLD(), $child_action->($woken), $previous )
+      or die "install child-observation action: $!";
+    my $pid = fork;
+    die "fork stopped command: $!" unless defined $pid;
+    if ( !$pid ) {
+        kill 'STOP', $$;
+        POSIX::_exit(0);
+    }
+
+    my $stopped = waitpid $pid, POSIX::WUNTRACED();
+    my @stopped_notifications = IO::Select->new($wake)->can_read(0);
+    kill 'CONT', $pid;
+    my $exited = waitpid $pid, 0;
+    my @exit_notifications = IO::Select->new($wake)->can_read(1);
+    defined POSIX::sigaction( POSIX::SIGCHLD(), $previous ) or die "restore child-observation action: $!";
+    close $wake  or die "close child-observation reader: $!";
+    close $woken or die "close child-observation writer: $!";
+
+    is $stopped, $pid, 'the native wait confirmed the stopped state';
+    is \@stopped_notifications, [], 'a stopped command produces no exit observation';
+    is $exited, $pid, 'the resumed command remains available for exact reaping';
+    is scalar @exit_notifications, 1, 'the command exit produces one observable wake';
 };
 
 subtest 'group validation failure cannot release the command' => sub {
