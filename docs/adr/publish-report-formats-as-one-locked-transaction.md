@@ -19,7 +19,7 @@ Reject forged, released, shared, and foreign capabilities.
 Close all stages before replacing stable paths.
 Return `Committed`, `Unchanged`, or `Indeterminate` with distinct fault roles.
 Release before reporting the primary failure and retain secondary context.
-Merge readers hold one shared parent lock through parsing and release it on every path.
+Locked readers hold one shared parent lock through inspection and release it on every path.
 
 ## Alternatives
 
