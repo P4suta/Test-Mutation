@@ -61,4 +61,33 @@ for my $custody ( 0, 1 ) {
     close $driver     or die "close ordered driver: $!";
 }
 
+subtest 'a failed terminal effect does not record a reply' => sub {
+    socketpair my $driver, my $supervisor, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
+      or die "create failed terminal socket: $!";
+    syswrite( $driver, 'S' ) == 1 or die "send failed terminal START: $!";
+    my @event;
+    no warnings 'redefine';
+    local *POSIX::setsid                                      = sub { return $$ };
+    local *Test::Mutation::Pool::Posix::Lifecycle::transition = sub ( $state, $next ) {    ## no critic (Variables::ProtectPrivateVars)
+        push @event, $next->{type};
+        return $transition->( $state, $next );
+    };
+    local *Test::Mutation::Pool::Posix::_supervise = sub {                                 ## no critic (Variables::ProtectPrivateVars)
+        push @event, 'supervise-effect';
+        return [ 1, 0, 0 ];
+    };
+    local *Test::Mutation::Pool::Posix::_reply = sub ( $channel, $kind, @value ) {         ## no critic (Variables::ProtectPrivateVars)
+        push @event, $kind == 3 ? 'ready-effect' : 'terminal-effect';
+        return 0 unless $kind == 3;
+        return $reply->( $channel, $kind, @value );
+    };
+
+    $serve->( $supervisor, sub { die "a failed terminal fixture started a command\n" }, [], 0 );
+    is \@event,
+      [qw(partitioned ready-effect start supervise-effect command-reaped cleanup-unavailable terminal-effect)],
+      'reply-sent follows a successful terminal write';
+    close $supervisor or die "close failed terminal supervisor: $!";
+    close $driver     or die "close failed terminal driver: $!";
+};
+
 done_testing;

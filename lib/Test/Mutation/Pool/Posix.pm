@@ -215,22 +215,67 @@ sub _serve ( $channel, $command, $streams, $linux = undef ) {
     return unless defined $start && $start eq 'S';
     my $running = Test::Mutation::Pool::Posix::Lifecycle::transition( $ready->{state}, { type => 'start' } );
     return unless $running->{kind} eq 'transition' && $running->{action} eq 'start-command';
+    $state = $running->{state};
+    return $linux
+      ? _serve_with_custody( $channel, $command, $streams, $state )
+      : _serve_without_custody( $channel, $command, $streams, $state );
+}
 
-    if ($linux) {
-        my $cleanup;
-        my $outcome = Test::Mutation::Try::with_cleanup(
-            sub { return _supervise( $channel, $command, $streams, 1 ) },
-            sub {
-                $cleanup = _cleanup_adopted();
-                return;
-            },
-        );
-        return _reply( $channel, 2, $outcome->[1], $cleanup->{error} )
-          if $outcome->[0] == 1 && $outcome->[2] == 0 && $cleanup->{kind} eq 'failed';
-        return _reply( $channel, @$outcome );
-    }
+sub _serve_with_custody ( $channel, $command, $streams, $state ) {
+    my $outcome;
+    my $cleanup;
+    my $completed = Test::Mutation::Try::with_cleanup(
+        sub {
+            $outcome = _supervise( $channel, $command, $streams, 1 );
+            return $outcome;
+        },
+        sub {
+            $state   = _command_finished( $state, $outcome );
+            $cleanup = _cleanup_adopted(
+                sub {
+                    my $retry = _advance_lifecycle( $state, 'cleanup-retry', 'retry-cleanup' );
+                    return 0 unless $retry;
+                    $state = $retry;
+                    return 1;
+                }
+            );
+            return;
+        },
+    );
+    return unless $state;
+    my $event = $completed->[0] == 1 && $cleanup->{kind} eq 'drained' ? 'cleanup-drained' : 'cleanup-failed';
+    my $reply =
+      $completed->[0] == 1 && $completed->[2] == 0 && $cleanup->{kind} eq 'failed'
+      ? [ 2, $completed->[1], $cleanup->{error} ]
+      : $completed;
+    return _publish_terminal( $channel, $state, $event, $reply );
+}
+
+sub _serve_without_custody ( $channel, $command, $streams, $state ) {
     my $outcome = _supervise( $channel, $command, $streams, 0 );
-    return _reply( $channel, @$outcome );
+    $state = _command_finished( $state, $outcome );
+    return unless $state;
+    return _publish_terminal( $channel, $state, 'cleanup-unavailable', $outcome );
+}
+
+sub _command_finished ( $state, $outcome ) {
+    my $event = defined $outcome && $outcome->[0] == 1 ? 'command-reaped' : 'failure';
+    return _advance_lifecycle( $state, $event, 'begin-cleanup' );
+}
+
+sub _publish_terminal ( $channel, $state, $event, $reply ) {
+    my $terminal = _advance_lifecycle( $state, $event, 'send-terminal' );
+    return unless $terminal;
+    return unless _reply( $channel, @$reply );
+    my $closed = _advance_lifecycle( $terminal, 'reply-sent', 'exit' );
+    return defined $closed ? 1 : undef;
+}
+
+sub _advance_lifecycle ( $state, $event, $action ) {
+    return unless $state;
+    my $transition = Test::Mutation::Pool::Posix::Lifecycle::transition( $state, { type => $event } );
+    return unless $transition->{kind} eq 'transition' && $transition->{action} eq $action;
+    return $transition->{state};
 }
 
 sub _supervise ( $channel, $command, $streams, $linux ) {
@@ -439,7 +484,12 @@ sub _signal_command ( $child, $signal ) {
     return $ended ? 0 : 1;
 }
 
-sub _reap_adopted ( $clock = Test::Mutation::Clock->new, $pause = sub ($seconds) { Time::HiRes::sleep($seconds) } ) {
+sub _reap_adopted (
+    $clock = Test::Mutation::Clock->new,
+    $pause = sub ($seconds) { Time::HiRes::sleep($seconds) },
+    $retry = sub { return 1 }
+  )
+{
     local $SIG{CHLD} = 'DEFAULT';
     my $until = $clock->now + $DESCENDANT_CLEANUP_SECONDS;
     while ( Test::Mutation::Pool::Linux::has_children() ) {
@@ -462,13 +512,19 @@ sub _reap_adopted ( $clock = Test::Mutation::Clock->new, $pause = sub ($seconds)
         }
         return { kind => 'drained' } unless Test::Mutation::Pool::Linux::has_children();
         return { kind => 'failed', error => Errno::ETIMEDOUT() } if $clock->now >= $until;
+        return { kind => 'failed', error => Errno::EIO() } unless $retry->();
         $pause->($DESCENDANT_RETRY_SECONDS);
     }
     return { kind => 'drained' };
 }
 
-sub _cleanup_adopted () {
-    my $attempt = Test::Mutation::Try::attempt( sub { return _reap_adopted() }, 'interruption' );
+sub _cleanup_adopted ( $retry = sub { return 1 } ) {
+    my $attempt = Test::Mutation::Try::attempt(
+        sub {
+            return _reap_adopted( Test::Mutation::Clock->new, sub ($seconds) { Time::HiRes::sleep($seconds) }, $retry );
+        },
+        'interruption'
+    );
     return { kind => 'failed', error => Errno::EIO() } if exists $attempt->{error};
     my $cleanup = $attempt->{value};
     return $cleanup if ref $cleanup eq 'HASH' && $cleanup->{kind} eq 'drained';
