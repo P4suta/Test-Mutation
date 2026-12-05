@@ -6,6 +6,33 @@ use std::process::{Command, ExitCode, Output, Stdio};
 
 type Result<T> = std::result::Result<T, String>;
 
+enum Failure {
+    Invalid(String),
+    Rejected(String),
+    Ambiguous(String),
+    NotSubmitted(String),
+}
+
+impl Failure {
+    fn code(&self) -> u8 {
+        match self {
+            Self::Invalid(_) => 1,
+            Self::Rejected(_) => 4,
+            Self::Ambiguous(_) => 5,
+            Self::NotSubmitted(_) => 6,
+        }
+    }
+
+    fn message(&self) -> &str {
+        match self {
+            Self::Invalid(message)
+            | Self::Rejected(message)
+            | Self::Ambiguous(message)
+            | Self::NotSubmitted(message) => message,
+        }
+    }
+}
+
 fn tool(executable: &str) -> Command {
     let mut command = Command::new(executable);
     command.env_clear().env("PATH", "/usr/bin:/bin");
@@ -284,9 +311,14 @@ fn permissions(metacpan: &str, protocol: &str) -> Result<String> {
     }
 }
 
-fn submit(pause: &str, metacpan: &str, protocol: &str, archive: &Archive) -> Result<Outcome> {
-    let token = token()?;
-    permissions(metacpan, protocol)?;
+fn submit(
+    pause: &str,
+    metacpan: &str,
+    protocol: &str,
+    archive: &Archive,
+) -> std::result::Result<Outcome, Failure> {
+    let token = token().map_err(Failure::NotSubmitted)?;
+    permissions(metacpan, protocol).map_err(Failure::NotSubmitted)?;
     let mut upload = curl(protocol, pause);
     upload.env("PAUSE_TOKEN", token).args([
         "--variable",
@@ -306,33 +338,35 @@ fn submit(pause: &str, metacpan: &str, protocol: &str, archive: &Archive) -> Res
         }
         Ok(response) if (response.status == 400 && response.has_json(r#".error == ["Invalid token"] or .error == ["Invalid scope"] or .error == ["Out of allowed IP ranges"] or .error == "Empty file""#))
             || (response.status == 406 && response.has_json(r#".error == "Not accepted""#)) => {
-            Err(format!("PAUSE rejected {} (HTTP {})", archive.filename, response.status))
+            Err(Failure::Rejected(format!("PAUSE rejected {} (HTTP {})", archive.filename, response.status)))
         }
-        Ok(response) => Err(format!("PAUSE submission is unconfirmed (HTTP {}). Run reconcile for the same archive.", response.status)),
-        Err(error) => Err(format!("PAUSE submission is unconfirmed ({error}). Run reconcile for the same archive.")),
+        Ok(response) => Err(Failure::Ambiguous(format!("PAUSE submission is unconfirmed (HTTP {}). Run reconcile for the same archive.", response.status))),
+        Err(error) => Err(Failure::Ambiguous(format!("PAUSE submission is unconfirmed ({error}). Run reconcile for the same archive."))),
     }
 }
 
 pub(crate) fn run(pause: &str, cpan: &str, metacpan: &str, protocol: &str) -> ExitCode {
     let args: Vec<_> = env::args().skip(1).collect();
-    let outcome = match args.as_slice() {
+    let outcome: std::result::Result<Outcome, Failure> = match args.as_slice() {
         [command] if command == "preflight" => token().and_then(|_| permissions(metacpan, protocol)).map(|permission| {
             Outcome::Complete(format!("{permission}. Token format verified locally; PAUSE authentication remains unverified."))
-        }),
+        }).map_err(Failure::Invalid),
         [command, path, digest] if command == "reconcile" || command == "publish" => {
-            Archive::read(path, digest).and_then(|archive| {
-                match (
-                    command.as_str(),
-                    reconcile(cpan, protocol, &archive)?,
-                ) {
-                    ("publish", Outcome::MissingArchive) => {
+            match Archive::read(path, digest) {
+                Err(error) => Err(Failure::Invalid(error)),
+                Ok(archive) => match (command.as_str(), reconcile(cpan, protocol, &archive)) {
+                    ("reconcile", Ok(outcome)) => Ok(outcome),
+                    ("reconcile", Err(error)) => Err(Failure::Invalid(error)),
+                    ("publish", Ok(Outcome::MissingArchive)) => {
                         submit(pause, metacpan, protocol, &archive)
                     }
-                    (_, outcome) => Ok(outcome),
+                    ("publish", Ok(outcome)) => Ok(outcome),
+                    ("publish", Err(error)) => Err(Failure::NotSubmitted(error)),
+                    _ => unreachable!(),
                 }
-            })
+            }
         }
-        _ => Err("Usage: pause preflight | pause reconcile ARCHIVE SHA256 | pause publish ARCHIVE SHA256".into()),
+        _ => Err(Failure::Invalid("Usage: pause preflight | pause reconcile ARCHIVE SHA256 | pause publish ARCHIVE SHA256".into())),
     };
     match outcome {
         Ok(Outcome::Complete(message)) => {
@@ -348,8 +382,8 @@ pub(crate) fn run(pause: &str, cpan: &str, metacpan: &str, protocol: &str) -> Ex
             ExitCode::from(3)
         }
         Err(error) => {
-            eprintln!("{error}");
-            ExitCode::FAILURE
+            eprintln!("{}", error.message());
+            ExitCode::from(error.code())
         }
     }
 }
