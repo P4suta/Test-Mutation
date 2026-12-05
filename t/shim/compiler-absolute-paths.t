@@ -6,6 +6,7 @@ use File::Spec::Win32              ();
 use Test::Mutation::CompilerInputs ();
 
 my $dependency = 'Test/Mutation/Windows/LexicalPath.pm';
+Test::Mutation::CompilerInputs::_load_windows_path();    ## no critic (Subroutines::ProtectPrivateSubs)
 delete $INC{$dependency};
 my $loads = 0;
 {
