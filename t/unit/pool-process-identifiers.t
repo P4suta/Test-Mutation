@@ -152,6 +152,19 @@ subtest 'a rejected command start reports whether exact cleanup kept custody' =>
         close $permission_writer or die "close permission writer: $!";
         close $release_reader    or die "close release reader: $!";
     }
+
+    my $supervise = Test::Mutation::Pool::Posix->can('_supervise_command');
+    for my $case (
+        [ { kind => 'start-error', error => Errno::EPERM() },  [ 0, 0, Errno::EPERM() ] ],
+        [ { kind => 'wait-error',  error => Errno::ECHILD() }, [ 2, 0, Errno::ECHILD() ] ],
+      )
+    {
+        no warnings 'redefine';
+        local *Test::Mutation::Pool::Posix::_start_command           = sub { return $case->[0] };      ## no critic (Variables::ProtectPrivateVars)
+        local *Test::Mutation::Pool::Posix::_close_streams_and_drive = sub { return [ 42, 0, 0 ] };    ## no critic (Variables::ProtectPrivateVars)
+        is $supervise->( 42, undef, undef, undef, undef, [], 0 ), $case->[1],
+          'the terminal result preserves the start outcome';
+    }
 };
 
 subtest 'a false wake readiness cannot block child observation' => sub {
