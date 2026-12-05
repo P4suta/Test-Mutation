@@ -65,8 +65,7 @@ subtest 'a process that cannot start stops the pool' => sub {
 subtest 'a pipe that does not close stops the pool' => sub {
     my %place = (
         'the end of a test'                  => qr/::Pool::_close_streams\z/,
-        'the start of a test'                => qr/::Pool::_started\z/,
-        'the transfer to a POSIX supervisor' => qr/::Pool::Posix::start\z/,
+        'the transfer to a POSIX supervisor' => qr/::Pool::Posix::_partition_driver\z/,
     );
     for my $name ( sort keys %place ) {
         my $path  = script( "close-failure.t", qq{print "1..1\\nok 1\\n";\n} );
@@ -80,13 +79,15 @@ subtest 'a pipe that does not close stops the pool' => sub {
 };
 
 subtest 'a supervisor error ends the child and cannot return to the driver' => sub {
-    my $path   = script( 'supervisor-error.t', 'select undef, undef, undef, 0.02 while -e $0;' );
-    my $driver = $$;
-    my $read   = Test::Mutation::Pool::Posix->can('_receive');
-    my $error  = do {
+    my $path    = script( 'supervisor-error.t', 'select undef, undef, undef, 0.02 while -e $0;' );
+    my $driver  = $$;
+    my $read    = Test::Mutation::Pool::Posix->can('_receive');
+    my $startup = 1;
+    my $error   = do {
         no warnings qw(once redefine);
         ## no critic (Variables::ProtectPrivateVars)
         local *Test::Mutation::Pool::Posix::_receive = sub (@args) {
+            return $read->(@args)          if $$ != $driver && $startup--;
             die "failed controller read\n" if $$ != $driver;
             return $read->(@args);
         };

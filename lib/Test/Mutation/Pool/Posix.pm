@@ -6,10 +6,12 @@ use IO::Select      ();
 use POSIX           ();
 use Socket          ();
 use Time::HiRes     ();
-use Types::Standard qw(ArrayRef Bool CodeRef Dict Enum FileHandle Int Undef);
+use Types::Standard qw(ArrayRef Bool CodeRef Dict Enum FileHandle HasMethods Int Undef);
 use Type::Params    qw(signature_for);
+use Test::Mutation::Clock;
 use Test::Mutation::Error;
 use Test::Mutation::Pool::Linux;
+use Test::Mutation::Pool::Posix::Lifecycle;
 use Test::Mutation::Try;
 use Test::Mutation::Types qw(PosixChildPid);
 
@@ -18,20 +20,43 @@ our $VERSION = '0.001';
 my $SUPERVISOR                 = Dict [ pid => PosixChildPid, channel => FileHandle ];
 my $REPLY_SIZE                 = length pack 'CCN', 0, 0, 0;
 my $CHILD_OBSERVATION_INTERVAL = 1;
+my $STARTUP_SECONDS            = 1;
+my $READY                      = 3;
 
 signature_for start => (
-    positional => [ CodeRef, ArrayRef [FileHandle], ArrayRef [FileHandle], { default => sub { [] } } ],
-    returns    => $SUPERVISOR,
+    positional => [
+        CodeRef,
+        ArrayRef [FileHandle],
+        ArrayRef [FileHandle],
+        { default => sub { [] } },
+        HasMethods [qw(now wait_for)],
+        { default => sub { Test::Mutation::Clock->new } },
+    ],
+    returns => $SUPERVISOR,
 );
 
-sub start ( $command, $controllers, $streams ) {
+sub start ( $command, $controllers, $streams, $clock ) {
     socketpair my $host, my $worker, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
       or Test::Mutation::Error::raise( 'pipe-unopenable', reason => "$!" );
     my $pid = fork;
     Test::Mutation::Error::raise( 'process-unstartable', reason => "$!" ) unless defined $pid;
     if ($pid) {
-        close $worker or Test::Mutation::Error::raise( 'pipe-unclosable', reason => "$!" );
-        return { pid => $pid, channel => $host };
+        $pid = PosixChildPid->assert_return($pid);
+        my $started = Test::Mutation::Try::attempt(
+            sub {
+                _partition_driver( $worker, $streams );
+                _ready( $host, $clock );
+                _send( $host, 'S' )
+                  or Test::Mutation::Error::raise( 'process-unstartable', reason => "$!" );
+                return { pid => $pid, channel => $host };
+            },
+            'interruption'
+        );
+        if ( exists $started->{error} ) {
+            _abort_startup($pid);
+            die $started->{error};    ## no critic (ErrorHandling::RequireCarping)
+        }
+        return $started->{value};
     }
 
     my $served = Test::Mutation::Try::attempt(
@@ -40,13 +65,44 @@ sub start ( $command, $controllers, $streams ) {
             for my $controller (@$controllers) {
                 close $controller or POSIX::_exit(127);
             }
-            _serve( $worker, $command, $streams, Test::Mutation::Pool::Linux::adopt() );
+            _serve( $worker, $command, $streams );
             return 1;
         },
         'interruption'
     );
     POSIX::_exit( exists $served->{value} ? 0 : 127 );
     return;
+}
+
+sub _partition_driver ( $worker, $streams ) {
+    close $worker or Test::Mutation::Error::raise( 'pipe-unclosable', reason => "$!" );
+    for my $stream (@$streams) {
+        close $stream or Test::Mutation::Error::raise( 'pipe-unclosable', reason => "$!" );
+    }
+    return;
+}
+
+sub _ready ( $channel, $clock ) {
+    my $reply = _frame_before( $channel, $clock, $STARTUP_SECONDS );
+    if ($reply) {
+        my ( $result, $custody, $value ) = @$reply;
+        return if $result == $READY && $custody <= 1 && $value == 0;
+        if ( $result == 0 ) {
+            local $! = $value;
+            return Test::Mutation::Error::raise( 'process-unstartable', reason => "$!" );
+        }
+    }
+    local $! = Errno::ETIMEDOUT();
+    return Test::Mutation::Error::raise( 'process-unstartable', reason => "$!" );
+}
+
+sub _abort_startup ($child) {
+    my $pid = PosixChildPid->assert_return($child);
+    kill 'KILL', $pid;
+    my ( $waited, $error ) = _wait( $pid, 0 );
+    return if $waited == $pid;
+    local $! = $error;
+    return Test::Mutation::Error::raise( 'process-wait-failed', reason => "$!" );
 }
 
 signature_for request => ( positional => [ $SUPERVISOR, Enum [qw(T K)] ], returns => Undef );
@@ -82,9 +138,19 @@ sub finish ($supervisor) {
     return Test::Mutation::Error::raise( 'process-wait-failed', reason => "$!" );
 }
 
-sub _serve ( $channel, $command, $streams, $linux = 0 ) {
+sub _serve ( $channel, $command, $streams, $linux = undef ) {
+    my $state   = Test::Mutation::Pool::Posix::Lifecycle::initial();
     my $session = POSIX::setsid();
     return _reply( $channel, 0, 0, 0 + $! ) unless defined $session && $session == $$;
+    $linux = Test::Mutation::Pool::Linux::adopt() unless defined $linux;
+    my $ready = Test::Mutation::Pool::Posix::Lifecycle::transition( $state,
+        { type => 'partitioned', custody => $linux ? 1 : 0 } );
+    return unless $ready->{kind} eq 'transition' && $ready->{action} eq 'send-ready';
+    return unless _reply( $channel, $READY, $linux ? 1 : 0, 0 );
+    my $start = _message_before( $channel, Test::Mutation::Clock->new, $STARTUP_SECONDS, 1 );
+    return unless defined $start && $start eq 'S';
+    my $running = Test::Mutation::Pool::Posix::Lifecycle::transition( $ready->{state}, { type => 'start' } );
+    return unless $running->{kind} eq 'transition' && $running->{action} eq 'start-command';
 
     if ($linux) {
         my $outcome = Test::Mutation::Try::with_cleanup(
@@ -235,8 +301,7 @@ sub _wait ( $pid, $flags ) {
 }
 
 sub _reply ( $channel, $result, $requested, $value ) {
-    _send( $channel, pack 'CCN', $result, $requested, $value );
-    return;
+    return _send( $channel, pack 'CCN', $result, $requested, $value );
 }
 
 sub _signal_group ($signal) {
@@ -250,10 +315,10 @@ sub _send ( $channel, $message ) {
     while ( length $message ) {
         my $written = syswrite $channel, $message;
         next if !defined $written && $! == Errno::EINTR();
-        last unless $written;
+        return 0 unless $written;
         substr $message, 0, $written, q{};
     }
-    return;
+    return 1;
 }
 
 sub _fcntl ( $handle, $operation, $argument ) {
@@ -275,6 +340,29 @@ sub _receive ( $channel, $size ) {
     return $count ? $message : q{};
 }
 
+sub _message_before ( $channel, $clock, $seconds, $size ) {
+    my $until   = $clock->now + $seconds;
+    my $select  = IO::Select->new($channel);
+    my $message = q{};
+    while ( length($message) < $size ) {
+        my $remaining = $until - $clock->now;
+        return if $remaining <= 0;
+        my $ready = $clock->wait_for( $select, $remaining );
+        next unless @$ready;
+        my $part = _receive( $channel, $size - length $message );
+        next   unless defined $part;
+        return unless length $part;
+        $message .= $part;
+    }
+    return $message;
+}
+
+sub _frame_before ( $channel, $clock, $seconds ) {
+    my $message = _message_before( $channel, $clock, $seconds, $REPLY_SIZE );
+    return unless defined $message;
+    return [ unpack 'CCN', $message ];
+}
+
 1;
 
 __END__
@@ -287,8 +375,9 @@ Test::Mutation::Pool::Posix - supervise a test in a dedicated POSIX session
 
 =head2 start
 
-Starts a supervisor for the command and closes the other controllers in the supervisor.
-The optional stream handles stay open in the command and close in the supervisor.
+Starts a supervisor and waits until it owns a dedicated session.
+The supervisor closes every other controller before it reports readiness.
+The driver then closes the optional stream handles and sends C<START>, so the command cannot run before endpoint ownership is partitioned.
 Returns the controller and the supervisor's PID for reaping.
 
 =head2 request

@@ -428,9 +428,6 @@ sub _spawn ( $pool, $task, $now ) {
 }
 
 sub _started ( $task, $process, $now, $pipe ) {
-    for my $name (@STREAMS) {
-        close $pipe->{$name}[1] or Test::Mutation::Error::raise( 'pipe-unclosable', reason => "$!" );
-    }
     my $slot = _slot( $task, $now );
     $slot->{process} = $process;
     $slot->{handles} = { control => $process->{channel}, map { $_ => $pipe->{$_}[0] } @STREAMS };

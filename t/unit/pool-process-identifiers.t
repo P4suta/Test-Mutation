@@ -204,6 +204,7 @@ subtest 'the supervisor signals its own group and its unreaped command' => sub {
     {
         my ( $request, $group, $running_polls, $requested, $expected ) = @$case;
         my ( $process, $worker ) = controller($PROCESS_ID);
+        syswrite( $process->{channel}, 'S' ) == 1 or die "send START: $!";
         Test::Mutation::Pool::Posix::request( $process, $request ) if defined $request;
         shutdown $process->{channel}, 1 or die "shutdown controller: $!";
         @requests = ();
@@ -219,7 +220,7 @@ subtest 'the supervisor signals its own group and its unreaped command' => sub {
             $CHILD_ERROR = 7 << 8;    ## no critic (Variables::RequireLocalizedPunctuationVars)
             return $pid;
         };
-        $serve->( $worker, sub { die "the simulated fork started a command\n" }, [] );
+        $serve->( $worker, sub { die "the simulated fork started a command\n" }, [], 0 );
         shutdown $worker, 1 or die "shutdown worker: $!";
         is [ grep { $_->[0] eq 'signal' } @requests ], $expected, 'signals stay with the live command or owned group';
         ok $reaped, 'the command was reaped';
@@ -231,6 +232,9 @@ subtest 'the supervisor signals its own group and its unreaped command' => sub {
         }
         is [ grep { $_->[0] eq 'group' && $_->[1] != 0 } @requests ], [],
           'only the current process group was inspected';
+        my $ready = q{};
+        sysread( $process->{channel}, $ready, 6 ) == 6 or die "read READY: $!";
+        is [ unpack 'CCN', $ready ], [ 3, 0, 0 ], 'READY reports unavailable descendant custody on this path';
         local $kernel{wait} = supervisor_waits( [ $PROCESS_ID, Errno::ECHILD() ] );
         @requests = ();
         is Test::Mutation::Pool::Posix::finish($process), { status => 7 << 8, requested => $requested },
@@ -309,8 +313,10 @@ subtest 'only a specific fork result can identify the supervisor' => sub {
     posix_channels() or return;
     my $command = sub { die "a simulated supervisor started its command\n" };
     no warnings 'redefine';
-    local *POSIX::setsid = sub { die "a simulated supervisor entered a session\n" };
-    local *POSIX::_exit  = sub { die "unexpected exit from the simulated supervisor\n" };    ## no critic (Variables::ProtectPrivateVars)
+    local *POSIX::setsid                       = sub { die "a simulated supervisor entered a session\n" };
+    local *POSIX::_exit                        = sub { die "unexpected exit from the simulated supervisor\n" };    ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Posix::_ready = sub { return };                                                   ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Posix::_send  = sub { return 1 };                                                 ## no critic (Variables::ProtectPrivateVars)
     for my $pid ( undef, -1, 1, 1.5, 'anything', 4_294_967_295 ) {
         local $kernel{fork} = $pid;
         @requests = ();
