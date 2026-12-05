@@ -119,9 +119,15 @@ def afterLostWake : ReadinessPhase :=
 theorem lostWakeRetriesObservationWithinBound : afterLostWake = .observing := by
   simp [afterLostWake, lostWakeObservationBounded]
 
+private theorem conditionalTarget (condition : Prop) [Decidable condition] (value target : Int) :
+    (if condition then some value else none) = some target ↔ condition ∧ target = value := by
+  by_cases holds : condition <;> simp [holds, eq_comm]
+
 inductive ProcessState where
-  | controller (received : Int)
-  | supervisor (pid session group : Int) (unreaped : Option Int)
+  | driver (received : Int)
+  | custodian (forked pid waited : Int)
+  | sessionSupervisor (pid session : Int)
+  | commandSupervisor (pid group : Int) (unreaped : Option Int)
   | collected (former : Int)
   | leaseObserver (listed : Int)
 
@@ -131,40 +137,39 @@ inductive SignalRequest where
 
 def signalTarget (state : ProcessState) (request : SignalRequest) (limit : Int) : Option Int :=
   match state with
-  | .controller received => callerTarget received
+  | .driver received => driverTarget received
+  | .custodian forked pid waited => custodianTarget forked pid waited limit
+  | .sessionSupervisor _ _ => none
   | .collected former => collectedTarget former
   | .leaseObserver listed => leaseTarget listed
-  | .supervisor pid session group unreaped =>
+  | .commandSupervisor pid group unreaped =>
     match request with
-    | .group => ownGroup pid session group limit
+    | .group => portableGroup pid group limit
     | .command => directCommand unreaped limit
 
 theorem passiveProcessTargets (pid limit : Int) (request : SignalRequest) :
-    signalTarget (.controller pid) request limit = none ∧
+    signalTarget (.driver pid) request limit = none ∧
     signalTarget (.collected pid) request limit = none ∧
-    signalTarget (.leaseObserver pid) request limit = none := by
-  exact ⟨rfl, rfl, rfl⟩
+    signalTarget (.leaseObserver pid) request limit = none ∧
+    signalTarget (.sessionSupervisor pid pid) request limit = none := by
+  exact ⟨rfl, rfl, rfl, rfl⟩
 
-theorem ownedGroupTarget (pid session group limit target : Int) (pending : Option Int) :
-    signalTarget (.supervisor pid session group pending) .group limit = some target ↔
-      child pid limit ∧ session = pid ∧ group = pid ∧ target = -pid := by
-  simp only [signalTarget, ownGroup, groupTarget, child]
-  split
-  · rename_i valid
-    constructor
-    · intro sent
-      exact ⟨⟨valid.1, valid.2.1⟩, valid.2.2.1, valid.2.2.2, (Option.some.inj sent).symm⟩
-    · rintro ⟨_, _, _, rfl⟩
-      rfl
-  · rename_i invalid
-    constructor
-    · intro sent
-      cases sent
-    · rintro ⟨⟨lo, hi⟩, leader, groupLeader, _⟩
-      exact False.elim (invalid ⟨lo, hi, leader, groupLeader⟩)
+theorem exactCustodianTarget (forked pid waited limit target : Int) :
+    signalTarget (.custodian forked pid waited) .command limit = some target ↔
+      (child pid limit ∧ forked = pid ∧ waited = 0) ∧ target = pid := by
+  simp [signalTarget, custodianTarget, child, and_assoc, eq_comm]
 
-theorem unreapedCommandTarget (pid session group limit target : Int) (pending : Option Int) :
-    signalTarget (.supervisor pid session group pending) .command limit = some target ↔
+theorem dedicatedSessionIdentity (pid session limit : Int) :
+    dedicatedSession pid session limit ↔ child pid limit ∧ session = pid := by
+  simp [dedicatedSession, child, and_assoc]
+
+theorem ownedGroupTarget (pid group limit target : Int) (pending : Option Int) :
+    signalTarget (.commandSupervisor pid group pending) .group limit = some target ↔
+      (child pid limit ∧ group = pid) ∧ target = -pid := by
+  simp [signalTarget, portableGroup, groupTarget, child, and_assoc, eq_comm]
+
+theorem unreapedCommandTarget (pid group limit target : Int) (pending : Option Int) :
+    signalTarget (.commandSupervisor pid group pending) .command limit = some target ↔
       pending = some target ∧ child target limit := by
   cases pending with
   | none => simp [signalTarget, directCommand]
@@ -185,10 +190,6 @@ theorem unreapedCommandTarget (pid session group limit target : Int) (pending : 
       · rintro ⟨same, valid⟩
         cases same
         exact False.elim (invalid valid)
-
-private theorem conditionalTarget (condition : Prop) [Decidable condition] (value target : Int) :
-    (if condition then some value else none) = some target ↔ condition ∧ target = value := by
-  by_cases holds : condition <;> simp [holds, eq_comm]
 
 theorem reservedCommandGroup (pid limit reported target : Int) (ok term : Bool) :
     linuxGroup pid limit reported ok term = some target ↔

@@ -75,7 +75,7 @@ sub verify_axioms ( $module, $namespace, @obligations ) {
 rules('Rules');
 checked('Measurement');
 verify_axioms( 'Contracts', 'Measurement',
-    qw(shardPosition sameVerdicts preparedBound twoConfirmations specificProcessTargets falseReadinessRetriesObservation lostWakeRetriesObservationWithinBound passiveProcessTargets ownedGroupTarget unreapedCommandTarget reservedCommandGroup liveCommandFallback confirmedAdoptedChild exhaustedChildWait compactCoverageMembership coverageMergeCommutative coverageMergeAssociative coverageMergeIdempotent compactedRunCountBound)
+    qw(shardPosition sameVerdicts preparedBound twoConfirmations specificProcessTargets falseReadinessRetriesObservation lostWakeRetriesObservationWithinBound passiveProcessTargets exactCustodianTarget dedicatedSessionIdentity ownedGroupTarget unreapedCommandTarget reservedCommandGroup liveCommandFallback confirmedAdoptedChild exhaustedChildWait compactCoverageMembership coverageMergeCommutative coverageMergeAssociative coverageMergeIdempotent compactedRunCountBound)
 );
 capture_rules('BoundedProcessCaptureRules');
 checked('BoundedProcessCapture');
@@ -137,9 +137,7 @@ for my $case (
     [ BlockingReadinessRead                 => 'falseReadinessRetriesObservation' ],
     [ UnboundedLostWakeObservation          => 'lostWakeRetriesObservationWithinBound' ],
     [ PrecedingUnboundedLostWakeObservation => 'lostWakeRetriesObservationWithinBound' ],
-    [ CallerPid                             => 'passiveProcessTargets' ],
-    [ CollectedPid                          => 'passiveProcessTargets' ],
-    [ ForeignSession                        => 'ownedGroupTarget' ],
+    [ ForeignSession                        => 'dedicatedSessionIdentity' ],
     [ ForeignGroup                          => 'ownedGroupTarget' ],
     [ DifferentChild                        => 'reservedCommandGroup' ],
     [ FailedChildWait                       => 'confirmedAdoptedChild' ],

@@ -47,20 +47,30 @@ example : afterLostWake = .observing :=
   lostWakeRetriesObservationWithinBound
 
 example (pid limit : Int) (request : SignalRequest) :
-    signalTarget (.controller pid) request limit = none ∧
+    signalTarget (.driver pid) request limit = none ∧
     signalTarget (.collected pid) request limit = none ∧
-    signalTarget (.leaseObserver pid) request limit = none :=
+    signalTarget (.leaseObserver pid) request limit = none ∧
+    signalTarget (.sessionSupervisor pid pid) request limit = none :=
   passiveProcessTargets pid limit request
 
-example (pid session group limit target : Int) (pending : Option Int) :
-    signalTarget (.supervisor pid session group pending) .group limit = some target ↔
-      child pid limit ∧ session = pid ∧ group = pid ∧ target = -pid :=
-  ownedGroupTarget pid session group limit target pending
+example (forked pid waited limit target : Int) :
+    signalTarget (.custodian forked pid waited) .command limit = some target ↔
+      (child pid limit ∧ forked = pid ∧ waited = 0) ∧ target = pid :=
+  exactCustodianTarget forked pid waited limit target
 
-example (pid session group limit target : Int) (pending : Option Int) :
-    signalTarget (.supervisor pid session group pending) .command limit = some target ↔
+example (pid session limit : Int) :
+    dedicatedSession pid session limit ↔ child pid limit ∧ session = pid :=
+  dedicatedSessionIdentity pid session limit
+
+example (pid group limit target : Int) (pending : Option Int) :
+    signalTarget (.commandSupervisor pid group pending) .group limit = some target ↔
+      (child pid limit ∧ group = pid) ∧ target = -pid :=
+  ownedGroupTarget pid group limit target pending
+
+example (pid group limit target : Int) (pending : Option Int) :
+    signalTarget (.commandSupervisor pid group pending) .command limit = some target ↔
       pending = some target ∧ child target limit :=
-  unreapedCommandTarget pid session group limit target pending
+  unreapedCommandTarget pid group limit target pending
 
 example (pid limit reported target : Int) (ok term : Bool) :
     linuxGroup pid limit reported ok term = some target ↔
@@ -89,6 +99,8 @@ example (error noChild : Int) (nonzero : noChild ≠ 0) (listing : List Int) :
 #print axioms Measurement.falseReadinessRetriesObservation
 #print axioms Measurement.lostWakeRetriesObservationWithinBound
 #print axioms Measurement.passiveProcessTargets
+#print axioms Measurement.exactCustodianTarget
+#print axioms Measurement.dedicatedSessionIdentity
 #print axioms Measurement.ownedGroupTarget
 #print axioms Measurement.unreapedCommandTarget
 #print axioms Measurement.reservedCommandGroup
