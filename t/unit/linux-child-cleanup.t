@@ -16,11 +16,15 @@ sub Local::CleanupClock::now ($self) {
 
 my $pid    = 42;
 my $reaped = 0;
+our $kill_request;    ## no critic (Variables::ProhibitPackageVars)
 
 BEGIN {
     die "load the supervisor after installing the process doubles\n" if exists $INC{'Test/Mutation/Pool/Posix.pm'};
     no warnings 'once';
-    *CORE::GLOBAL::kill    = sub { die "the exited fixture does not need a signal\n" };
+    *CORE::GLOBAL::kill = sub {
+        return $kill_request->(@_) if $kill_request;
+        die "the exited fixture does not need a signal\n";
+    };
     *CORE::GLOBAL::waitpid = sub ( $candidate, $flags ) {
         die "unexpected child wait\n" if $reaped || $candidate != $pid || $flags != POSIX::WNOHANG();
         $reaped = 1;
@@ -63,12 +67,30 @@ subtest 'an adopted child remains under exact wait custody' => sub {
       'ECHILD cannot confirm custody of a listed child';
 };
 
+subtest 'an adopted child signal failure preserves the operating system reason' => sub {
+    my @children = ( 1, 0 );
+    my @signals;
+    no warnings qw(once redefine);
+    local *Test::Mutation::Pool::Linux::has_children = sub { return shift @children };            ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Linux::children     = sub { return [$pid] };                     ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Posix::_wait        = sub { return ( 0, 0 ) };                   ## no critic (Variables::ProtectPrivateVars)
+    local $kill_request                              = sub (@request) {
+        push @signals, \@request;
+        $! = Errno::EPERM();                                                                      ## no critic (Variables::RequireLocalizedPunctuationVars)
+        return 0;
+    };
+
+    is dies { Test::Mutation::Pool::Posix->can('_reap_adopted')->() }, object { call id => 'process-wait-failed' },
+      'a denied signal cannot be reported as completed cleanup';
+    is \@signals, [ [ 'KILL', $pid ] ], 'the signal addressed the listed child exactly once';
+};
+
 subtest 'adopted child cleanup has one monotonic retry budget' => sub {
     my $clock  = Local::CleanupClock->new( 0, 0.5, 1 );
     my $sleeps = 0;
     no warnings qw(once redefine);
-    local *Test::Mutation::Pool::Linux::has_children = sub { return 1 };                          ## no critic (Variables::ProtectPrivateVars)
-    local *Test::Mutation::Pool::Linux::children     = sub { return [] };                         ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Linux::has_children = sub { return 1 };     ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Linux::children     = sub { return [] };    ## no critic (Variables::ProtectPrivateVars)
 
     is dies {
         Test::Mutation::Pool::Posix->can('_reap_adopted')->( $clock, sub { $sleeps++; return } )
