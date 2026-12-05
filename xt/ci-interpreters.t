@@ -35,8 +35,28 @@ my @native = grep {
     Test::Mutation::Source::read_bytes($_) =~ /Capability::(?:need|has)\(\s*(?:'windows-native'|"windows-native")/
 } Library::tests('t')->@*;
 Gate::checked( 'native Windows tests', scalar @native, at_least => 1 );
-for my $test ( @native,
-    qw(t/unit/bounded-windows-process-policy.t t/unit/bounded-command-capture.t t/shim/harness.t t/shim/load-state.t) )
+my @maintained = qw(
+  t/unit/bounded-windows-process-policy.t
+  t/unit/bounded-command-capture.t
+  t/unit/windows-events.t
+  t/unit/build.t
+  t/unit/publication-capability.t
+  t/unit/publication-transaction.t
+  t/unit/publication-diagnostics.t
+  t/unit/publication-lock-outcomes.t
+  t/unit/previous-report-lock.t
+  t/unit/merge-report-lock.t
+  t/unit/windows-publication.t
+  t/unit/compiler-input-roots.t
+  t/shim/compiler-absolute-paths.t
+  t/shim/compiler-inputs.t
+  t/shim/harness.t
+  t/shim/load-state.t
+);
+for my $test (@maintained) {
+    ok -f $test, "the maintained Windows test exists: $test";
+}
+for my $test ( @native, @maintained )
 {
     like $smoke, qr/\Q$test\E/, "the Windows smoke includes $test";
 }
