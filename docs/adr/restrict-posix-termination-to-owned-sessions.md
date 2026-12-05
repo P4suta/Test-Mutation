@@ -33,8 +33,8 @@ External reaping fails closed with `ECHILD`.
 
 ## Confirmation
 
-Confirm with [driver read](../../t/unit/posix-custodian-read-errors.t), [session read](../../t/unit/posix-session-read-errors.t), [terminal](../../t/unit/posix-terminal.t), and [cleanup](../../t/unit/linux-child-cleanup.t) tests.
-Bind the proof to `finish`, `_reap_supervisor`, `_guard_session`, `_guard_terminal_release`, `_stop_session_supervisor`, `_reap_adopted`, and `_advance_lifecycle`.
+Confirm with [driver read](../../t/unit/posix-custodian-read-errors.t), [session read](../../t/unit/posix-session-read-errors.t), [terminal](../../t/unit/posix-terminal.t), and [cleanup](../../t/unit/linux-child-cleanup.t).
+Bind the proof to `finish`, `_reap_supervisor`, `_reap_supervisor_after_read_error`, `_guard_session`, `_guard_terminal_release`, `_stop_session_supervisor`, `_reap_adopted`, and `_advance_lifecycle`.
 Prove `DriverSignal = empty` and `CustodianSignal(pid)` only for an unreaped direct child.
 Counterexamples cover PID reuse, large snapshots, state reuse, terminal exceptions, late requests, stalled handoff, reap spin, and lost `errno`.
 Revisit when process handles become available.
