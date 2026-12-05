@@ -283,7 +283,7 @@ subtest 'the source check follows the supervisor and its direct child' => sub {
 
 subtest 'the READY session protocol has one deadline and a total terminal result' => sub {
     for my $rule (
-        qw(custodianOwnsStartDeadline sessionEofHasTypedFailure sessionFailurePublishPrecedesExit failedStartHasTypedFailure)
+        qw(custodianOwnsStartDeadline expiredStartChecksQueue sessionEofHasTypedFailure sessionFailurePublishPrecedesExit sessionFailureRejectsLostReap sessionFailureRejectsFailedReply failedStartHasTypedFailure)
       )
     {
         like $rules, qr/def \Q$rule\E : Bool := true/, "$rule is bound to the production protocol";
@@ -297,6 +297,11 @@ subtest 'the READY session protocol has one deadline and a total terminal result
             'custodianOwnsStartDeadline'
         ],
         [
+            'DroppedExpiredStartQueueCheck',      '_message_before',
+            '$ready = [ $select->can_read(0) ];', '$ready = [];',
+            'expiredStartChecksQueue'
+        ],
+        [
             'DroppedSessionEofReply',                                  '_guard_running',
             'return _guard_unreported_session_exit( $driver, $pid );', 'return 0;',
             'sessionEofHasTypedFailure'
@@ -305,6 +310,18 @@ subtest 'the READY session protocol has one deadline and a total terminal result
             'DroppedSessionFailureRelease',         '_guard_report_session_failure',
             'return _guard_release( $driver, 0 );', 'return 0;',
             'sessionFailurePublishPrecedesExit'
+        ],
+        [
+            'CleanExitAfterLostSessionReap',                   '_guard_report_session_failure',
+            q{return 127 unless $reaped->{kind} eq 'reaped';}, q{return unless $reaped->{kind} eq 'reaped';},
+            'sessionFailureRejectsLostReap'
+        ],
+        [
+            'CleanExitAfterFailedSessionReply',
+            '_guard_report_session_failure',
+            q{return 127 unless _reply( $driver, 2, 0, Errno::EIO() );},
+            q{return unless _reply( $driver, 2, 0, Errno::EIO() );},
+            'sessionFailureRejectsFailedReply'
         ],
         [
             'DroppedStartFailureReply',
