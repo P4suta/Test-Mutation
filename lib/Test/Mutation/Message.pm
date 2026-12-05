@@ -326,6 +326,14 @@ my @ROWS = (
         'cannot close {path}: {reason}', 'A file reports an error when it closes, so its content may be incomplete.'
     ],
     [
+        'report-lock-mismatch',            'environment',
+        'report lock does not own {path}', 'A report transaction can replace files only in its locked directory.'
+    ],
+    [
+        'report-lock-released',          'environment',
+        'report lock is no longer held', 'A report transaction needs its directory lock until publication finishes.'
+    ],
+    [
         'file-unrenamable',               'environment',
         'cannot rename {path}: {reason}', 'A file that the tool wrote cannot take its final name.'
     ],

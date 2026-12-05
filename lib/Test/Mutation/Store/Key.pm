@@ -213,7 +213,7 @@ sub _directory_files ( $directory, $relative, $reports, $skip ) {
         my $attempt = Test::Mutation::Report::Publication::directory_lock( $directory, LOCK_SH, $directory );
         die $attempt->{error}                           if $attempt->{outcome} eq 'Failed';    ## no critic (ErrorHandling::RequireCarping)
         die "blocking report directory lock was busy\n" if $attempt->{outcome} eq 'Busy';
-        $lock = $attempt->{handle};
+        $lock = $attempt->{lock};
     }
     opendir my $dir, $directory
       or Test::Mutation::Error::raise( 'directory-unopenable', path => $directory, reason => "$!" );
@@ -230,7 +230,7 @@ sub _directory_files ( $directory, $relative, $reports, $skip ) {
             $observed{$name} = _report_file( "$directory/$name", $name, $expected, $reports->{outputs_only} );
         }
     }
-    close $lock or Test::Mutation::Error::raise( 'file-unclosable', path => $directory, reason => "$!" );
+    Test::Mutation::Report::Publication::release_lock( $lock, $directory );
     return ( \@names, \%observed );
 }
 

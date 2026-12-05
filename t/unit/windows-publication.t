@@ -45,6 +45,8 @@ subtest 'a directory lock holds the directory and its object until close' => sub
     is \@locks, [ ( [ 'Global\\Test-Mutation-Report-0f80', LOCK_EX ] ) x 2 ],
       'the same volume and file identity is retried after contention';
     is \@waits, [0.01], 'a blocking request waits before retrying';
+    is Test::Mutation::Report::Windows::directory_identity($writer), $id,
+      'the live handle exposes the native directory identity';
     ok $adapter->CLONE_SKIP, 'the creating interpreter owns the handles';
     is \@closes, [], 'both handles remain open';
     $close_error = 19;
@@ -84,6 +86,16 @@ subtest 'directory errors retain the operation and release each acquired handle'
     is [ \@closes, \@waits, $locks[-1] ], [ [12], [], [ 'Global\\Test-Mutation-Report-0f80', 0 ] ],
       'a nonblocking read releases the directory without waiting';
     isa_ok dies { Test::Mutation::Report::Windows::directory_lock( [], LOCK_SH, 'shown' ) }, ['Error::TypeTiny'];
+};
+
+subtest 'path identity uses a separate short-lived directory handle' => sub {
+    @opens  = ();
+    @closes = ();
+    is Test::Mutation::Report::Windows::path_identity( 'base', 'shown' ), $id,
+      'the path resolves to its native directory identity';
+    is [ \@opens, \@closes ],
+      [ [ [ Encode::encode( 'UTF-16LE', "base\0" ), 0, 3, [], 3, 0x02000000, [] ] ], [12] ],
+      'the identity probe closes its own directory handle';
 };
 
 subtest 'a pending interruption releases a waiting directory' => sub {

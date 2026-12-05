@@ -70,7 +70,7 @@ subtest 'a concurrent publication presents one version of the record and report'
                 if ( $attempt->{outcome} eq 'Acquired' ) {
                     $publish->('replacement');
                     $updated = 1;
-                    close $attempt->{handle} or die "close report directory: $!";
+                    Test::Mutation::Report::Publication::release_lock( $attempt->{lock}, $directory );
                 }
             }
             return $file->($observed);

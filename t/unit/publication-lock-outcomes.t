@@ -10,19 +10,19 @@ sub outcome ($attempt) {
     return ref $attempt eq 'HASH' ? $attempt->{outcome} : 'Untyped';
 }
 
-sub handle ($attempt) {
-    return ref $attempt eq 'HASH' ? $attempt->{handle} : $attempt;
+sub lock ($attempt) {
+    return ref $attempt eq 'HASH' ? $attempt->{lock} : $attempt;
 }
 
 my $reader = Test::Mutation::Report::Publication::directory_lock( $directory, LOCK_SH, $directory );
 is outcome($reader), 'Acquired', 'a held lock has an acquired outcome';
-ok handle($reader), 'the acquired outcome owns its handle';
+isa_ok lock($reader), ['Test::Mutation::Report::Publication::Lock'], 'the acquired outcome owns a capability';
 
 my $busy = Test::Mutation::Report::Publication::directory_lock( $directory, LOCK_EX | LOCK_NB, $directory );
 is outcome($busy),         'Busy',      'a nonblocking conflict has a busy outcome';
 is [ sort keys %{$busy} ], ['outcome'], 'a busy outcome owns no handle or error';
 
-close handle($reader) or die "close report directory: $!";
+Test::Mutation::Report::Publication::release_lock( lock($reader), $directory );
 
 my ( $failed, $escaped );
 eval {

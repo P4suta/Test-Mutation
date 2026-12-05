@@ -17,9 +17,13 @@ write_file( "$directory/mutation.json", Test::Mutation::Report::Json::render( $r
 my $lock = File::Temp->new();
 my @request;
 no warnings 'redefine';
+local *Test::Mutation::Report::Publication::release_lock = sub ( $held, $display ) {
+    close $held or Test::Mutation::Error::raise( 'file-unclosable', path => $display, reason => "$!" );
+    return 1;
+};
 local *Test::Mutation::Report::Publication::directory_lock = sub (@arguments) {
     @request = @arguments;
-    return { outcome => 'Acquired', handle => $lock };
+    return { outcome => 'Acquired', lock => $lock };
 };
 
 my $status =
@@ -43,7 +47,7 @@ is fileno($lock), undef,                               'the reader explicitly re
 
 tie *failed_lock, 'Local::FailingReportLock';
 local *Test::Mutation::Report::Publication::directory_lock =
-  sub (@) { return { outcome => 'Acquired', handle => \*failed_lock } };
+  sub (@) { return { outcome => 'Acquired', lock => \*failed_lock } };
 like dies {
     Test::Mutation::CLI->can('_previous_report')->( $directory, sub ($prior) { return $prior->entries->[0]{status} } );
 }, qr/cannot close \Q$directory\E:/, 'a failed reader lock release reaches the command';

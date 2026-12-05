@@ -44,10 +44,14 @@ sub directory_lock ( $directory, $mode, $display ) {
         Win32API::File::OPEN_EXISTING(),
         Win32API::File::FILE_FLAG_BACKUP_SEMANTICS(), []
     ) or Test::Mutation::Error::raise( 'directory-unopenable', path => $display, reason => "$^E" );
+    my $id = _directory_id($handle);
+    if ( !defined $id ) {
+        my $reason = "$^E";
+        Win32API::File::CloseHandle($handle);
+        Test::Mutation::Error::raise( 'directory-unopenable', path => $display, reason => $reason );
+    }
     my $lock = Symbol::gensym();
-    my $held = tie *{$lock}, __PACKAGE__, $handle;
-    my $id   = _directory_id($handle);
-    Test::Mutation::Error::raise( 'directory-unopenable', path => $display, reason => "$^E" ) unless defined $id;
+    my $held = tie *{$lock}, __PACKAGE__, $handle, $id;
     my $name = 'Global\\Test-Mutation-Report-' . unpack 'H*', $id;
     my $token;
 
@@ -63,14 +67,40 @@ sub directory_lock ( $directory, $mode, $display ) {
         Test::Mutation::Signals::check();
         Time::HiRes::sleep(0.01);
     }
-    push @$held, $token;
+    push @{ $held->{handles} }, $token;
     return $lock;
 }
 
-signature_for TIEHANDLE => ( positional => [ ClassName, Int ], returns => InstanceOf [__PACKAGE__] );
+signature_for directory_identity => ( positional => [GlobRef], returns => Str );
 
-sub TIEHANDLE ( $class, $directory ) {
-    return bless [$directory], $class;
+sub directory_identity ($lock) {
+    return tied(*$lock)->{identity};
+}
+
+signature_for path_identity => ( positional => [ Str, Str ], returns => Str );
+
+sub path_identity ( $directory, $display ) {
+    _native();
+    my $handle = Win32API::File::CreateFileW(
+        Test::Mutation::Windows::Path::wide($directory),
+        0, Win32API::File::FILE_SHARE_READ() | Win32API::File::FILE_SHARE_WRITE(),
+        [],
+        Win32API::File::OPEN_EXISTING(),
+        Win32API::File::FILE_FLAG_BACKUP_SEMANTICS(), []
+    ) or Test::Mutation::Error::raise( 'directory-unopenable', path => $display, reason => "$^E" );
+    my $identity = _directory_id($handle);
+    my $reason   = "$^E";
+    my $closed   = Win32API::File::CloseHandle($handle);
+    Test::Mutation::Error::raise( 'directory-unopenable', path => $display, reason => $reason )
+      unless defined $identity;
+    Test::Mutation::Error::raise( 'file-unclosable', path => $display, reason => "$^E" ) unless $closed;
+    return $identity;
+}
+
+signature_for TIEHANDLE => ( positional => [ ClassName, Int, Str ], returns => InstanceOf [__PACKAGE__] );
+
+sub TIEHANDLE ( $class, $directory, $identity ) {
+    return bless { handles => [$directory], identity => $identity }, $class;
 }
 
 signature_for CLONE_SKIP => ( positional => [ClassName], returns => Bool );
@@ -83,7 +113,7 @@ signature_for CLOSE => ( method => InstanceOf [__PACKAGE__], positional => [], r
 
 sub CLOSE ($self) {
     my $success = 1;
-    for my $handle ( reverse splice @$self ) {
+    for my $handle ( reverse splice @{ $self->{handles} } ) {
         Win32API::File::CloseHandle($handle) or $success = 0;
     }
     return $success;
@@ -116,6 +146,14 @@ A new record needs an unused name and an existing record must have exactly one h
 
 Opens a lock on the volume and file ID of a report directory.
 The returned handle holds the directory and its shared or exclusive kernel object until close.
+
+=head2 directory_identity
+
+Returns the volume and file identity held by a live directory lock.
+
+=head2 path_identity
+
+Returns the current volume and file identity of a directory path.
 
 =head2 TIEHANDLE
 

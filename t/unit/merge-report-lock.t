@@ -18,9 +18,13 @@ write_file( $path, Test::Mutation::Report::Json::render( $result, high => 80, lo
 my $lock = File::Temp->new();
 my @request;
 no warnings 'redefine';
+local *Test::Mutation::Report::Publication::release_lock = sub ( $held, $display ) {
+    close $held or Test::Mutation::Error::raise( 'file-unclosable', path => $display, reason => "$!" );
+    return 1;
+};
 local *Test::Mutation::Report::Publication::directory_lock = sub (@arguments) {
     @request = @arguments;
-    return { outcome => 'Acquired', mode => 'Shared', handle => $lock };
+    return { outcome => 'Acquired', lock => $lock };
 };
 
 my $read = Test::Mutation::CLI->can('_read_report')->( $path, $directory );
@@ -47,7 +51,7 @@ our $lock_released = 0;    ## no critic (Variables::ProhibitPackageVars)
 write_file( $path, "not a report\n" );
 tie *observed_lock, 'Local::ObservedReportLock', 0;
 local *Test::Mutation::Report::Publication::directory_lock =
-  sub (@) { return { outcome => 'Acquired', mode => 'Shared', handle => \*observed_lock } };
+  sub (@) { return { outcome => 'Acquired', lock => \*observed_lock } };
 like dies { Test::Mutation::CLI->can('_read_report')->( $path, $directory ) },
   qr/\Q$path\E: the text is no JSON document/,
   'a malformed report remains the primary read failure';
@@ -57,7 +61,7 @@ $lock_released = 0;
 write_file( $path, Test::Mutation::Report::Json::render( $result, high => 80, low => 60 ) );
 tie *failed_lock, 'Local::ObservedReportLock', 1;
 local *Test::Mutation::Report::Publication::directory_lock =
-  sub (@) { return { outcome => 'Acquired', mode => 'Shared', handle => \*failed_lock } };
+  sub (@) { return { outcome => 'Acquired', lock => \*failed_lock } };
 like dies { Test::Mutation::CLI->can('_read_report')->( $path, $directory ) }, qr/cannot close \Q$directory\E:/,
   'a failed merge-reader lock release reaches the command';
 is $lock_released, 1, 'the failed close was attempted';

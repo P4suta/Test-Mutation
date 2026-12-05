@@ -115,8 +115,8 @@ sub lock ($mode) {
 
 sub transaction ( $mode = LOCK_EX ) {
     my $locked  = lock($mode);
-    my $outcome = Test::Mutation::Report::Publication::publish( $locked, staged() );
-    close $locked->{handle} or die "close report directory: $!";
+    my $outcome = Test::Mutation::Report::Publication::publish( capability($locked), staged() );
+    release_lock($locked);
     return ( $locked, $outcome );
 }
 
@@ -128,22 +128,18 @@ sub staged_in ($target_directory) {
 }
 
 sub capability ($locked) {
-    return $locked->{lock} || $locked;
+    return $locked->{lock};
 }
 
 sub release_lock ($locked) {
-    my $release = Test::Mutation::Report::Publication->can('release_lock');
-    if ($release) {
-        return $release->( capability($locked), $directory );
-    }
-    close $locked->{handle} or die "close report directory: $!";
-    return 1;
+    return Test::Mutation::Report::Publication::release_lock( capability($locked), $directory );
 }
 
 subtest 'an exclusive lock owns a committed publication outcome' => sub {
     seed();
     my ( $locked, $outcome ) = transaction();
-    is $locked->{mode}, 'Exclusive', 'the publication receives exclusive lock evidence';
+    isa_ok $locked->{lock}, ['Test::Mutation::Report::Publication::Lock'],
+      'the publication receives opaque exclusive lock evidence';
     is $outcome, { outcome => 'Committed' }, 'a complete transaction reports its committed state';
 };
 
@@ -173,9 +169,9 @@ subtest 'a released capability cannot authorize publication' => sub {
 subtest 'a shared lock cannot authorize publication' => sub {
     my $before = seed();
     my $locked = lock(LOCK_SH);
-    isa_ok dies { Test::Mutation::Report::Publication::publish( $locked, staged() ) }, ['Error::TypeTiny'],
+    isa_ok dies { Test::Mutation::Report::Publication::publish( capability($locked), staged() ) }, ['Error::TypeTiny'],
       'the publication API rejects shared lock evidence';
-    close $locked->{handle} or die "close report directory: $!";
+    release_lock($locked);
     is stable(), $before, 'rejected lock evidence changes no public path';
 };
 
@@ -235,7 +231,8 @@ subtest 'the CLI releases the lock before reporting the primary failure' => sub 
     local $lock_released = 0;
     no warnings 'redefine';
     local *Test::Mutation::Report::Publication::directory_lock =
-      sub (@) { return { outcome => 'Acquired', mode => 'Exclusive', handle => \*transaction_lock } };
+      sub (@) { return { outcome => 'Acquired', lock => \*transaction_lock } };
+    local *Test::Mutation::Report::Publication::release_lock = sub ( $lock, @ ) { return close $lock };
     local *Test::Mutation::Report::Publication::publish =
       sub (@) { return { outcome => 'Indeterminate', primary => $primary, rollback => $rollback } };
     like dies { publish() }, qr/cannot rename primary/, 'the command reports the primary transaction failure';

@@ -12,7 +12,11 @@ use BoundedWorkerProtocol qw(await_worker_start bounded_workers_available run_bo
 sub take ( $path, $mode ) {
     my $attempt = Test::Mutation::Report::Publication::directory_lock( $path, $mode | LOCK_NB, $path );
     die $attempt->{error} if $attempt->{outcome} eq 'Failed';
-    return $attempt->{outcome} eq 'Acquired' ? $attempt->{handle} : undef;
+    return $attempt->{outcome} eq 'Acquired' ? $attempt->{lock} : undef;
+}
+
+sub release ( $lock, $path ) {
+    return Test::Mutation::Report::Publication::release_lock( $lock, $path );
 }
 
 if ( @ARGV && $ARGV[0] eq 'writer' ) {
@@ -31,9 +35,9 @@ my $alias  = take( "$directory/.", LOCK_SH );
 ok $reader && $alias, 'readers share the same directory through different paths';
 ok !take( $directory, LOCK_EX ), 'a writer waits for the readers';
 ok take( $other,      LOCK_EX ), 'a second directory can publish independently';
-close $reader or die "close the first reader: $!";
+release( $reader, $directory );
 ok !take( $directory, LOCK_EX ), 'the last reader still excludes writers';
-close $alias or die "close the second reader: $!";
+release( $alias, $directory );
 
 like dies {
     my $writer = take( $directory, LOCK_EX ) or die "no writer";
@@ -78,11 +82,10 @@ subtest 'a second Perl interpreter retains no Windows report handle' => sub {
     require threads;
     require Scalar::Util;
     my $writer = take( $directory, LOCK_EX );
-    my $guard  = tied *{$writer};
-    my $copy   = threads->create( sub { return Scalar::Util::blessed($guard) } )->join;
+    my $copy   = threads->create( sub { return Scalar::Util::blessed($writer) } )->join;
     is $copy, undef, 'a second interpreter cannot close handles from the first';
-    ok !take( $directory, LOCK_SH ), 'the writer still holds its lock after the other interpreter exits';
-    ok close($writer),               'the creating interpreter owns both handles until it closes them';
+    ok !take( $directory, LOCK_SH ),   'the writer still holds its lock after the other interpreter exits';
+    ok release( $writer, $directory ), 'the creating interpreter owns both handles until it releases them';
 };
 
 done_testing;

@@ -3,23 +3,25 @@ use v5.36;
 use Digest::SHA     ();
 use Fcntl           qw(LOCK_EX LOCK_NB O_CREAT O_EXCL O_NOFOLLOW O_NONBLOCK O_RDONLY O_RDWR SEEK_SET S_ISREG);
 use File::Temp      ();
-use Types::Standard qw(ArrayRef Defined Dict Enum GlobRef HashRef InstanceOf Int Maybe Optional Str StrMatch Undef);
+use Types::Standard qw(ArrayRef Bool Defined Dict Enum HashRef InstanceOf Int Maybe Optional Str StrMatch Undef);
 use Type::Params    qw(signature_for);
 use Test::Mutation::Error;
+use Test::Mutation::Report::Publication::Lock;
 use Test::Mutation::Tree;
 use Test::Mutation::Try;
 
 our $VERSION = '0.001';
 
-my $NAME      = '.test-mutation-outputs';
-my @FILES     = qw(mutation.json mutation.html);
-my $HEX       = qr/[0-9a-f]{64}/;
-my $DIGEST    = StrMatch [qr/\A$HEX\z/];
-my $RECORD    = Dict [ map { ( $_ => Optional [$DIGEST] ) } @FILES ];
-my $MAX_BYTES = 256;
-my $ERROR     = InstanceOf ['Test::Mutation::Error'];
-my $ACQUIRED  = Dict [ outcome => Enum ['Acquired'], mode => Enum [qw(Exclusive Shared)], handle => GlobRef ];
-my $EXCLUSIVE = Dict [ outcome => Enum ['Acquired'], mode => Enum ['Exclusive'], handle => GlobRef ];
+my $NAME       = '.test-mutation-outputs';
+my @FILES      = qw(mutation.json mutation.html);
+my $HEX        = qr/[0-9a-f]{64}/;
+my $DIGEST     = StrMatch [qr/\A$HEX\z/];
+my $RECORD     = Dict [ map { ( $_ => Optional [$DIGEST] ) } @FILES ];
+my $MAX_BYTES  = 256;
+my $ERROR      = InstanceOf ['Test::Mutation::Error'];
+my $CAPABILITY = InstanceOf ['Test::Mutation::Report::Publication::Lock'];
+my $EXCLUSIVE  = $CAPABILITY->where( sub ($lock) { return $lock->_exclusive } );
+my $ACQUIRED   = Dict [ outcome => Enum ['Acquired'], lock => $CAPABILITY ];
 my $LOCK =
   $ACQUIRED | Dict [ outcome => Enum ['Busy'] ] | Dict [ outcome => Enum ['Failed'], error => $ERROR ];
 my $STAGED = Dict [ path => Str, name => Str, file => InstanceOf ['File::Temp'] ];
@@ -46,22 +48,60 @@ sub directory_lock ( $directory, $mode, $display ) {
     return { outcome => 'Busy' } if ref $attempt->{value} eq ref $BUSY;
     return {
         outcome => 'Acquired',
-        mode    => $mode & LOCK_EX ? 'Exclusive' : 'Shared',
-        handle  => $attempt->{value}
+        lock    => Test::Mutation::Report::Publication::Lock->new(
+            $attempt->{value}{handle},
+            $attempt->{value}{identity},
+            $mode & LOCK_EX ? 1 : 0
+        )
     };
 }
 
 sub _directory_handle ( $directory, $mode, $display ) {
     if ( $^O eq 'MSWin32' ) {
         require Test::Mutation::Report::Windows;
-        return Test::Mutation::Report::Windows::directory_lock( $directory, $mode, $display );
+        my $handle = Test::Mutation::Report::Windows::directory_lock( $directory, $mode, $display );
+        return unless defined $handle;
+        return { handle => $handle, identity => Test::Mutation::Report::Windows::directory_identity($handle) };
     }
     sysopen my $handle, $directory, O_RDONLY
       or Test::Mutation::Error::raise( 'directory-unopenable', path => $display, reason => "$!" );
-    return $handle if flock $handle, $mode;
+    if ( flock $handle, $mode ) {
+        my @identity = stat $handle;
+        Test::Mutation::Error::raise( 'directory-unopenable', path => $display, reason => "$!" ) unless @identity;
+        return { handle => $handle, identity => join( q{:}, @identity[ 0, 1 ] ) };
+    }
     return if $mode & LOCK_NB && ( $!{EWOULDBLOCK} || $!{EAGAIN} );
     return Test::Mutation::Error::raise( 'file-unwritable', path => $display, reason => "$!" ) if $mode & LOCK_EX;
     return Test::Mutation::Error::raise( 'file-unreadable', path => $display, reason => "$!" );
+}
+
+signature_for release_lock => ( positional => [ $CAPABILITY, Str ], returns => Bool );
+
+sub release_lock ( $lock, $display ) {
+    my $released = $lock->_release;
+    Test::Mutation::Error::raise( 'file-unclosable', path => $display, reason => "$!" ) unless $released;
+    return 1;
+}
+
+sub _directory_identity ( $directory, $display ) {
+    if ( $^O eq 'MSWin32' ) {
+        require Test::Mutation::Report::Windows;
+        return Test::Mutation::Report::Windows::path_identity( $directory, $display );
+    }
+    my @identity = stat $directory;
+    Test::Mutation::Error::raise( 'directory-unopenable', path => $display, reason => "$!" ) unless @identity;
+    return join q{:}, @identity[ 0, 1 ];
+}
+
+sub _authorize ( $lock, $entries ) {
+    Test::Mutation::Error::raise('report-lock-released') unless $lock->_active;
+    for my $entry (@$entries) {
+        my $parent   = Test::Mutation::Tree::parent( $entry->{path} );
+        my $identity = _directory_identity( $parent, $entry->{name} );
+        Test::Mutation::Error::raise( 'report-lock-mismatch', path => $entry->{name} )
+          unless $identity eq $lock->_identity;
+    }
+    return 1;
 }
 
 sub _rename ( $source, $target, $name ) {
@@ -138,7 +178,13 @@ sub publish ( $lock, $outputs ) {
           };
     }
     my @backups;
-    my $prepared = Test::Mutation::Try::attempt( sub { return _prepare( \@entries, \@backups ) }, 'interruption' );
+    my $prepared = Test::Mutation::Try::attempt(
+        sub {
+            _authorize( $lock, \@entries );
+            return _prepare( \@entries, \@backups );
+        },
+        'interruption'
+    );
     if ( exists $prepared->{error} ) {
         return { outcome => 'Unchanged', primary => $prepared->{error} };
     }

@@ -123,8 +123,14 @@ is [ $status, $errors =~ s/: [^:\n]+\n\z//r ], [ 5, 'mutation: cannot close whol
   'a report file that does not close after the write fails the command';
 
 {
-    my ( $exit, $diagnostic, $output ) = failing_in( qr/::CLI::_release_report_lock\z/,
-        sub { command( 'merge', @reports, '--format', 'json', '--report-dir', 'whole' ) } );
+    my $release = \&Test::Mutation::Report::Publication::release_lock;
+    no warnings 'redefine';
+    local *Test::Mutation::Report::Publication::release_lock = sub ( $lock, $display ) {
+        Test::Mutation::Error::raise( 'file-unclosable', path => $display, reason => 'injected failure' )
+          if $display eq 'whole';
+        return $release->( $lock, $display );
+    };
+    my ( $exit, $diagnostic, $output ) = command( 'merge', @reports, '--format', 'json', '--report-dir', 'whole' );
     is [ $exit, $diagnostic =~ s/: [^:\n]+\n\z//r, $output ], [ 5, 'mutation: cannot close whole', q{} ],
       'the command reports a failed release of the report lock before announcing the files';
 }

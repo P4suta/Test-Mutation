@@ -408,8 +408,7 @@ sub _report ( $result, $config, $world, $listener = sub { return } ) {
 }
 
 sub _release_report_lock ( $lock, $directory ) {
-    close $lock or Test::Mutation::Error::raise( 'file-unclosable', path => $directory, reason => "$!" );
-    return 1;
+    return Test::Mutation::Report::Publication::release_lock( $lock, $directory );
 }
 
 sub _publication_failure ($published) {
@@ -427,7 +426,7 @@ sub _file_reports ( $result, $config, $formats ) {
     my $attempt = Test::Mutation::Report::Publication::directory_lock( $target, LOCK_EX, $directory );
     die $attempt->{error}                           if $attempt->{outcome} eq 'Failed';    ## no critic (ErrorHandling::RequireCarping)
     die "blocking report directory lock was busy\n" if $attempt->{outcome} eq 'Busy';
-    my $lock = $attempt->{handle};
+    my $lock = $attempt->{lock};
     my %output;
 
     for my $format (@$formats) {
@@ -455,7 +454,7 @@ sub _file_reports ( $result, $config, $formats ) {
     my %digests = map { $FILE_REPORT{$_} => $output{$_}{digest}->hexdigest } @$formats;
     my $receipt = Test::Mutation::Report::Publication::stage_receipt( $config->root, $target, \%digests );
     push @staged, $receipt if $receipt;
-    my $published = Test::Mutation::Report::Publication::publish( $attempt, \@staged );
+    my $published = Test::Mutation::Report::Publication::publish( $lock, \@staged );
     my $released  = Test::Mutation::Try::attempt( sub { return _release_report_lock( $lock, $directory ) } );
     my $failure   = _publication_failure($published);
     die $failure           if defined $failure;             ## no critic (ErrorHandling::RequireCarping)
@@ -469,7 +468,7 @@ sub _previous_report ( $directory, $select ) {
     my $lock_attempt = Test::Mutation::Report::Publication::directory_lock( $directory, LOCK_SH, $directory );
     die $lock_attempt->{error}                      if $lock_attempt->{outcome} eq 'Failed';    ## no critic (ErrorHandling::RequireCarping)
     die "blocking report directory lock was busy\n" if $lock_attempt->{outcome} eq 'Busy';
-    my $lock = $lock_attempt->{handle};
+    my $lock = $lock_attempt->{lock};
     my $read = Test::Mutation::Try::attempt(
         sub {
             my $selected;
@@ -499,9 +498,10 @@ sub _previous_report ( $directory, $select ) {
             return { selected => $selected };
         }
     );
-    my $closed = close $lock;
-    die $read->{error} if exists $read->{error};    ## no critic (ErrorHandling::RequireCarping)
-    Test::Mutation::Error::raise( 'file-unclosable', path => $directory, reason => "$!" ) unless $closed;
+    my $released = Test::Mutation::Try::attempt(
+        sub { return Test::Mutation::Report::Publication::release_lock( $lock, $directory ) } );
+    die $read->{error}     if exists $read->{error};        ## no critic (ErrorHandling::RequireCarping)
+    die $released->{error} if exists $released->{error};    ## no critic (ErrorHandling::RequireCarping)
     return $read->{value}{selected};
 }
 
@@ -678,8 +678,7 @@ sub _read_report_file ( $path, $absolute ) {
 }
 
 sub _release_merge_lock ( $lock, $directory ) {
-    close $lock or Test::Mutation::Error::raise( 'file-unclosable', path => $directory, reason => "$!" );
-    return 1;
+    return Test::Mutation::Report::Publication::release_lock( $lock, $directory );
 }
 
 sub _read_report ( $path, $root ) {
@@ -692,7 +691,7 @@ sub _read_report ( $path, $root ) {
     my $locked  = Test::Mutation::Report::Publication::directory_lock( $directory, LOCK_SH, $display );
     die $locked->{error}                            if $locked->{outcome} eq 'Failed';    ## no critic (ErrorHandling::RequireCarping)
     die "blocking report directory lock was busy\n" if $locked->{outcome} eq 'Busy';
-    my $lock     = $locked->{handle};
+    my $lock     = $locked->{lock};
     my $read     = Test::Mutation::Try::attempt( sub { return _read_report_file( $path, $absolute ) } );
     my $released = Test::Mutation::Try::attempt( sub { return _release_merge_lock( $lock, $display ) } );
     die $read->{error}     if exists $read->{error};                                      ## no critic (ErrorHandling::RequireCarping)
