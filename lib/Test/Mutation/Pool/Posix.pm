@@ -384,8 +384,10 @@ sub _guard_startup_frame ( $driver, $session, $pid, $clock ) {
 
 sub _guard_start_request ( $driver, $session, $pid, $clock ) {
     my $request = _message_before( $driver, $clock, $STARTUP_SECONDS, 1, \&_custodian_receive );
-    if ( defined $request && $request eq 'S' && _send( $session, 'S' ) ) {
-        return { kind => 'started' };
+    if ( defined $request && $request eq 'S' ) {
+        return { kind => 'started' } if _send( $session, 'S' );
+        my $stopped = _stop_session_supervisor($pid);
+        return { kind => 'done', status => _guard_report_session_failure( $driver, $stopped ) };
     }
     my $stopped = _stop_session_supervisor($pid);
     return { kind => 'done', status => $stopped->{kind} eq 'reaped' ? 0 : 127 };
@@ -423,6 +425,10 @@ sub _guard_running ( $driver, $session, $pid ) {
 
 sub _guard_unreported_session_exit ( $driver, $pid ) {
     my $reaped = _reap_session_supervisor($pid);
+    return _guard_report_session_failure( $driver, $reaped );
+}
+
+sub _guard_report_session_failure ( $driver, $reaped ) {
     return 127 unless $reaped->{kind} eq 'reaped';
     return 127 unless _reply( $driver, 2, 0, Errno::EIO() );
     return _guard_release( $driver, 0 );
