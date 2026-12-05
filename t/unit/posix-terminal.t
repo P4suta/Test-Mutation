@@ -30,7 +30,55 @@ sub fragmented_terminal () {
     return Test::Mutation::Pool::Posix::finish( { pid => $pid, channel => $driver } );
 }
 
-is fragmented_terminal(), { status => 9, requested => 1 }, 'finish reconstructs one fragmented terminal frame';
+my $fragmented;
+my $fragmented_error = do {
+    local $SIG{ALRM} = sub { die "terminal frame did not complete\n" };
+    alarm 1;
+    my $error = dies { $fragmented = fragmented_terminal() };
+    alarm 0;
+    $error;
+};
+is $fragmented_error, undef, 'the fragmented terminal frame completes within its bound';
+is $fragmented, { status => 9, requested => 1 }, 'finish reconstructs one fragmented terminal frame';
+
+subtest 'terminal reads remain bounded by the frame remainder' => sub {
+    my $frame = pack 'CCN', 1, 1, 9;
+    my @parts = ( substr( $frame, 0, 1 ), substr( $frame, 1 ) );
+    my @sizes;
+
+    no warnings 'redefine';                                                  ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+    local *Test::Mutation::Pool::Posix::_read = sub ( $channel, $size ) {    ## no critic (Variables::ProtectPrivateVars)
+        push @sizes, $size;
+        return { kind => 'data', message => shift @parts };
+    };
+
+    is Test::Mutation::Pool::Posix->can('_terminal_frame')->(undef), $frame, 'the fragmented frame is reconstructed';
+    is \@sizes, [ 6, 5 ], 'each read requests only the missing frame bytes';
+};
+
+subtest 'a retryable terminal read preserves the pending frame' => sub {
+    my $frame = pack 'CCN', 1, 0, 17;
+    my @reads = ( { kind => 'retry' }, { kind => 'data', message => $frame } );
+
+    no warnings 'redefine';                              ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+    local *Test::Mutation::Pool::Posix::_read = sub {    ## no critic (Variables::ProtectPrivateVars)
+        die "unexpected terminal read\n" unless @reads;
+        return shift @reads;
+    };
+
+    is Test::Mutation::Pool::Posix->can('_terminal_frame')->(undef), $frame,
+      'the complete frame follows the retryable read';
+    is \@reads, [], 'the retry and data transitions were each consumed once';
+};
+
+subtest 'a clean exact reap returns one completed transition' => sub {
+    my $pid = fork;
+    die "fork clean supervisor: $!" unless defined $pid;
+    POSIX::_exit(0) if !$pid;
+
+    is Test::Mutation::Pool::Posix->can('_reap_supervisor')->($pid), 1,
+      'the exact clean supervisor completes one reap transition';
+};
 
 subtest 'a terminal frame requires a clean supervisor exit' => sub {
     socketpair my $driver, my $supervisor, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
