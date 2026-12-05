@@ -141,6 +141,41 @@ for my $case ( [ empty => q{} ], [ partial => q{..} ] ) {
     };
 }
 
+subtest 'the running custodian rejects unknown driver requests' => sub {
+    for my $case (
+        [ { kind => 'reaped', status => 23 },              0,   'an exact reap' ],
+        [ { kind => 'failed', error  => Errno::ECHILD() }, 127, 'lost reap custody' ],
+      )
+    {
+        my ( $stopped, $expected, $name ) = @$case;
+        socketpair my $driver, my $custodian, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
+          or die "create invalid-request driver socket: $!";
+        socketpair my $guard, my $session, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
+          or die "create invalid-request session socket: $!";
+        syswrite( $driver, 'X' ) == 1 or die "send invalid driver request: $!";
+        my ( @sent, $stops );
+        no warnings 'redefine';
+        local *Test::Mutation::Pool::Posix::_send = sub ( $handle, $message ) {    ## no critic (Variables::ProtectPrivateVars)
+            push @sent, $message;
+            return 0;
+        };
+        local *Test::Mutation::Pool::Posix::_stop_session_supervisor = sub {       ## no critic (Variables::ProtectPrivateVars)
+            $stops++;
+            return $stopped;
+        };
+
+        is Test::Mutation::Pool::Posix->can('_guard_running')->( $custodian, $guard, 42 ), $expected,
+          "$name determines the custodian result";
+        is \@sent, [], 'an unknown request never reaches the session';
+        is $stops, 1,  'an unknown request stops the exact session once';
+
+        close $session   or die "close invalid-request session: $!";
+        close $guard     or die "close invalid-request guard: $!";
+        close $custodian or die "close invalid-request custodian: $!";
+        close $driver    or die "close invalid-request driver: $!";
+    }
+};
+
 subtest 'session failure publication requires exact reap custody' => sub {
     my $replies = 0;
     no warnings 'redefine';
