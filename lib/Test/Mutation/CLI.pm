@@ -4,7 +4,7 @@ use Cwd          ();
 use Errno        ();
 use File::Spec   ();
 use File::Temp   ();
-use Fcntl        qw(LOCK_EX SEEK_END S_ISREG);
+use Fcntl        qw(LOCK_EX LOCK_SH SEEK_END S_ISREG);
 use List::Util   ();
 use Scalar::Util ();
 use Time::HiRes  ();
@@ -449,30 +449,45 @@ sub _file_reports ( $result, $config, $formats ) {
 }
 
 sub _previous_report ( $directory, $select ) {
-    my @reports;
-    for my $format (qw(json html)) {
-        my $path = "$directory/$FILE_REPORT{$format}";
-        my ( $mode, $modified ) = ( Time::HiRes::stat($path) )[ 2, 9 ];
-        push @reports, { path => $path, modified => $modified } if defined $mode && S_ISREG($mode);
-    }
-    for my $report ( sort { $b->{modified} <=> $a->{modified} } @reports ) {
-        my $path = $report->{path};
-        open my $file, '<:encoding(UTF-8)', $path
-          or Test::Mutation::Error::raise( 'file-unreadable', path => $path, reason => "$!" );
-        my $text = do { local $/ = undef; readline $file };
-        close $file or Test::Mutation::Error::raise( 'file-unclosable', path => $path, reason => "$!" );
-        next unless length $text;
-        if ( $path =~ /[.]html\z/ ) {
-            ($text) = $text =~ m{\Q<script id="report" type="application/json">\E (.+?) </script>}sx;
-            next unless defined $text;
+    return unless -d $directory;
+    require Test::Mutation::Report::Publication;
+    my $lock_attempt = Test::Mutation::Report::Publication::directory_lock( $directory, LOCK_SH, $directory );
+    die $lock_attempt->{error}                      if $lock_attempt->{outcome} eq 'Failed';    ## no critic (ErrorHandling::RequireCarping)
+    die "blocking report directory lock was busy\n" if $lock_attempt->{outcome} eq 'Busy';
+    my $lock = $lock_attempt->{handle};
+    my $read = Test::Mutation::Try::attempt(
+        sub {
+            my $selected;
+            my @reports;
+            for my $format (qw(json html)) {
+                my $path = "$directory/$FILE_REPORT{$format}";
+                my ( $mode, $modified ) = ( Time::HiRes::stat($path) )[ 2, 9 ];
+                push @reports, { path => $path, modified => $modified } if defined $mode && S_ISREG($mode);
+            }
+            for my $report ( sort { $b->{modified} <=> $a->{modified} } @reports ) {
+                my $path = $report->{path};
+                open my $file, '<:encoding(UTF-8)', $path
+                  or Test::Mutation::Error::raise( 'file-unreadable', path => $path, reason => "$!" );
+                my $text = do { local $/ = undef; readline $file };
+                close $file or Test::Mutation::Error::raise( 'file-unclosable', path => $path, reason => "$!" );
+                next unless length $text;
+                if ( $path =~ /[.]html\z/ ) {
+                    ($text) = $text =~ m{\Q<script id="report" type="application/json">\E (.+?) </script>}sx;
+                    next unless defined $text;
+                }
+                require Test::Mutation::Report::Json;
+                my $parsed = Test::Mutation::Try::attempt( sub { Test::Mutation::Report::Json::parse($text) } );
+                next unless exists $parsed->{value};
+                $selected = $select->( $parsed->{value} );
+                last if defined $selected;
+            }
+            return { selected => $selected };
         }
-        require Test::Mutation::Report::Json;
-        my $parsed = Test::Mutation::Try::attempt( sub { Test::Mutation::Report::Json::parse($text) } );
-        next unless exists $parsed->{value};
-        my $selected = $select->( $parsed->{value} );
-        return $selected if defined $selected;
-    }
-    return;
+    );
+    my $closed = close $lock;
+    die $read->{error} if exists $read->{error};    ## no critic (ErrorHandling::RequireCarping)
+    Test::Mutation::Error::raise( 'file-unclosable', path => $directory, reason => "$!" ) unless $closed;
+    return $read->{value}{selected};
 }
 
 sub _summary_separator ( $file, $used, $readable ) {
