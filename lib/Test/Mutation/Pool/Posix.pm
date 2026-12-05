@@ -225,9 +225,11 @@ sub _custodian ( $driver, $command, $streams ) {
         close $guard                                                       or POSIX::_exit(127);
         close $driver                                                      or POSIX::_exit(127);
         defined POSIX::sigprocmask( POSIX::SIG_UNBLOCK(), $child_signals ) or POSIX::_exit(127);
+        my $lifecycle = _lifecycle_owner();
         my $served =
-          Test::Mutation::Try::attempt( sub { return _serve( $session, $command, $streams ) }, 'interruption' );
-        POSIX::_exit( exists $served->{error} ? 127 : 0 );
+          Test::Mutation::Try::attempt( sub { return _serve( $session, $command, $streams, undef, $lifecycle ) },
+            'interruption' );
+        POSIX::_exit( _session_exit( $served, $lifecycle ) );
     }
 
     my $pid = PosixChildPid->assert_return($child);
@@ -309,7 +311,7 @@ sub _guard_startup_frame ( $driver, $session, $pid, $clock ) {
             _reply( $driver, 0, 0, $read->{kind} eq 'error' ? $read->{error} : Errno::EIO() );
             return {
                 kind   => 'done',
-                status => _guard_release( $driver, $reaped->{kind} eq 'reaped' ? 0 : 127 )
+                status => _guard_release( $driver, $reaped->{kind} eq 'reaped' && $reaped->{status} == 0 ? 0 : 127 )
             };
         }
     }
@@ -414,9 +416,8 @@ sub _terminal_deadline_error () {
     return Test::Mutation::Error::raise( 'process-wait-failed', reason => "$!" );
 }
 
-sub _serve ( $channel, $command, $streams, $linux = undef ) {
-    my $lifecycle = _lifecycle_owner();
-    my $session   = POSIX::setsid();
+sub _serve ( $channel, $command, $streams, $linux = undef, $lifecycle = _lifecycle_owner() ) {
+    my $session = POSIX::setsid();
     return _reply( $channel, 0, 0, 0 + $! )       unless defined $session && $session == $$;
     $linux = Test::Mutation::Pool::Linux::adopt() unless defined $linux;
     return unless _advance_lifecycle( $lifecycle, 'partitioned', 'send-ready', custody => $linux ? 1 : 0 );
@@ -427,6 +428,13 @@ sub _serve ( $channel, $command, $streams, $linux = undef ) {
     return $linux
       ? _serve_with_custody( $channel, $command, $streams, $lifecycle )
       : _serve_without_custody( $channel, $command, $streams, $lifecycle );
+}
+
+sub _session_exit ( $attempt, $lifecycle ) {
+    return 127 if ref $attempt ne 'HASH' || exists $attempt->{error};
+    return 127 unless exists $attempt->{value} && $attempt->{value};
+    return 127 unless ref $lifecycle eq 'HASH' && ref $lifecycle->{state} eq 'HASH';
+    return $lifecycle->{state}{phase} eq 'closed' ? 0 : 127;
 }
 
 sub _serve_with_custody ( $channel, $command, $streams, $lifecycle ) {
