@@ -228,6 +228,26 @@ subtest 'a silent supervisor cannot keep startup pending' => sub {
     ok !-e $ran, 'the timed-out supervisor started no command';
 };
 
+subtest 'a failed START transfer reaches the driver as a terminal result' => sub {
+    my $driver = $$;
+    my $send   = Test::Mutation::Pool::Posix->can('_send');
+    my $process;
+    no warnings 'redefine';
+    local *Test::Mutation::Pool::Posix::_send = sub ( $channel, $message ) {    ## no critic (Variables::ProtectPrivateVars)
+        return 0 if $$ != $driver && getppid() == $driver && $message eq 'S';
+        return $send->( $channel, $message );
+    };
+
+    $process = Test::Mutation::Pool::Posix::start( sub { POSIX::_exit(0) }, [] );
+    my $error  = dies { Test::Mutation::Pool::Posix::finish($process) };
+    my $reason = do { local $! = Errno::EIO(); "$!" };
+
+    is $error, object {
+        call id      => 'process-wait-failed';
+        call message => match qr/\Q$reason\E/;
+    }, 'the custodian publishes the failed handoff before it exits';
+};
+
 subtest 'published READY leaves the session startable until its custodian decides' => sub {
     my $driver         = $$;
     my $message_before = Test::Mutation::Pool::Posix->can('_message_before');
