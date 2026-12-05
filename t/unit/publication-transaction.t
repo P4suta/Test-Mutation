@@ -4,7 +4,9 @@ use Digest::SHA ();
 use Errno       ();
 use File::Temp  ();
 
-our ( $close_at, $close_calls, $deny_source, $deny_target, $rename_denials, $short_stage_write );    ## no critic (Variables::ProhibitPackageVars)
+## no critic (Variables::ProhibitPackageVars)
+our ( $close_at, $close_calls, $deny_rollback_source, $deny_source, $deny_target, $rename_denials, $short_stage_write );
+## use critic
 
 BEGIN {
     no warnings 'once';
@@ -17,9 +19,11 @@ BEGIN {
         return 0;
     };
     *CORE::GLOBAL::rename = sub : prototype($$) ( $source, $target ) {
-        my $denied = !$rename_denials
-          && ( ( defined $deny_source && $source eq $deny_source )
-            || ( defined $deny_target && $target eq $deny_target ) );
+        my $denied = (
+            !$rename_denials && ( ( defined $deny_source && $source eq $deny_source )
+                || ( defined $deny_target && $target eq $deny_target ) )
+          )
+          || ( $rename_denials == 1 && defined $deny_rollback_source && $source eq $deny_rollback_source );
         return CORE::rename( $source, $target ) unless $denied;
         $rename_denials++;
         $! = Errno::EACCES();    ## no critic (Variables::RequireLocalizedPunctuationVars)
@@ -95,6 +99,17 @@ subtest 'a backup failure restores the reports already moved aside' => sub {
     local $rename_denials = 0;
     like dies { publish() }, qr/cannot rename reports\/mutation[.]html/, 'the failed backup names its public path';
     is stable(), $before, 'the earlier backup returns to its public path';
+};
+
+subtest 'a recoverable rollback failure retains the original transaction error' => sub {
+    my $before = seed();
+    local $deny_target          = $paths[1];
+    local $deny_rollback_source = $paths[0];
+    local $rename_denials       = 0;
+    like dies { publish() }, qr/cannot rename reports\/mutation[.]html/,
+      'the failed install remains the transaction error';
+    is stable(),        $before, 'the preceding generation replaces an installed report that could not move aside';
+    is $rename_denials, 2,       'the injected install and rollback failures both occurred';
 };
 
 subtest 'the publication receipt closes before any stable path changes' => sub {
