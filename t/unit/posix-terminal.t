@@ -95,11 +95,23 @@ sub terminal_clock () {
     );
 }
 
-for my $case ( [ 'partial frame', substr( pack( 'CCN', 1, 0, 0 ), 0, 1 ) ],
-    [ 'live supervisor', pack( 'CCN', 1, 0, 0 ) ], )
+for my $case (
+    [
+        'a partial frame shares the terminal deadline with exact reaping',
+        substr( pack( 'CCN', 1, 0, 0 ), 0, 1 ),
+        [ 1, 1 ],
+        'frame and reap observation consume one shared deadline'
+    ],
+    [
+        'a complete frame starts a bounded custody handoff',
+        pack( 'CCN', 1, 0, 0 ),
+        [1],
+        'the complete frame ends semantic deadline observation'
+    ],
+  )
 {
-    my ( $name, $message ) = @$case;
-    subtest "$name shares the terminal deadline with exact reaping" => sub {
+    my ( $name, $message, $waits, $wait_reason ) = @$case;
+    subtest $name => sub {
         my $process = stalled_terminal($message);
         my $clock   = terminal_clock();
         my $error   = do {
@@ -121,9 +133,9 @@ for my $case ( [ 'partial frame', substr( pack( 'CCN', 1, 0, 0 ), 0, 1 ) ],
         my $timeout = do { local $! = Errno::ETIMEDOUT(); "$!" };
 
         is $error, object { call id => 'process-wait-failed'; call message => match qr/\Q$timeout\E/ },
-          'the shared deadline reports its operating-system reason';
-        is $waited,                      -1,       'the deadline reaped the exact stalled supervisor before returning';
-        is [ $clock->asked->@[ 0, 1 ] ], [ 1, 1 ], 'frame and reap observation consume one shared deadline';
+          'the bounded deadline reports its operating-system reason';
+        is $waited,       -1,     'the deadline reaped the exact stalled supervisor before returning';
+        is $clock->asked, $waits, $wait_reason;
     };
 }
 

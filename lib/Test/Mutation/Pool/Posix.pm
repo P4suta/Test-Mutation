@@ -22,6 +22,7 @@ my $REPLY_SIZE                 = length pack 'CCN', 0, 0, 0;
 my $CHILD_OBSERVATION_INTERVAL = 1;
 my $STARTUP_SECONDS            = 1;
 my $TERMINAL_SECONDS           = 1;
+my $CUSTODY_HANDOFF_SECONDS    = 1.5;
 my $DESCENDANT_CLEANUP_SECONDS = 1;
 my $DESCENDANT_RETRY_SECONDS   = 0.005;
 my $READY                      = 3;
@@ -128,7 +129,11 @@ sub finish ( $supervisor, $clock ) {
         $received =
           Test::Mutation::Try::attempt( sub { return _terminal_frame( $supervisor->{channel}, $clock, $until ) },
             'interruption' );
-        _send( $supervisor->{channel}, 'R' ) if $supervisor->{guarded} && !exists $received->{error};
+        if ( $supervisor->{guarded} && !exists $received->{error} ) {
+            _send( $supervisor->{channel}, 'R' );
+            $clock = Test::Mutation::Clock->new;
+            $until = $clock->now + $CUSTODY_HANDOFF_SECONDS;
+        }
         $reaped =
           Test::Mutation::Try::attempt( sub { return _reap_supervisor( $pid, $supervisor->{channel}, $clock, $until ) },
             'interruption' );
