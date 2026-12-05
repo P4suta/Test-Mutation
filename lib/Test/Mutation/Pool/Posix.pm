@@ -147,7 +147,7 @@ sub _terminal_frame ($channel) {
 
 sub _reap_supervisor ($pid) {
     my ( $waited, $value ) = _wait( $pid, 0 );
-    return 1 if $waited == $pid || ( $waited < 0 && $value == Errno::ECHILD() );
+    return 1 if $waited == $pid;
     local $! = $value;
     return Test::Mutation::Error::raise( 'process-wait-failed', reason => "$!" );
 }

@@ -233,7 +233,7 @@ subtest 'the supervisor signals the validated command group before reaping its l
         my $ready = q{};
         sysread( $process->{channel}, $ready, 6 ) == 6 or die "read READY: $!";
         is [ unpack 'CCN', $ready ], [ 3, 0, 0 ], 'READY reports unavailable descendant custody on this path';
-        local $kernel{wait} = supervisor_waits( [ $PROCESS_ID, Errno::ECHILD() ] );
+        local $kernel{wait} = supervisor_waits( [ $PROCESS_ID, undef ] );
         @requests = ();
         is Test::Mutation::Pool::Posix::finish($process), { status => 7 << 8, requested => $requested },
           'the channel retains the result and whether the supervisor acted before reaping';
@@ -273,7 +273,7 @@ subtest 'shutting down while output drains respects completed and newly reaped c
     };
     Test::Mutation::Pool->can('_register_endpoints')->( $pool, $draining );
     Test::Mutation::Pool->can('_register_endpoints')->( $pool, $exiting );
-    local $kernel{wait} = supervisor_waits( [ 51, Errno::ECHILD() ], [ 52, Errno::ECHILD() ] );
+    local $kernel{wait} = supervisor_waits( [ 51, undef ], [ 52, undef ] );
     my $finished = Test::Mutation::Pool->can('_finished');
     my $end_all  = Test::Mutation::Pool->can('_end_all');
     my $take     = Test::Mutation::Pool->can('_take');
