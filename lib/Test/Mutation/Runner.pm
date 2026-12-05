@@ -1755,8 +1755,9 @@ sub _execute_jobs ( $run, $baseline, $next_job, $entries, $cache ) {
 sub _publish_finished ( $run, $cache, $entry, $entries, $unfinished ) {
     my $id = $entry->{mutant}->id;
     return sub ($may_wait) {
-        return 1 if $entries->{$id};
-        return 0 if $cache && !_save_observation( $run, $cache, $entry, $may_wait );
+        return 1 if exists $entries->{$id};
+        my $durable = !$cache || _save_observation( $run, $cache, $entry, $may_wait );
+        return 0 if !$durable;
         $entries->{$id} = $entry;
         delete $unfinished->{$id};
         $run->{listener}->( 'mutant', $entry );
