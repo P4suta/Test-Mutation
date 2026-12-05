@@ -48,9 +48,9 @@ sub setup () {
     );
 }
 
-sub invoke ($action) {
-    ++$commands{$action};
-    open my $output, q{-|}, $tool, $action or die "run $action: $!";
+sub invoke (@arguments) {
+    ++$commands{ $arguments[0] };
+    open my $output, q{-|}, $tool, @arguments or die "run @arguments: $!";
     local $/ = undef;
     my $text = readline $output;
     my $ok   = close $output;
@@ -110,9 +110,46 @@ subtest 'a definite rejection permits one later attempt of the original bytes' =
     invoke('claim');
     invoke('begin');
     like invoke('stage'), qr/^action=reconcile$/m, 'an unresolved attempt cannot post again';
-    ok defined invoke('retry-rejected'), 'a definite provider rejection releases the attempt';
+    is invoke('retry-rejected'), undef, 'an attempted submission needs a durable provider outcome';
+    ok defined invoke( 'retry-rejected', 'rejected' ), 'a definite provider rejection releases the attempt';
     like invoke('stage'), qr/^action=submit$/m, 'the durable claim can use corrected credentials';
     like invoke('begin'), qr/^action=submit$/m, 'the corrected attempt records a fresh marker';
+};
+
+subtest 'a retry outcome survives an asset deletion failure' => sub {
+    local %ENV = setup();
+    my $remote = $ENV{FAKE_REMOTE};
+    invoke('stage');
+    invoke('claim');
+    invoke('begin');
+    write_file( "$remote/$name.submission.delete-fail-before", 1 );
+    is invoke( 'retry-rejected', 'rejected' ), undef, 'the first cleanup reports the provider failure';
+    is read_file("$remote/$name.submission.label"), "$source:rejected", 'the rejection remains durable';
+    like invoke('stage'), qr/^action=recover$/m, 'a restarted job resumes the safe cleanup';
+    ok defined invoke('retry-rejected'), 'cleanup resumes without repeating the provider request';
+    like invoke('stage'), qr/^action=submit$/m, 'the rejected attempt can be replaced';
+};
+
+subtest 'a lost asset deletion response reconciles as cleaned' => sub {
+    local %ENV = setup();
+    my $remote = $ENV{FAKE_REMOTE};
+    invoke('stage');
+    invoke('claim');
+    invoke('begin');
+    write_file( "$remote/$name.submission.delete-fail-after", 1 );
+    ok defined invoke( 'retry-rejected', 'not-submitted' ), 'cleanup verifies the missing attempt after response loss';
+    like invoke('stage'), qr/^action=submit$/m, 'the proven unsent request can be attempted';
+};
+
+subtest 'a lost outcome update response is reconciled before cleanup' => sub {
+    local %ENV = setup();
+    my $remote = $ENV{FAKE_REMOTE};
+    invoke('stage');
+    invoke('claim');
+    invoke('begin');
+    write_file( "$remote/$name.submission.patch-fail-after", 1 );
+    ok defined invoke( 'retry-rejected', 'rejected' ), 'the durable label resolves the failed update response';
+    like invoke('stage'), qr/^action=submit$/m, 'the reconciled rejection permits one corrected attempt';
 };
 
 subtest 'staging recovers an interrupted archive upload' => sub {
