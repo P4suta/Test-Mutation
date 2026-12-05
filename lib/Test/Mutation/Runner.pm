@@ -1897,18 +1897,24 @@ sub _discard_detector ( $run, $job ) {
     return;
 }
 
-sub _observation_transition ($job) {
-    return { release => 0, record => 1 } if !defined $job->{detector};
+sub _observation_release_transition ($job) {
+    return { kind => !defined $job->{detector} ? 'record' : 'release' };
+}
+
+sub _observation_record_transition ($job) {
     my $record = !defined $job->{restore_error}
       && Test::Mutation::Verdict::final( $job->{verdict} ) eq 'Killed';
-    return { release => 1, record => $record ? 1 : 0 };
+    return { kind => $record ? 'record' : 'discard' };
 }
 
 sub _record_observation ( $run, $job ) {
     $job->{verdict} = Test::Mutation::Verdict::step( $job->{verdict}, $job->{outcome} );
-    my $transition = _observation_transition($job);
-    _release( $run, $job )                 if $transition->{release};
-    return _discard_detector( $run, $job ) if !$transition->{record};
+    my $transition = _observation_release_transition($job);
+    if ( $transition->{kind} eq 'release' ) {
+        _release( $run, $job );
+        $transition = _observation_record_transition($job);
+    }
+    return _discard_detector( $run, $job ) if $transition->{kind} eq 'discard';
     my $attempt = exists $job->{first} ? 1 : 0;
     push $job->{observations}[$attempt]->@*, $job->{outcome};
     $job->{index}++;
