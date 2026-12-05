@@ -317,8 +317,14 @@ sub _guard_startup_frame ( $driver, $session, $pid, $clock ) {
                 $frame .= $read->{message};
                 next;
             }
+            if ( $read->{kind} eq 'error' ) {
+                return {
+                    kind   => 'done',
+                    status => _stop_after_session_read_error( $driver, $pid, 0, $read->{error} )
+                };
+            }
             my $reaped = _reap_session_supervisor($pid);
-            _reply( $driver, 0, 0, $read->{kind} eq 'error' ? $read->{error} : Errno::EIO() );
+            _reply( $driver, 0, 0, Errno::EIO() );
             return {
                 kind   => 'done',
                 status => _guard_release( $driver, $reaped->{kind} eq 'reaped' && $reaped->{status} == 0 ? 0 : 127 )
@@ -359,6 +365,8 @@ sub _guard_running ( $driver, $session, $pid ) {
                 return 127 unless _send( $driver, $frame );
                 return _guard_terminal_release( $driver, $pid );
             }
+            return _stop_after_session_read_error( $driver, $pid, 2, $read->{error} )
+              if $read->{kind} eq 'error';
             my $reaped = _reap_session_supervisor($pid);
             return $reaped->{kind} eq 'reaped' && $reaped->{status} == 0 ? 0 : 127;
         }
@@ -370,6 +378,12 @@ sub _guard_release ( $driver, $status ) {
     my $release = _custodian_receive( $driver, 1 );
     return $status if !defined $release || !length $release || $release eq 'R' || $release eq 'A';
     return 127;
+}
+
+sub _stop_after_session_read_error ( $driver, $pid, $result, $error ) {
+    my $stopped = _stop_session_supervisor($pid);
+    _reply( $driver, $result, 0, $error );
+    return _guard_release( $driver, $stopped->{kind} eq 'reaped' ? 0 : 127 );
 }
 
 sub _guard_terminal_release ( $driver, $pid ) {
