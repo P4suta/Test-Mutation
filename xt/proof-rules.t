@@ -2565,7 +2565,7 @@ subtest 'report and compiler boundaries are source-bound proof obligations' => s
             Test::Mutation::Source::read_bytes('lib/Test/Mutation/Store/Key.pm')
         );
         for my $rule (
-            qw(opaquePublicationCapability issuedPublicationCapability livePublicationCapability exclusivePublicationCapability ownedPublicationDirectory logicalPublicationBindingChecked publicationReleaseInvalidatesCapability capabilityIssuerChecked readerDirectoryIdentityChecked publicationInstallsEveryFormat lockedCriticalSectionsDoNotFork primaryFailureClassified rollbackFailureClassified cleanupFailureClassified publicationFailureContextPreserved primaryFailurePrecedesReleaseFailure mergeReaderUsesSharedLock mergeReaderReleasesAfterFailure lockedReadersPreserveFailures compilerCandidatesCanonicalized pathDependencyCachedAfterRequire privatePathDependencySkipped)
+            qw(opaquePublicationCapability issuedPublicationCapability livePublicationCapability exclusivePublicationCapability ownedPublicationDirectory logicalPublicationBindingChecked publicationReleaseInvalidatesCapability capabilityIssuerChecked readerDirectoryIdentityChecked publicationInstallsEveryFormat lockedCriticalSectionsDoNotFork primaryFailureClassified rollbackFailureClassified cleanupFailureClassified publicationFailureContextPreserved primaryFailurePrecedesReleaseFailure mergeReaderUsesSharedLock mergeReaderReleasesAfterFailure lockedReadersPreserveFailures compilerTargetCanonicalized compilerBindingIdentityRetained pathDependencyCachedAfterRequire privatePathDependencySkipped)
           )
         {
             like $boundary_rules, qr/def \Q$rule\E : Bool := true/, "$rule is bound to the production source";
@@ -2588,6 +2588,8 @@ subtest 'report and compiler boundaries are source-bound proof obligations' => s
     like $model, qr/theorem forkedCapabilityCannotObserve/, 'a forked process cannot use inherited reader authority';
     like $model, qr/theorem logicalPublicationBindingIsSourceBound/,
       'the publication model binds each logical report path to its staged destination';
+    like $model, qr/theorem compilerBindingSurvivesRetarget/,
+      'the compiler model preserves dependency identity when a logical binding changes target';
     like $model, qr/theorem productionBoundariesAreSourceBound/,
       'the report and compiler model consumes production source predicates';
 
@@ -2599,7 +2601,7 @@ subtest 'report and compiler boundaries are source-bound proof obligations' => s
     like $checker, qr/ReportCompilerBoundaryRules/,       'the checker compiles the production boundary rules';
     like $checker, qr/ReportCompilerBoundariesContracts/, 'the checker verifies the boundary theorem axioms';
     for my $variant (
-        qw(ForgeablePublicationLock UncheckedPublicationCapability UncheckedLogicalPublicationBinding UncheckedReaderDirectoryIdentity PartialReportInstallation ForkedPublicationCapability ForkingLockedCriticalSection LostPrimaryPublicationFailure LostRollbackPublicationFailure MisclassifiedCleanupFailure LostPublicationFailureContext LostLockedReaderFailureContext UnlockedMergeReportRead UnreleasedFailedMergeRead UncanonicalCompilerInput PrematurePathDependencyCache PrivatePathDependencyStopsCollection)
+        qw(ForgeablePublicationLock UncheckedPublicationCapability UncheckedLogicalPublicationBinding UncheckedReaderDirectoryIdentity PartialReportInstallation ForkedPublicationCapability ForkingLockedCriticalSection LostPrimaryPublicationFailure LostRollbackPublicationFailure MisclassifiedCleanupFailure LostPublicationFailureContext LostLockedReaderFailureContext UnlockedMergeReportRead UnreleasedFailedMergeRead UncanonicalCompilerTarget PhysicalCompilerBinding PrematurePathDependencyCache PrivatePathDependencyStopsCollection)
       )
     {
         like $checker, qr/\Q$variant\E/, "$variant has a checked counterexample";
