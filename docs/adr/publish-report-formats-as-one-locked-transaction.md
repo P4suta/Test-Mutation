@@ -8,34 +8,29 @@ date: 2026-12-05
 ## Context
 
 Independent renames can expose mixed report generations.
-[Advisory locks](https://perldoc.perl.org/functions/flock) require authenticated ownership and cooperating readers.
-Publication can fail during installation, rollback, cleanup, or release.
+[Advisory locks](https://perldoc.perl.org/functions/flock) require authenticated, cooperating participants.
+Path replacement can detach a pathname from its locked inode, and `fork` inherits the descriptor.
 
 ## Decision
 
-Return `Acquired`, `Busy`, or `Failed` from acquisition.
-A private registry binds each opaque capability to one exclusive live handle and output directory identity.
-Reject forged, released, shared, and foreign capabilities.
-Close all stages before replacing stable paths.
-Return `Committed`, `Unchanged`, or `Indeterminate` with distinct fault roles.
-Release before reporting the primary failure and retain secondary context.
-Locked readers hold one shared parent lock through inspection and release it on every path.
+Bind each opaque capability to its live handle, directory identity, mode, and issuer PID.
+Reject forged, released, shared-for-write, foreign-process, and identity-mismatched capabilities.
+Close all stages, install every format, classify transaction faults, and release before reporting.
+Readers hold a shared lock and validate pathname identity before and after inspection.
+Do not fork within CLI lock scopes.
 
 ## Alternatives
 
-Sequential replacement permits mixed generations.
-A generation pointer changes paths and links.
+Generation pointers change public paths, while portable handle-relative directory reads are unavailable.
 
 ## Consequences
 
-Cooperating readers observe one generation.
-Backups preserve paths but add recovery failures.
+Cooperating participants observe one generation or a rejected observation.
+Checks detect stable replacement but cannot exclude noncooperating ABA that restores the identity between checks.
+Children cannot use inherited capabilities, although their descriptors retain the kernel lock until exit.
 
 ## Confirmation
 
-Inject every transaction and release fault.
-Reject invalid capabilities and source counterexamples.
-Model fault roles and production predicates in Lean.
-Give the complete counterexample gate a measured 300-second budget.
-Use `set -eu` and immediate checker failure to expose individual errors before timeout.
-Reconsider if generation pointers become compatible.
+Process tests cover replacement, fork authority, inherited descriptor lifetime, and transaction faults.
+Lean proves coherent observations and rejects missing identity, partial installation, forked authority, and in-scope fork counterexamples.
+Run the counterexample gate with immediate failure and a measured 300-second limit.
