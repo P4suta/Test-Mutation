@@ -120,11 +120,54 @@ sub transaction ( $mode = LOCK_EX ) {
     return ( $locked, $outcome );
 }
 
+sub staged_in ($target_directory) {
+    my $path   = "$target_directory/mutation.json";
+    my $output = Test::Mutation::CLI->can('_stage_report')->( $path, $path );
+    $output->{write}->("foreign generation\n");
+    return [ { path => $output->{path}, name => $output->{name}, file => $output->{file} } ];
+}
+
+sub capability ($locked) {
+    return $locked->{lock} || $locked;
+}
+
+sub release_lock ($locked) {
+    my $release = Test::Mutation::Report::Publication->can('release_lock');
+    if ($release) {
+        return $release->( capability($locked), $directory );
+    }
+    close $locked->{handle} or die "close report directory: $!";
+    return 1;
+}
+
 subtest 'an exclusive lock owns a committed publication outcome' => sub {
     seed();
     my ( $locked, $outcome ) = transaction();
     is $locked->{mode}, 'Exclusive', 'the publication receives exclusive lock evidence';
     is $outcome, { outcome => 'Committed' }, 'a complete transaction reports its committed state';
+};
+
+subtest 'an exclusive capability owns one directory identity' => sub {
+    my $foreign = File::Temp::tempdir( CLEANUP => 1 );
+    my $locked  = lock(LOCK_EX);
+    ok ref $locked->{lock}, 'an acquired lock exposes only an opaque capability';
+    my $outcome = Test::Mutation::Report::Publication::publish( capability($locked), staged_in($foreign) );
+    release_lock($locked);
+    is $outcome->{outcome}, 'Unchanged', 'a lock for another directory cannot authorize publication';
+    my $primary = $outcome->{primary} || q{};
+    like $primary, qr/report lock does not own/, 'the refusal identifies the ownership mismatch';
+    ok !-e "$foreign/mutation.json", 'the foreign public path remains unchanged';
+};
+
+subtest 'a released capability cannot authorize publication' => sub {
+    my $before = seed();
+    my $locked = lock(LOCK_EX);
+    release_lock($locked);
+    my $outcome = Test::Mutation::Report::Publication::publish( capability($locked), staged() );
+    is $outcome->{outcome}, 'Unchanged', 'a released lock cannot authorize publication';
+    my $primary = $outcome->{primary} || q{};
+    like $primary, qr/report lock is no longer held/, 'the refusal identifies the expired capability';
+    is stable(), $before, 'an expired capability changes no public path';
 };
 
 subtest 'a shared lock cannot authorize publication' => sub {
