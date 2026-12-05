@@ -7,35 +7,35 @@ date: 2026-12-05
 
 ## Context
 
-Separate JSON, HTML, and receipt renames can expose mixed measurements.
-[Perl locks are advisory](https://perldoc.perl.org/functions/flock).
-Windows uses the directory identity from [Coordinate Windows report readers and writers](coordinate-windows-report-readers-and-writers.md).
+Independent renames can expose mixed report generations.
+[Advisory locks](https://perldoc.perl.org/functions/flock) require authenticated ownership and cooperating readers.
+Publication can fail during installation, rollback, cleanup, or release.
 
 ## Decision
 
-Represent each lock attempt as `Acquired`, `Busy`, or `Failed`.
-Close every requested format and its receipt before changing stable paths.
-Under one exclusive directory lock, back up owned targets, install all stages, and restore backups after failure.
-Report success only after installation and lock release.
-A completed rollback certifies no mixed generation.
-An unrecovered rollback reports an indeterminate generation and retains unrestored backups.
+Return `Acquired`, `Busy`, or `Failed` from acquisition.
+A private registry binds each opaque capability to one exclusive live handle and output directory identity.
+Reject forged, released, shared, and foreign capabilities.
+Close all stages before replacing stable paths.
+Return `Committed`, `Unchanged`, or `Indeterminate` with distinct fault roles.
+Release before reporting the primary failure and retain secondary context.
+Merge readers hold one shared parent lock through parsing and release it on every path.
 
 ## Alternatives
 
-Sequential replacement permits partial publication.
-A generation pointer is simpler but changes stable paths and link behavior.
-Replacing the directory would move unrelated files.
+Sequential replacement permits mixed generations.
+A generation pointer changes paths and links.
 
 ## Consequences
 
-Cooperating readers observe one complete generation.
-Unrelated processes may ignore the lock.
-Backups add failure cases while preserving links, modes, receipts, and Windows close-before-rename behavior.
-[File::Temp already opens binary handles](https://perldoc.perl.org/File::Temp#BINMODE).
+Cooperating readers observe one generation.
+Backups preserve paths but add recovery failures.
 
 ## Confirmation
 
-Inject every write, close, backup, install, rollback, receipt, acquisition, and release failure.
-Check prior generations on POSIX and Windows.
-Prove complete success and unchanged `Busy` or `Failed` states.
-Reconsider when the public contract permits a generation pointer.
+Inject every transaction and release fault.
+Reject invalid capabilities and source counterexamples.
+Model fault roles and production predicates in Lean.
+Give the complete counterexample gate a measured 300-second budget.
+Use `set -eu` and immediate checker failure to expose individual errors before timeout.
+Reconsider if generation pointers become compatible.
