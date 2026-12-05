@@ -61,6 +61,7 @@ subtest 'the report publisher stages files in their CP932 directory' => sub {
     my $config = Test::Mutation::Settings::of_call( { root => Space::scratch(), report_dir => "saved/$label" } );
     my $sample = Samples::result( statuses => ['Survived'] );
     my ( $created, $template );
+    open my $lock, '<', \q{} or die "open in-memory report lock: $!";
     require Test::Mutation::Report::Publication;
     local $^O                               = 'MSWin32';
     local $INC{'Win32.pm'}                  = __FILE__;
@@ -69,8 +70,9 @@ subtest 'the report publisher stages files in their CP932 directory' => sub {
     local *Win32::GetACP = sub { return 932 };
     local *File::Spec::rel2abs =
       sub ( $class, $path, $base ) { return File::Spec::Win32->rel2abs( $path, 'Q:/project' ) };
-    local *Test::Mutation::Tree::make                          = sub ($directory) { $created = $directory; return 1 };
-    local *Test::Mutation::Report::Publication::directory_lock = sub (@) { return 1 };
+    local *Test::Mutation::Tree::make = sub ($directory) { $created = $directory; return 1 };
+    local *Test::Mutation::Report::Publication::directory_lock =
+      sub (@) { return { outcome => 'Acquired', handle => $lock } };
     local *File::Temp::new =
       sub ( $class, %options ) { $template = $options{TEMPLATE}; die "reached temporary file creation\n" };
     like dies { Test::Mutation::CLI->can('_file_reports')->( $sample, $config, ['json'] ) },
@@ -205,8 +207,11 @@ subtest 'a report update excludes a second writer until both formats are saved' 
     my $root      = Space::scratch();
     my $directory = "$root/locked-reports";
     my $available = sub {
-        my $writer = Test::Mutation::Report::Publication::directory_lock( $directory, LOCK_EX | LOCK_NB, $directory );
-        return $writer ? 1 : 0;
+        my $attempt = Test::Mutation::Report::Publication::directory_lock( $directory, LOCK_EX | LOCK_NB, $directory );
+        die $attempt->{error} if $attempt->{outcome} eq 'Failed';
+        return 0              if $attempt->{outcome} eq 'Busy';
+        close $attempt->{handle} or die "close report directory: $!";
+        return 1;
     };
     my $sample      = Samples::result( statuses => ['Killed'], letters => 'latin1' );
     my $stage       = Test::Mutation::CLI->can('_stage_report');

@@ -413,8 +413,12 @@ sub _file_reports ( $result, $config, $formats ) {
     my $directory = $config->report_dir;
     my $target    = Test::Mutation::Tree::absolute( $directory, $config->root );
     Test::Mutation::Tree::make($target);
-    my $lock = Test::Mutation::Report::Publication::directory_lock( $target, LOCK_EX, $directory );
+    my $attempt = Test::Mutation::Report::Publication::directory_lock( $target, LOCK_EX, $directory );
+    die $attempt->{error}                           if $attempt->{outcome} eq 'Failed';    ## no critic (ErrorHandling::RequireCarping)
+    die "blocking report directory lock was busy\n" if $attempt->{outcome} eq 'Busy';
+    my $lock = $attempt->{handle};
     my %output;
+
     for my $format (@$formats) {
         my $name = $FILE_REPORT{$format};
         $output{$format} = _stage_report( "$target/$name", "$directory/$name" );

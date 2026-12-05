@@ -9,8 +9,14 @@ use POSIX      ();
 use Test::Mutation::Report::Publication;
 use BoundedWorkerProtocol qw(await_worker_start bounded_workers_available run_bounded_workers);
 
+sub take ( $path, $mode ) {
+    my $attempt = Test::Mutation::Report::Publication::directory_lock( $path, $mode | LOCK_NB, $path );
+    die $attempt->{error} if $attempt->{outcome} eq 'Failed';
+    return $attempt->{outcome} eq 'Acquired' ? $attempt->{handle} : undef;
+}
+
 if ( @ARGV && $ARGV[0] eq 'writer' ) {
-    my $lock  = Test::Mutation::Report::Publication::directory_lock( $ARGV[1], LOCK_EX | LOCK_NB, $ARGV[1] );
+    my $lock  = take( $ARGV[1], LOCK_EX );
     my $reply = $lock ? "locked\n" : "busy\n";
     die "write lock reply: $!" if syswrite( STDOUT, $reply ) != length($reply);
     await_worker_start();
@@ -19,10 +25,6 @@ if ( @ARGV && $ARGV[0] eq 'writer' ) {
 
 my $directory = File::Temp::tempdir( CLEANUP => 1 );
 my $other     = File::Temp::tempdir( CLEANUP => 1 );
-
-sub take ( $path, $mode ) {
-    return Test::Mutation::Report::Publication::directory_lock( $path, $mode | LOCK_NB, $path );
-}
 
 my $reader = take( $directory,     LOCK_SH );
 my $alias  = take( "$directory/.", LOCK_SH );

@@ -19,7 +19,7 @@ is outcome($reader), 'Acquired', 'a held lock has an acquired outcome';
 ok handle($reader), 'the acquired outcome owns its handle';
 
 my $busy = Test::Mutation::Report::Publication::directory_lock( $directory, LOCK_EX | LOCK_NB, $directory );
-is outcome($busy), 'Busy', 'a nonblocking conflict has a busy outcome';
+is outcome($busy),         'Busy',      'a nonblocking conflict has a busy outcome';
 is [ sort keys %{$busy} ], ['outcome'], 'a busy outcome owns no handle or error';
 
 close handle($reader) or die "close report directory: $!";
@@ -29,7 +29,7 @@ eval {
     $failed = Test::Mutation::Report::Publication::directory_lock( "$directory/missing", LOCK_EX, 'shown' );
     1;
 } or $escaped = $@;
-is $escaped, undef, 'an expected acquisition failure remains a value';
+is $escaped,         undef,    'an expected acquisition failure remains a value';
 is outcome($failed), 'Failed', 'an unavailable directory has a failed outcome';
 is $failed->{error}, object { call id => 'directory-unopenable'; call message => match qr/shown/ },
   'the failed outcome retains the typed error';

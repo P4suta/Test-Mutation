@@ -208,8 +208,13 @@ sub _walk ( $state, $relative, $reports ) {
 }
 
 sub _directory_files ( $directory, $relative, $reports, $skip ) {
-    my $lock =
-      $reports ? Test::Mutation::Report::Publication::directory_lock( $directory, LOCK_SH, $directory ) : undef;
+    my $lock;
+    if ($reports) {
+        my $attempt = Test::Mutation::Report::Publication::directory_lock( $directory, LOCK_SH, $directory );
+        die $attempt->{error}                           if $attempt->{outcome} eq 'Failed';    ## no critic (ErrorHandling::RequireCarping)
+        die "blocking report directory lock was busy\n" if $attempt->{outcome} eq 'Busy';
+        $lock = $attempt->{handle};
+    }
     opendir my $dir, $directory
       or Test::Mutation::Error::raise( 'directory-unopenable', path => $directory, reason => "$!" );
     my @names = sort grep { $_ ne q{.} && $_ ne q{..} } readdir $dir;

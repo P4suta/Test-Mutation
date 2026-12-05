@@ -2,10 +2,11 @@ package Test::Mutation::Report::Publication;
 use v5.36;
 use Digest::SHA     ();
 use Fcntl           qw(LOCK_EX LOCK_NB O_CREAT O_EXCL O_NOFOLLOW O_NONBLOCK O_RDONLY O_RDWR SEEK_SET S_ISREG);
-use Types::Standard qw(ArrayRef Dict GlobRef HashRef Int Maybe Optional Str StrMatch Undef);
+use Types::Standard qw(ArrayRef Dict Enum GlobRef HashRef InstanceOf Int Maybe Optional Str StrMatch Undef);
 use Type::Params    qw(signature_for);
 use Test::Mutation::Error;
 use Test::Mutation::Tree;
+use Test::Mutation::Try;
 
 our $VERSION = '0.001';
 
@@ -15,10 +16,31 @@ my $HEX       = qr/[0-9a-f]{64}/;
 my $DIGEST    = StrMatch [qr/\A$HEX\z/];
 my $RECORD    = Dict [ map { ( $_ => Optional [$DIGEST] ) } @FILES ];
 my $MAX_BYTES = 256;
+my $ERROR     = InstanceOf ['Test::Mutation::Error'];
+my $LOCK =
+  Dict [ outcome => Enum ['Acquired'], handle => GlobRef ] | Dict [ outcome => Enum ['Busy'] ] |
+  Dict [ outcome => Enum ['Failed'],   error  => $ERROR ];
+my $BUSY = bless {}, __PACKAGE__ . '::Busy';
 
-signature_for directory_lock => ( positional => [ Str, Int, Str ], returns => Maybe [GlobRef] );
+signature_for directory_lock => ( positional => [ Str, Int, Str ], returns => $LOCK );
 
 sub directory_lock ( $directory, $mode, $display ) {
+    my $attempt = Test::Mutation::Try::attempt(
+        sub {
+            my $handle = _directory_handle( $directory, $mode, $display );
+            return defined $handle ? $handle : $BUSY;
+        }
+    );
+    if ( exists $attempt->{error} ) {
+        my $error = $attempt->{error};
+        die $error unless $ERROR->check($error);    ## no critic (ErrorHandling::RequireCarping)
+        return { outcome => 'Failed', error => $error };
+    }
+    return { outcome => 'Busy' } if ref $attempt->{value} eq ref $BUSY;
+    return { outcome => 'Acquired', handle => $attempt->{value} };
+}
+
+sub _directory_handle ( $directory, $mode, $display ) {
     if ( $^O eq 'MSWin32' ) {
         require Test::Mutation::Report::Windows;
         return Test::Mutation::Report::Windows::directory_lock( $directory, $mode, $display );
@@ -120,8 +142,8 @@ Test::Mutation::Report::Publication - identify unchanged reports at their publis
 
 =head2 directory_lock
 
-Acquires a shared or exclusive lock for a report directory until the caller closes the handle.
-A nonblocking request returns an undefined value when another lock excludes it.
+Attempts to acquire a shared or exclusive lock for a report directory.
+The result is C<Acquired> with its handle, C<Busy> for a conflicting nonblocking request, or C<Failed> with its typed error.
 
 =head2 names
 

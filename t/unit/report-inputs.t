@@ -64,12 +64,13 @@ subtest 'a concurrent publication presents one version of the record and report'
         no warnings 'redefine';
         local *Test::Mutation::Store::Key::file = sub ($observed) {
             if ( $observed eq $path && !$attempted++ ) {
-                if ( my $writer =
-                    Test::Mutation::Report::Publication::directory_lock( $directory, LOCK_EX | LOCK_NB, $directory ) )
-                {
+                my $attempt =
+                  Test::Mutation::Report::Publication::directory_lock( $directory, LOCK_EX | LOCK_NB, $directory );
+                die $attempt->{error} if $attempt->{outcome} eq 'Failed';
+                if ( $attempt->{outcome} eq 'Acquired' ) {
                     $publish->('replacement');
                     $updated = 1;
-                    close $writer or die "close report directory: $!";
+                    close $attempt->{handle} or die "close report directory: $!";
                 }
             }
             return $file->($observed);
