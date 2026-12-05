@@ -31,6 +31,41 @@ sub select_candidate (%extra) {
     return system( 'bash', '-eu', '-o', 'pipefail', '-c', $steps{candidate}{run} ) == 0;
 }
 
+sub read_text ($path) {
+    return q{} unless -f $path;
+    open my $handle, '<', $path or die "Cannot read $path: $!";
+    local $/;
+    return <$handle> // q{};
+}
+
+sub submit_with_status ($pause_status) {
+    my $case = File::Temp::tempdir( CLEANUP => 1 );
+    my %command = (
+        pause => qq{#!/bin/sh\nexit "\$PAUSE_STATUS"\n},
+        draft => qq{#!/bin/sh\nprintf '%s\\n' "\$*" >> "\$DRAFT_CALLS"\n},
+    );
+    for my $name ( sort keys %command ) {
+        open my $handle, '>', "$case/$name" or die "Cannot write $case/$name: $!";
+        print {$handle} $command{$name};
+        close $handle or die "Cannot close $case/$name: $!";
+        chmod 0755, "$case/$name" or die "Cannot make $case/$name executable: $!";
+    }
+    my $output = "$case/output";
+    my $calls  = "$case/calls";
+    local %ENV = (
+        %ENV,
+        PATH              => "$case:$ENV{PATH}",
+        PAUSE_STATUS      => $pause_status,
+        DRAFT_CALLS       => $calls,
+        GITHUB_OUTPUT     => $output,
+        CPAN_STAGING_DIR  => $case,
+        CPAN_ARCHIVE_NAME => 'Test-Mutation-0.001.tar.gz',
+        ORIGINAL_SHA256   => 'a1' x 32,
+    );
+    my $raw = system( 'bash', '-eu', '-o', 'pipefail', '-c', $steps{submit}{run} );
+    return ( $raw >> 8, read_text($output), read_text($calls) );
+}
+
 subtest 'the release call verifies the selected source without a publication credential' => sub {
     is [ sort keys $workflow->{on}->%* ], ['workflow_call'], 'publication requires a release caller';
     is [ sort keys $workflow->{on}{workflow_call}{inputs}->%* ], [qw(release_id source_sha tag version)],
@@ -104,6 +139,21 @@ subtest 'only a newly reserved submission can send the Perl archive' => sub {
       'the read-only reconciliation allows the index ninety minutes to converge';
     like $steps{finish}{run}, qr/draft finish/,
       'the release controller rechecks the registry before making the release public';
+};
+
+subtest 'submission outcomes follow recoverable transitions' => sub {
+    for my $case ( [ 0 => 'accepted' ], [ 3 => 'pending' ], [ 5 => 'ambiguous' ] ) {
+        my ( $status, $output, $calls ) = submit_with_status( $case->[0] );
+        is $status, 0, "submission status $case->[0] continues to reconciliation";
+        is $output, "outcome=$case->[1]\n", "submission status $case->[0] records $case->[1]";
+        is $calls, q{}, "submission status $case->[0] keeps the attempt marker";
+    }
+    for my $pause_status ( 4, 6 ) {
+        my ( $status, $output, $calls ) = submit_with_status($pause_status);
+        is $status, $pause_status, "submission status $pause_status fails the publication";
+        is $output, q{}, "submission status $pause_status cannot enter reconciliation";
+        is $calls, "retry-rejected\n", "submission status $pause_status releases the attempt marker";
+    }
 };
 
 Gate::checked( 'publication steps', scalar keys %steps, at_least => 8 );
