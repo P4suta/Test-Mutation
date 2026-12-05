@@ -32,6 +32,25 @@ sub fragmented_terminal () {
 
 is fragmented_terminal(), { status => 9, requested => 1 }, 'finish reconstructs one fragmented terminal frame';
 
+subtest 'a terminal frame requires a clean supervisor exit' => sub {
+    socketpair my $driver, my $supervisor, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
+      or die "create failed supervisor socket: $!";
+    my $pid = fork;
+    die "fork failed supervisor: $!" unless defined $pid;
+    if ( !$pid ) {
+        close $driver or POSIX::_exit(125);
+        my $frame = pack 'CCN', 1, 0, 0;
+        syswrite( $supervisor, $frame ) == length($frame) or POSIX::_exit(125);
+        close $supervisor                                 or POSIX::_exit(125);
+        POSIX::_exit(127);
+    }
+    close $supervisor or die "close failed supervisor writer: $!";
+
+    my $error = dies { Test::Mutation::Pool::Posix::finish( { pid => $pid, channel => $driver } ) };
+    is $error, object { call id => 'process-wait-failed' }, 'a nonzero supervisor exit invalidates its terminal frame';
+    is waitpid( $pid, POSIX::WNOHANG() ), -1,               'the failed supervisor was already reaped';
+};
+
 subtest 'EOF is typed after the exact supervisor is reaped' => sub {
     socketpair my $driver, my $supervisor, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
       or die "create EOF socket: $!";
