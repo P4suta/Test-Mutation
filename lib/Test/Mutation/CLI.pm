@@ -196,11 +196,13 @@ sub _failure ( $error, $command ) {
     if ( $PUBLICATION_FAILURE->check($error) ) {
         my $failure = _failure( $error->primary, $command );
         my %state   = (
-            Committed     => 'report-publication-committed',
-            Indeterminate => 'report-publication-indeterminate',
-            Unchanged     => 'report-publication-unchanged'
+            Committed     => sub { return Test::Mutation::Message::text_of('report-publication-committed') },
+            Indeterminate => sub {
+                return Test::Mutation::Message::text_of('report-publication-indeterminate');
+            },
+            Unchanged => sub { return Test::Mutation::Message::text_of('report-publication-unchanged') }
         );
-        my @context = ( Test::Mutation::Message::text_of( $state{ $error->outcome } ) );
+        my @context = ( $state{ $error->outcome }->() );
         push @context,
           Test::Mutation::Message::text_of( 'report-publication-rollback-failed',
             failure => _secondary_failure( $error->rollback, $command ) )
