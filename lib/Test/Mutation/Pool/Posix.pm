@@ -18,15 +18,16 @@ use Test::Mutation::Types qw(PosixChildPid);
 
 our $VERSION = '0.001';
 
-my $SUPERVISOR                 = Dict [ pid => PosixChildPid, channel => FileHandle, guarded => Optional [Bool] ];
-my $REPLY_SIZE                 = length pack 'CCN', 0, 0, 0;
-my $CHILD_OBSERVATION_INTERVAL = 1;
-my $STARTUP_SECONDS            = 1;
-my $TERMINAL_SECONDS           = 1;
-my $CUSTODY_HANDOFF_SECONDS    = 1.5;
-my $DESCENDANT_CLEANUP_SECONDS = 1;
-my $DESCENDANT_RETRY_SECONDS   = 0.005;
-my $READY                      = 3;
+my $SUPERVISOR                    = Dict [ pid => PosixChildPid, channel => FileHandle, guarded => Optional [Bool] ];
+my $REPLY_SIZE                    = length pack 'CCN', 0, 0, 0;
+my $CHILD_OBSERVATION_INTERVAL    = 1;
+my $STARTUP_SECONDS               = 1;
+my $TERMINAL_SECONDS              = 1;
+my $CUSTODY_HANDOFF_SECONDS       = 1.5;
+my $DESCENDANT_CLEANUP_SECONDS    = 1;
+my $DESCENDANT_RETRY_SECONDS      = 0.005;
+my $SUPERVISOR_REAP_RETRY_SECONDS = 0.005;
+my $READY                         = 3;
 
 signature_for start => (
     positional => [
@@ -135,8 +136,8 @@ sub finish ( $supervisor, $clock ) {
             $clock = Test::Mutation::Clock->new;
             $until = $clock->now + $CUSTODY_HANDOFF_SECONDS;
         }
-        $reaped =
-          Test::Mutation::Try::attempt( sub { return _reap_supervisor( $pid, $supervisor->{channel}, $clock, $until ) },
+        my $reap = exists $received->{error} ? \&_reap_supervisor_after_read_error : \&_reap_supervisor;
+        $reaped = Test::Mutation::Try::attempt( sub { return $reap->( $pid, $supervisor->{channel}, $clock, $until ) },
             'interruption' );
     }
     die $reaped->{error}   if exists $reaped->{error};      ## no critic (ErrorHandling::RequireCarping)
@@ -185,6 +186,18 @@ sub _reap_supervisor ( $pid, $channel = undef, $clock = undef, $until = undef ) 
         next                                   if $read->{kind} eq 'retry';
         return _blocking_reap_supervisor($pid) if $read->{kind} eq 'eof';
         return _expire_supervisor( { pid => $pid, channel => $channel } );
+    }
+    return;
+}
+
+sub _reap_supervisor_after_read_error ( $pid, $channel, $clock, $until ) {
+    while (1) {
+        my ( $waited, $status ) = _wait( $pid, POSIX::WNOHANG() );
+        return _completed_supervisor_reap( $pid, $waited, $status ) if $waited;
+        my $remaining = $until - $clock->now;
+        return _expire_supervisor( { pid => $pid, channel => $channel } ) if $remaining <= 0;
+        my $pause = $remaining < $SUPERVISOR_REAP_RETRY_SECONDS ? $remaining : $SUPERVISOR_REAP_RETRY_SECONDS;
+        Time::HiRes::sleep($pause);
     }
     return;
 }
