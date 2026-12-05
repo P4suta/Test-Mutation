@@ -37,7 +37,8 @@ example :
       ReportCompilerBoundaryRules.mergeReaderUsesSharedLock = true ∧
       ReportCompilerBoundaryRules.mergeReaderReleasesAfterFailure = true ∧
       ReportCompilerBoundaryRules.lockedReadersPreserveFailures = true ∧
-      ReportCompilerBoundaryRules.compilerCandidatesCanonicalized = true ∧
+      ReportCompilerBoundaryRules.compilerTargetCanonicalized = true ∧
+      ReportCompilerBoundaryRules.compilerBindingIdentityRetained = true ∧
       ReportCompilerBoundaryRules.pathDependencyCachedAfterRequire = true ∧
       ReportCompilerBoundaryRules.privatePathDependencySkipped = true :=
   productionBoundariesAreSourceBound
@@ -57,7 +58,7 @@ example :
 #print axioms ReportCompilerBoundaries.identityMismatchCannotObserve
 #print axioms ReportCompilerBoundaries.forkedCapabilityCannotObserve
 #print axioms ReportCompilerBoundaries.compilerInputPermutation
-#print axioms ReportCompilerBoundaries.aliasesHaveOneIdentity
+#print axioms ReportCompilerBoundaries.compilerBindingSurvivesRetarget
 #print axioms ReportCompilerBoundaries.compilerProbePermutation
 #print axioms ReportCompilerBoundaries.privateDependencyDoesNotStopCollection
 #print axioms ReportCompilerBoundaries.terminalAdviceExhaustive
@@ -80,7 +81,8 @@ example :
 #print axioms ReportCompilerBoundaries.mergeSharedLockIsSourceBound
 #print axioms ReportCompilerBoundaries.mergeFailureReleaseIsSourceBound
 #print axioms ReportCompilerBoundaries.lockedReaderFailureContextIsSourceBound
-#print axioms ReportCompilerBoundaries.compilerCandidateIdentityIsSourceBound
+#print axioms ReportCompilerBoundaries.compilerTargetCanonicalizationIsSourceBound
+#print axioms ReportCompilerBoundaries.compilerBindingIdentityIsSourceBound
 #print axioms ReportCompilerBoundaries.pathDependencyCacheOrderIsSourceBound
 #print axioms ReportCompilerBoundaries.privatePathDependencySkipIsSourceBound
 #print axioms ReportCompilerBoundaries.productionBoundariesAreSourceBound

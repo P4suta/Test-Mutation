@@ -3755,13 +3755,17 @@ sub report_compiler_boundary_lean (
             'Test::Mutation::Report::Publication::Failure->from_locked_operation(',
             'die$failureifdefined$failure;'
           ),
-        compilerCandidatesCanonicalized => in_order(
+        compilerTargetCanonicalized => in_order(
             $compiler_inputs,
-            '$path=Test::Mutation::Tree::physical($path);',
+            'my$binding=Test::Mutation::Tree::find_root(',
+            'my$path=Test::Mutation::Tree::physical($binding);',
             'returnunlessdefined$path;',
             'nextifgrep{Test::Mutation::Tree::contains($_,$path)}@roots;',
-            'my$digest=_compiler_input_digest($run,$path);',
-            '$inputs{$path}=$digest;'
+            'my$digest=_compiler_input_digest($run,$path);'
+        ),
+        compilerBindingIdentityRetained => in_order(
+            $compiler_inputs,                                'my$binding=Test::Mutation::Tree::find_root(',
+            'my$digest=_compiler_input_digest($run,$path);', '$inputs{$binding}=$digest;'
         ),
         pathDependencyCachedAfterRequire => in_order(
             $load_path,

@@ -391,10 +391,15 @@ write_report_compiler_rules( 'UnlockedMergeReportRead', cli => $exclusive_merge_
 my $unreleased_merge_reader =
   ProofRules::replace_in_perl_subroutine( $cli_source, '_read_report', '_release_merge_lock( $lock, $display )', '1' );
 write_report_compiler_rules( 'UnreleasedFailedMergeRead', cli => $unreleased_merge_reader );
-my $uncanonical_runner =
-  ProofRules::replace_in_perl_subroutine( $source{Runner}, '_compiler_inputs', 'Test::Mutation::Tree::physical($path)',
-    '$path' );
-write_report_compiler_rules( 'UncanonicalCompilerInput', runner => $uncanonical_runner );
+my $uncanonical_compiler_target = ProofRules::replace_in_perl_subroutine( $source{Runner}, '_compiler_inputs',
+    'Test::Mutation::Tree::physical($binding)', '$binding' );
+write_report_compiler_rules( 'UncanonicalCompilerTarget', runner => $uncanonical_compiler_target );
+my $physical_compiler_binding = ProofRules::replace_in_perl_subroutine(
+    $source{Runner}, '_compiler_inputs',
+    '$inputs{$binding} = $digest;',
+    '$inputs{$path} = $digest;'
+);
+write_report_compiler_rules( 'PhysicalCompilerBinding', runner => $physical_compiler_binding );
 my $premature_path_cache = ProofRules::replace_in_perl_subroutine(
     $compiler_input_source, '_load_windows_path',
     "    require \$dependency;\n    \$path_dependency = \$dependency;",

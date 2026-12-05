@@ -313,31 +313,31 @@ theorem lockedReaderFailureContextIsSourceBound :
 abbrev Path := String
 
 def compilerInputs (insideKnownRoot : Path → Prop) (physical : Path → Path)
-    (candidates : List Path) (path : Path) : Prop :=
-  path ∈ candidates.map physical ∧ ¬insideKnownRoot path
+    (candidates : List Path) (binding target : Path) : Prop :=
+  binding ∈ candidates ∧ target = physical binding ∧ ¬insideKnownRoot target
 
 theorem compilerInputPermutation (insideKnownRoot : Path → Prop)
     (physical : Path → Path) {first second : List Path}
     (permutation : first.Perm second) :
     compilerInputs insideKnownRoot physical first =
       compilerInputs insideKnownRoot physical second := by
-  funext path
+  funext binding target
   apply propext
-  have mapped := permutation.map physical
   constructor
   · intro input
-    exact ⟨mapped.mem_iff.mp input.1, input.2⟩
+    exact ⟨permutation.mem_iff.mp input.1, input.2⟩
   · intro input
-    exact ⟨mapped.mem_iff.mpr input.1, input.2⟩
+    exact ⟨permutation.mem_iff.mpr input.1, input.2⟩
 
-theorem aliasesHaveOneIdentity (insideKnownRoot : Path → Prop)
-    (physical : Path → Path) (left right : Path)
-    (same : physical left = physical right) :
-    compilerInputs insideKnownRoot physical [left] =
-      compilerInputs insideKnownRoot physical [right] := by
-  funext path
-  apply propext
-  simp [compilerInputs, same]
+theorem compilerBindingSurvivesRetarget (insideKnownRoot : Path → Prop)
+    (before after : Path → Path) (binding : Path)
+    (beforeOutside : ¬insideKnownRoot (before binding))
+    (afterOutside : ¬insideKnownRoot (after binding)) :
+    (∃ target, compilerInputs insideKnownRoot before [binding] binding target) ∧
+      ∃ target, compilerInputs insideKnownRoot after [binding] binding target := by
+  constructor
+  · exact ⟨before binding, by simp [compilerInputs, beforeOutside]⟩
+  · exact ⟨after binding, by simp [compilerInputs, afterOutside]⟩
 
 def visibleCompilerInputs (dependency : Path) (candidates : List Path) : List Path :=
   candidates.filter (fun candidate => candidate != dependency)
@@ -353,9 +353,13 @@ theorem privateDependencyDoesNotStopCollection (dependency candidate : Path)
     candidate ∈ visibleCompilerInputs dependency [dependency, candidate] := by
   simp [visibleCompilerInputs, different]
 
-theorem compilerCandidateIdentityIsSourceBound :
-    ReportCompilerBoundaryRules.compilerCandidatesCanonicalized = true := by
-  simp [ReportCompilerBoundaryRules.compilerCandidatesCanonicalized]
+theorem compilerTargetCanonicalizationIsSourceBound :
+    ReportCompilerBoundaryRules.compilerTargetCanonicalized = true := by
+  simp [ReportCompilerBoundaryRules.compilerTargetCanonicalized]
+
+theorem compilerBindingIdentityIsSourceBound :
+    ReportCompilerBoundaryRules.compilerBindingIdentityRetained = true := by
+  simp [ReportCompilerBoundaryRules.compilerBindingIdentityRetained]
 
 theorem pathDependencyCacheOrderIsSourceBound :
     ReportCompilerBoundaryRules.pathDependencyCachedAfterRequire = true := by
@@ -385,7 +389,8 @@ theorem productionBoundariesAreSourceBound :
       ReportCompilerBoundaryRules.mergeReaderUsesSharedLock = true ∧
       ReportCompilerBoundaryRules.mergeReaderReleasesAfterFailure = true ∧
       ReportCompilerBoundaryRules.lockedReadersPreserveFailures = true ∧
-      ReportCompilerBoundaryRules.compilerCandidatesCanonicalized = true ∧
+      ReportCompilerBoundaryRules.compilerTargetCanonicalized = true ∧
+      ReportCompilerBoundaryRules.compilerBindingIdentityRetained = true ∧
       ReportCompilerBoundaryRules.pathDependencyCachedAfterRequire = true ∧
       ReportCompilerBoundaryRules.privatePathDependencySkipped = true := by
   simp [ReportCompilerBoundaryRules.opaquePublicationCapability,
@@ -407,7 +412,8 @@ theorem productionBoundariesAreSourceBound :
     ReportCompilerBoundaryRules.mergeReaderUsesSharedLock,
     ReportCompilerBoundaryRules.mergeReaderReleasesAfterFailure,
     ReportCompilerBoundaryRules.lockedReadersPreserveFailures,
-    ReportCompilerBoundaryRules.compilerCandidatesCanonicalized,
+    ReportCompilerBoundaryRules.compilerTargetCanonicalized,
+    ReportCompilerBoundaryRules.compilerBindingIdentityRetained,
     ReportCompilerBoundaryRules.pathDependencyCachedAfterRequire,
     ReportCompilerBoundaryRules.privatePathDependencySkipped]
 
