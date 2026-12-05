@@ -26,7 +26,8 @@ BEGIN {
         die "the exited fixture does not need a signal\n";
     };
     *CORE::GLOBAL::waitpid = sub ( $candidate, $flags ) {
-        die "unexpected child wait\n" if $reaped || $candidate != $pid || $flags != POSIX::WNOHANG();
+        return CORE::waitpid( $candidate, $flags ) if $candidate != $pid;
+        die "unexpected child wait\n" if $reaped || $flags != POSIX::WNOHANG();
         $reaped = 1;
         return $pid;
     };
@@ -96,6 +97,22 @@ subtest 'adopted child cleanup has one monotonic retry budget' => sub {
         Test::Mutation::Pool::Posix->can('_reap_adopted')->( $clock, sub { $sleeps++; return } )
     }, object { call id => 'process-wait-failed' }, 'a child table that never drains reaches the typed deadline';
     is $sleeps, 1, 'the shared deadline bounds every empty snapshot retry';
+};
+
+subtest 'a descendant cleanup errno crosses the supervisor boundary' => sub {
+    no warnings 'redefine';
+    local *Test::Mutation::Pool::Linux::adopt       = sub { return 1 };                            ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Posix::_supervise  = sub { return [ 1, 0, 0 ] };                 ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Posix::_reap_adopted = sub {                                    ## no critic (Variables::ProtectPrivateVars)
+        return { kind => 'failed', error => Errno::EPERM() };
+    };
+    my $process = Test::Mutation::Pool::Posix::start( sub { POSIX::_exit(0) }, [] );
+    my $error   = dies { Test::Mutation::Pool::Posix::finish($process) };
+    my $reason  = do { local $! = Errno::EPERM(); "$!" };
+
+    is $error, object { call id => 'process-wait-failed'; call message => match qr/\Q$reason\E/ },
+      'the driver receives the typed cleanup reason from one terminal reply';
+    is waitpid( $process->{pid}, POSIX::WNOHANG() ), -1, 'the failed cleanup left no supervisor child';
 };
 
 done_testing;
