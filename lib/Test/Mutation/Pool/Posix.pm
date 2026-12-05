@@ -115,26 +115,40 @@ sub request ( $supervisor, $request ) {
 signature_for finish => ( positional => [$SUPERVISOR], returns => Dict [ status => Int, requested => Bool ] );
 
 sub finish ($supervisor) {
-    my $reply = q{};
-    while ( length($reply) < $REPLY_SIZE ) {
-        my $part = _receive( $supervisor->{channel}, $REPLY_SIZE - length $reply );
-        last unless length $part;
-        $reply .= $part;
-    }
-
     my $pid = PosixChildPid->assert_return( $supervisor->{pid} );
-    my $waited;
-    do { $waited = waitpid( $pid, 0 ) } while $waited < 0 && $! == Errno::EINTR();
-    if ( $waited != $pid && $! != Errno::ECHILD() ) {
-        Test::Mutation::Error::raise( 'process-wait-failed', reason => "$!" );
-    }
-    if ( length($reply) != $REPLY_SIZE ) {
-        return Test::Mutation::Error::raise( 'process-wait-failed', reason => 'the supervisor ended without a result' );
-    }
+    my $received =
+      Test::Mutation::Try::attempt( sub { return _terminal_frame( $supervisor->{channel} ) }, 'interruption' );
+    my $reaped = Test::Mutation::Try::attempt( sub { return _reap_supervisor($pid) }, 'interruption' );
+    die $reaped->{error}   if exists $reaped->{error};      ## no critic (ErrorHandling::RequireCarping)
+    die $received->{error} if exists $received->{error};    ## no critic (ErrorHandling::RequireCarping)
+    my $reply = $received->{value};
     my ( $result, $requested, $value ) = unpack 'CCN', $reply;
     return { status => $value, requested => $requested } if $result == 1;
     local $! = $value;
     return Test::Mutation::Error::raise( 'process-unstartable', reason => "$!" ) if $result == 0;
+    return Test::Mutation::Error::raise( 'process-wait-failed', reason => "$!" );
+}
+
+sub _terminal_frame ($channel) {
+    my $reply = q{};
+    while ( length($reply) < $REPLY_SIZE ) {
+        my $read = _read( $channel, $REPLY_SIZE - length $reply );
+        next if $read->{kind} eq 'retry';
+        if ( $read->{kind} eq 'error' ) {
+            local $! = $read->{error};
+            return Test::Mutation::Error::raise( 'process-wait-failed', reason => "$!" );
+        }
+        return Test::Mutation::Error::raise( 'process-wait-failed', reason => 'the supervisor ended without a result' )
+          if $read->{kind} eq 'eof';
+        $reply .= $read->{message};
+    }
+    return $reply;
+}
+
+sub _reap_supervisor ($pid) {
+    my ( $waited, $value ) = _wait( $pid, 0 );
+    return 1 if $waited == $pid || ( $waited < 0 && $value == Errno::ECHILD() );
+    local $! = $value;
     return Test::Mutation::Error::raise( 'process-wait-failed', reason => "$!" );
 }
 
@@ -334,10 +348,23 @@ sub _nonblocking ($handle) {
 }
 
 sub _receive ( $channel, $size ) {
+    my $read = _read( $channel, $size );
+    return     if $read->{kind} eq 'retry';
+    return q{} if $read->{kind} eq 'eof';
+    if ( $read->{kind} eq 'error' ) {
+        local $! = $read->{error};
+        return Test::Mutation::Error::raise( 'process-wait-failed', reason => "$!" );
+    }
+    return $read->{message};
+}
+
+sub _read ( $channel, $size ) {
     my ( $count, $message );
     do { $count = sysread $channel, $message, $size } while !defined $count && $! == Errno::EINTR();
-    return if !defined $count && ( $! == Errno::EAGAIN() || $! == Errno::EWOULDBLOCK() );
-    return $count ? $message : q{};
+    return { kind => 'retry' } if !defined $count && ( $! == Errno::EAGAIN() || $! == Errno::EWOULDBLOCK() );
+    return { kind => 'error', error => 0 + $! } unless defined $count;
+    return { kind => 'eof' }                    unless $count;
+    return { kind => 'data', message => $message };
 }
 
 sub _message_before ( $channel, $clock, $seconds, $size ) {
