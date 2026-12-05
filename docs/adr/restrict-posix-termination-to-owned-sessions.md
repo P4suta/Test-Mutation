@@ -34,7 +34,7 @@ External custodian reaping fails closed with `ECHILD`.
 ## Confirmation
 
 Confirm with [custodian](../../t/unit/posix-custodian.t), [terminal](../../t/unit/posix-terminal.t), and [cleanup](../../t/unit/linux-child-cleanup.t) tests.
-Bind the proof to `finish`, `_guard_terminal_release`, `_stop_session_supervisor`, `_reap_adopted`, and `_advance_lifecycle`.
+Bind the proof to `finish`, `_reap_supervisor`, `_guard_terminal_release`, `_stop_session_supervisor`, `_reap_adopted`, and `_advance_lifecycle`.
 Prove `DriverSignal = empty` and `CustodianSignal(pid)` only for an unreaped direct child.
-Counterexamples cover PID reuse, large snapshots, state reuse, terminal exceptions, late requests, stalled handoff, and lost `errno`.
-Revisit when portable stable process handles become available.
+Counterexamples cover PID reuse, large snapshots, state reuse, terminal exceptions, late requests, stalled handoff, reap spin, and lost `errno`.
+Revisit when stable process handles become available.
