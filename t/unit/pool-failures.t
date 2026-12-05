@@ -63,11 +63,15 @@ subtest 'a process that cannot start stops the pool' => sub {
 };
 
 subtest 'a pipe that does not close stops the pool' => sub {
-    my %place = ( 'the end of a test' => '_close_streams', 'the start of a test' => '_started' );
+    my %place = (
+        'the end of a test'                  => qr/::Pool::_close_streams\z/,
+        'the start of a test'                => qr/::Pool::_started\z/,
+        'the transfer to a POSIX supervisor' => qr/::Pool::Posix::start\z/,
+    );
     for my $name ( sort keys %place ) {
-        my $path  = script( "$place{$name}.t", qq{print "1..1\\nok 1\\n";\n} );
+        my $path  = script( "close-failure.t", qq{print "1..1\\nok 1\\n";\n} );
         my $error = do {
-            local $close_fails_in = qr/::Pool::\Q$place{$name}\E\z/;
+            local $close_fails_in = $place{$name};
             pool_error( command => [ $^X, $path ] );
         };
         is [ $error->kind, $error->id ], [ 'environment', 'pipe-unclosable' ], "a failure in $name is typed";
