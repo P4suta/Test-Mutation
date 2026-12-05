@@ -1,8 +1,18 @@
 use v5.36;
 use Test2::V0;
+use Errno ();
 use POSIX ();
 use lib 't/lib';
 use Capability;
+
+sub Local::CleanupClock::new ( $class, @times ) {
+    return bless { times => \@times }, $class;
+}
+
+sub Local::CleanupClock::now ($self) {
+    return shift $self->{times}->@* if $self->{times}->@* > 1;
+    return $self->{times}[0];
+}
 
 my $pid    = 42;
 my $reaped = 0;
@@ -41,5 +51,29 @@ my ( $listed, $exhausted ) = ( 0, 0 );
 }
 ok $reaped,    'an empty procfs listing cannot release a child that still needs collection';
 ok $exhausted, 'the supervisor confirmed that the kernel had no children before returning';
+
+subtest 'an adopted child remains under exact wait custody' => sub {
+    my @children = ( 1, 0 );
+    no warnings qw(once redefine);
+    local *Test::Mutation::Pool::Linux::has_children = sub { return shift @children };            ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Linux::children     = sub { return [$pid] };                     ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Posix::_wait        = sub { return ( -1, Errno::ECHILD() ) };    ## no critic (Variables::ProtectPrivateVars)
+
+    is dies { Test::Mutation::Pool::Posix->can('_reap_adopted')->() }, object { call id => 'process-wait-failed' },
+      'ECHILD cannot confirm custody of a listed child';
+};
+
+subtest 'adopted child cleanup has one monotonic retry budget' => sub {
+    my $clock  = Local::CleanupClock->new( 0, 0.5, 1 );
+    my $sleeps = 0;
+    no warnings qw(once redefine);
+    local *Test::Mutation::Pool::Linux::has_children = sub { return 1 };                          ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Linux::children     = sub { return [] };                         ## no critic (Variables::ProtectPrivateVars)
+
+    is dies {
+        Test::Mutation::Pool::Posix->can('_reap_adopted')->( $clock, sub { $sleeps++; return } )
+    }, object { call id => 'process-wait-failed' }, 'a child table that never drains reaches the typed deadline';
+    is $sleeps, 1, 'the shared deadline bounds every empty snapshot retry';
+};
 
 done_testing;
