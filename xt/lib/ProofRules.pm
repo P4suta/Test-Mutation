@@ -689,8 +689,10 @@ sub check_job_slots ( $document, $guard ) {
       . ');if($cache){push@checkpoints,$publish}else{$publish->(1)}return;};';
     my $follow = 'my$follow=_scheduled_result($run,$baseline,$schedule,$task,$result);'
       . 'if($follow){push$schedule->{ready}->@*,$follow}else{$finish->($task->{payload}{job})}return;';
-    my $stored = '{my$id=$entry->{mutant}->id;returnsub($may_wait){return1if$entries->{$id};'
-      . 'return0if$cache&&!_save_observation($run,$cache,$entry,$may_wait);$entries->{$id}=$entry;delete$unfinished->{$id};';
+    my $stored =
+        '{my$id=$entry->{mutant}->id;returnsub($may_wait){return1ifdefined$entries->{$id};'
+      . 'my$durable=!$cache||_save_observation($run,$cache,$entry,$may_wait);return0if!$durable;'
+      . '$entries->{$id}=$entry;delete$unfinished->{$id};';
     die 'unknown unfinished job lifetime'
       unless uses_match(
         $execute, '%unfinished', undef, '%unfinished,@checkpoints', $arguments, $guard,
@@ -707,21 +709,80 @@ sub check_job_slots ( $document, $guard ) {
 
 sub check_supervisor_callers ($document) {
     my %callers = (
-        _serve                                      => { start         => 1 },
-        _supervise                                  => { _serve        => 1 },
-        _drive                                      => { _supervise    => 1 },
-        _fcntl                                      => { _nonblocking  => 1 },
-        _force                                      => { _supervise    => 1, _drive => 1 },
-        _nonblocking                                => { _supervise    => 1, _drive => 1 },
-        _signal_group                               => { _serve        => 1, _drive => 1 },
-        _observed                                   => { _drive        => 1 },
-        _signal_command                             => { _drive        => 1, _observed => 1, _force => 1 },
-        _reap_adopted                               => { _serve        => 1 },
-        _wait                                       => { _observed     => 1, _force => 1, _reap_adopted => 1 },
-        'Test::Mutation::Pool::Linux::adopt'        => { start         => 1 },
-        'Test::Mutation::Pool::Linux::exited'       => { _observed     => 1, _signal_command => 1 },
-        'Test::Mutation::Pool::Linux::has_children' => { _reap_adopted => 1 },
-        'Test::Mutation::Pool::Linux::children'     => { _reap_adopted => 1 },
+        _custodian                        => { start            => 1 },
+        _abort_startup                    => { start            => 1 },
+        _reap_supervisor                  => { _abort_startup   => 1, finish => 1 },
+        _reap_supervisor_after_read_error => { finish           => 1 },
+        _blocking_reap_supervisor         => { _reap_supervisor => 1 },
+        _expire_supervisor                => { _reap_supervisor => 1, _reap_supervisor_after_read_error => 1 },
+        _completed_supervisor_reap        => {
+            _blocking_reap_supervisor         => 1,
+            _expire_supervisor                => 1,
+            _reap_supervisor                  => 1,
+            _reap_supervisor_after_read_error => 1,
+        },
+        _guard_session                 => { _custodian              => 1 },
+        _guard_session_protocol        => { _guard_session          => 1 },
+        _guard_startup_frame           => { _guard_session_protocol => 1 },
+        _guard_start_request           => { _guard_session_protocol => 1 },
+        _guard_running                 => { _guard_session_protocol => 1 },
+        _guard_terminal_release        => { _guard_session_protocol => 1, _guard_running => 1 },
+        _stop_after_session_read_error => { _guard_startup_frame    => 1, _guard_running => 1 },
+        _stop_session_supervisor       => {
+            _custodian_stop_after_error    => 1,
+            _guard_session                 => 1,
+            _guard_start_request           => 1,
+            _guard_startup_frame           => 1,
+            _guard_running                 => 1,
+            _guard_terminal_release        => 1,
+            _stop_after_session_read_error => 1,
+        },
+        _reap_session_supervisor => {
+            _guard_running           => 1,
+            _guard_startup_frame     => 1,
+            _stop_session_supervisor => 1,
+        },
+        _serve                    => { _custodian          => 1 },
+        _serve_with_custody       => { _serve              => 1 },
+        _serve_without_custody    => { _serve              => 1 },
+        _supervise                => { _serve_with_custody => 1, _serve_without_custody => 1 },
+        _supervise_command        => { _supervise          => 1 },
+        _start_command            => { _supervise_command  => 1 },
+        _drive                    => { _supervise_command  => 1 },
+        _drive_ready              => { _drive              => 1 },
+        _wake_observation         => { _drive_ready        => 1 },
+        _termination_request      => { _drive_ready        => 1 },
+        _force                    => { _drive_ready        => 1, _supervise_command   => 1 },
+        _observed                 => { _drive              => 1, _termination_request => 1 },
+        _signal_portable          => { _force              => 1, _termination_request => 1, _wake_observation    => 1 },
+        _signal_command           => { _force              => 1, _observed            => 1, _termination_request => 1 },
+        _cleanup_adopted          => { _serve_with_custody       => 1 },
+        _reap_adopted             => { _cleanup_adopted          => 1 },
+        _descendant_presence      => { _reap_adopted             => 1 },
+        _descendant_snapshot      => { _reap_adopted             => 1 },
+        _reap_descendant_snapshot => { _reap_adopted             => 1 },
+        _reap_descendant          => { _reap_descendant_snapshot => 1 },
+        _signal_descendant        => { _reap_descendant          => 1 },
+        _fcntl                    => { _nonblocking              => 1 },
+        _nonblocking              => { _drive                    => 1, _supervise => 1 },
+        _wait                     => {
+            _blocking_reap_supervisor         => 1,
+            _expire_supervisor                => 1,
+            _force                            => 1,
+            _guard_terminal_release           => 1,
+            _observed                         => 1,
+            _reap_descendant                  => 1,
+            _reap_session_supervisor          => 1,
+            _reap_supervisor                  => 1,
+            _reap_supervisor_after_read_error => 1,
+            _start_command                    => 1,
+            _stop_session_supervisor          => 1,
+            _wake_observation                 => 1,
+        },
+        'Test::Mutation::Pool::Linux::adopt'          => { _serve               => 1 },
+        'Test::Mutation::Pool::Linux::exited'         => { _observed            => 1, _signal_command => 1 },
+        'Test::Mutation::Pool::Linux::child_presence' => { _descendant_presence => 1 },
+        'Test::Mutation::Pool::Linux::child_snapshot' => { _descendant_snapshot => 1 },
     );
     for my $word ( grep { $_->isa('PPI::Token::Word') } $document->tokens ) {
         my $name = $word->content =~ s/\ATest::Mutation::Pool::Posix:://r;
@@ -737,121 +798,316 @@ sub check_supervisor_callers ($document) {
 }
 
 sub supervisor_guards ($posix) {
-    my $start = body( $posix, 'start' );
-    my $serve = body( $posix, '_serve' );
-    my $group = body( $posix, '_signal_group' );
+    my $start     = body( $posix, 'start' );
+    my $custodian = body( $posix, '_custodian' );
+    my $serve     = body( $posix, '_serve' );
+    my $portable  = body( $posix, '_signal_portable' );
+    my $guard     = body( $posix, '_guard_session' );
+    my $release   = body( $posix, '_guard_terminal_release' );
+    my $stop      = body( $posix, '_stop_session_supervisor' );
+    my $advance   = body( $posix, '_advance_lifecycle' );
+    my $publish   = body( $posix, '_publish_terminal' );
     my @entry =
-      grep { $_->isa('PPI::Token::Word') && $_->content =~ /\A(?:_serve|Test::Mutation::Pool::Linux::adopt)\z/ }
-      subroutine( $posix, 'start' )->block->tokens;
+      grep { $_->isa('PPI::Token::Word') && $_->content eq '_custodian' } subroutine( $posix, 'start' )->block->tokens;
     die 'unknown supervisor channel'
-      unless @entry == 2 && in_order(
+      unless @entry == 1 && in_order(
         $start,
         'socketpairmy$host,my$worker,Socket::AF_UNIX(),Socket::SOCK_STREAM(),0',
         'my$pid=fork;',
         'if($pid){',
-        'return{pid=>$pid,channel=>$host};}',
-        'close$host',
-        '_serve($worker,$command,$streams,Test::Mutation::Pool::Linux::adopt());'
+        '$pid=PosixChildPid->assert_return($pid);',
+        'return{pid=>$pid,channel=>$host,guarded=>1};',
+        'close$hostorPOSIX::_exit(127);',
+        'formy$controller(@$controllers){',
+        'close$controllerorPOSIX::_exit(127);',
+        'return_custodian($worker,$command,$streams);'
       );
     my ($session_check) =
       $serve =~ /\A\{my\$session=POSIX::setsid\(\);return_reply\([^;]*\)unlessdefined\$session&&\$session(==|!=)\$\$;/;
     die 'unknown dedicated session' unless defined $session_check;
     my ($group_check) =
-      $group =~
-      /\A\{my\$pid=PosixChildPid->assert_return\(\$\$\);kill\$signal,-\$pidifgetpgrp\(0\)(==|!=)\$pid;return;\}\z/;
+      $portable =~
+      /\A\{my\$pid=PosixChildPid->assert_return\(\$child\);my\$group=getpgrp\(\$pid\);return0unless\$group(==|!=)\$pid;returnkill\$signal,-\$pid;\}\z/;
     die 'unknown supervisor group target' unless defined $group_check;
 
-    my $linux = 'if($linux){my$outcome=Test::Mutation::Try::with_cleanup('
-      . 'sub{return_supervise($channel,$command,$streams,1)},sub{return_reap_adopted()},);return_reply($channel,@$outcome);}';
-    my $portable =
-        'Test::Mutation::Try::with_cleanup(sub{_reply($channel,_supervise($channel,$command,$streams,0)->@*);return1},'
-      . q!sub{return_signal_group('KILL')});return;}!;
-    die 'unknown session cleanup' if index( $serve, '$$;' . $linux . $portable ) < 0;
+    die 'unknown custodian partition'
+      unless in_order(
+        $custodian,
+        q!local$SIG{CHLD}='DEFAULT';!,
+        'POSIX::sigprocmask(POSIX::SIG_BLOCK(),$child_signals,$previous)',
+        'socketpairmy$guard,my$session,Socket::AF_UNIX(),Socket::SOCK_STREAM(),0',
+        'my$child=fork;',
+        'if(!$child){',
+        'close$guardorPOSIX::_exit(127);',
+        'close$driverorPOSIX::_exit(127);',
+        'POSIX::sigprocmask(POSIX::SIG_UNBLOCK(),$child_signals)',
+        '_serve($session,$command,$streams,undef,$lifecycle)',
+        'my$pid=PosixChildPid->assert_return($child);',
+        'close$session',
+        '_partition_supervisor($streams)',
+        'return_guard_session($driver,$guard,$pid,Test::Mutation::Clock->new);'
+      );
+    die 'unknown custodian cleanup'
+      unless in_order(
+        $guard,
+        '_guard_session_protocol($driver,$session,$pid,$clock)',
+        'return$attempt->{value}unlessexists$attempt->{error};',
+        '_stop_session_supervisor($pid)',
+        'return_raise_guard_session_error($attempt->{error},$cleanup);'
+      )
+      && in_order(
+        $release,
+        '_wait($pid,POSIX::WNOHANG())',
+        'return$status==0?0:127if$released&&defined$status;',
+        q!if(length($request)&&$requesteq'R'){!,
+        q@if(!length($request)||$requesteq'A'){@,
+        '_stop_session_supervisor($pid)'
+      )
+      && in_order(
+        $stop,
+        'my$pid=PosixChildPid->assert_return($child);',
+        '_wait($pid,POSIX::WNOHANG())',
+        q@return{kind=>'reaped',status=>$status}if$waited==$pid;@,
+        q@return{kind=>'failed',error=>$status}if$waited<0;@,
+        q@return{kind=>'failed',error=>Errno::ECHILD()}if$waited;@,
+        q!kill'KILL',$pid;!,
+        'return_reap_session_supervisor($pid);'
+      )
+      && count_fragment( $guard, '_stop_session_supervisor($pid)' ) == 1;
+    my $with_custody    = body( $posix, '_serve_with_custody' );
+    my $without_custody = body( $posix, '_serve_without_custody' );
+    die 'unknown terminal lifecycle'
+      unless in_order(
+        $advance,
+        'Test::Mutation::Pool::Posix::Lifecycle::transition($state,{type=>$event,%fact})',
+        'returnunless$transition->{kind}eq',
+        '$transition->{action}eq$action;',
+        'delete$lifecycle->{state};',
+        '$lifecycle->{state}=$transition->{state};',
+        'return1;'
+      )
+      && in_order(
+        $publish,                   q@_advance_lifecycle($lifecycle,$event,'send-terminal')@,
+        '_reply($channel,@$reply)', q@_advance_lifecycle($lifecycle,'reply-sent','exit')@
+      )
+      && in_order(
+        $with_custody,
+        '_supervise($channel,$command,$streams,1)',
+        '_command_finished($lifecycle,$outcome)',
+        '_cleanup_adopted(',
+        q@$cleanup->{kind}eq'drained'@,
+        '_publish_terminal($channel,$lifecycle,$event,$reply)'
+      )
+      && index( $with_custody, '{my$outcome;my$cleanup;my$completed=Test::Mutation::Try::with_cleanup(' ) == 0
+      && in_order(
+        $without_custody,
+        '_supervise($channel,$command,$streams,0)',
+        '_command_finished($lifecycle,$outcome)',
+        q@_publish_terminal($channel,$lifecycle,'cleanup-unavailable',$outcome)@
+      );
     return ( $session_check, $group_check );
 }
 
-sub check_command_custody ($posix) {
-    my $supervise = body( $posix, '_supervise' );
-    my $drive     = body( $posix, '_drive' );
-    my $force     = body( $posix, '_force' );
-    my $fcntl     = body( $posix, '_fcntl' );
-    my $receive   = body( $posix, '_receive' );
-    my $nonblock  = body( $posix, '_nonblocking' );
-    my $wait      = body( $posix, '_wait' );
-    my $pending   = 'while(1){my($waited,$status)=_observed($pid,$linux);';
-    my $block =
-        '{pipemy$wake,my$wokenorreturn[0,0,0+$!];return[0,0,0+$!]unless_nonblocking($woken);'
-      . 'my$previous=POSIX::SigSet->new;'
-      . 'return[0,0,0+$!]unlessdefinedPOSIX::sigprocmask(POSIX::SIG_BLOCK(),POSIX::SigSet->new(POSIX::SIGTERM()),$previous);';
-    my $fork = q!local$SIG{CHLD}=sub{syswrite$woken,q{.};return};local$SIG{TERM}=sub{return};my$child=fork;!
-      . 'return[0,0,0+$!]unlessdefined$child;if(!$child){close$_orPOSIX::_exit(127)for$channel,$wake,$woken;';
-    my $ready =
-        'POSIX::_exit(127)if$linux&&!setpgrp(0,0);'
-      . q!local$SIG{TERM}='DEFAULT';!
-      . 'POSIX::_exit(127)unlessdefinedPOSIX::sigprocmask(POSIX::SIG_SETMASK(),$previous);$command->();POSIX::_exit(127);}';
+sub check_command_signal_setup ( $posix, $supervise, $command_child ) {
     my @masks = grep { $_->isa('PPI::Token::Word') && $_->content eq 'POSIX::sigprocmask' } $posix->tokens;
-    die 'unknown command signal mask' unless @masks == 2 && index( $supervise, $block . $fork . $ready ) == 0;
-    die 'unknown direct command custody'
-      unless in_order(
-        $supervise, 'my$pid=PosixChildPid->assert_return($child);',
-        'setpgrp($pid,$pid)if$linux;',
-        '_drive($channel,$wake,$pid,$linux)',
-        'if(exists$attempt->{error}){_force($pid,$linux);'
+    die 'unknown command signal mask'
+      unless @masks == 4
+      && in_order(
+        $supervise,
+        'pipemy$wake,my$woken',
+        'pipemy$start,my$release',
+        '_nonblocking($woken)',
+        'POSIX::sigprocmask(POSIX::SIG_BLOCK(),POSIX::SigSet->new(POSIX::SIGTERM()),$previous)',
+        'POSIX::sigaction(POSIX::SIGCHLD(),_child_action($woken),$previous_child)',
+        'my$child=fork;',
+        '_run_command_child($channel,$wake,$woken,$start,$release,$previous,$command)',
+        '_supervise_command($child,$channel,$wake,$start,$release,$streams,$linux)',
+        'POSIX::sigaction(POSIX::SIGCHLD(),$previous_child)'
       )
       && in_order(
-        $drive,
-        $pending . 'return($waited,$status,$requested)if$waited;for',
-        'my$request=_receive($channel,1);',
-        q!if($requesteq'T'){($waited,$status)=_observed($pid,$linux);return($waited,$status,$requested)if$waited;!,
-        q!if($linux){my$acted=_signal_command($pid,'TERM');$requested||=$acted;}else{_signal_group('TERM');$requested=1;}!,
-        '_force($pid,$linux);'
+        $command_child,                '_receive($start,1)', 'defined$permission&&$permissioneq',
+        q@local$SIG{TERM}='DEFAULT';@, 'POSIX::sigprocmask(POSIX::SIG_SETMASK(),$previous)',
+        '$command->();',               'POSIX::_exit(127);'
       )
-      && $force eq
-      q!{my$pid=PosixChildPid->assert_return($child);if($linux){my$requested=_signal_command($pid,'KILL');my($waited,$status)=_wait($pid,0);return($waited,$status,$requested);}!
-      . q!my($waited,$status)=_wait($pid,POSIX::WNOHANG());return($waited,$status,0)if$waited;kill'KILL',$pid;($waited,$status)=_wait($pid,0);return($waited,$status,1);}!
+      && body( $posix, '_child_action' ) eq
+      '{my$action=POSIX::SigAction->new(_child_notifier($woken),POSIX::SigSet->new,POSIX::SA_NOCLDSTOP());'
+      . '$action->safe(1);return$action;}';
+    return;
+}
+
+sub check_command_startup ( $supervise_command, $start_command, $establish_group ) {
+    die 'unknown direct command custody'
+      unless in_order(
+        $supervise_command,
+        'my$pid=PosixChildPid->assert_return($child);',
+        '_start_command($pid,$start,$release,$streams)',
+        '_drive($channel,$wake,$pid,$linux)',
+        'if(exists$attempt->{error}){',
+        '_force($pid,$linux)'
+      )
+      && in_order(
+        $start_command,                    '_establish_command_group($pid)',
+        '_partition_supervisor($streams)', '_send($release',
+        'close$release',                   q@kill'KILL',-$pidif$grouped;@,
+        q@kill'KILL',$pid;@,               '_wait($pid,0)',
+        '$waited!=$pid'
+      )
+      && $establish_group eq
+      '{my$changed=setpgrp($pid,$pid);my$error=0+$!;my$group=getpgrp($pid);return1if$group==$pid;'
+      . '$!=$changed?Errno::EPERM():$error||Errno::EPERM();return0;}';
+    return;
+}
+
+sub check_command_runtime ( $posix, $drive, $drive_ready, $terminate, $force, $wait ) {
+    die 'unknown direct command runtime custody'
+      unless in_order(
+        $drive,
+        'formy$handle($channel,$wake){',
+        'my$events=IO::Select->new($wake,$channel);',
+        'my($waited,$status)=$linux?_observed($pid):(0,0);',
+        '$events->can_read', '_drive_ready($ready,$channel,$wake,$pid,$linux)'
+      )
+      && in_order(
+        $drive_ready,           '_wake_observation($wake,$pid,$linux)',
+        '_receive($channel,1)', '_termination_request($pid,$linux)',
+        '_force($pid,$linux)'
+      )
+      && in_order(
+        $terminate, 'if($linux){', '_observed($pid)',
+        q@_signal_command($pid,'TERM')@,
+        q@_signal_portable($pid,'TERM')@
+      )
+      && in_order(
+        $force,
+        'my$pid=PosixChildPid->assert_return($child);',
+        q@_signal_command($pid,'KILL')@,
+        '_wait($pid,0)',
+        q@_signal_portable($pid,'KILL')@,
+        q@kill'KILL',$pidunless$requested;@,
+        '_wait($pid,0)'
+      )
       && body( $posix, '_observed' ) eq
-      q!{return_wait($pid,POSIX::WNOHANG())unless$linux;return(0,0)unlessTest::Mutation::Pool::Linux::exited($pid);_signal_command($pid,'KILL');return_wait($pid,0);}!
+      q@{return(0,0)unlessTest::Mutation::Pool::Linux::exited($pid);_signal_command($pid,'KILL');return_wait($pid,0);}@
       && $wait eq
       '{my$waited;do{$waited=waitpid($pid,$flags)}while$waited<0&&$!==Errno::EINTR();return($waited,$waited<0?0+$!:$?);}';
-    my $retry_safe = compact($posix) =~ /useFcntlqw\(F_GETFL F_SETFL O_NONBLOCK\);/
+    return;
+}
+
+sub command_retry_safe ( $posix, $fcntl, $nonblock, $read, $receive, $drive, $drive_ready ) {
+    return compact($posix) =~ /useFcntlqw\(F_GETFL F_SETFL O_NONBLOCK\);/
       && $fcntl eq
       '{my$result;do{$result=fcntl$handle,$operation,$argument}while!defined$result&&$!==Errno::EINTR();return$result;}'
       && $nonblock eq
       '{my$flags=_fcntl($handle,F_GETFL,0);return0unlessdefined$flags;returndefined_fcntl($handle,F_SETFL,$flags|O_NONBLOCK);}'
-      && $receive eq
-      '{my($count,$message);do{$count=sysread$channel,$message,$size}while!defined$count&&$!==Errno::EINTR();returnif!defined$count&&($!==Errno::EAGAIN()||$!==Errno::EWOULDBLOCK());return$count?$message:q{};}'
-      && in_order( $drive, 'formy$handle($channel,$wake){',    '_nonblocking($handle)', 'my$events=IO::Select->new' )
-      && in_order( $drive, 'my$request=_receive($channel,1);', 'nextunlessdefined$request;', q!if($requesteq'T'){! );
+      && $read eq
+      q@{my($count,$message);do{$count=sysread$channel,$message,$size}while!defined$count&&$!==Errno::EINTR();return{kind=>'retry'}if!defined$count&&($!==Errno::EAGAIN()||$!==Errno::EWOULDBLOCK());return{kind=>'error',error=>0+$!}unlessdefined$count;return{kind=>'eof'}unless$count;return{kind=>'data',message=>$message};}@
+      && in_order(
+        $receive,
+        q@returnif$read->{kind}eq'retry';@,
+        q@returnq{}if$read->{kind}eq'eof';@,
+        q@if($read->{kind}eq'error'){@,
+        q@return$read->{message};@
+      )
+      && in_order( $drive, 'formy$handle($channel,$wake){', '_nonblocking($handle)', 'my$events=IO::Select->new' )
+      && in_order(
+        $drive_ready,
+        'my$request=_receive($channel,1);',
+        'return{terminal=>0,requested=>0}unlessdefined$request;'
+      );
+}
+
+sub command_observation_bounded ( $posix, $drive ) {
     my @observation_intervals = compact($posix) =~ /my\$CHILD_OBSERVATION_INTERVAL=([0-9]+);/g;
-    my $bounded_observation =
+    return
          @observation_intervals == 1
       && $observation_intervals[0] > 0
       && count_fragment( $drive, '$events->can_read' ) == 1
       && count_fragment( $drive, '$events->can_read($CHILD_OBSERVATION_INTERVAL)' ) == 1
       && in_order(
         $drive,
-        $pending . 'return($waited,$status,$requested)if$waited;',
+        'my($waited,$status)=$linux?_observed($pid):(0,0);',
+        'return($waited,$status,$requested)if$waited;',
         '$events->can_read($CHILD_OBSERVATION_INTERVAL)'
       );
-    return ( $retry_safe, $bounded_observation );
+}
+
+sub check_command_custody ($posix) {
+    my $supervise         = body( $posix, '_supervise' );
+    my $command_child     = body( $posix, '_run_command_child' );
+    my $supervise_command = body( $posix, '_supervise_command' );
+    my $start_command     = body( $posix, '_start_command' );
+    my $establish_group   = body( $posix, '_establish_command_group' );
+    my $drive             = body( $posix, '_drive' );
+    my $drive_ready       = body( $posix, '_drive_ready' );
+    my $terminate         = body( $posix, '_termination_request' );
+    my $force             = body( $posix, '_force' );
+    my $fcntl             = body( $posix, '_fcntl' );
+    my $read              = body( $posix, '_read' );
+    my $receive           = body( $posix, '_receive_outcome' );
+    my $nonblock          = body( $posix, '_nonblocking' );
+    my $wait              = body( $posix, '_wait' );
+    check_command_signal_setup( $posix, $supervise, $command_child );
+    check_command_startup( $supervise_command, $start_command, $establish_group );
+    check_command_runtime( $posix, $drive, $drive_ready, $terminate, $force, $wait );
+    return ( command_retry_safe( $posix, $fcntl, $nonblock, $read, $receive, $drive, $drive_ready ),
+        command_observation_bounded( $posix, $drive ) );
 }
 
 sub controller_targets ($posix) {
     my $request = body( $posix, 'request' );
     my $finish  = body( $posix, 'finish' );
-    my $checked = 'my$pid=PosixChildPid->assert_return($supervisor->{pid});my$waited;do{$waited=waitpid($pid,0)}';
-    die 'unknown supervisor wait target' if index( $finish, $checked ) < 0;
-    my $from_caller =
-        $request eq '{_send($supervisor->{channel},$request);return;}' ? 'none'
-      : $request eq q!{kill'TERM',$supervisor->{pid};return;}!         ? 'some _pid'
-      :                                                                  die 'unknown controller signal target';
-    my $after_wait = index( $finish, q{kill'KILL',$pid;if(length($reply)!=$REPLY_SIZE)} ) >= 0 ? 'some _pid' : 'none';
-    my $signals_expected = 5 + ( $from_caller ne 'none' ) + ( $after_wait ne 'none' );
-    my @operations       = sort map { $_->content } process_calls($posix);
+    die 'unknown controller signal target'
+      unless $request eq '{_send($supervisor->{channel},$request);return;}'
+      && in_order(
+        $finish,
+        'my$pid=PosixChildPid->assert_return($supervisor->{pid});',
+        '_terminal_frame($supervisor->{channel},$clock,$until)',
+        q@_send($supervisor->{channel},'R')@,
+        '$reap=exists$received->{error}?\&_reap_supervisor_after_read_error:\&_reap_supervisor;',
+        '$reap->($pid,$supervisor->{channel},$clock,$until)',
+        'die$reaped->{error}ifexists$reaped->{error};',
+        'die$received->{error}ifexists$received->{error};'
+      );
+    my $read_error_reap = body( $posix, '_reap_supervisor_after_read_error' );
+    die 'unknown failed-read supervisor reap'
+      unless in_order(
+        $read_error_reap,                                    'my$wait=IO::Select->new;',
+        '_wait($pid,POSIX::WNOHANG())',                      'my$remaining=$until-$clock->now;',
+        '_expire_supervisor({pid=>$pid,channel=>$channel})', 'my$pause=$remaining<$SUPERVISOR_REAP_RETRY_SECONDS',
+        '$clock->wait_for($wait,$pause)'
+      );
+    my %expected = (
+        _force                   => 'kill',
+        _signal_command          => 'kill kill',
+        _signal_descendant       => 'kill',
+        _signal_portable         => 'kill',
+        _start_command           => 'kill kill',
+        _stop_session_supervisor => 'kill',
+        _wait                    => 'waitpid',
+    );
+    my %actual;
+    for my $call ( process_calls($posix) ) {
+        my $scope = $call->parent;
+        $scope = $scope->parent while $scope && !( $scope->isa('PPI::Statement::Sub') && $scope->name );
+        die 'unverified supervisor process call at module load' unless $scope;
+        my $operation = $call->content =~ s/\A&?(?:(?:CORE(?:::GLOBAL)?|POSIX)::)?//r;
+        push $actual{ $scope->name }->@*, $operation;
+    }
     die 'unverified supervisor process call'
-      unless join( q{ }, @operations ) eq join( q{ }, ('kill') x $signals_expected, ('waitpid') x 2 );
+      if join( "\n", sort keys %actual ) ne join( "\n", sort keys %expected )
+      || grep { join( q{ }, $actual{$_}->@* ) ne $expected{$_} } keys %expected;
+    my %forks;
+    for my $fork ( grep { $_->isa('PPI::Token::Word') && $_->content eq 'fork' } $posix->tokens ) {
+        my $scope = $fork->parent;
+        $scope = $scope->parent while $scope && !( $scope->isa('PPI::Statement::Sub') && $scope->name );
+        die 'unverified supervisor fork at module load' unless $scope;
+        ++$forks{ $scope->name };
+    }
+    die 'unverified supervisor fork'
+      if join( "\n", sort keys %forks ) ne join( "\n", qw(_custodian _supervise start) )
+      || grep { $forks{$_} != 1 } keys %forks;
 
-    return ( $from_caller, $after_wait );
+    return ( 'none', 'none' );
 }
 
 sub check_signal_recipient ($signals) {
@@ -867,9 +1123,9 @@ sub check_signal_recipient ($signals) {
 }
 
 sub check_cleanup_owner ($try) {
-    my $capture = q!my$owner=$$;my$attempt=attempt($code,'interruption');!;
+    my $capture = q!my$owner=$$;my$attempt=_outcome($code,'interruption');!;
     my $cleanup = q!Test::Mutation::Signals::deferred(sub{return[$cleanup->()]})if$$==$owner;!;
-    my $result  = q!die$attempt->{error}ifexists$attempt->{error};return$attempt->{value};!;
+    my $result  = q!die$attempt->{error}ifexists$attempt->{error};returnDefined->assert_return($attempt->{value});!;
     die 'unknown supervisor cleanup owner'
       unless body( $try, 'with_cleanup' ) eq '{' . $capture . $cleanup . $result . '}';
     return;
@@ -904,12 +1160,19 @@ sub linux_wait_rules ($linux) {
     my $candidates = body( $linux, '_children' );
     die 'unknown child enumeration namespace'
       unless in_order(
-        $candidates,
-        q!my$status=_read_proc('/proc/self/status');!,
-        'returnunlessdefined$status&&$status=~/^NStgid:[ \t]+\Q$$\E[ \t]*$/m;',
-        'my$raw=_read_proc("/proc/self/task/$$/children");returnunlessdefined$raw;',
-        'PosixChildPid->check($pid);returnif$pid==$$;',
+        $candidates,                                         q!my$status=_read_proc('/proc/self/status');!,
+        'if(!defined$status){',                              '$!||=Errno::EIO();',
+        'if($status!~/^NStgid:[ \t]+\Q$$\E[ \t]*$/m){',      '$!=Errno::EIO();',
+        'my$raw=_read_proc("/proc/self/task/$$/children");', 'if(!defined$raw){',
+        'my@pids=split',                                     'formy$pid(@pids){',
+        '!PosixChildPid->check($pid)',                       '$pid==$$',
         'return\@pids;'
+      );
+    die 'unknown child snapshot outcome'
+      unless in_order(
+        body( $linux, 'child_snapshot' ),
+        '_calls()',            q@local$!=0;@, '_children()', q@return{kind=>'snapshot',children=>$local}@,
+        q@ref$localeq'ARRAY'@, q@return{kind=>'failed',error=>0+$!||Errno::EIO()}@
       );
     die 'unknown Linux wait error'
       unless body( $linux, '_wait_error' ) eq
@@ -917,9 +1180,9 @@ sub linux_wait_rules ($linux) {
     my $exited = body( $linux, 'exited' );
     my ($identity) = $exited =~
       /\A\{my\(\$reported,\$error\)=_waitid\(1,\$pid\);return_wait_error\(\$error\)if\$error;return0unless\$reported;return1if\$reported(==|!=)\$pid;returnTest::Mutation::Error::raise\(/;
-    my $children = body( $linux, 'has_children' );
-    my ($empty) = $children =~
-      /\A\{my\(undef,\$error\)=_waitid\(0,0\);return1unless\$error;return0if\$error(==|!=)Errno::ECHILD\(\);return_wait_error\(\$error\);\}\z/;
+    my $presence = body( $linux, 'child_presence' );
+    my ($empty) = $presence =~
+      /\A\{my\(undef,\$error\)=_waitid\(0,0\);return\{kind=>'present'\}unless\$error;return\{kind=>'empty'\}if\$error(==|!=)Errno::ECHILD\(\);return\{kind=>'failed',error=>\$error\};\}\z/;
     die 'unknown Linux wait identity or child state' unless defined $identity && defined $empty;
     return ( $identity, $empty );
 }
@@ -931,26 +1194,60 @@ sub linux_target_rules ( $linux, $posix ) {
       q!{my$pid=PosixChildPid->assert_return($child);my$ended=Test::Mutation::Pool::Linux::exited($pid);return0if$ended&&$signaleq'TERM';!
       . 'kill$signal,-$pid;kill$signal,$pidif!$ended&&getpgrp($pid)!=$pid;return$ended?0:1;}';
     die 'unknown Linux command group signal target' unless $command eq $target;
-    my $drain = body( $posix, '_reap_adopted' );
-    my ($wait_condition) = $drain =~ /kill'KILL',\$pidif(!\$waited|\$waited<=0);\}/;
+    my $drain            = body( $posix, '_reap_adopted' );
+    my $presence         = body( $posix, '_descendant_presence' );
+    my $snapshot         = body( $posix, '_descendant_snapshot' );
+    my $reap             = body( $posix, '_reap_descendant' );
+    my $signal           = body( $posix, '_signal_descendant' );
+    my $completion       = body( $posix, '_cleanup_adopted' );
+    my ($wait_condition) = $reap =~ /return_signal_descendant\(\$pid,\$clock,\$until\)(unless\$waited|if\$waited);/;
     die 'unknown adopted child signal target'
-      unless defined $wait_condition && in_order(
+      unless defined $wait_condition
+      && in_order(
         $drain,
         q!{local$SIG{CHLD}='DEFAULT';!,
-        'while(Test::Mutation::Pool::Linux::has_children()){formy$child(Test::Mutation::Pool::Linux::children()->@*){'
-          . 'my$pid=PosixChildPid->assert_return($child);my($waited)=_wait($pid,POSIX::WNOHANG());'
-          . "kill'KILL',\$pidif$wait_condition;}lastunlessTest::Mutation::Pool::Linux::has_children();",
-        q!returnTest::Mutation::Error::raise('process-wait-failed',!,
-        'Time::HiRes::sleep(0.005);}return;}'
-      );
-    my @returns = map { compact($_) } statements( $posix, '_reap_adopted', 'return' );
-    my @breaks  = map { compact($_) } statements( $posix, '_reap_adopted', 'last' );
+        'my$until=$clock->now+$DESCENDANT_CLEANUP_SECONDS;',
+        '_descendant_presence($clock,$until)',
+        '_descendant_snapshot($clock,$until)',
+        '_reap_descendant_snapshot($snapshot->{children},$clock,$until)',
+        '_descendant_presence($clock,$until)',
+        '_descendant_deadline_reached($clock,$until)',
+        '$pause->($DESCENDANT_RETRY_SECONDS)',
+        '_descendant_deadline_reached($clock,$until)'
+      )
+      && in_order(
+        $presence,
+        '_descendant_deadline_reached($clock,$until)',
+        'Test::Mutation::Pool::Linux::child_presence()',
+        '_descendant_deadline_reached($clock,$until)',
+        q@$presence->{kind}eq'failed'@,
+        q@$presence->{kind}eq'empty'@
+      )
+      && in_order(
+        $snapshot,
+        '_descendant_deadline_reached($clock,$until)',
+        'Test::Mutation::Pool::Linux::child_snapshot()',
+        '_descendant_deadline_reached($clock,$until)'
+      )
+      && in_order(
+        $reap,                                          '_descendant_deadline_reached($clock,$until)',
+        'my$pid=PosixChildPid->assert_return($child);', '_wait($pid,POSIX::WNOHANG())',
+        '_descendant_deadline_reached($clock,$until)',  '$waited==$pid',
+        '_signal_descendant($pid,$clock,$until)',       '$waited<0',
+        'Errno::ECHILD()'
+      )
+      && $signal eq
+      q@{my$signaled=kill'KILL',$pid;my$signal_error=0+$!;return_descendant_deadline_error()if_descendant_deadline_reached($clock,$until);@
+      . q@return{kind=>'failed',error=>$signal_error}if!$signaled&&$signal_error!=Errno::ESRCH();return{kind=>'continued'};}@;
     die 'unknown Linux cleanup completion'
-      unless @returns == 2
-      && $returns[-1] eq 'return;'
-      && @breaks == 1
-      && $breaks[0] eq 'lastunlessTest::Mutation::Pool::Linux::has_children();';
-    my %comparison = ( '==' => '=', '!=' => '≠', '!$waited' => '=', '$waited<=0' => '≤' );
+      unless in_order(
+        $completion,
+        '_reap_adopted(Test::Mutation::Clock->new',
+        q@ref$cleanupeq'HASH'&&$cleanup->{kind}eq'drained'@,
+        q@ref$cleanupeq'HASH'&&$cleanup->{kind}eq'failed'&&$cleanup->{error}@,
+        q@return{kind=>'failed',error=>Errno::EIO()}@
+      );
+    my %comparison = ( '==' => '=', '!=' => '≠', 'unless$waited' => '=', 'if$waited' => '≠' );
     return (
         "def linuxGroup (pid limit reported : Int) (ok term : Bool) : Option Int := if child pid limit ∧ ok = true ∧ (reported = 0 ∨ reported $comparison{$identity} pid ∧ term = false) then some (groupTarget pid) else none",
         'def linuxDirect (pid limit reported group : Int) (ok : Bool) : Option Int := if child pid limit ∧ ok = true ∧ reported = 0 ∧ group ≠ pid then some pid else none',
@@ -970,7 +1267,7 @@ sub process_rules ( $types, $posix, $signals, $linux ) {
 
     my ( $session_check,   $group_check )         = supervisor_guards($posix);
     my ( $readiness_retry, $bounded_observation ) = check_command_custody($posix);
-    my ( $from_caller,     $after_wait )          = controller_targets($posix);
+    controller_targets($posix);
     check_signal_recipient($signals);
     my %equality = ( '==' => '=', '!=' => '≠' );
     return (
@@ -978,10 +1275,14 @@ sub process_rules ( $types, $posix, $signals, $linux ) {
         "instance (pid limit : Int) : Decidable (child pid limit) := inferInstanceAs (Decidable ($minimum ≤ pid ∧ pid ≤ limit))",
         'def waitTarget (pid : Int) : Int := pid',
         'def groupTarget (pid : Int) : Int := -pid',
-        "def callerTarget (_pid : Int) : Option Int := $from_caller",
-        "def collectedTarget (_pid : Int) : Option Int := $after_wait",
+        'def driverTarget (_pid : Int) : Option Int := none',
+        'def collectedTarget (_pid : Int) : Option Int := none',
         'def leaseTarget (_pid : Int) : Option Int := none',
-        "def ownGroup (pid session group limit : Int) : Option Int := if $minimum ≤ pid ∧ pid ≤ limit ∧ session $equality{$session_check} pid ∧ group $equality{$group_check} pid then some (groupTarget pid) else none",
+        "def custodianTarget (forked pid waited limit : Int) : Option Int := if $minimum ≤ pid ∧ pid ≤ limit ∧ forked = pid ∧ waited = 0 then some pid else none",
+        "def dedicatedSession (pid session limit : Int) : Prop := $minimum ≤ pid ∧ pid ≤ limit ∧ session $equality{$session_check} pid",
+        "instance (pid session limit : Int) : Decidable (dedicatedSession pid session limit) := "
+          . "inferInstanceAs (Decidable ($minimum ≤ pid ∧ pid ≤ limit ∧ session $equality{$session_check} pid))",
+        "def portableGroup (pid group limit : Int) : Option Int := if $minimum ≤ pid ∧ pid ≤ limit ∧ group $equality{$group_check} pid then some (groupTarget pid) else none",
         "def directCommand (pending : Option Int) (limit : Int) : Option Int := pending.bind fun pid => if $minimum ≤ pid ∧ pid ≤ limit then some pid else none",
         'def readinessRetrySafe : Bool := ' .         ( $readiness_retry     ? 'true' : 'false' ),
         'def lostWakeObservationBounded : Bool := ' . ( $bounded_observation ? 'true' : 'false' ),
@@ -3087,11 +3388,9 @@ sub windows_observation_rules ( $witness_source, $lease_source, $windows_source,
             '}',     'return[$process,$code];'
         ),
         observationReleasePrecedesOwnerDrop => in_order(
-            $release_observation,
-            'my$address=Scalar::Util::refaddr($process);',
-            'my$owner=$self->{observations}{$address};',
-            'Test::Mutation::Witness::release_native_handle($owner)if$owner;',
-            'delete$self->{observations}{$address};',
+            $release_observation,                                      'my$address=Scalar::Util::refaddr($process);',
+            'my$owner=$self->{observations}{$address};',               'if($owner){',
+            'Test::Mutation::Witness::release_native_handle($owner);', 'delete$self->{observations}{$address};',
             'return;'
         ),
         poolCleanupReleasesBeforeStateChange => in_order(
@@ -3225,9 +3524,11 @@ sub cache_verification_lean ( $store_source, $runner_source ) {
             'my$outcome=_verification_outcome($sample,$observations,$entries);'
         ),
         observationSetValidated => in_order(
-            $outcome,                              'my%expected=map{$_=>1}@$sample;',
-            'my$valid=keys(%expected)==@$sample;', 'if(!$expected{$id}||!$entries->{$id}){$valid=0;next;}',
-            '$valid=0if$seen{$id}++;',             'delete$remaining{$id};',
+            $outcome,
+            'my%expected=map{$_=>1}@$sample;',
+            'my$valid=keys(%expected)==@$sample;',
+            'if(!$expected{$id}||!$entries->{$id}){$valid=0;next;}',
+            'if(exists$seen{$id}){$valid=0}else{$seen{$id}=1;delete$remaining{$id};}',
             'complete=>$valid&&!keys%remaining'
         ),
         completeSampleRequired     => index( $outcome, 'complete=>$valid&&!keys%remaining' ) >= 0,
