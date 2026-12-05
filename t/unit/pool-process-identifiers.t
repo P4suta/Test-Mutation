@@ -97,11 +97,12 @@ subtest 'finishing a supervisor retries EINTR and preserves other wait results' 
         @requests = ();
         my $result;
         my $caught = dies { $result = Test::Mutation::Pool::Posix::finish($process) };
-        if ( defined $error && $error == Errno::EINVAL() ) {
-            is $caught, object { call id => 'process-wait-failed' }, 'a different wait error reaches the caller';
+        if ( defined $error ) {
+            is $caught, object { call id => 'process-wait-failed' },
+              'a missing exact child or wait error reaches the caller';
         }
         else {
-            is $caught, undef, 'the wait succeeds when the supervisor exited or was already reaped';
+            is $caught, undef, 'the wait succeeds when the exact supervisor was reaped';
             is $result, { status => 7 << 8, requested => 0 }, 'the caller receives the status from the channel';
         }
         is \@requests, [ [ wait => 42, 0 ], [ wait => 42, 0 ] ], 'only the interrupted blocking wait was retried';
