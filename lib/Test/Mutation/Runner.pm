@@ -2404,7 +2404,7 @@ sub _compiler_inputs ( $run, $tmp, $result ) {
         if ( grep { Test::Mutation::Tree::contains( $_, $path ) } @roots ) {
             $path = Test::Mutation::Tree::physical($path);
             return unless defined $path;
-            next if grep { Test::Mutation::Tree::contains( Test::Mutation::Tree::physical($_) || $_, $path ) } @roots;
+            next if grep { Test::Mutation::Tree::contains( $_, $path ) } @roots;
         }
         my $digest = _compiler_input_digest( $run, $path );
         return unless defined $digest;
