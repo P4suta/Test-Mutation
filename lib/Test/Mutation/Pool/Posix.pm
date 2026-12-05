@@ -191,13 +191,14 @@ sub _reap_supervisor ( $pid, $channel = undef, $clock = undef, $until = undef ) 
 }
 
 sub _reap_supervisor_after_read_error ( $pid, $channel, $clock, $until ) {
+    my $wait = IO::Select->new;
     while (1) {
         my ( $waited, $status ) = _wait( $pid, POSIX::WNOHANG() );
         return _completed_supervisor_reap( $pid, $waited, $status ) if $waited;
         my $remaining = $until - $clock->now;
         return _expire_supervisor( { pid => $pid, channel => $channel } ) if $remaining <= 0;
         my $pause = $remaining < $SUPERVISOR_REAP_RETRY_SECONDS ? $remaining : $SUPERVISOR_REAP_RETRY_SECONDS;
-        Time::HiRes::sleep($pause);
+        $clock->wait_for( $wait, $pause );
     }
     return;
 }
