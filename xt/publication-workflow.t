@@ -74,20 +74,32 @@ subtest 'publication rejects a mismatched source or distribution artifact' => su
 
 subtest 'only a newly reserved submission can send the Perl archive' => sub {
     is [ map { $_->{id} } grep { exists $_->{id} } @steps ],
-      [qw(candidate stage credential preflight claim submit reconcile finish)],
-      'verify, stage and preflight the archive before reserving the upload';
-    is $steps{credential}{if}, q{steps.stage.outputs.action == 'prepare'},
-      'an existing reservation skips the upload credential';
+      [qw(candidate stage credential preflight claim begin submit reconcile finish)],
+      'verify, reserve and durably mark the archive before submission';
+    is $steps{credential}{if}, q{steps.stage.outputs.action != 'reconcile'},
+      'a claim without a submission attempt may recover its credential';
     is $steps{preflight}{if}, $steps{credential}{if}, 'a first submission checks the credential';
-    is $steps{claim}{if},     $steps{credential}{if}, 'a first submission reserves the archive after preflight';
-    is $steps{submit}{if}, q{steps.claim.outputs.action == 'submit'},
-      'only the job that created the reservation may submit';
+    is $steps{claim}{if}, q{steps.stage.outputs.action == 'prepare'},
+      'an unclaimed archive is reserved after preflight';
+    is $steps{begin}{if}, $steps{credential}{if},
+      'a recoverable claim receives a durable submission marker';
+    like $steps{begin}{run}, qr/draft begin/, 'the controller records an attempted submission';
+    is $steps{submit}{if}, q{steps.begin.outputs.action == 'submit'},
+      'only a newly recorded attempt may submit';
+    like $steps{submit}{run}, qr/draft retry-rejected/,
+      'a definite pre-submission failure or rejection releases the attempt';
+    like $steps{submit}{run}, qr/GITHUB_OUTPUT/,
+      'an accepted, pending or ambiguous submission continues to reconciliation';
     is [ map { $_->{id} } grep { exists $_->{env}{PAUSE_TOKEN} } @steps ], [qw(preflight submit)],
       'only preflight and submission receive the upload token';
     is $steps{credential}{with}{ 'inject-env-vars' }, 'false',
       'the secret provider does not export tokens into later steps';
     like $steps{reconcile}{run},  qr/pause reconcile/, 'recovery checks the public bytes';
     like $steps{reconcile}{name}, qr/CPAN Index/,      'recovery waits for the main package index';
+    like $steps{reconcile}{if}, qr/steps[.]stage[.]outputs[.]action == 'reconcile'/,
+      'an existing attempt retries by reading the registry';
+    like $steps{reconcile}{if}, qr/steps[.]submit[.]outputs[.]outcome/,
+      'an uncertain submission outcome cannot issue another POST';
     like $steps{reconcile}{run}, qr/attempt<=90.*?sleep 60/s,
       'the read-only reconciliation allows the index ninety minutes to converge';
     like $steps{finish}{run}, qr/draft finish/,
