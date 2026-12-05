@@ -78,6 +78,18 @@ subtest 'a pipe that does not close stops the pool' => sub {
     }
 };
 
+subtest 'a supervisor stream close failure cannot release the command' => sub {
+    my $marker = "$dir/unexpected-command";
+    my $path = script( 'unreleased.t', "open my \$ran, '>', '$marker' or die \"mark command: \$!\"; close \$ran;\n" );
+    my $error = do {
+        local $close_fails_in = qr/::Pool::Posix::_partition_supervisor\z/;
+        pool_error( command => [ $^X, $path ] );
+    };
+
+    is $error, object { call id => 'process-unstartable' }, 'the failed supervisor partition reaches the driver';
+    ok !-e $marker, 'the command remains blocked when the supervisor cannot release its streams';
+};
+
 subtest 'a supervisor error ends the child and cannot return to the driver' => sub {
     my $path   = script( 'supervisor-error.t', 'select undef, undef, undef, 0.02 while -e $0;' );
     my $driver = $$;
