@@ -4,7 +4,7 @@ use Digest::SHA ();
 use Errno       ();
 use File::Temp  ();
 
-our ( $close_at, $close_calls, $deny_source, $deny_target, $rename_denials );    ## no critic (Variables::ProhibitPackageVars)
+our ( $close_at, $close_calls, $deny_source, $deny_target, $rename_denials, $short_stage_write );    ## no critic (Variables::ProhibitPackageVars)
 
 BEGIN {
     no warnings 'once';
@@ -24,6 +24,15 @@ BEGIN {
         $rename_denials++;
         $! = Errno::EACCES();    ## no critic (Variables::RequireLocalizedPunctuationVars)
         return 0;
+    };
+    *CORE::GLOBAL::syswrite = sub : prototype(*$;$$) (@arguments) {
+        if ( $short_stage_write && caller eq 'Test::Mutation::CLI' ) {
+            $! = Errno::EIO();    ## no critic (Variables::RequireLocalizedPunctuationVars)
+            return 1;
+        }
+        return CORE::syswrite( $arguments[0], $arguments[1] ) if @arguments == 2;
+        return CORE::syswrite( $arguments[0], $arguments[1], $arguments[2] ) if @arguments == 3;
+        return CORE::syswrite( $arguments[0], $arguments[1], $arguments[2], $arguments[3] );
     };
 }
 
@@ -95,6 +104,13 @@ subtest 'the publication receipt closes before any stable path changes' => sub {
     like dies { publish() }, qr/cannot close .*?[.]test-mutation-outputs/,
       'the failed receipt close reaches the caller';
     is stable(), $before, 'a failed receipt close preserves the preceding report generation';
+};
+
+subtest 'a partial staged write preserves the preceding generation' => sub {
+    my $before = seed();
+    local $short_stage_write = 1;
+    like dies { publish() }, qr/cannot write reports\/mutation[.]json/, 'the partial write reaches the caller';
+    is stable(), $before, 'no stable path changes after a partial write';
 };
 
 subtest 'a receipt install failure restores every report and the receipt' => sub {
