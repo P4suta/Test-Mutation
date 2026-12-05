@@ -169,9 +169,17 @@ Raises a process wait error if the PID does not identify a child of the supervis
 Returns true while the kernel reports a child of the supervisor, including an exited child awaiting collection.
 Returns false when the kernel reports C<ECHILD>.
 
+=head2 child_presence
+
+Returns a typed observation that distinguishes a present child, an empty supervisor and a failed kernel query.
+
 =head2 children
 
 Returns an array reference of direct child PIDs visible in the supervisor's PID namespace.
 A concurrent exit can omit a live child from the list.
+
+=head2 child_snapshot
+
+Returns one typed snapshot of the visible direct child PIDs or the error that prevented a complete snapshot.
 
 =cut

@@ -418,7 +418,22 @@ Test::Mutation::Report::Publication - identify unchanged reports at their publis
 =head2 directory_lock
 
 Attempts to acquire a shared or exclusive lock for a report directory.
-The result is C<Acquired> with its handle, C<Busy> for a conflicting nonblocking request, or C<Failed> with its typed error.
+The result is I<Acquired> with its capability, I<Busy> for a conflicting nonblocking request, or I<Failed> with its typed error.
+
+=head2 blocking_directory_lock
+
+Acquires a shared or exclusive lock and returns its opaque capability.
+An acquisition failure reaches the caller as its typed error, and an impossible I<Busy> result raises an invariant error.
+
+=head2 release_lock
+
+Consumes a live capability and releases its native directory handle exactly once.
+A failed native close invalidates the capability and reaches the caller as a typed error.
+
+=head2 validate_reader
+
+Verifies that a live shared capability still owns the directory identity that the reader will inspect.
+Readers validate before and after inspection so a replacement directory cannot be accepted as one locked generation.
 
 =head2 names
 
@@ -429,7 +444,7 @@ Returns the names a publisher can change while holding its directory lock.
 Closes every staged report before replacing any public path.
 If a backup or install fails, restores the preceding set of reports before returning the error.
 The caller supplies an acquired exclusive directory lock and receives a typed publication outcome.
-A completed rollback returns C<Unchanged>, an unrecovered rollback returns C<Indeterminate>, and post-commit cleanup retains C<Committed>.
+A completed rollback returns I<Unchanged>, an unrecovered rollback returns I<Indeterminate>, and post-commit cleanup retains I<Committed>.
 
 =head2 record
 

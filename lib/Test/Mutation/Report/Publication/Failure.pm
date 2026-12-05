@@ -37,4 +37,28 @@ Test::Mutation::Report::Publication::Failure - a report transaction failure and 
 A value keeps the primary transaction or read failure separate from rollback and lock-release failures.
 The command uses the primary failure for its headline and status, then reports the other failures as context.
 
+=head1 ACCESSORS
+
+=head2 outcome
+
+Returns whether the public report generation is committed, indeterminate or unchanged.
+
+=head2 primary
+
+Returns the transaction or read failure that determines the command status and headline.
+
+=head2 rollback
+
+Returns the optional rollback failure that left the public report generation indeterminate.
+
+=head2 release
+
+Returns the optional lock-release failure that followed the primary operation.
+
+=head1 METHODS
+
+=head2 from_locked_operation
+
+Returns the primary failure, the release failure or one value that preserves both failures in their semantic roles.
+
 =cut
