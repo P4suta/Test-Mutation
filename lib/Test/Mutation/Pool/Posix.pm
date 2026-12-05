@@ -385,6 +385,7 @@ sub _guard_terminal_release ( $driver, $pid ) {
                 $released = 1;
                 next;
             }
+            next if length($request) && ( $request eq 'T' || $request eq 'K' );
             if ( !length($request) || $request eq 'A' ) {
                 return 0 if defined $status;
                 my $stopped = _stop_session_supervisor($pid);
