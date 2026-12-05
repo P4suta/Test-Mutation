@@ -207,8 +207,10 @@ subtest 'a post-commit cleanup failure retains the committed outcome' => sub {
     local $unlink_at    = 4;
     local $unlink_calls = 0;
     my ( undef, $outcome ) = transaction();
-    is $outcome->{outcome}, 'Committed', 'installed reports remain a committed generation';
-    like $outcome->{cleanup}, qr/cannot rename mutation[.]json/, 'backup cleanup has its own failure role';
+    is $outcome->{outcome},     'Committed',        'installed reports remain a committed generation';
+    is $outcome->{cleanup}->id, 'file-unremovable', 'backup cleanup reports its remove operation';
+    like $outcome->{cleanup}, qr{cannot remove \Q$directory/.mutation-backup-\E},
+      'backup cleanup preserves the private path that resisted removal';
     is [ sort keys %$outcome ], [qw(cleanup outcome)], 'a cleanup failure cannot masquerade as a primary failure';
 };
 
