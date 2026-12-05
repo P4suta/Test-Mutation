@@ -104,8 +104,9 @@ signature_for children => ( positional => [], returns => ArrayRef [PosixChildPid
 
 sub children () {
     my $local = _calls() ? _children() : undef;
-    return $local
-      // Test::Mutation::Error::raise( 'process-wait-failed', reason => 'cannot read local child process identifiers' );
+    return $local if ref $local eq 'ARRAY';
+    return Test::Mutation::Error::raise( 'process-wait-failed',
+        reason => 'cannot read local child process identifiers' );
 }
 
 1;
