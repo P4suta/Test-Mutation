@@ -45,15 +45,15 @@ Capability::need( 'posix-processes', $^O ne 'MSWin32', 'the cleanup scope instal
 my ( $listed, $exhausted ) = ( 0, 0 );
 {
     no warnings qw(once redefine);
-    local *Test::Mutation::Pool::Linux::children = sub {
-        return [] unless $listed++;
-        return [$pid];
+    local *Test::Mutation::Pool::Linux::child_snapshot = sub {
+        return { kind => 'snapshot', children => [] } unless $listed++;
+        return { kind => 'snapshot', children => [$pid] };
     };
-    local *Test::Mutation::Pool::Linux::has_children = sub {
+    local *Test::Mutation::Pool::Linux::child_presence = sub {
         die "the kernel observation is now unavailable\n" if $exhausted;
-        return 1 unless $reaped;
+        return { kind => 'present' } unless $reaped;
         $exhausted = 1;
-        return 0;
+        return { kind => 'empty' };
     };
     my $cleanup = Test::Mutation::Pool::Posix->can('_reap_adopted');
     is $cleanup->(), { kind => 'drained' }, 'a later unavailable observation preserves confirmed completion';
@@ -64,9 +64,13 @@ ok $exhausted, 'the supervisor confirmed that the kernel had no children before 
 subtest 'an adopted child remains under exact wait custody' => sub {
     my @children = ( 1, 0 );
     no warnings qw(once redefine);
-    local *Test::Mutation::Pool::Linux::has_children = sub { return shift @children };            ## no critic (Variables::ProtectPrivateVars)
-    local *Test::Mutation::Pool::Linux::children     = sub { return [$pid] };                     ## no critic (Variables::ProtectPrivateVars)
-    local *Test::Mutation::Pool::Posix::_wait        = sub { return ( -1, Errno::ECHILD() ) };    ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Linux::child_presence = sub {    ## no critic (Variables::ProtectPrivateVars)
+        return { kind => shift(@children) ? 'present' : 'empty' };
+    };
+    local *Test::Mutation::Pool::Linux::child_snapshot = sub {    ## no critic (Variables::ProtectPrivateVars)
+        return { kind => 'snapshot', children => [$pid] };
+    };
+    local *Test::Mutation::Pool::Posix::_wait = sub { return ( -1, Errno::ECHILD() ) };    ## no critic (Variables::ProtectPrivateVars)
 
     is Test::Mutation::Pool::Posix->can('_reap_adopted')->(), { kind => 'failed', error => Errno::ECHILD() },
       'ECHILD cannot confirm custody of a listed child';
@@ -76,12 +80,16 @@ subtest 'an adopted child signal failure preserves the operating system reason' 
     my @children = ( 1, 0 );
     my @signals;
     no warnings qw(once redefine);
-    local *Test::Mutation::Pool::Linux::has_children = sub { return shift @children };            ## no critic (Variables::ProtectPrivateVars)
-    local *Test::Mutation::Pool::Linux::children     = sub { return [$pid] };                     ## no critic (Variables::ProtectPrivateVars)
-    local *Test::Mutation::Pool::Posix::_wait        = sub { return ( 0, 0 ) };                   ## no critic (Variables::ProtectPrivateVars)
-    local $kill_request                              = sub (@request) {
+    local *Test::Mutation::Pool::Linux::child_presence = sub {                             ## no critic (Variables::ProtectPrivateVars)
+        return { kind => shift(@children) ? 'present' : 'empty' };
+    };
+    local *Test::Mutation::Pool::Linux::child_snapshot = sub {                             ## no critic (Variables::ProtectPrivateVars)
+        return { kind => 'snapshot', children => [$pid] };
+    };
+    local *Test::Mutation::Pool::Posix::_wait = sub { return ( 0, 0 ) };                   ## no critic (Variables::ProtectPrivateVars)
+    local $kill_request                       = sub (@request) {
         push @signals, \@request;
-        $! = Errno::EPERM();                                                                      ## no critic (Variables::RequireLocalizedPunctuationVars)
+        $! = Errno::EPERM();                                                               ## no critic (Variables::RequireLocalizedPunctuationVars)
         return 0;
     };
 
@@ -94,8 +102,10 @@ subtest 'adopted child cleanup has one monotonic retry budget' => sub {
     my $clock  = Local::BoundaryClock->new;
     my $sleeps = 0;
     no warnings qw(once redefine);
-    local *Test::Mutation::Pool::Linux::has_children = sub { return 1 };     ## no critic (Variables::ProtectPrivateVars)
-    local *Test::Mutation::Pool::Linux::children     = sub { return [] };    ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Linux::child_presence = sub { return { kind => 'present' } };    ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Linux::child_snapshot = sub {                                    ## no critic (Variables::ProtectPrivateVars)
+        return { kind => 'snapshot', children => [] };
+    };
 
     is Test::Mutation::Pool::Posix->can('_reap_adopted')->(
         $clock,
@@ -115,14 +125,14 @@ subtest 'the cleanup deadline surrounds every child snapshot' => sub {
         my $clock = Local::BoundaryClock->new;
         my ( $listings, $waits );
         no warnings qw(once redefine);
-        local *Test::Mutation::Pool::Linux::has_children = sub {    ## no critic (Variables::ProtectPrivateVars)
+        local *Test::Mutation::Pool::Linux::child_presence = sub {    ## no critic (Variables::ProtectPrivateVars)
             $clock->move(1) if $boundary eq 'presence';
-            return 1;
+            return { kind => 'present' };
         };
-        local *Test::Mutation::Pool::Linux::children = sub {        ## no critic (Variables::ProtectPrivateVars)
+        local *Test::Mutation::Pool::Linux::child_snapshot = sub {    ## no critic (Variables::ProtectPrivateVars)
             $listings++;
             $clock->move(1) if $boundary eq 'listing';
-            return [$pid];
+            return { kind => 'snapshot', children => [$pid] };
         };
         local *Test::Mutation::Pool::Posix::_wait = sub { $waits++; return ( $pid, 0 ) };    ## no critic (Variables::ProtectPrivateVars)
 
@@ -138,9 +148,11 @@ subtest 'the cleanup deadline bounds the number of child operations' => sub {
     my @children = ( $pid, $pid + 1 );
     my @waited;
     no warnings qw(once redefine);
-    local *Test::Mutation::Pool::Linux::has_children = sub { return 1 };             ## no critic (Variables::ProtectPrivateVars)
-    local *Test::Mutation::Pool::Linux::children     = sub { return \@children };    ## no critic (Variables::ProtectPrivateVars)
-    local *Test::Mutation::Pool::Posix::_wait        = sub ( $child, $flags ) {      ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Linux::child_presence = sub { return { kind => 'present' } };    ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Linux::child_snapshot = sub {                                    ## no critic (Variables::ProtectPrivateVars)
+        return { kind => 'snapshot', children => \@children };
+    };
+    local *Test::Mutation::Pool::Posix::_wait = sub ( $child, $flags ) {                          ## no critic (Variables::ProtectPrivateVars)
         push @waited, $child;
         $clock->move(1);
         return ( $child, 0 );

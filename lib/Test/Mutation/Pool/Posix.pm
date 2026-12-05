@@ -711,14 +711,16 @@ sub _reap_adopted (
     my $until = $clock->now + $DESCENDANT_CLEANUP_SECONDS;
     while (1) {
         return _descendant_deadline_error() if _descendant_deadline_reached( $clock, $until );
-        my $present = Test::Mutation::Pool::Linux::has_children();
+        my $presence = Test::Mutation::Pool::Linux::child_presence();
         return _descendant_deadline_error() if _descendant_deadline_reached( $clock, $until );
-        return { kind => 'drained' } unless $present;
+        return { kind => 'failed', error => $presence->{error} } if $presence->{kind} eq 'failed';
+        return { kind => 'drained' }                             if $presence->{kind} eq 'empty';
 
         return _descendant_deadline_error() if _descendant_deadline_reached( $clock, $until );
-        my $children = Test::Mutation::Pool::Linux::children();
-        return _descendant_deadline_error() if _descendant_deadline_reached( $clock, $until );
-        for my $child ( $children->@* ) {
+        my $snapshot = Test::Mutation::Pool::Linux::child_snapshot();
+        return _descendant_deadline_error()                      if _descendant_deadline_reached( $clock, $until );
+        return { kind => 'failed', error => $snapshot->{error} } if $snapshot->{kind} eq 'failed';
+        for my $child ( $snapshot->{children}->@* ) {
             return _descendant_deadline_error() if _descendant_deadline_reached( $clock, $until );
             my $pid = PosixChildPid->assert_return($child);
             my ( $waited, $value ) = _wait( $pid, POSIX::WNOHANG() );
@@ -739,9 +741,10 @@ sub _reap_adopted (
             return { kind => 'failed', error => Errno::ECHILD() };
         }
         return _descendant_deadline_error() if _descendant_deadline_reached( $clock, $until );
-        $present = Test::Mutation::Pool::Linux::has_children();
+        $presence = Test::Mutation::Pool::Linux::child_presence();
         return _descendant_deadline_error() if _descendant_deadline_reached( $clock, $until );
-        return { kind => 'drained' }                       unless $present;
+        return { kind => 'failed', error => $presence->{error} } if $presence->{kind} eq 'failed';
+        return { kind => 'drained' }                             if $presence->{kind} eq 'empty';
         return { kind => 'failed', error => Errno::EIO() } unless $retry->();
         return _descendant_deadline_error() if _descendant_deadline_reached( $clock, $until );
         $pause->($DESCENDANT_RETRY_SECONDS);
