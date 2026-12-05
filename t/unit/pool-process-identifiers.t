@@ -130,6 +130,30 @@ subtest 'a false controller readiness cannot block child observation' => sub {
     is $polls,   2,                 'the supervisor observes the child again after the false readiness';
 };
 
+subtest 'a rejected command start reports whether exact cleanup kept custody' => sub {
+    my $start = Test::Mutation::Pool::Posix->can('_start_command');
+    for my $case (
+        [ [ 42, 0 ],               { kind => 'start-error', error => Errno::EPERM() } ],
+        [ [ -1, Errno::ECHILD() ], { kind => 'wait-error',  error => Errno::ECHILD() } ],
+      )
+    {
+        pipe my $permission,     my $permission_writer or die "permission pipe: $!";
+        pipe my $release_reader, my $release           or die "release pipe: $!";
+        no warnings 'redefine';
+        local *Test::Mutation::Pool::Posix::_establish_command_group = sub {    ## no critic (Variables::ProtectPrivateVars)
+            $OS_ERROR = Errno::EPERM();                                         ## no critic (Variables::RequireLocalizedPunctuationVars)
+            return 0;
+        };
+        local *Test::Mutation::Pool::Posix::_wait = sub { return $case->[0]->@* };    ## no critic (Variables::ProtectPrivateVars)
+        @requests = ();
+
+        is $start->( 42, $permission, $release ), $case->[1], 'the start outcome preserves the cleanup boundary';
+        is \@requests, [ [ signal => 'KILL', 42 ] ],          'cleanup addresses the unreleased command exactly';
+        close $permission_writer or die "close permission writer: $!";
+        close $release_reader    or die "close release reader: $!";
+    }
+};
+
 subtest 'a false wake readiness cannot block child observation' => sub {
     posix_channels() or return;
     socketpair my $controller, my $worker, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0 or die "socketpair: $!";
