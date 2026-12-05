@@ -1,7 +1,6 @@
 use v5.36;
 use Test2::V0;
 use Errno       ();
-use File::Temp  ();
 use POSIX       ();
 use Socket      ();
 use Time::HiRes ();
@@ -215,23 +214,32 @@ subtest 'EOF is typed after the exact supervisor is reaped' => sub {
 };
 
 subtest 'a terminal read error retains its operating-system reason and reaps' => sub {
-    my $directory = File::Temp::tempdir( CLEANUP => 1 );
-    open my $write_only, '>', "$directory/write-only" or die "open write-only terminal: $!";
+    socketpair my $driver, my $supervisor, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
+      or die "create read-error socket: $!";
     my $pid = fork;
     die "fork read-error child: $!" unless defined $pid;
-    POSIX::_exit(0) if !$pid;
-    my $error = do {
-        local $SIG{__WARN__} = sub ($message) {
-            return if $message =~ /opened only for output/;
-            warn $message;    ## no critic (ErrorHandling::RequireCarping)
-        };
-        dies { Test::Mutation::Pool::Posix::finish( { pid => $pid, channel => $write_only } ) };
+    if ( !$pid ) {
+        close $driver     or POSIX::_exit(125);
+        close $supervisor or POSIX::_exit(125);
+        Time::HiRes::sleep(0.05);
+        POSIX::_exit(0);
+    }
+    syswrite( $supervisor, q{.} ) == 1 or die "make read-error socket readable: $!";
+    my $reads = 0;
+    no warnings 'redefine';
+    local *Test::Mutation::Pool::Posix::_read = sub ( $channel, $size ) {    ## no critic (Variables::ProtectPrivateVars)
+        $reads++;
+        return { kind => 'error', error => Errno::EBADF() };
     };
+    my $error  = dies { Test::Mutation::Pool::Posix::finish( { pid => $pid, channel => $driver } ) };
     my $reason = do { local $! = Errno::EBADF(); "$!" };
     is $error, object { call id => 'process-wait-failed'; call message => match qr/\Q$reason\E/ },
       'the typed error retains the failed read reason';
+    is $reads,                             1,              'the broken terminal channel is consumed once';
     is waitpid( $pid, POSIX::WNOHANG() ), -1,              'finish reaped the exact supervisor after the read error';
     is 0 + $!,                            Errno::ECHILD(), 'the failed read left no child in driver custody';
+    close $supervisor or die "close read-error peer: $!";
+    close $driver     or die "close read-error driver: $!";
 };
 
 done_testing;
