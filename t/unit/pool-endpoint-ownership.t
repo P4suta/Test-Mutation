@@ -9,6 +9,11 @@ sub Local::EndpointSelector::remove ( $self, $handle ) {
     return;
 }
 
+sub Local::EndpointSelector::add ( $self, $handle ) {
+    push $self->{added}->@*, Scalar::Util::refaddr($handle);
+    return;
+}
+
 sub Local::WindowsObservationOwner::release_observation ( $self, $job ) {
     push $self->{released}->@*, $job;
     return;
@@ -27,6 +32,25 @@ subtest 'endpoint ownership follows handle identity instead of a reusable descri
 
     is [ $owner->( $pool, $read ) ],  [ $slot, 'output' ], 'the registered handle owns its endpoint';
     is [ $owner->( $pool, $alias ) ], [],                  'an alias with the same descriptor owns nothing';
+    close $write or die "close writer: $!";
+};
+
+subtest 'one registered endpoint has exactly one slot owner' => sub {
+    my $register = Test::Mutation::Pool->can('_register_endpoints');
+    ok $register, 'the pool exposes its endpoint registration boundary';
+    return unless $register;
+
+    pipe my $read, my $write or die "pipe: $!";
+    my $selector = bless { added => [], removed => [] }, 'Local::EndpointSelector';
+    my $first    = { handles => { output => $read } };
+    my $second   = { handles => { errors => $read } };
+    my $pool     = { select  => $selector, owners => {} };
+    $register->( $pool, $first );
+
+    is dies { $register->( $pool, $second ) }, object { call id => 'process-unstartable' },
+      'a second slot cannot claim the registered identity';
+    is $pool->{owners}{ Scalar::Util::refaddr($read) }, [ $first, 'output' ], 'the first owner remains authoritative';
+    close $read  or die "close reader: $!";
     close $write or die "close writer: $!";
 };
 
