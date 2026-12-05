@@ -64,4 +64,17 @@ subtest 'ABORT before START cannot release the command' => sub {
     ok !-e $marker, 'the custodian consumes ABORT without forwarding START';
 };
 
+subtest 'a session failure after START reaches the driver as a terminal result' => sub {
+    no warnings 'redefine';
+    local *Test::Mutation::Pool::Posix::_supervise = sub { die "injected session failure\n" };    ## no critic (Variables::ProtectPrivateVars)
+    my $process = Test::Mutation::Pool::Posix::start( sub { POSIX::_exit(0) }, [] );
+    my $error   = dies { Test::Mutation::Pool::Posix::finish($process) };
+    my $reason  = do { local $! = Errno::EIO(); "$!" };
+
+    is $error, object {
+        call id      => 'process-wait-failed';
+        call message => match qr/\Q$reason\E/;
+    }, 'the exact inner reap becomes a typed terminal failure';
+};
+
 done_testing;
