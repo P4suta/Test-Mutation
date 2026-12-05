@@ -12,7 +12,7 @@ local $ENV{LEAN_PATH} = $work;
 File::Copy::copy( "$inputs/$_", $_ )
   or die "copy $_: $!"
   for
-  qw(Measurement.lean Contracts.lean CacheVerification.lean CacheVerificationContracts.lean ReportCompilerBoundaries.lean ReportCompilerBoundariesContracts.lean BoundedProcessCapture.lean BoundedProcessCaptureContracts.lean BoundedWindowsProcessCapture.lean BoundedWindowsProcessCaptureContracts.lean);
+  qw(Measurement.lean Contracts.lean CacheVerification.lean CacheVerificationContracts.lean ReportCompilerBoundaries.lean ReportCompilerBoundariesContracts.lean SelfMeasurementMemory.lean SelfMeasurementMemoryContracts.lean BoundedProcessCapture.lean BoundedProcessCaptureContracts.lean BoundedWindowsProcessCapture.lean BoundedWindowsProcessCaptureContracts.lean);
 
 sub run_lean ($module) {
     open my $process, q{-|}, 'lean', '-DwarningAsError=true', '-o', "$module.olean", "$module.lean"
@@ -63,6 +63,13 @@ sub report_compiler_rules ($variant) {
     return;
 }
 
+sub memory_rules ($variant) {
+    File::Copy::copy( "$inputs/$variant.lean", 'SelfMeasurementMemoryRules.lean' )
+      or die "copy $variant: $!";
+    checked('SelfMeasurementMemoryRules');
+    return;
+}
+
 my %allowed_axiom = map { $_ => 1 } qw(propext Classical.choice Quot.sound);
 
 sub verify_axioms ( $module, $namespace, @obligations ) {
@@ -104,6 +111,11 @@ checked('ReportCompilerBoundaries');
 verify_axioms( 'ReportCompilerBoundariesContracts', 'ReportCompilerBoundaries',
     qw(lockOutcomeExhaustive successfulPublicationIff unavailableLockPreservesGeneration unauthorizedLockCannotPublish completedPublicationIsOneGeneration postCommitCleanupPreservesCommittedGeneration recoveredPrimaryFailureIsUnchanged unrecoveredRollbackIsIndeterminate failureRolesRemainDistinct lockedReaderObservesOneGeneration intermediateRenameCannotBeObserved identityMismatchCannotObserve forkedCapabilityCannotObserve compilerInputPermutation aliasesHaveOneIdentity compilerProbePermutation privateDependencyDoesNotStopCollection terminalAdviceExhaustive opaquePublicationCapabilityIsSourceBound issuedPublicationCapabilityIsSourceBound livePublicationCapabilityIsSourceBound exclusivePublicationCapabilityIsSourceBound ownedPublicationDirectoryIsSourceBound publicationReleaseInvalidationIsSourceBound capabilityIssuerIsSourceBound readerDirectoryIdentityIsSourceBound everyFormatInstallationIsSourceBound lockedCriticalSectionsAreSourceBound primaryFailureClassificationIsSourceBound rollbackFailureClassificationIsSourceBound cleanupFailureClassificationIsSourceBound publicationFailureContextIsSourceBound primaryFailurePrecedenceIsSourceBound mergeSharedLockIsSourceBound mergeFailureReleaseIsSourceBound lockedReaderFailureContextIsSourceBound compilerCandidateIdentityIsSourceBound pathDependencyCacheOrderIsSourceBound privatePathDependencySkipIsSourceBound productionBoundariesAreSourceBound)
 );
+memory_rules('SelfMeasurementMemoryRules');
+checked('SelfMeasurementMemory');
+verify_axioms( 'SelfMeasurementMemoryContracts', 'SelfMeasurementMemory',
+    qw(stableCountersContinue changedCountersFailClosed unreadableCountersFailClosed exitedCommandPreservesStatus stopSequenceAlwaysReaps stopSequenceIsBounded perProcessLimitIsSourceBound aggregateLimitIsSourceBound liveCounterPollingIsSourceBound readFailureStopIsSourceBound changedCounterStopIsSourceBound exactChildTargetIsSourceBound boundedEscalationIsSourceBound terminalReapIsSourceBound reportGateIsSourceBound productionMemoryBoundariesAreSourceBound)
+);
 system( 'leanchecker',
     qw(Rules Measurement Contracts BoundedProcessCaptureRules BoundedProcessCapture BoundedProcessCaptureContracts) )
   == 0
@@ -115,6 +127,8 @@ system( 'leanchecker', qw(CacheVerificationRules CacheVerification CacheVerifica
   or die "cache verification kernel replay failed: $?";
 system( 'leanchecker', qw(ReportCompilerBoundaryRules ReportCompilerBoundaries ReportCompilerBoundariesContracts) ) == 0
   or die "report and compiler boundary kernel replay failed: $?";
+system( 'leanchecker', qw(SelfMeasurementMemoryRules SelfMeasurementMemory SelfMeasurementMemoryContracts) ) == 0
+  or die "self-measurement memory kernel replay failed: $?";
 
 sub declarations ($path) {
     open my $model, '<', $path or die "read $path: $!";
@@ -747,6 +761,23 @@ for my $case (
     my ( $variant, @obligations ) = @$case;
     rejects_at( $variant, 'ReportCompilerBoundaries', \&report_compiler_rules,
         $report_compiler_declaration, \@obligations, [ @obligations, 'productionBoundariesAreSourceBound' ] );
+}
+my $memory_declaration = declarations('SelfMeasurementMemory.lean');
+for my $case (
+    [ UnboundedMeasurementProcess       => 'perProcessLimitIsSourceBound' ],
+    [ UnboundedMeasurementContainer     => 'aggregateLimitIsSourceBound' ],
+    [ DeferredMemoryObservation         => 'liveCounterPollingIsSourceBound' ],
+    [ MemoryReadFailureDoesNotStopChild => 'readFailureStopIsSourceBound' ],
+    [ MemoryChangeDoesNotStopChild      => 'changedCounterStopIsSourceBound' ],
+    [ GroupMemorySignal                 => 'exactChildTargetIsSourceBound' ],
+    [ BlockingMemoryStop                => 'boundedEscalationIsSourceBound' ],
+    [ MemoryStopDoesNotReap             => 'terminalReapIsSourceBound' ],
+    [ ReportWithoutMemoryCheck          => 'reportGateIsSourceBound' ],
+  )
+{
+    my ( $variant, @obligations ) = @$case;
+    rejects_at( $variant, 'SelfMeasurementMemory', \&memory_rules,
+        $memory_declaration, \@obligations, [ @obligations, 'productionMemoryBoundariesAreSourceBound' ] );
 }
 chdir $inputs or die "leave $work: $!";
 die join( "\n\n", @counterexample_failures ) . "\n" if @counterexample_failures;

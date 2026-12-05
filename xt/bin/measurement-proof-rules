@@ -20,6 +20,9 @@ my $publication_failure_source = Test::Mutation::Source::read_bytes('lib/Test/Mu
 my $cli_source                 = Test::Mutation::Source::read_bytes('lib/Test/Mutation/CLI.pm');
 my $compiler_input_source      = Test::Mutation::Source::read_bytes('lib/Test/Mutation/CompilerInputs.pm');
 my $store_key_source           = Test::Mutation::Source::read_bytes('lib/Test/Mutation/Store/Key.pm');
+my $measurement_docker_source  = Test::Mutation::Source::read_bytes('xt/realworld/Dockerfile');
+my $measurement_runner_source  = Test::Mutation::Source::read_bytes('xt/bin/measure-self-in-container');
+my $memory_guard_source        = Test::Mutation::Source::read_bytes('xt/bin/run-with-memory-check');
 my $script_directory           = File::Basename::dirname( Cwd::abs_path(__FILE__) );
 my $windows_baseline_directory = File::Spec->catdir( $script_directory, '..', 'proofs', 'baselines', 'native' );
 my $windows_xs_baseline =
@@ -83,6 +86,20 @@ sub write_report_compiler_rules ( $name, %override ) {
     my %input = ( %report_compiler_source, %override );
     my $rules =
       ProofRules::report_compiler_boundary_lean( @input{qw(publication lock failure cli compiler runner store_key)} );
+    open my $output, '>:encoding(UTF-8)', "$ARGV[0]/$name.lean" or die "create $name: $!";
+    print {$output} $rules or die "write $name: $!";
+    close $output          or die "close $name: $!";
+    return;
+}
+
+sub write_memory_rules ( $name, %override ) {
+    my %input = (
+        docker => $measurement_docker_source,
+        runner => $measurement_runner_source,
+        guard  => $memory_guard_source,
+        %override
+    );
+    my $rules = ProofRules::self_measurement_memory_lean( @input{qw(docker runner guard)} );
     open my $output, '>:encoding(UTF-8)', "$ARGV[0]/$name.lean" or die "create $name: $!";
     print {$output} $rules or die "write $name: $!";
     close $output          or die "close $name: $!";
@@ -382,6 +399,72 @@ my $stopping_path_dependency = ProofRules::replace_in_perl_subroutine(
     'return if defined $path_dependency'
 );
 write_report_compiler_rules( 'PrivatePathDependencyStopsCollection', compiler => $stopping_path_dependency );
+
+write_memory_rules('SelfMeasurementMemoryRules');
+write_memory_rules(
+    'UnboundedMeasurementProcess',
+    docker => altered_boundary_source(
+        'UnboundedMeasurementProcess', $measurement_docker_source, 'prlimit --as=1073741824:1073741824 -- ', q{}
+    )
+);
+write_memory_rules( 'UnboundedMeasurementContainer',
+    runner =>
+      altered_boundary_source( 'UnboundedMeasurementContainer', $measurement_runner_source, 'memory=4g', 'memory=1g' )
+);
+write_memory_rules(
+    'DeferredMemoryObservation',
+    guard => altered_boundary_source(
+        'DeferredMemoryObservation',      $memory_guard_source,
+        'my $current = memory_counts();', 'my $current = $before;'
+    )
+);
+write_memory_rules(
+    'MemoryReadFailureDoesNotStopChild',
+    guard => altered_boundary_source(
+        'MemoryReadFailureDoesNotStopChild',
+        $memory_guard_source,
+        '$read_failure = 1;' . "\n" . '        $wait         = stop_and_reap($pid);',
+        '$read_failure = 1;' . "\n" . '        $wait         = reap($pid);'
+    )
+);
+write_memory_rules(
+    'MemoryChangeDoesNotStopChild',
+    guard => altered_boundary_source(
+        'MemoryChangeDoesNotStopChild',
+        $memory_guard_source,
+        '$memory_failure = 1;' . "\n" . '        $wait           = stop_and_reap($pid);',
+        '$memory_failure = 1;' . "\n" . '        $wait           = reap($pid);'
+    )
+);
+write_memory_rules(
+    'GroupMemorySignal',
+    guard => ProofRules::replace_in_perl_subroutine(
+        $memory_guard_source, 'stop_and_reap',
+        q{kill 'TERM', $pid;},
+        q{kill 'TERM', -$pid;}
+    )
+);
+write_memory_rules(
+    'BlockingMemoryStop',
+    guard => ProofRules::replace_in_perl_subroutine(
+        $memory_guard_source, 'stop_and_reap',
+        'waitpid $pid, WNOHANG',
+        'waitpid $pid, 0'
+    )
+);
+write_memory_rules(
+    'MemoryStopDoesNotReap',
+    guard => ProofRules::replace_in_perl_subroutine(
+        $memory_guard_source, 'stop_and_reap', 'return reap($pid);', 'return 1;'
+    )
+);
+write_memory_rules(
+    'ReportWithoutMemoryCheck',
+    docker => altered_boundary_source(
+        'ReportWithoutMemoryCheck',           $measurement_docker_source,
+        q{[ \"$memory_checked\" = checked ]}, q{[ \"$status\" = 0 ]}
+    )
+);
 
 write_capture_rules( 'BoundedProcessCaptureRules', $capture_source );
 for my $case (

@@ -15,6 +15,7 @@ cp xt/proofs/BoundedProcessCapture.lean xt/proofs/BoundedProcessCaptureContracts
 	xt/proofs/BoundedWindowsProcessCapture.lean xt/proofs/BoundedWindowsProcessCaptureContracts.lean \
 	xt/proofs/CacheVerification.lean xt/proofs/CacheVerificationContracts.lean \
 	xt/proofs/ReportCompilerBoundaries.lean xt/proofs/ReportCompilerBoundariesContracts.lean \
+	xt/proofs/SelfMeasurementMemory.lean xt/proofs/SelfMeasurementMemoryContracts.lean \
 	xt/proofs/Contracts.lean xt/proofs/Measurement.lean xt/proofs/check.pl \
 	xt/lib/ProofCounterexampleGate.pm "${inputs}"
 chmod 755 "${inputs}"

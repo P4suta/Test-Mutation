@@ -3762,6 +3762,71 @@ sub report_compiler_boundary_lean (
 }
 ## use critic
 
+sub self_measurement_memory_lean ( $docker_source, $measure_source, $guard_source ) {
+    my ( $soft_limit, $hard_limit ) =
+      $docker_source =~ /prlimit --as=([0-9]+):([0-9]+) -- perl xt\/bin\/confirm-self-measurement/;
+    my $process_bytes = defined $soft_limit ? 0 + $soft_limit : 0;
+    my ( $container_amount, $container_unit ) =
+      $measure_source =~ /0:\)\s+task=measure\s+cpus=[0-9]+\s+memory=([0-9]+)([gGmM])\b/;
+    my %factor = ( g => 1024**3, m => 1024**2 );
+    my $container_bytes =
+      defined $container_amount
+      ? $container_amount * $factor{ lc $container_unit }
+      : 0;
+
+    my $guard           = PPI::Document->new( \$guard_source ) || die 'cannot parse the self-measurement memory guard';
+    my $all             = compact($guard);
+    my $count           = body( $guard, 'memory_counts' );
+    my $reap            = body( $guard, 'reap' );
+    my $stop            = body( $guard, 'stop_and_reap' );
+    my $docker_compact  = $docker_source  =~ s/[\\\s]+//gr;
+    my $measure_compact = $measure_source =~ s/[\\\s]+//gr;
+
+    my %rule = (
+        perProcessAddressSpaceBound => defined $soft_limit
+          && defined $hard_limit
+          && $soft_limit eq $hard_limit
+          && $process_bytes > 0,
+        aggregateMemoryBound => $container_bytes > $process_bytes && in_order(
+            $measure_compact,                          '0:)task=measure',
+            "memory=$container_amount$container_unit", 'set--dockerrun',
+            '--memory="${memory}"--memory-swap="${memory}"'
+        ),
+        liveCountersObserved => in_order(
+            $all,                             'my$before=memory_counts();',
+            'my$pid=fork;',                   'while(1){',
+            'my$waited=waitpid$pid,WNOHANG;', 'my$current=memory_counts();',
+            'sleep0.25;',                     'my$after=memory_counts();'
+          )
+          && index( $count, 'qw(oom oom_kill)' ) >= 0,
+        readFailureStopsAndReaps =>
+          index( $all, 'if(!defined$current){$read_failure=1;$wait=stop_and_reap($pid);last;}' ) >= 0,
+        changedCountersStopAndReap =>
+          index( $all, 'if($currentne$before){$memory_failure=1;$wait=stop_and_reap($pid);last;}' ) >= 0,
+        exactChildStopTarget => count_fragment( $stop, q{kill'TERM',$pid} ) == 1
+          && count_fragment( $stop, q{kill'KILL',$pid} ) == 1
+          && index( $stop, 'kill\'TERM\',-$pid' ) < 0
+          && index( $stop, 'kill\'KILL\',-$pid' ) < 0,
+        boundedStopEscalation => in_order(
+            $stop, q{kill'TERM',},
+            'clock_gettime(CLOCK_MONOTONIC)+1',
+            'while(clock_gettime(CLOCK_MONOTONIC)<$deadline)',
+            'waitpid$pid,WNOHANG', 'sleep0.05', q{kill'KILL',$pid}
+        ),
+        terminalReapRequired => index( $stop, 'returnreap($pid);' ) >= 0
+          && in_order( $reap, 'waitpid$pid,0', 'return$?if$waited==$pid' ),
+        reportRequiresMemoryCheck => in_order(
+            $docker_compact,                   'memory_checked=$(perlxt/bin/run-with-memory-check"$events"',
+            'if["$memory_checked"=checked]&&', 'catmutation-report/mutation.json;'
+        ),
+    );
+    return join "\n", 'namespace SelfMeasurementMemoryRules',
+      "def processAddressSpaceBytes : Nat := $process_bytes",
+      "def containerMemoryBytes : Nat := $container_bytes",
+      ( map { _boolean_rule( $_, $rule{$_} ) } sort keys %rule ),
+      'end SelfMeasurementMemoryRules', q{};
+}
+
 sub lean ($source) {
     my %doc = map { $_ => PPI::Document->new( \$source->{$_} ) || die "cannot parse $_" } keys %$source;
     check_cleanup_owner( $doc{Try} );
