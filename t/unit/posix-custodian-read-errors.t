@@ -1,0 +1,108 @@
+use v5.36;
+use Test2::V0;
+use Errno        ();
+use POSIX        ();
+use Scalar::Util ();
+use Socket       ();
+use Time::HiRes  ();
+use lib 't/lib';
+use Capability;
+use Test::Mutation::Clock;
+use Test::Mutation::Pool::Posix;
+
+Capability::need( 'posix-processes', $^O ne 'MSWin32', 'the POSIX custodian owns an exact session child' );
+
+sub live_guard_fixture () {
+    socketpair my $driver, my $custodian, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
+      or die "create driver socket: $!";
+    socketpair my $guard, my $session, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
+      or die "create session socket: $!";
+    my $pid = fork;
+    die "fork live session: $!" unless defined $pid;
+    if ( !$pid ) {
+        close $driver    or POSIX::_exit(125);
+        close $custodian or POSIX::_exit(125);
+        close $guard     or POSIX::_exit(125);
+        Time::HiRes::sleep(30);
+        POSIX::_exit(0);
+    }
+    close $session                 or die "close session peer: $!";
+    syswrite( $driver, q{.} ) == 1 or die "make driver readable: $!";
+    return ( $driver, $custodian, $guard, $pid );
+}
+
+sub reap_fixture ($pid) {
+    my $waited = waitpid( $pid, POSIX::WNOHANG() );
+    if ( !$waited ) {
+        kill 'KILL', $pid;
+        waitpid $pid, 0;
+    }
+    return $waited;
+}
+
+sub guard_read_failure ( $phase, $cleanup_error = 0 ) {
+    my ( $driver, $custodian, $guard, $pid ) = live_guard_fixture();
+    my $identity = Scalar::Util::refaddr($custodian);
+    my $read     = Test::Mutation::Pool::Posix->can('_read');
+    my $stop     = Test::Mutation::Pool::Posix->can('_stop_session_supervisor');
+    my $startup  = Test::Mutation::Pool::Posix->can('_guard_startup_frame');
+    my $start    = Test::Mutation::Pool::Posix->can('_guard_start_request');
+    my ( $reads, $stops, $error );
+    no warnings 'redefine';
+    local *Test::Mutation::Pool::Posix::_read = sub ( $handle, $size ) {    ## no critic (Variables::ProtectPrivateVars)
+        if ( Scalar::Util::refaddr($handle) == $identity ) {
+            $reads++;
+            return { kind => 'error', error => Errno::EIO() };
+        }
+        return $read->( $handle, $size );
+    };
+    local *Test::Mutation::Pool::Posix::_stop_session_supervisor = sub ($child) {    ## no critic (Variables::ProtectPrivateVars)
+        $stops++;
+        my $stopped = $stop->($child);
+        return $cleanup_error ? { kind => 'failed', error => $cleanup_error } : $stopped;
+    };
+    local *Test::Mutation::Pool::Posix::_guard_startup_frame = sub ( $control, $channel, $child, $clock ) {    ## no critic (Variables::ProtectPrivateVars)
+        return $startup->( $control, $channel, $child, $clock ) if $phase eq 'startup';
+        my $result = $phase eq 'release' ? 2 : 1;
+        return { kind => 'frame', frame => pack 'CCN', $result, 0, 0 };
+    };
+    local *Test::Mutation::Pool::Posix::_guard_start_request = sub ( $control, $channel, $child, $clock ) {    ## no critic (Variables::ProtectPrivateVars)
+        return $start->( $control, $channel, $child, $clock ) if $phase eq 'start';
+        return { kind => 'started' };
+    };
+    local $SIG{ALRM} = sub { die "custodian read cleanup exceeded its bound\n" };
+    alarm 1;
+    $error = dies {
+        Test::Mutation::Pool::Posix->can('_guard_session')->( $custodian, $guard, $pid, Test::Mutation::Clock->new );
+    };
+    alarm 0;
+    my $waited = reap_fixture($pid);
+    close $guard     or die "close session guard: $!";
+    close $custodian or die "close custodian driver: $!";
+    close $driver    or die "close driver peer: $!";
+    return ( $error, $reads || 0, $stops || 0, $waited );
+}
+
+my $primary = do { local $! = Errno::EIO(); "$!" };
+for my $phase (qw(startup start running release)) {
+    subtest "$phase driver read failures release session custody" => sub {
+        my ( $error, $reads, $stops, $waited ) = guard_read_failure($phase);
+        is $error, object { call id => 'process-wait-failed'; call message => match qr/\Q$primary\E/ },
+          "$phase preserves the primary read failure";
+        is $reads,   1, "$phase consumes the failed read once";
+        is $stops,   1, "$phase stops the session once";
+        is $waited, -1, "$phase already reaped the exact child";
+    };
+}
+
+subtest 'a cleanup failure remains secondary to its driver read failure' => sub {
+    my $cleanup = do { local $! = Errno::EPERM(); "$!" };
+    my ( $error, $reads, $stops, $waited ) = guard_read_failure( 'running', Errno::EPERM() );
+    is $error, object {
+        call id      => 'process-wait-failed';
+        call message => match qr/\Q$primary\E.*\Q$cleanup\E/;
+    }, 'the primary error precedes the cleanup context';
+    is [ $reads, $stops, $waited ], [ 1, 1, -1 ], 'the failed cleanup report follows one exact stop and reap';
+};
+
+done_testing;
