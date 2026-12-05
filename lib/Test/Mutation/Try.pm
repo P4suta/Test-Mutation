@@ -12,7 +12,7 @@ signature_for attempt => (
     returns    => Dict [ value => Defined ] | Dict [ error => Defined ],
 );
 
-sub attempt ( $code, $catches ) {
+sub _outcome ( $code, $catches ) {
     my $value;
     my $lived = eval { $value = $code->(); 1 };
     return { value => $value } if $lived;
@@ -22,17 +22,21 @@ sub attempt ( $code, $catches ) {
     return { error => $error };
 }
 
+sub attempt ( $code, $catches ) {
+    return _outcome( $code, $catches );
+}
+
 signature_for with_cleanup => ( positional => [ CodeRef, CodeRef ], returns => Defined );
 
 sub with_cleanup ( $code, $cleanup ) {
     my $owner   = $$;
-    my $attempt = attempt( $code, 'interruption' );
+    my $attempt = _outcome( $code, 'interruption' );
 
     # A process that the code started holds no part of what the cleanup releases.
     # A deferral passes a value on, so the list of what the cleanup returns stands in for its value.
     Test::Mutation::Signals::deferred( sub { return [ $cleanup->() ] } ) if $$ == $owner;
     die $attempt->{error}                                                if exists $attempt->{error};    ## no critic (ErrorHandling::RequireCarping)
-    return $attempt->{value};
+    return Defined->assert_return( $attempt->{value} );
 }
 
 1;

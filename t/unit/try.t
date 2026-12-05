@@ -56,6 +56,12 @@ subtest 'with_cleanup runs the cleanup after the code, whatever ended the code' 
     }, $interruption, 'an interruption goes on';
     is \@order, ['cleanup'], 'after the cleanup too';
 
+    @order = ();
+    like dies {
+        Test::Mutation::Try::with_cleanup( sub { push @order, 'code'; return }, $cleanup )
+    }, qr/did not pass type constraint/, 'an undefined result still breaks the public contract';
+    is \@order, [qw(code cleanup)], 'the cleanup precedes validation of the undefined result';
+
     is dies {
         Test::Mutation::Try::with_cleanup( sub { die "first\n" }, sub { die "second\n" } )
     }, "second\n", 'a cleanup that dies ends the call with its own error';
