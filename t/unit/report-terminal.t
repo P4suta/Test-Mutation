@@ -201,6 +201,35 @@ subtest 'sections appear for the statuses that need attention' => sub {
       'the summary counts every status in the order of the catalog';
 };
 
+subtest 'every no-verdict reason has a terminal advice policy' => sub {
+    my %policy = (
+        'loaded-around-hook'     => 'evidence',
+        'outside-copy'           => 'evidence',
+        'no-record'              => 'evidence',
+        'shim-error'             => 'evidence',
+        'unstable-test'          => 'stability',
+        'conflicting-test'       => 'stability',
+        'project-changed'        => 'evidence',
+        'build-copy-not-updated' => 'evidence',
+        'slot-not-restored'      => 'evidence',
+    );
+    my @reasons = Test::Mutation::Status::of('NoVerdict')->reasons->@*;
+    is [ sort keys %policy ], [ sort @reasons ], 'the policy covers the closed reason catalog';
+    for my $reason (@reasons) {
+        my $text = Test::Mutation::Report::Terminal::render(
+            result( [ entry( 'NoVerdict', reason => $reason, detail => "evidence for $reason" ) ] ),
+            color => 0 );
+        like $text, qr/^    evidence for \Q$reason\E$/m, "$reason retains its evidence";
+        my $advice = qr/^    Check that the original test gives the same result on repeated runs[.]$/m;
+        if ( $policy{$reason} eq 'stability' ) {
+            like $text, $advice, "$reason gives stability advice";
+        }
+        else {
+            unlike $text, $advice, "$reason gives no unrelated stability advice";
+        }
+    }
+};
+
 subtest 'warnings, problems, and baseline failures are reported' => sub {
     my $text = Test::Mutation::Report::Terminal::render(
         result(
