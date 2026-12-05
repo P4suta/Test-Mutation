@@ -127,8 +127,8 @@ subtest 'startup abort stays on the control channel after custody loss' => sub {
     is dies { Test::Mutation::Pool::Posix->can('_abort_startup')->($process) },
       object { call id => 'process-wait-failed' }, 'lost exact custody remains an abort failure';
     my $message = IO::Select->new($peer)->can_read(0) ? channel_bytes($peer) : undef;
-    is $message, 'A', 'the cooperative abort uses the owned control channel';
-    is [ grep { $_->[0] eq 'signal' } @requests ], [], 'the lost numeric identifier receives no signal';
+    is $message,                                   'A', 'the cooperative abort uses the owned control channel';
+    is [ grep { $_->[0] eq 'signal' } @requests ], [],  'the lost numeric identifier receives no signal';
 };
 
 subtest 'terminal expiry stays on the control channel' => sub {
@@ -139,8 +139,8 @@ subtest 'terminal expiry stays on the control channel' => sub {
 
     is dies { Test::Mutation::Pool::Posix->can('_expire_supervisor')->($process) },
       object { call id => 'process-wait-failed' }, 'terminal expiry retains its typed deadline';
-    is channel_bytes($peer), 'A', 'terminal expiry asks the custodian to stop';
-    is [ grep { $_->[0] eq 'signal' } @requests ], [], 'the driver never signals the custodian identifier';
+    is channel_bytes($peer),                       'A', 'terminal expiry asks the custodian to stop';
+    is [ grep { $_->[0] eq 'signal' } @requests ], [],  'the driver never signals the custodian identifier';
 };
 
 subtest 'the custodian stops only its unreaped direct supervisor' => sub {
@@ -150,7 +150,12 @@ subtest 'the custodian stops only its unreaped direct supervisor' => sub {
     is $stop->(42), { kind => 'failed', error => Errno::ECHILD() }, 'lost custody fails closed';
     is [ grep { $_->[0] eq 'signal' } @requests ], [], 'lost custody prevents every numeric signal';
 
-    local $kernel{wait} = supervisor_waits( [ 42, 0, POSIX::WNOHANG() ], [ 42, undef, 0 ] );
+    my @waits = ( [ 0, 0 ], [ 42, 0 ] );
+    local $kernel{wait} = sub ( $pid, $flags ) {
+        my ( $waited, $status ) = ( shift @waits )->@*;
+        $CHILD_ERROR = $status;    ## no critic (Variables::RequireLocalizedPunctuationVars)
+        return $waited;
+    };
     @requests = ();
     is $stop->(42), { kind => 'reaped', status => 0 }, 'the direct child is reaped after the stop';
     is \@requests,

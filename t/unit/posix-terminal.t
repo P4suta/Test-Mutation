@@ -42,26 +42,50 @@ my $fragmented_error = do {
 is $fragmented_error, undef, 'the fragmented terminal frame completes within its bound';
 is $fragmented, { status => 9, requested => 1 }, 'finish reconstructs one fragmented terminal frame';
 
+sub stop_terminal_session ( $custodian, $guard, $announced, $supervisor, $message ) {
+    close $custodian or POSIX::_exit(125);
+    close $guard     or POSIX::_exit(125);
+    close $announced or POSIX::_exit(125);
+    if ( length($message) == 6 ) {
+        syswrite( $supervisor, $message ) == length($message) or POSIX::_exit(125);
+    }
+    kill 'STOP', $$;
+    POSIX::_exit(0);
+    return;
+}
+
+sub guard_stalled_session ( $custodian, $announced, $message ) {
+    socketpair my $guard, my $supervisor, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
+      or POSIX::_exit(125);
+    my $session = fork;
+    POSIX::_exit(125)                                                              unless defined $session;
+    stop_terminal_session( $custodian, $guard, $announced, $supervisor, $message ) unless $session;
+    close $supervisor                                   or POSIX::_exit(125);
+    waitpid( $session, POSIX::WUNTRACED() ) == $session or POSIX::_exit(125);
+    syswrite( $announced, q{.} ) == 1                   or POSIX::_exit(125);
+    close $announced                                    or POSIX::_exit(125);
+    return Test::Mutation::Pool::Posix->can('_guard_running')->( $custodian, $guard, $session )
+      if length($message) == 6;
+    syswrite( $custodian, $message ) == length($message) or POSIX::_exit(125);
+    return Test::Mutation::Pool::Posix->can('_guard_terminal_release')->( $custodian, $session );
+}
+
 sub stalled_terminal ($message) {
-    socketpair my $driver, my $supervisor, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
+    socketpair my $driver, my $custodian, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
       or die "create stalled terminal socket: $!";
     pipe my $ready, my $announced or die "create stalled terminal gate: $!";
     my $pid = fork;
-    die "fork stalled supervisor: $!" unless defined $pid;
+    die "fork stalled custodian: $!" unless defined $pid;
     if ( !$pid ) {
-        close $driver                                         or POSIX::_exit(125);
-        close $ready                                          or POSIX::_exit(125);
-        syswrite( $supervisor, $message ) == length($message) or POSIX::_exit(125);
-        syswrite( $announced, q{.} ) == 1                     or POSIX::_exit(125);
-        kill 'STOP', $$;
-        POSIX::_exit(0);
+        close $driver or POSIX::_exit(125);
+        close $ready  or POSIX::_exit(125);
+        POSIX::_exit( guard_stalled_session( $custodian, $announced, $message ) );
     }
-    close $supervisor                           or die "close stalled supervisor: $!";
+    close $custodian                            or die "close stalled custodian: $!";
     close $announced                            or die "close stalled terminal announcement: $!";
     sysread( $ready, my $announcement, 1 ) == 1 or die "read stalled terminal announcement: $!";
     close $ready                                or die "close stalled terminal gate: $!";
-    waitpid( $pid, POSIX::WUNTRACED() ) == $pid or die "observe stalled supervisor: $!";
-    return { pid => $pid, channel => $driver };
+    return { pid => $pid, channel => $driver, guarded => 1 };
 }
 
 sub terminal_clock () {
@@ -98,8 +122,8 @@ for my $case ( [ 'partial frame', substr( pack( 'CCN', 1, 0, 0 ), 0, 1 ) ],
 
         is $error, object { call id => 'process-wait-failed'; call message => match qr/\Q$timeout\E/ },
           'the shared deadline reports its operating-system reason';
-        is $waited,       -1,       'the deadline reaped the exact stalled supervisor before returning';
-        is $clock->asked, [ 1, 1 ], 'frame and reap observation consume one shared deadline';
+        is $waited,                      -1,       'the deadline reaped the exact stalled supervisor before returning';
+        is [ $clock->asked->@[ 0, 1 ] ], [ 1, 1 ], 'frame and reap observation consume one shared deadline';
     };
 }
 

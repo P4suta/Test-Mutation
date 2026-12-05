@@ -26,10 +26,10 @@ subtest 'the private custodian normalizes inherited child actions' => sub {
         local $SIG{CHLD} = 'IGNORE';
         is complete_command(), { status => 0, requested => 0 }, 'SIG_IGN cannot auto-reap the held custodian';
     }
-    SKIP: {
+  SKIP: {
         skip 'SA_NOCLDWAIT is unavailable', 1 unless POSIX->can('SA_NOCLDWAIT');
         my $previous = POSIX::SigAction->new;
-        my $action = POSIX::SigAction->new( sub { return }, POSIX::SigSet->new, POSIX::SA_NOCLDWAIT() );
+        my $action   = POSIX::SigAction->new( sub { return }, POSIX::SigSet->new, POSIX::SA_NOCLDWAIT() );
         defined POSIX::sigaction( POSIX::SIGCHLD(), $action, $previous ) or die "install SA_NOCLDWAIT: $!";
         my ( $result, $error );
         $error = dies { $result = complete_command() };
@@ -52,7 +52,7 @@ subtest 'ABORT before START cannot release the command' => sub {
         Test::Mutation::Pool::Posix::start(
             sub {
                 open my $record, '>', $marker or POSIX::_exit(125);
-                close $record                or POSIX::_exit(125);
+                close $record or POSIX::_exit(125);
                 POSIX::_exit(0);
             },
             []

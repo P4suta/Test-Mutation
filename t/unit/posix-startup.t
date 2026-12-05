@@ -4,6 +4,7 @@ use Errno        ();
 use File::Temp   ();
 use POSIX        ();
 use Scalar::Util ();
+use Socket       ();
 use Time::HiRes  ();
 use lib 't/lib';
 use Capability;
@@ -71,16 +72,17 @@ subtest 'READY accepts only the exact startup frame' => sub {
     }
 };
 
-subtest 'startup abort kills and reaps the exact supervisor' => sub {
-    pipe my $blocked, my $held or die "create blocked supervisor pipe: $!";
+subtest 'startup abort requests and reaps the exact custodian' => sub {
+    socketpair my $driver, my $custodian, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
+      or die "create abort controller: $!";
     my $pid = fork;
-    die "fork blocked supervisor: $!" unless defined $pid;
+    die "fork abort custodian: $!" unless defined $pid;
     if ( !$pid ) {
-        close $held or POSIX::_exit(125);
-        sysread $blocked, my $byte, 1;
-        POSIX::_exit(0);
+        close $driver or POSIX::_exit(125);
+        my $read = sysread $custodian, my $request, 1;
+        POSIX::_exit( defined $read && $read == 1 && $request eq 'A' ? 0 : 125 );
     }
-    close $blocked or die "close blocked reader: $!";
+    close $custodian or die "close abort custodian: $!";
 
     my $timed_out = 0;
     local $SIG{ALRM} = sub {
@@ -90,29 +92,41 @@ subtest 'startup abort kills and reaps the exact supervisor' => sub {
         die "startup abort timed out\n";
     };
     alarm 1;
-    my $error = dies { Test::Mutation::Pool::Posix->can('_abort_startup')->($pid) };
+    my $error = dies {
+        Test::Mutation::Pool::Posix->can('_abort_startup')->( { pid => $pid, channel => $driver, guarded => 1 } );
+    };
     alarm 0;
     my $waited = waitpid $pid, POSIX::WNOHANG();
     if ( !$waited ) {
         kill 'KILL', $pid;
         waitpid $pid, 0;
     }
-    close $held or die "close held writer: $!";
+    close $driver or die "close abort driver: $!";
 
     is $error,     undef, 'startup abort completed without an internal error';
-    is $timed_out,  0,    'startup abort did not wait for the blocked supervisor';
-    is $waited,    -1,    'startup abort already reaped the exact supervisor';
+    is $timed_out,  0,    'startup abort did not wait past the cooperative stop';
+    is $waited,    -1,    'startup abort already reaped the exact custodian';
 };
 
 subtest 'startup abort reports loss of reap custody' => sub {
+    socketpair my $driver, my $custodian, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
+      or die "create failed abort controller: $!";
     my $pid = fork;
-    die "fork reap failure supervisor: $!" unless defined $pid;
-    POSIX::pause() if !$pid;
+    die "fork reap failure custodian: $!" unless defined $pid;
+    if ( !$pid ) {
+        close $driver or POSIX::_exit(125);
+        sysread $custodian, my $request, 1;
+        POSIX::_exit(0);
+    }
+    close $custodian or die "close failed abort custodian: $!";
 
     no warnings 'redefine';                                                                ## no critic (TestingAndDebugging::ProhibitNoWarnings)
     local *Test::Mutation::Pool::Posix::_wait = sub { return ( -1, Errno::ECHILD() ) };    ## no critic (Variables::ProtectPrivateVars)
-    my $error = dies { Test::Mutation::Pool::Posix->can('_abort_startup')->($pid) };
+    my $error = dies {
+        Test::Mutation::Pool::Posix->can('_abort_startup')->( { pid => $pid, channel => $driver, guarded => 1 } );
+    };
     waitpid $pid, 0;
+    close $driver or die "close failed abort driver: $!";
 
     is $error, object { call id => 'process-wait-failed' }, 'the exact reap failure has a typed result';
 };
