@@ -228,6 +228,47 @@ subtest 'a silent supervisor cannot keep startup pending' => sub {
     ok !-e $ran, 'the timed-out supervisor started no command';
 };
 
+subtest 'the custodian forwards only an exact START request' => sub {
+    my $start_request = Test::Mutation::Pool::Posix->can('_guard_start_request');
+    for my $case (
+        [ 'A', { kind => 'reaped', status => 127 }, { kind => 'done', status => 0 }, 'an abort after READY' ],
+        [
+            'X', { kind => 'failed', error => Errno::ECHILD() }, { kind => 'done', status => 127 },
+            'an invalid request'
+        ],
+      )
+    {
+        my ( $request, $stopped, $expected, $name ) = @$case;
+        my ( $sends, $stops );
+        no warnings 'redefine';
+        local *Test::Mutation::Pool::Posix::_message_before          = sub { return $request };       ## no critic (Variables::ProtectPrivateVars)
+        local *Test::Mutation::Pool::Posix::_send                    = sub { $sends++; return 1 };    ## no critic (Variables::ProtectPrivateVars)
+        local *Test::Mutation::Pool::Posix::_stop_session_supervisor = sub {                          ## no critic (Variables::ProtectPrivateVars)
+            $stops++;
+            return $stopped;
+        };
+
+        is $start_request->( undef, undef, 42, ManualClock->new ), $expected, "$name stops before command release";
+        is [ $sends || 0, $stops || 0 ],                           [ 0, 1 ],  "$name is not forwarded";
+    }
+};
+
+subtest 'a transferred START has one explicit outcome' => sub {
+    my $start_request = Test::Mutation::Pool::Posix->can('_guard_start_request');
+    my ( $sends, $stops );
+    no warnings 'redefine';
+    local *Test::Mutation::Pool::Posix::_message_before          = sub { return 'S' };            ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Posix::_send                    = sub { $sends++; return 1 };    ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Posix::_stop_session_supervisor = sub {                          ## no critic (Variables::ProtectPrivateVars)
+        $stops++;
+        return { kind => 'reaped', status => 0 };
+    };
+
+    is $start_request->( undef, undef, 42, ManualClock->new ), { kind => 'started' },
+      'the successful handoff enters the running protocol';
+    is [ $sends || 0, $stops || 0 ], [ 1, 0 ], 'the exact START is forwarded without stopping its session';
+};
+
 subtest 'a failed START transfer reaches the driver as a terminal result' => sub {
     my $driver = $$;
     my $send   = Test::Mutation::Pool::Posix->can('_send');
