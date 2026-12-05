@@ -3,7 +3,7 @@ use v5.36;
 use Digest::SHA     ();
 use Fcntl           qw(LOCK_EX LOCK_NB O_CREAT O_EXCL O_NOFOLLOW O_NONBLOCK O_RDONLY O_RDWR SEEK_SET S_ISREG);
 use File::Temp      ();
-use Types::Standard qw(ArrayRef Dict Enum GlobRef HashRef InstanceOf Int Maybe Optional Str StrMatch Undef);
+use Types::Standard qw(ArrayRef Defined Dict Enum GlobRef HashRef InstanceOf Int Maybe Optional Str StrMatch Undef);
 use Type::Params    qw(signature_for);
 use Test::Mutation::Error;
 use Test::Mutation::Tree;
@@ -18,11 +18,16 @@ my $DIGEST    = StrMatch [qr/\A$HEX\z/];
 my $RECORD    = Dict [ map { ( $_ => Optional [$DIGEST] ) } @FILES ];
 my $MAX_BYTES = 256;
 my $ERROR     = InstanceOf ['Test::Mutation::Error'];
+my $ACQUIRED  = Dict [ outcome => Enum ['Acquired'], mode => Enum [qw(Exclusive Shared)], handle => GlobRef ];
+my $EXCLUSIVE = Dict [ outcome => Enum ['Acquired'], mode => Enum ['Exclusive'], handle => GlobRef ];
 my $LOCK =
-  Dict [ outcome => Enum ['Acquired'], handle => GlobRef ] | Dict [ outcome => Enum ['Busy'] ] |
-  Dict [ outcome => Enum ['Failed'],   error  => $ERROR ];
+  $ACQUIRED | Dict [ outcome => Enum ['Busy'] ] | Dict [ outcome => Enum ['Failed'], error => $ERROR ];
 my $STAGED = Dict [ path => Str, name => Str, file => InstanceOf ['File::Temp'] ];
-my $BUSY   = bless {}, __PACKAGE__ . '::Busy';
+my $PUBLICATION =
+  Dict [ outcome => Enum ['Committed'] ] | Dict [ outcome => Enum ['Committed'], cleanup => Defined ] |
+  Dict [ outcome => Enum ['Unchanged'],     primary => Defined ] |
+  Dict [ outcome => Enum ['Indeterminate'], primary => Defined, rollback => Defined ];
+my $BUSY = bless {}, __PACKAGE__ . '::Busy';
 
 signature_for directory_lock => ( positional => [ Str, Int, Str ], returns => $LOCK );
 
@@ -39,7 +44,11 @@ sub directory_lock ( $directory, $mode, $display ) {
         return { outcome => 'Failed', error => $error };
     }
     return { outcome => 'Busy' } if ref $attempt->{value} eq ref $BUSY;
-    return { outcome => 'Acquired', handle => $attempt->{value} };
+    return {
+        outcome => 'Acquired',
+        mode    => $mode & LOCK_EX ? 'Exclusive' : 'Shared',
+        handle  => $attempt->{value}
+    };
 }
 
 sub _directory_handle ( $directory, $mode, $display ) {
@@ -92,9 +101,32 @@ sub _rollback ( $entries, $backups ) {
     return;
 }
 
-signature_for publish => ( positional => [ ArrayRef [$STAGED] ], returns => Undef );
+sub _prepare ( $entries, $backups ) {
+    for my $entry (@$entries) {
+        close $entry->{file}
+          or Test::Mutation::Error::raise( 'file-unclosable', path => $entry->{name}, reason => "$!" );
+    }
+    for my $entry ( grep { -f $_->{path} || -l $_->{path} } @$entries ) {
+        my $parent = Test::Mutation::Tree::parent( $entry->{path} );
+        my $file   = File::Temp->new(
+            TEMPLATE => "$parent/.mutation-backup-XXXXXXXXXX",
+            PERMS    => oct '600'
+        );
+        close $file or Test::Mutation::Error::raise( 'file-unclosable', path => $entry->{name}, reason => "$!" );
+        push @$backups,
+          { target => $entry->{path}, path => $file->filename, name => $entry->{name}, file => $file, moved => 0 };
+    }
+    for my $backup (@$backups) {
+        unlink $backup->{path}
+          or Test::Mutation::Error::raise( 'file-unrenamable', path => $backup->{name}, reason => "$!" );
+        $backup->{file}->unlink_on_destroy(0);
+    }
+    return 1;
+}
 
-sub publish ($outputs) {
+signature_for publish => ( positional => [ $EXCLUSIVE, ArrayRef [$STAGED] ], returns => $PUBLICATION );
+
+sub publish ( $lock, $outputs ) {
     my @entries;
     for my $output (@$outputs) {
         push @entries,
@@ -105,26 +137,10 @@ sub publish ($outputs) {
             stage => $output->{file}->filename
           };
     }
-    for my $entry (@entries) {
-        close $entry->{file}
-          or Test::Mutation::Error::raise( 'file-unclosable', path => $entry->{name}, reason => "$!" );
-    }
-
     my @backups;
-    for my $entry ( grep { -f $_->{path} || -l $_->{path} } @entries ) {
-        my $parent = Test::Mutation::Tree::parent( $entry->{path} );
-        my $file   = File::Temp->new(
-            TEMPLATE => "$parent/.mutation-backup-XXXXXXXXXX",
-            PERMS    => oct '600'
-        );
-        close $file or Test::Mutation::Error::raise( 'file-unclosable', path => $entry->{name}, reason => "$!" );
-        push @backups,
-          { target => $entry->{path}, path => $file->filename, name => $entry->{name}, file => $file, moved => 0 };
-    }
-    for my $backup (@backups) {
-        unlink $backup->{path}
-          or Test::Mutation::Error::raise( 'file-unrenamable', path => $backup->{name}, reason => "$!" );
-        $backup->{file}->unlink_on_destroy(0);
+    my $prepared = Test::Mutation::Try::attempt( sub { return _prepare( \@entries, \@backups ) }, 'interruption' );
+    if ( exists $prepared->{error} ) {
+        return { outcome => 'Unchanged', primary => $prepared->{error} };
     }
 
     my $attempt = Test::Mutation::Try::attempt(
@@ -138,17 +154,49 @@ sub publish ($outputs) {
                 $entry->{installed} = 1;
             }
             return 1;
-        }
+        },
+        'interruption'
     );
     if ( exists $attempt->{error} ) {
-        _rollback( \@entries, \@backups );
-        die $attempt->{error};    ## no critic (ErrorHandling::RequireCarping)
+        my $rollback = Test::Mutation::Try::attempt(
+            sub {
+                _rollback( \@entries, \@backups );
+                return 1;
+            },
+            'interruption'
+        );
+        return {
+            outcome  => 'Indeterminate',
+            primary  => $attempt->{error},
+            rollback => $rollback->{error}
+          }
+          if exists $rollback->{error};
+        return { outcome => 'Unchanged', primary => $attempt->{error} };
     }
-    for my $backup (@backups) {
-        unlink $backup->{path}
-          or Test::Mutation::Error::raise( 'file-unrenamable', path => $backup->{name}, reason => "$!" );
+    my $cleanup = Test::Mutation::Try::attempt(
+        sub {
+            my @errors;
+            for my $backup (@backups) {
+                my $removed = Test::Mutation::Try::attempt(
+                    sub {
+                        unlink $backup->{path}
+                          or
+                          Test::Mutation::Error::raise( 'file-unrenamable', path => $backup->{name}, reason => "$!" );
+                        return 1;
+                    },
+                    'interruption'
+                );
+                push @errors, $removed->{error} if exists $removed->{error};
+            }
+            die $errors[0] if @errors;    ## no critic (ErrorHandling::RequireCarping)
+            return 1;
+        },
+        'interruption'
+    );
+    if ( exists $cleanup->{error} ) {
+        return { outcome => 'Committed', cleanup => $cleanup->{error} };
     }
-    return;
+    return { outcome => 'Committed' };
 }
 
 sub _seal ( $relative, @digests ) {
@@ -278,6 +326,8 @@ Returns the names a publisher can change while holding its directory lock.
 
 Closes every staged report before replacing any public path.
 If a backup or install fails, restores the preceding set of reports before returning the error.
+The caller supplies an acquired exclusive directory lock and receives a typed publication outcome.
+A completed rollback returns C<Unchanged>, an unrecovered rollback returns C<Indeterminate>, and post-commit cleanup retains C<Committed>.
 
 =head2 record
 

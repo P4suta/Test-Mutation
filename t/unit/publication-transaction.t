@@ -17,7 +17,7 @@ BEGIN {
     *CORE::GLOBAL::close = sub : prototype(;*) (@handle) {
         my $closed = @handle ? CORE::close( $handle[0] ) : CORE::close();
         my $caller = ( caller 1 )[3] || 'main';
-        return $closed unless defined $close_at && $caller =~ /::(?:CLI::_publish_report|Publication::publish)\z/;
+        return $closed unless defined $close_at && $caller =~ /::Publication::_prepare\z/;
         return $closed unless ++$close_calls == $close_at;
         $! = Errno::EIO();    ## no critic (Variables::RequireLocalizedPunctuationVars)
         return 0;
@@ -27,7 +27,7 @@ BEGIN {
             !$rename_denials && ( ( defined $deny_source && $source eq $deny_source )
                 || ( defined $deny_target && $target eq $deny_target ) )
           )
-          || ( $rename_denials == 1 && defined $deny_rollback_source && $source eq $deny_rollback_source );
+          || ( ( $rename_denials || 0 ) == 1 && defined $deny_rollback_source && $source eq $deny_rollback_source );
         return CORE::rename( $source, $target ) unless $denied;
         $rename_denials++;
         $! = Errno::EACCES();    ## no critic (Variables::RequireLocalizedPunctuationVars)

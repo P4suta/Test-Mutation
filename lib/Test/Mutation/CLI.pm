@@ -407,6 +407,18 @@ sub _report ( $result, $config, $world, $listener = sub { return } ) {
     return;
 }
 
+sub _release_report_lock ( $lock, $directory ) {
+    close $lock or Test::Mutation::Error::raise( 'file-unclosable', path => $directory, reason => "$!" );
+    return 1;
+}
+
+sub _publication_failure ($published) {
+    return $published->{primary}  if exists $published->{primary};
+    return $published->{cleanup}  if exists $published->{cleanup};
+    return $published->{rollback} if exists $published->{rollback};
+    return;
+}
+
 sub _file_reports ( $result, $config, $formats ) {
     require Test::Mutation::Report::Publication;
     my $directory = $config->report_dir;
@@ -443,8 +455,11 @@ sub _file_reports ( $result, $config, $formats ) {
     my %digests = map { $FILE_REPORT{$_} => $output{$_}{digest}->hexdigest } @$formats;
     my $receipt = Test::Mutation::Report::Publication::stage_receipt( $config->root, $target, \%digests );
     push @staged, $receipt if $receipt;
-    Test::Mutation::Report::Publication::publish( \@staged );
-    close $lock or Test::Mutation::Error::raise( 'file-unclosable', path => $directory, reason => "$!" );
+    my $published = Test::Mutation::Report::Publication::publish( $attempt, \@staged );
+    my $released  = Test::Mutation::Try::attempt( sub { return _release_report_lock( $lock, $directory ) } );
+    my $failure   = _publication_failure($published);
+    die $failure           if defined $failure;             ## no critic (ErrorHandling::RequireCarping)
+    die $released->{error} if exists $released->{error};    ## no critic (ErrorHandling::RequireCarping)
     return map { $output{$_}{name} } @$formats;
 }
 
