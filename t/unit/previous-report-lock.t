@@ -52,4 +52,18 @@ like dies {
     Test::Mutation::CLI->can('_previous_report')->( $directory, sub ($prior) { return $prior->entries->[0]{status} } );
 }, qr/cannot close \Q$directory\E:/, 'a failed reader lock release reaches the command';
 
+my $primary = dies {
+    Test::Mutation::Error::raise( 'input-malformed', path => 'prior report', reason => 'injected primary' );
+};
+tie *combined_lock, 'Local::FailingReportLock';
+local *Test::Mutation::Report::Publication::directory_lock =
+  sub (@) { return { outcome => 'Acquired', lock => \*combined_lock } };
+my $combined = dies {
+    Test::Mutation::CLI->can('_previous_report')->( $directory, sub ($prior) { die $primary } );
+};
+isa_ok $combined, ['Test::Mutation::Report::Publication::Failure'];
+is $combined->outcome, 'Unchanged', 'a failed prior-report read changes no report generation';
+is $combined->primary, $primary,    'the selector failure remains primary';
+like $combined->release, qr/cannot close \Q$directory\E:/, 'the release failure remains secondary context';
+
 done_testing;

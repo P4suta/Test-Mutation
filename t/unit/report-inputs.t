@@ -400,4 +400,34 @@ subtest 'a socket at a former report path is never opened as a report' => sub {
     is $view->{outputs}, ['.test-mutation-outputs'], 'only the publication record is generated';
 };
 
+subtest 'a failed directory read retains its lock release failure' => sub {
+    require Test::Mutation::Report::Publication;
+    my $directory = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    write_file( "$directory/mutation.json", 'report bytes' );
+    my $primary = dies {
+        Test::Mutation::Error::raise( 'file-unreadable', path => 'mutation.json', reason => 'injected primary' );
+    };
+    my $release = dies {
+        Test::Mutation::Error::raise( 'file-unclosable', path => $directory, reason => 'injected release' );
+    };
+    my $released = 0;
+    my $held     = q{};
+    no warnings 'redefine';
+    ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Report::Publication::directory_lock =
+      sub (@) { return { outcome => 'Acquired', lock => \$held } };
+    local *Test::Mutation::Report::Publication::outputs = sub (@) { die $primary };
+    local *Test::Mutation::Report::Publication::release_lock = sub (@) { ++$released; die $release };
+    ## use critic
+    my $failure = dies {
+        Test::Mutation::Store::Key->can('_directory_files')
+          ->( $directory, q{}, { candidates => { 'mutation.json' => 1 }, outputs_only => 0 }, {} );
+    };
+    isa_ok $failure, ['Test::Mutation::Report::Publication::Failure'];
+    is $failure->outcome, 'Unchanged', 'a failed input read changes no report generation';
+    is $failure->primary, $primary,    'the input read failure remains primary';
+    is $failure->release, $release,    'the release failure remains secondary context';
+    is $released,         1,           'the report directory lock receives one release attempt';
+};
+
 done_testing;
