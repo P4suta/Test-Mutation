@@ -40,4 +40,27 @@ my $run = { project => 'C:/project', workspace => $workspace };
       'a report that targets the project root does not exclude the entire tree';
     ## use critic
 }
+
+subtest 'compiler inputs resolve candidates without resolving known physical roots again' => sub {
+    my $project = "$directory/project";
+    my $work    = "$directory/work";
+    my $physical_workspace =
+      Test::Mutation::Workspace->new( directory => $work, _lock => File::Temp->new( DIR => $directory ) );
+    my @candidates = ( "$project/link", "$work/input" );
+    write_file( "$directory/inputs", join( "\n", ( map { unpack 'H*', $_ } @candidates ), '.', q{} ) );
+    my @resolved;
+    no warnings 'redefine';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+    ## no critic (Subroutines::ProtectPrivateSubs Variables::ProtectPrivateVars)
+    local *Test::Mutation::Tree::physical = sub ($path) {
+        push @resolved, $path;
+        return $path eq "$project/link" ? "$directory/external/input" : $path;
+    };
+    local *Test::Mutation::Runner::_compiler_input_digest = sub ( $, $path ) { return "digest of $path" };
+    my $inputs = Test::Mutation::Runner::_compiler_inputs( { project => $project, workspace => $physical_workspace },
+        $directory, {} );
+    is $inputs, { "$directory/external/input" => "digest of $directory/external/input" },
+      'a link leaving the project is external while a physical workspace input stays covered';
+    is \@resolved, \@candidates, 'only recorded candidates need physical resolution';
+    ## use critic
+};
 done_testing;
