@@ -999,6 +999,61 @@ A file of the run or of a report cannot be written.
 C<cannot close {path}: {reason}>
 A file reports an error when it closes, so its content may be incomplete.
 
+=item C<report-lock-mismatch>
+
+C<report lock does not own {path}>
+A report transaction can replace files only in its locked directory.
+
+=item C<report-lock-invalid>
+
+C<report lock was not issued>
+A report transaction accepts only a capability issued for a directory lock.
+
+=item C<report-lock-foreign-process>
+
+C<report lock belongs to a different process>
+A directory lock capability can be used only by the process that acquired it.
+
+=item C<report-lock-released>
+
+C<report lock is no longer held>
+A report transaction needs its directory lock until publication finishes.
+
+=item C<report-lock-shared>
+
+C<report lock is not exclusive>
+A report transaction needs exclusive ownership of its directory.
+
+=item C<report-lock-busy>
+
+C<blocking report directory lock remained busy for {path}>
+A blocking lock request must finish with either ownership or a typed acquisition failure.
+
+=item C<report-publication-committed>
+
+C<report publication committed the new generation>
+The report files are current, but cleanup or lock release failed.
+
+=item C<report-publication-indeterminate>
+
+C<report publication left the public generation indeterminate>
+Publication and rollback both failed, so the visible files may belong to different generations.
+
+=item C<report-publication-unchanged>
+
+C<report publication left the preceding generation unchanged>
+Publication failed and restored every preceding report file.
+
+=item C<report-publication-rollback-failed>
+
+C<rollback also failed: {failure}>
+The rollback failure follows the primary publication failure without replacing it.
+
+=item C<report-lock-release-failed>
+
+C<report lock release also failed: {failure}>
+The lock-release failure follows the primary publication failure without replacing it.
+
 =item C<file-unrenamable>
 
 C<cannot rename {path}: {reason}>
@@ -1193,6 +1248,11 @@ Perl rejected a replacement or a function that the replacement introduced.
 
 C<internal error: {text}>
 An error that the tool did not foresee ended the command.
+
+=item C<cache-inputs-unverified>
+
+C<copied project inputs were not verified>
+An isolated cache key was requested before the copied project inputs were verified.
 
 =item C<message-slots>
 
