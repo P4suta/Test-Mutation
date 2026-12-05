@@ -172,6 +172,9 @@ subtest 'a memory event invalidates a successful self measurement' => sub {
     my $dockerfile = Test::Mutation::Source::read_bytes('xt/realworld/Dockerfile');
     like $dockerfile, qr{sh xt/bin/run-with-memory-check .*perl xt/bin/confirm-self-measurement},
       'the container checks memory events around the measurement';
+    like $dockerfile,
+      qr{sh xt/bin/run-with-memory-check .*prlimit --as=1073741824:1073741824 -- perl xt/bin/confirm-self-measurement},
+      'each measurement process inherits an address-space limit below the container boundary';
     like $dockerfile, qr{if \[ .*?\$memory_checked.*? = checked \] && \[ -f mutation-report/mutation.json \]},
       'only a memory check can authorize the container to return a report';
     my $guard    = Cwd::abs_path('xt/bin') . '/run-with-memory-check';
