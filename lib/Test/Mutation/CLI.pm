@@ -664,9 +664,9 @@ sub _exec ( $invocation, $world ) {
     return Test::Mutation::Runner::run_command( $config, $analysis->{sources}{ $mutant->path }, $mutant, \@command );
 }
 
-sub _read_report ( $path, $root ) {
+sub _read_report_file ( $path, $absolute ) {
     require Test::Mutation::Report::Json;
-    open my $handle, '<:encoding(UTF-8)', Test::Mutation::Tree::absolute( $path, $root )
+    open my $handle, '<:encoding(UTF-8)', $absolute
       or Test::Mutation::Error::raise( 'input-unreadable', path => $path, reason => "$!" );
     local $/ = undef;
     my $text = readline $handle;
@@ -675,6 +675,29 @@ sub _read_report ( $path, $root ) {
       Test::Mutation::Try::attempt( sub { Test::Mutation::Report::Json::parse( defined $text ? $text : q{} ) } );
     return $parsed->{value} if exists $parsed->{value};
     return Test::Mutation::Error::raise( 'input-malformed', path => $path, reason => _first_line( $parsed->{error} ) );
+}
+
+sub _release_merge_lock ( $lock, $directory ) {
+    close $lock or Test::Mutation::Error::raise( 'file-unclosable', path => $directory, reason => "$!" );
+    return 1;
+}
+
+sub _read_report ( $path, $root ) {
+    my $absolute  = Test::Mutation::Tree::absolute( $path, $root );
+    my $directory = Test::Mutation::Tree::parent($absolute);
+    return _read_report_file( $path, $absolute ) unless -d $directory;
+
+    require Test::Mutation::Report::Publication;
+    my $display = Test::Mutation::Tree::parent($path);
+    my $locked  = Test::Mutation::Report::Publication::directory_lock( $directory, LOCK_SH, $display );
+    die $locked->{error}                            if $locked->{outcome} eq 'Failed';    ## no critic (ErrorHandling::RequireCarping)
+    die "blocking report directory lock was busy\n" if $locked->{outcome} eq 'Busy';
+    my $lock     = $locked->{handle};
+    my $read     = Test::Mutation::Try::attempt( sub { return _read_report_file( $path, $absolute ) } );
+    my $released = Test::Mutation::Try::attempt( sub { return _release_merge_lock( $lock, $display ) } );
+    die $read->{error}     if exists $read->{error};                                      ## no critic (ErrorHandling::RequireCarping)
+    die $released->{error} if exists $released->{error};                                  ## no critic (ErrorHandling::RequireCarping)
+    return $read->{value};
 }
 
 sub _merge ( $invocation, $world ) {

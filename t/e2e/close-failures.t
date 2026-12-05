@@ -96,7 +96,7 @@ my @reports = ( 'part1/mutation.json', 'part2/mutation.json' );
     like $diagnostic, qr/cannot write .*mutation[.]json/, 'the refusal names the destination';
 }
 
-my ( $status, $errors ) = failing_in( qr/::CLI::_read_report\z/, sub { command( 'merge', @reports ) } );
+my ( $status, $errors ) = failing_in( qr/::CLI::_read_report_file\z/, sub { command( 'merge', @reports ) } );
 is [ $status, $errors =~ s/: [^:\n]+\n\z//r ], [ 5, 'mutation: cannot close part1/mutation.json' ],
   'a report that does not close is an error of the environment';
 
