@@ -28,10 +28,10 @@ my $run = { project => 'C:/project', workspace => $workspace };
     my $inputs = Test::Mutation::Runner::_compiler_inputs( $run, $directory, {} );
     is $inputs,
       {
-        'D:/vendor/linked'          => 'digest of D:/vendor/linked',
+        'C:/project/link'           => 'digest of D:/vendor/linked',
         'C:/project-extra/Settings' => 'digest of C:/project-extra/Settings'
       },
-      'project and workspace inputs are covered locally while an external link and a neighboring project retain their digests';
+      'project and workspace inputs are covered locally while external bindings retain their logical identities';
     is [ Test::Mutation::Runner::_inside( 'C:/project', 'C:\project\.mutation\cache' ) ], ['.mutation/cache'],
       'the cache in a Windows project is excluded under its project-relative name';
     is [ Test::Mutation::Runner::_inside( 'C:/project', 'D:/project/.mutation' ) ], [],
@@ -55,12 +55,46 @@ subtest 'compiler inputs resolve candidates without resolving known physical roo
         push @resolved, $path;
         return $path eq "$project/link" || $path eq "$directory/alias" ? "$directory/external/input" : $path;
     };
-    local *Test::Mutation::Runner::_compiler_input_digest = sub ( $, $path ) { return "digest of $path" };
+    my @digested;
+    local *Test::Mutation::Runner::_compiler_input_digest = sub ( $, $path ) {
+        push @digested, $path;
+        return "digest of $path";
+    };
     my $inputs = Test::Mutation::Runner::_compiler_inputs( { project => $project, workspace => $physical_workspace },
         $directory, {} );
-    is $inputs, { "$directory/external/input" => "digest of $directory/external/input" },
-      'aliases share one external identity while a physical workspace input stays covered';
-    is \@resolved, \@candidates, 'only recorded candidates need physical resolution';
+    is $inputs,
+      {
+        "$project/link"    => "digest of $directory/external/input",
+        "$directory/alias" => "digest of $directory/external/input"
+      },
+      'each external alias retains its logical binding while a physical workspace input stays covered';
+    is \@resolved, \@candidates,                          'only recorded candidates need physical resolution';
+    is \@digested, [ ("$directory/external/input") x 2 ], 'content digests inspect each current physical target';
+    ## use critic
+};
+
+subtest 'compiler input identity survives an external alias retarget' => sub {
+    my $project   = "$directory/retarget-project";
+    my $work      = "$directory/retarget-work";
+    my $logical   = "$directory/compiler-link";
+    my @physical  = ( "$directory/target-a", "$directory/target-b" );
+    my $workspace = Test::Mutation::Workspace->new( directory => $work, _lock => File::Temp->new( DIR => $directory ) );
+    write_file( "$directory/inputs", join( "\n", unpack( 'H*', $logical ), '.', q{} ) );
+    my $run = { project => $project, workspace => $workspace };
+    no warnings 'redefine';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+    ## no critic (Subroutines::ProtectPrivateSubs Variables::ProtectPrivateVars)
+    local *Test::Mutation::Tree::physical = sub ($path) {
+        is $path, $logical, 'the observer resolves the same logical binding';
+        return shift @physical;
+    };
+    local *Test::Mutation::Runner::_compiler_input_digest = sub ( $, $path ) { return "digest of $path" };
+
+    is Test::Mutation::Runner::_compiler_inputs( $run, $directory, {} ),
+      { $logical => "digest of $directory/target-a" },
+      'the initial observation keys the current target by its logical binding';
+    is Test::Mutation::Runner::_compiler_inputs( $run, $directory, {} ),
+      { $logical => "digest of $directory/target-b" },
+      'retargeting changes the digest without changing the binding identity';
     ## use critic
 };
 done_testing;
