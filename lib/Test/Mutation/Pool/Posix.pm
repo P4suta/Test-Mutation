@@ -21,6 +21,7 @@ my $SUPERVISOR                 = Dict [ pid => PosixChildPid, channel => FileHan
 my $REPLY_SIZE                 = length pack 'CCN', 0, 0, 0;
 my $CHILD_OBSERVATION_INTERVAL = 1;
 my $STARTUP_SECONDS            = 1;
+my $TERMINAL_SECONDS           = 1;
 my $DESCENDANT_CLEANUP_SECONDS = 1;
 my $DESCENDANT_RETRY_SECONDS   = 0.005;
 my $READY                      = 3;
@@ -113,13 +114,25 @@ sub request ( $supervisor, $request ) {
     return;
 }
 
-signature_for finish => ( positional => [$SUPERVISOR], returns => Dict [ status => Int, requested => Bool ] );
+signature_for finish => (
+    positional => [
+        $SUPERVISOR,
+        HasMethods [qw(now wait_for)],
+        { default => sub { Test::Mutation::Clock->new } },
+    ],
+    returns => Dict [ status => Int, requested => Bool ],
+);
 
-sub finish ($supervisor) {
+sub finish ( $supervisor, $clock ) {
     my $pid = PosixChildPid->assert_return( $supervisor->{pid} );
+    my $until = $clock->now + $TERMINAL_SECONDS;
     my $received =
-      Test::Mutation::Try::attempt( sub { return _terminal_frame( $supervisor->{channel} ) }, 'interruption' );
-    my $reaped = Test::Mutation::Try::attempt( sub { return _reap_supervisor($pid) }, 'interruption' );
+      Test::Mutation::Try::attempt( sub { return _terminal_frame( $supervisor->{channel}, $clock, $until ) },
+        'interruption' );
+    my $reaped = Test::Mutation::Try::attempt(
+        sub { return _reap_supervisor( $pid, $supervisor->{channel}, $clock, $until ) },
+        'interruption'
+    );
     die $reaped->{error}   if exists $reaped->{error};      ## no critic (ErrorHandling::RequireCarping)
     die $received->{error} if exists $received->{error};    ## no critic (ErrorHandling::RequireCarping)
     my $reply = $received->{value};
@@ -130,9 +143,15 @@ sub finish ($supervisor) {
     return Test::Mutation::Error::raise( 'process-wait-failed', reason => "$!" );
 }
 
-sub _terminal_frame ($channel) {
+sub _terminal_frame ( $channel, $clock = undef, $until = undef ) {
     my $reply = q{};
+    my $select = $clock ? IO::Select->new($channel) : undef;
     while ( length($reply) < $REPLY_SIZE ) {
+        if ($clock) {
+            my $remaining = $until - $clock->now;
+            return _terminal_deadline_error() if $remaining <= 0;
+            next unless $clock->wait_for( $select, $remaining )->@*;
+        }
         my $read = _read( $channel, $REPLY_SIZE - length $reply );
         next if $read->{kind} eq 'retry';
         if ( $read->{kind} eq 'error' ) {
@@ -146,14 +165,45 @@ sub _terminal_frame ($channel) {
     return $reply;
 }
 
-sub _reap_supervisor ($pid) {
+sub _reap_supervisor ( $pid, $channel = undef, $clock = undef, $until = undef ) {
+    return _blocking_reap_supervisor($pid) unless $clock;
+    my $select = IO::Select->new($channel);
+    while (1) {
+        my ( $waited, $status ) = _wait( $pid, POSIX::WNOHANG() );
+        return _completed_supervisor_reap( $pid, $waited, $status ) if $waited;
+        my $remaining = $until - $clock->now;
+        return _expire_supervisor($pid) if $remaining <= 0;
+        $clock->wait_for( $select, $remaining );
+    }
+}
+
+sub _blocking_reap_supervisor ($pid) {
     my ( $waited, $status ) = _wait( $pid, 0 );
+    return _completed_supervisor_reap( $pid, $waited, $status );
+}
+
+sub _completed_supervisor_reap ( $pid, $waited, $status ) {
     if ( $waited != $pid ) {
         local $! = $status;
         return Test::Mutation::Error::raise( 'process-wait-failed', reason => "$!" );
     }
     return 1 if $status == 0;
     return Test::Mutation::Error::raise( 'process-wait-failed', reason => 'the supervisor exited abnormally' );
+}
+
+sub _expire_supervisor ($pid) {
+    kill 'KILL', $pid;
+    my ( $waited, $error ) = _wait( $pid, 0 );
+    if ( $waited != $pid ) {
+        local $! = $error;
+        return Test::Mutation::Error::raise( 'process-wait-failed', reason => "$!" );
+    }
+    return _terminal_deadline_error();
+}
+
+sub _terminal_deadline_error () {
+    local $! = Errno::ETIMEDOUT();
+    return Test::Mutation::Error::raise( 'process-wait-failed', reason => "$!" );
 }
 
 sub _serve ( $channel, $command, $streams, $linux = undef ) {

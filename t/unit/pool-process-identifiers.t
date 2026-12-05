@@ -65,7 +65,9 @@ sub channel_bytes ($peer) {
 
 sub supervisor_waits (@results) {
     return sub ( $pid, $flags ) {
-        die "unexpected supervisor wait for PID $pid\n" if !@results || $flags != 0 || $results[0][0] != $pid;
+        my $expected_flags = @results && defined $results[0][2] ? $results[0][2] : 0;
+        die "unexpected supervisor wait for PID $pid\n"
+          if !@results || $flags != $expected_flags || $results[0][0] != $pid;
         my $error = ( shift @results )->[1];
         if ( !defined $error ) {
             $CHILD_ERROR = 0;    ## no critic (Variables::RequireLocalizedPunctuationVars)
@@ -96,7 +98,8 @@ subtest 'finishing a supervisor retries EINTR and preserves other wait results' 
         my ( $process, $peer ) = controller(42);
         my $reply = pack 'CCN', 1, 0, 7 << 8;
         syswrite( $peer, $reply ) == length $reply or die "write supervisor result: $!";
-        local $kernel{wait} = supervisor_waits( [ 42, Errno::EINTR() ], [ 42, $error ] );
+        local $kernel{wait} =
+          supervisor_waits( [ 42, Errno::EINTR(), POSIX::WNOHANG() ], [ 42, $error, POSIX::WNOHANG() ] );
         @requests = ();
         my $result;
         my $caught = dies { $result = Test::Mutation::Pool::Posix::finish($process) };
@@ -108,7 +111,8 @@ subtest 'finishing a supervisor retries EINTR and preserves other wait results' 
             is $caught, undef, 'the wait succeeds when the exact supervisor was reaped';
             is $result, { status => 7 << 8, requested => 0 }, 'the caller receives the status from the channel';
         }
-        is \@requests, [ [ wait => 42, 0 ], [ wait => 42, 0 ] ], 'only the interrupted blocking wait was retried';
+        is \@requests, [ [ wait => 42, POSIX::WNOHANG() ], [ wait => 42, POSIX::WNOHANG() ] ],
+          'only the interrupted exact poll was retried';
     }
 };
 
@@ -273,11 +277,12 @@ subtest 'the supervisor signals the validated command group before reaping its l
         my $ready = q{};
         sysread( $process->{channel}, $ready, 6 ) == 6 or die "read READY: $!";
         is [ unpack 'CCN', $ready ], [ 3, 0, 0 ], 'READY reports unavailable descendant custody on this path';
-        local $kernel{wait} = supervisor_waits( [ $PROCESS_ID, undef ] );
+        local $kernel{wait} = supervisor_waits( [ $PROCESS_ID, undef, POSIX::WNOHANG() ] );
         @requests = ();
         is Test::Mutation::Pool::Posix::finish($process), { status => 7 << 8, requested => $requested },
           'the channel retains the result and whether the supervisor acted before reaping';
-        is \@requests, [ [ wait => 42, 0 ] ], 'reaping the supervisor sends no signal to its reassigned PID';
+        is \@requests, [ [ wait => 42, POSIX::WNOHANG() ] ],
+          'reaping the supervisor sends no signal to its reassigned PID';
     }
     is $termination_blocked->(), $before, 'simulating a supervisor preserves the real test process signal mask';
 };
@@ -313,7 +318,8 @@ subtest 'shutting down while output drains respects completed and newly reaped c
     };
     Test::Mutation::Pool->can('_register_endpoints')->( $pool, $draining );
     Test::Mutation::Pool->can('_register_endpoints')->( $pool, $exiting );
-    local $kernel{wait} = supervisor_waits( [ 51, undef ], [ 52, undef ] );
+    local $kernel{wait} =
+      supervisor_waits( [ 51, undef, POSIX::WNOHANG() ], [ 52, undef, POSIX::WNOHANG() ] );
     my $finished = Test::Mutation::Pool->can('_finished');
     my $end_all  = Test::Mutation::Pool->can('_end_all');
     my $take     = Test::Mutation::Pool->can('_take');
@@ -325,7 +331,8 @@ subtest 'shutting down while output drains respects completed and newly reaped c
     is channel_bytes($completed_peer), q{},                  'the completed command receives no shutdown request';
     is channel_bytes($active_peer),    'T',                  'the running command receives its own graceful request';
     is $exiting->{status},             0,                    'the second result arrived during the grace period';
-    is \@requests, [ [ wait => 51, 0 ], [ wait => 52, 0 ] ], 'neither reassigned identifier received a signal';
+    is \@requests, [ [ wait => 51, POSIX::WNOHANG() ], [ wait => 52, POSIX::WNOHANG() ] ],
+      'neither reassigned identifier received a signal';
 };
 
 subtest 'reserved and out-of-range process identifiers never reach the operating system' => sub {
