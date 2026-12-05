@@ -69,7 +69,7 @@ if ( $command eq 'api' ) {
     }
     if ( $path =~ m{/releases/17/assets\z} ) {
         my $id = 10;
-        for my $file ( $name, "$name.sha256" ) {
+        for my $file ( $name, "$name.sha256", "$name.submission" ) {
             if ( -f "$root/$file" ) {
                 say asset_row( $file, $id );
                 complete( $file, 'complete' );
@@ -79,9 +79,9 @@ if ( $command eq 'api' ) {
         write_file( 'draft', 'false' ) if unlink "$root/publish-after-list";
         exit 0;
     }
-    if ( $path =~ m{/releases/assets/(10|11)\z} ) {
+    if ( $path =~ m{/releases/assets/(10|11|12)\z} ) {
         my $id   = $1;
-        my $file = $id == 10 ? $name : "$name.sha256";
+        my $file = $id == 10 ? $name : $id == 11 ? "$name.sha256" : "$name.submission";
         exit 1 if !-f "$root/$file";
         complete( $file, 'complete-at-asset' );
         if ( grep { $_ eq 'DELETE' } @ARGV ) {

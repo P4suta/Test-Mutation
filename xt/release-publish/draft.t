@@ -90,14 +90,29 @@ subtest 'publication rejects versions that Perl cannot distinguish' => sub {
     ok !-e $ENV{FAKE_REMOTE} . '/api-used', 'the controller rejects the version before calling GitHub';
 };
 
-subtest 'only the first reservation may submit the archive' => sub {
+subtest 'a claim and a submission attempt are separate transitions' => sub {
     local %ENV = setup();
     like invoke('stage'), qr/^action=prepare$/m, 'the verified archive is ready for a reservation';
     is read_file( $ENV{FAKE_REMOTE} . "/$name" ), $bytes, 'the draft receives the tested file';
-    like invoke('claim'), qr/^action=submit$/m,    'creating the checksum reserves one upload';
-    like invoke('claim'), qr/^action=reconcile$/m, 'a second claim checks the registry';
-    like invoke('stage'), qr/^action=reconcile$/m, 'a restarted run also checks the registry';
+    like invoke('claim'), qr/^action=submit$/m, 'creating the checksum reserves one upload';
+    like invoke('stage'), qr/^action=submit$/m, 'a cancelled job can resume before any submission attempt';
+    like invoke('begin'), qr/^action=submit$/m, 'the first attempt records its intent before posting';
+    like invoke('begin'), qr/^action=reconcile$/m, 'a second attempt only checks the registry';
+    like invoke('stage'), qr/^action=reconcile$/m, 'a restarted attempted submission checks the registry';
     is read_file( $ENV{FAKE_REMOTE} . "/$name.sha256" ), "$digest  $name\n", 'the receipt names the archive digest';
+    is read_file( $ENV{FAKE_REMOTE} . "/$name.submission" ), "$digest  $name\n",
+      'the submission marker names the attempted bytes';
+};
+
+subtest 'a definite rejection permits one later attempt of the original bytes' => sub {
+    local %ENV = setup();
+    invoke('stage');
+    invoke('claim');
+    invoke('begin');
+    like invoke('stage'), qr/^action=reconcile$/m, 'an unresolved attempt cannot post again';
+    ok defined invoke('retry-rejected'), 'a definite provider rejection releases the attempt';
+    like invoke('stage'), qr/^action=submit$/m, 'the durable claim can use corrected credentials';
+    like invoke('begin'), qr/^action=submit$/m, 'the corrected attempt records a fresh marker';
 };
 
 subtest 'staging recovers an interrupted archive upload' => sub {
