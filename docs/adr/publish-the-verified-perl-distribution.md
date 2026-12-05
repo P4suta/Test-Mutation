@@ -7,21 +7,23 @@ date: 2026-11-28
 
 ## Context
 
-Perl version `0.001` compares equal to Git tag `v0.1.0`.
-PAUSE reserves filenames but offers no upload idempotency key.
+Perl `0.001` equals tag `v0.1.0`.
+PAUSE reserves filenames without upload idempotency keys.
+The GitHub [asset update API](https://docs.github.com/en/rest/releases/assets#update-a-release-asset) supports label-only updates with `Contents: write`.
 
 ## Decision
 
-Merge one Release Please proposal to select the source and version.
-Attach its tested Linux archive to a GitHub draft.
-Represent publication with the archive, a `.sha256` claim, and a `.submission` attempt marker.
-Record the attempt immediately before POST.
-Resume a claim without an attempt.
-Remove an attempt only after definite rejection or proof that POST did not occur.
-Keep an ambiguous attempt and reconcile without another POST.
-Require the exact source tag, release identity, archive bytes, checksum, public archive, and indexed `Test::Mutation` version.
-Apply every check to existing public releases.
-Limit the registry credential to the publication environment.
+Merge a Release Please proposal to select source and version.
+Attach its tested archive to a draft.
+Use archive, `.sha256` claim, and `.submission` attempt assets.
+Persist the attempt immediately before POST.
+Persist definite outcomes in the attempt label before deletion.
+Resume a claim lacking an attempt.
+Delete an attempt only after definite rejection or proof that no POST occurred.
+Keep ambiguous attempts and reconcile without another POST.
+Verify the exact tag, release identity, archive bytes, checksum, public archive, and indexed `Test::Mutation` version.
+Run every check against existing public releases.
+Limit credentials to the publication environment.
 
 ## Alternatives
 
