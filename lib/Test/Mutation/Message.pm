@@ -491,6 +491,11 @@ my @ROWS = (
         'internal error: {text}', 'An error that the tool did not foresee ended the command.'
     ],
     [
+        'cache-inputs-unverified', 'internal',
+        'copied project inputs were not verified',
+        'An isolated cache key was requested before the copied project inputs were verified.'
+    ],
+    [
         'message-slots', 'internal',
         'the message {id} takes the slots {expected}, and the call gives {given}',
         'The code asks for a message with other values than its text holds.'

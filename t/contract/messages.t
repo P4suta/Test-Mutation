@@ -245,6 +245,21 @@ subtest 'invalid generated code identifies the mutant and its source' => sub {
       'the terminal report includes the site, cause and function';
 };
 
+subtest 'an unverified copied cache key reports an internal defect' => sub {
+    my $root   = directory( 'input' => "measured\n" );
+    my $config = Test::Mutation::Settings::of_call( { root => $root, cache => 1 } );
+    my $run    = {
+        config         => $config,
+        project        => $root,
+        copy_inputs    => {},
+        copies         => "$root/slot",
+        report_outputs => [],
+        test_paths     => []
+    };
+    is raised( sub { Test::Mutation::Runner::_cache_project( $run, [] ) } ),    ## no critic (Subroutines::ProtectPrivateSubs)
+      "copied project inputs were not verified\n", 'the invariant names the missing verification';
+};
+
 subtest 'the space rejects a message that no case produces' => sub {
     my $code = "sub read_file (\$path) { open my \$in, '<', \$path or die \"cannot read \$path: \$!\\n\"; return }\n"
       . "sub check (\$n) { die \"the count \$n is too large\\n\" if \$n > 9; return }\n";

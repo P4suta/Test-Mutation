@@ -1994,6 +1994,9 @@ sub _fingerprint ( $run, $baseline ) {
 sub _cache_project ( $run, $targets ) {
     my $inputs = $run->{copy_inputs};
     return $inputs->{cache_project} if $inputs && defined $inputs->{cache_project};
+    if ( $inputs && defined $run->{copies} ) {
+        die Test::Mutation::Message::text_of('cache-inputs-unverified') . "\n";
+    }
     my @skip = ( _input_exclusions($run), @{ $run->{report_outputs} || [] }, @$targets, $run->{test_paths}->@* );
     return Test::Mutation::Store::Key::tree( $run->{project}, \@skip ) unless $inputs;
     $inputs->{cache_project} = Test::Mutation::Store::Key::workspace( $run->{project}, \@skip, $run->{config}->link );

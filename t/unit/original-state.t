@@ -321,6 +321,25 @@ subtest 'a changed checkout cannot run a selection generated from earlier bytes'
     }
 };
 
+subtest 'an isolated cache accepts only a verified copy digest' => sub {
+    my $project = File::Temp::tempdir( CLEANUP => 1 );
+    write_file( "$project/input", "measured\n" );
+    my $config      = Test::Mutation::Settings::of_call( { root => $project, cache => 1 } );
+    my $before_copy = {
+        config         => $config,
+        project        => $project,
+        copy_inputs    => {},
+        report_outputs => [],
+        test_paths     => []
+    };
+    my $planned = Test::Mutation::Runner::_cache_project( $before_copy, [] );
+    is $before_copy->{copy_inputs}{cache_project}, $planned,
+      'cache planning records the mutable checkout digest before copying';
+    my $after_copy = { $before_copy->%*, copy_inputs => {}, copies => "$project/slot" };
+    is dies { Test::Mutation::Runner::_cache_project( $after_copy, [] ) }, "copied project inputs were not verified\n",
+      'a cache key cannot fall back to the mutable checkout after copying';
+};
+
 subtest 'a failed in-place baseline cannot switch to a disk-only observation' => sub {
     my $project   = Fixture::copy_of('calc');
     my $workspace = Test::Mutation::Workspace::acquire($project);
