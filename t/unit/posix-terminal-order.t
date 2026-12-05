@@ -90,4 +90,23 @@ subtest 'a failed terminal effect does not record a reply' => sub {
     close $driver     or die "close failed terminal driver: $!";
 };
 
+subtest 'a terminal authorization is consumed by its first effect' => sub {
+    my $state = Test::Mutation::Pool::Posix::Lifecycle::initial();
+    for my $event ( { type => 'partitioned', custody => 0 }, { type => 'start' }, { type => 'command-reaped' } ) {
+        $state = $transition->( $state, $event )->{state};
+    }
+    my $owner   = Test::Mutation::Pool::Posix->can('_lifecycle_owner')->($state);
+    my $publish = Test::Mutation::Pool::Posix->can('_publish_terminal');
+    my $replies = 0;
+    no warnings 'redefine';
+    local *Test::Mutation::Pool::Posix::_reply = sub { $replies++; return 1 };    ## no critic (Variables::ProtectPrivateVars)
+
+    is $publish->( undef, $owner, 'cleanup-unavailable', [ 1, 0, 0 ] ), 1,
+      'the cleaning authorization publishes one terminal frame';
+    is $publish->( undef, $owner, 'cleanup-unavailable', [ 1, 0, 0 ] ), undef,
+      'the consumed authorization cannot publish another frame';
+    is $replies,               1,        'one effect reaches the terminal channel';
+    is $owner->{state}{phase}, 'closed', 'the effect owner retains the closed lifecycle';
+};
+
 done_testing;
