@@ -178,7 +178,12 @@ sub _reap_supervisor ( $pid, $channel = undef, $clock = undef, $until = undef ) 
         return _completed_supervisor_reap( $pid, $waited, $status ) if $waited;
         my $remaining = $until - $clock->now;
         return _expire_supervisor( { pid => $pid, channel => $channel } ) if $remaining <= 0;
-        $clock->wait_for( $select, $remaining );
+        my $ready = $clock->wait_for( $select, $remaining );
+        next unless @$ready;
+        my $read = _read( $channel, 1 );
+        next                                   if $read->{kind} eq 'retry';
+        return _blocking_reap_supervisor($pid) if $read->{kind} eq 'eof';
+        return _expire_supervisor( { pid => $pid, channel => $channel } );
     }
     return;
 }
