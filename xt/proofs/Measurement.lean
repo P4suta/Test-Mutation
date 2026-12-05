@@ -119,6 +119,50 @@ def afterLostWake : ReadinessPhase :=
 theorem lostWakeRetriesObservationWithinBound : afterLostWake = .observing := by
   simp [afterLostWake, lostWakeObservationBounded]
 
+inductive ReadySessionState where
+  | waiting
+  | expired
+  deriving DecidableEq
+
+def afterReadySessionClock : ReadySessionState :=
+  if custodianOwnsStartDeadline = true then .waiting else .expired
+
+theorem readySessionWaitsForCustodianStart : afterReadySessionClock = .waiting := by
+  simp [afterReadySessionClock, custodianOwnsStartDeadline]
+
+inductive SessionTerminalObservation where
+  | typedFailure
+  | missingResult
+  deriving DecidableEq
+
+def afterSessionEof : SessionTerminalObservation :=
+  if sessionEofHasTypedFailure = true then .typedFailure else .missingResult
+
+theorem sessionEofPublishesTypedFailure : afterSessionEof = .typedFailure := by
+  simp [afterSessionEof, sessionEofHasTypedFailure]
+
+inductive SessionFailureEffect where
+  | publishFailure
+  | awaitRelease
+  | exit
+  deriving DecidableEq
+
+def sessionFailureEffects : List SessionFailureEffect :=
+  if sessionFailurePublishPrecedesExit = true then
+    [.publishFailure, .awaitRelease, .exit]
+  else
+    [.exit]
+
+theorem sessionFailurePrecedesCustodianExit :
+    sessionFailureEffects = [.publishFailure, .awaitRelease, .exit] := by
+  simp [sessionFailureEffects, sessionFailurePublishPrecedesExit]
+
+def afterFailedStart : SessionTerminalObservation :=
+  if failedStartHasTypedFailure = true then .typedFailure else .missingResult
+
+theorem failedStartPublishesTypedFailure : afterFailedStart = .typedFailure := by
+  simp [afterFailedStart, failedStartHasTypedFailure]
+
 private theorem conditionalTarget (condition : Prop) [Decidable condition] (value target : Int) :
     (if condition then some value else none) = some target ↔ condition ∧ target = value := by
   by_cases holds : condition <;> simp [holds, eq_comm]
