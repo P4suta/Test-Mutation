@@ -142,9 +142,13 @@ PERL
     my ($result) = run_fixture( $project, cache => 0, jobs => 1 );
     ok !exists $result->compiler_inputs->{ Test::Mutation::Store::Key::digest("$project/a-local") },
       'the ordinary library is already part of the project';
-    is $result->compiler_inputs->{ Test::Mutation::Store::Key::digest($external) },
+    is $result->compiler_inputs->{ Test::Mutation::Store::Key::digest($search) },
       Test::Mutation::Store::Key::tree( $external, [] ),
-      'the compiler binds the physical external directory';
+      'the compiler keeps the search binding and digests its physical target';
+    if ( $search ne $external ) {
+        ok !exists $result->compiler_inputs->{ Test::Mutation::Store::Key::digest($external) },
+          'the physical target does not replace the observed binding';
+    }
 
     my $vendor = "$area/distribution";
     local $ENV{PERL5LIB}               = join $Config{path_sep}, $vendor, grep { defined } $ENV{PERL5LIB};
