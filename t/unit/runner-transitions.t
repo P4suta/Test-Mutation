@@ -18,6 +18,44 @@ sub killed () {
     );
 }
 
+sub survived () {
+    my $observed = Test::Mutation::Verdict::step(
+        Test::Mutation::Verdict::start(),
+        {
+            test        => 't/example.t',
+            result      => 'pass',
+            served      => 1,
+            load_failed => 0,
+            bypassed    => 0,
+            syntax      => undef,
+        }
+    );
+    return Test::Mutation::Verdict::conclude($observed);
+}
+
+## no critic (Subroutines::ProtectPrivateSubs)
+subtest 'confirmation has one finite transition for every verdict phase' => sub {
+    my $killed      = killed();
+    my $survived    = survived();
+    my $uncovered   = Test::Mutation::Verdict::conclude( Test::Mutation::Verdict::start() );
+    my $first       = killed();
+    my @transitions = (
+        [ 'ordinary candidate', 0, undef,  $killed,    'complete', 'Killed',     1 ],
+        [ 'explicit killed',    1, undef,  $killed,    'repeat',   undef,        0 ],
+        [ 'explicit survived',  1, undef,  $survived,  'repeat',   undef,        0 ],
+        [ 'terminal verdict',   1, undef,  $uncovered, 'complete', 'NoCoverage', 0 ],
+        [ 'confirmation',       1, $first, $killed,    'complete', 'Killed',     2 ],
+    );
+
+    for my $case (@transitions) {
+        my ( $label, $explicit, $prior, $trial, $kind, $status, $tests ) = @$case;
+        my $transition = Test::Mutation::Runner::_confirmation_transition( $explicit, $prior, $trial );
+        is $transition->{kind},            $kind,   "$label chooses one transition";
+        is $transition->{verdict}{status}, $status, "$label returns the intended verdict phase";
+        is $transition->{verdict}{tests},  $tests,  "$label accounts for completed tests";
+    }
+};
+
 ## no critic (Subroutines::ProtectPrivateSubs)
 subtest 'an explicit verdict makes exactly one confirmation attempt' => sub {
     my $trial  = killed();
