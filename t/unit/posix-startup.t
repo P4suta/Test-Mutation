@@ -15,6 +15,25 @@ Capability::need( 'posix-processes', $^O ne 'MSWin32', 'the POSIX startup protoc
 
 my $directory = File::Temp::tempdir( CLEANUP => 1 );
 
+## no critic (Modules::RequireFilenameMatchesPackage)
+{
+
+    package Local::ExpiredStartClock;
+
+    sub new ($class) {
+        return bless { observations => 0 }, $class;
+    }
+
+    sub now ($self) {
+        return $self->{observations}++ ? 1 : 0;
+    }
+
+    sub wait_for ( $self, @ ) {
+        die "an expired start deadline must not block\n";
+    }
+}
+## use critic
+
 sub reap_within ( $pid, $seconds ) {
     my $until = Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) + $seconds;
     while ( Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) < $until ) {
@@ -226,6 +245,18 @@ subtest 'a silent supervisor cannot keep startup pending' => sub {
     is $error,  object { call id => 'process-unstartable' }, 'the startup deadline returns a typed failure';
     is $aborts, 1,                                           'the failed startup aborts the exact supervisor once';
     ok !-e $ran, 'the timed-out supervisor started no command';
+};
+
+subtest 'a queued START wins at its deadline' => sub {
+    socketpair my $driver, my $custodian, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
+      or die "create queued START controller: $!";
+    syswrite( $driver, 'S' ) == 1 or die "queue START at deadline: $!";
+
+    is Test::Mutation::Pool::Posix->can('_message_before')->( $custodian, Local::ExpiredStartClock->new, 1, 1 ), 'S',
+      'a scheduling delay cannot discard an already received START';
+
+    close $custodian or die "close queued START custodian: $!";
+    close $driver    or die "close queued START driver: $!";
 };
 
 subtest 'the custodian forwards only an exact START request' => sub {
