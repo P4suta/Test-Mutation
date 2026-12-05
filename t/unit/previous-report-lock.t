@@ -1,5 +1,6 @@
 use v5.36;
 use Test2::V0;
+use Errno      ();
 use Fcntl      qw(LOCK_SH);
 use File::Temp ();
 use lib 't/contract/lib', 't/e2e/lib';
@@ -26,5 +27,25 @@ my $status =
 is $status,       'Killed',                            'the reader returns the selected prior measurement';
 is \@request,     [ $directory, LOCK_SH, $directory ], 'the reader holds a shared directory lock';
 is fileno($lock), undef,                               'the reader explicitly releases its directory lock';
+
+{
+
+    ## no critic (Modules::RequireFilenameMatchesPackage)
+    package Local::FailingReportLock;
+    ## use critic
+    sub TIEHANDLE ( $class, @ ) { return bless {}, $class }
+
+    sub CLOSE ($self) {
+        $! = Errno::EIO();    ## no critic (Variables::RequireLocalizedPunctuationVars)
+        return 0;
+    }
+}
+
+tie *failed_lock, 'Local::FailingReportLock';
+local *Test::Mutation::Report::Publication::directory_lock =
+  sub (@) { return { outcome => 'Acquired', handle => \*failed_lock } };
+like dies {
+    Test::Mutation::CLI->can('_previous_report')->( $directory, sub ($prior) { return $prior->entries->[0]{status} } );
+}, qr/cannot close \Q$directory\E:/, 'a failed reader lock release reaches the command';
 
 done_testing;
