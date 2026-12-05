@@ -21,9 +21,9 @@ local *Test::Mutation::Report::Publication::release_lock = sub ( $held, $display
     close $held or Test::Mutation::Error::raise( 'file-unclosable', path => $display, reason => "$!" );
     return 1;
 };
-local *Test::Mutation::Report::Publication::directory_lock = sub (@arguments) {
+local *Test::Mutation::Report::Publication::blocking_directory_lock = sub (@arguments) {
     @request = @arguments;
-    return { outcome => 'Acquired', lock => $lock };
+    return $lock;
 };
 local *Test::Mutation::Report::Publication::validate_reader = sub (@arguments) {
     push @validation, \@arguments;
@@ -52,8 +52,7 @@ is fileno($lock), undef, 'the reader explicitly releases its directory lock';
 }
 
 tie *failed_lock, 'Local::FailingReportLock';
-local *Test::Mutation::Report::Publication::directory_lock =
-  sub (@) { return { outcome => 'Acquired', lock => \*failed_lock } };
+local *Test::Mutation::Report::Publication::blocking_directory_lock = sub (@) { return \*failed_lock };
 like dies {
     Test::Mutation::CLI->can('_previous_report')->( $directory, sub ($prior) { return $prior->entries->[0]{status} } );
 }, qr/cannot close \Q$directory\E:/, 'a failed reader lock release reaches the command';
@@ -62,8 +61,7 @@ my $primary = dies {
     Test::Mutation::Error::raise( 'input-malformed', path => 'prior report', reason => 'injected primary' );
 };
 tie *combined_lock, 'Local::FailingReportLock';
-local *Test::Mutation::Report::Publication::directory_lock =
-  sub (@) { return { outcome => 'Acquired', lock => \*combined_lock } };
+local *Test::Mutation::Report::Publication::blocking_directory_lock = sub (@) { return \*combined_lock };
 my $combined = dies {
     Test::Mutation::CLI->can('_previous_report')->( $directory, sub ($prior) { die $primary } );
 };

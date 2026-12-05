@@ -347,6 +347,11 @@ my @ROWS = (
         'report lock is not exclusive', 'A report transaction needs exclusive ownership of its directory.'
     ],
     [
+        'report-lock-busy', 'environment',
+        'blocking report directory lock remained busy for {path}',
+        'A blocking lock request must finish with either ownership or a typed acquisition failure.'
+    ],
+    [
         'report-publication-committed',
         'environment',
         'report publication committed the new generation',

@@ -732,7 +732,14 @@ subtest 'report lock failures preserve transaction state and secondary context' 
     };
     my $released = dies { Test::Mutation::Error::raise('report-lock-released') };
     my $shared   = dies { Test::Mutation::Error::raise('report-lock-shared') };
-    like $foreign, qr/different process/, 'a foreign lock capability identifies its issuing process boundary';
+    require Test::Mutation::Report::Publication;
+    no warnings qw(once redefine);
+    local *Test::Mutation::Report::Publication::directory_lock = sub (@) { return { outcome => 'Busy' } };
+    my $busy = dies {
+        Test::Mutation::Report::Publication::blocking_directory_lock( 'reports', Fcntl::LOCK_SH(), 'reports' );
+    };
+    like $foreign, qr/different process/,      'a foreign lock capability identifies its issuing process boundary';
+    like $busy,    qr/remained busy.*reports/, 'a blocking acquisition reports its impossible busy outcome';
     my $indeterminate = Test::Mutation::Report::Publication::Failure->new(
         outcome  => 'Indeterminate',
         primary  => $invalid,

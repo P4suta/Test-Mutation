@@ -22,9 +22,9 @@ local *Test::Mutation::Report::Publication::release_lock = sub ( $held, $display
     close $held or Test::Mutation::Error::raise( 'file-unclosable', path => $display, reason => "$!" );
     return 1;
 };
-local *Test::Mutation::Report::Publication::directory_lock = sub (@arguments) {
+local *Test::Mutation::Report::Publication::blocking_directory_lock = sub (@arguments) {
     @request = @arguments;
-    return { outcome => 'Acquired', lock => $lock };
+    return $lock;
 };
 local *Test::Mutation::Report::Publication::validate_reader = sub (@arguments) {
     push @validation, \@arguments;
@@ -56,8 +56,7 @@ is fileno($lock), undef, 'the merge reader explicitly releases its directory loc
 our $lock_released = 0;    ## no critic (Variables::ProhibitPackageVars)
 write_file( $path, "not a report\n" );
 tie *observed_lock, 'Local::ObservedReportLock', 0;
-local *Test::Mutation::Report::Publication::directory_lock =
-  sub (@) { return { outcome => 'Acquired', lock => \*observed_lock } };
+local *Test::Mutation::Report::Publication::blocking_directory_lock = sub (@) { return \*observed_lock };
 like dies { Test::Mutation::CLI->can('_read_report')->( $path, $directory ) },
   qr/\Q$path\E: the text is no JSON document/,
   'a malformed report remains the primary read failure';
@@ -66,8 +65,7 @@ is $lock_released, 1, 'the merge reader releases its lock after a primary failur
 $lock_released = 0;
 write_file( $path, Test::Mutation::Report::Json::render( $result, high => 80, low => 60 ) );
 tie *failed_lock, 'Local::ObservedReportLock', 1;
-local *Test::Mutation::Report::Publication::directory_lock =
-  sub (@) { return { outcome => 'Acquired', lock => \*failed_lock } };
+local *Test::Mutation::Report::Publication::blocking_directory_lock = sub (@) { return \*failed_lock };
 like dies { Test::Mutation::CLI->can('_read_report')->( $path, $directory ) }, qr/cannot close \Q$directory\E:/,
   'a failed merge-reader lock release reaches the command';
 is $lock_released, 1, 'the failed close was attempted';
@@ -75,8 +73,7 @@ is $lock_released, 1, 'the failed close was attempted';
 $lock_released = 0;
 write_file( $path, "not a report\n" );
 tie *combined_lock, 'Local::ObservedReportLock', 1;
-local *Test::Mutation::Report::Publication::directory_lock =
-  sub (@) { return { outcome => 'Acquired', lock => \*combined_lock } };
+local *Test::Mutation::Report::Publication::blocking_directory_lock = sub (@) { return \*combined_lock };
 my $combined = dies { Test::Mutation::CLI->can('_read_report')->( $path, $directory ) };
 isa_ok $combined, ['Test::Mutation::Report::Publication::Failure'];
 is $combined->outcome, 'Unchanged', 'a failed read changes no report generation';

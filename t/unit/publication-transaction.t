@@ -147,10 +147,9 @@ subtest 'a staging failure releases the lock and retains a release failure' => s
     my $held     = q{};
     no warnings 'redefine';
     ## no critic (Variables::ProtectPrivateVars)
-    local *Test::Mutation::Report::Publication::directory_lock =
-      sub (@) { return { outcome => 'Acquired', lock => \$held } };
-    local *Test::Mutation::CLI::_stage_report                = sub (@) { die $primary };                ## no critic (Subroutines::ProtectPrivateSubs)
-    local *Test::Mutation::Report::Publication::release_lock = sub (@) { ++$released; die $release };
+    local *Test::Mutation::Report::Publication::blocking_directory_lock = sub (@) { return \$held };
+    local *Test::Mutation::CLI::_stage_report                           = sub (@) { die $primary };                ## no critic (Subroutines::ProtectPrivateSubs)
+    local *Test::Mutation::Report::Publication::release_lock            = sub (@) { ++$released; die $release };
     ## use critic
     my $failure = dies { publish() };
     isa_ok $failure, ['Test::Mutation::Report::Publication::Failure'];
@@ -270,9 +269,8 @@ subtest 'the CLI releases the lock before reporting the primary failure' => sub 
     tie *transaction_lock, 'Local::PublicationLock';
     local $lock_released = 0;
     no warnings 'redefine';
-    local *Test::Mutation::Report::Publication::directory_lock =
-      sub (@) { return { outcome => 'Acquired', lock => \*transaction_lock } };
-    local *Test::Mutation::Report::Publication::release_lock = sub ( $lock, @ ) { return close $lock };
+    local *Test::Mutation::Report::Publication::blocking_directory_lock = sub (@) { return \*transaction_lock };
+    local *Test::Mutation::Report::Publication::release_lock            = sub ( $lock, @ ) { return close $lock };
     local *Test::Mutation::Report::Publication::publish =
       sub (@) { return { outcome => 'Indeterminate', primary => $primary, rollback => $rollback } };
     like dies { publish() }, qr/cannot rename primary/, 'the command reports the primary transaction failure';

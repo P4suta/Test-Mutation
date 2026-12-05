@@ -71,8 +71,7 @@ subtest 'the report publisher stages files in their CP932 directory' => sub {
     local *File::Spec::rel2abs =
       sub ( $class, $path, $base ) { return File::Spec::Win32->rel2abs( $path, 'Q:/project' ) };
     local *Test::Mutation::Tree::make = sub ($directory) { $created = $directory; return 1 };
-    local *Test::Mutation::Report::Publication::directory_lock =
-      sub (@) { return { outcome => 'Acquired', lock => $lock } };
+    local *Test::Mutation::Report::Publication::blocking_directory_lock = sub (@) { return $lock };
     local *File::Temp::new =
       sub ( $class, %options ) { $template = $options{TEMPLATE}; die "reached temporary file creation\n" };
     like dies { Test::Mutation::CLI->can('_file_reports')->( $sample, $config, ['json'] ) },

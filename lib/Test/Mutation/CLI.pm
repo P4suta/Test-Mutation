@@ -466,10 +466,7 @@ sub _file_reports ( $result, $config, $formats ) {
     my $directory = $config->report_dir;
     my $target    = Test::Mutation::Tree::absolute( $directory, $config->root );
     Test::Mutation::Tree::make($target);
-    my $attempt = Test::Mutation::Report::Publication::directory_lock( $target, LOCK_EX, $directory );
-    die $attempt->{error}                           if $attempt->{outcome} eq 'Failed';    ## no critic (ErrorHandling::RequireCarping)
-    die "blocking report directory lock was busy\n" if $attempt->{outcome} eq 'Busy';
-    my $lock = $attempt->{lock};
+    my $lock = Test::Mutation::Report::Publication::blocking_directory_lock( $target, LOCK_EX, $directory );
     my %output;
     my $public_started = 0;
     my $transaction    = Test::Mutation::Try::attempt(
@@ -516,10 +513,7 @@ sub _file_reports ( $result, $config, $formats ) {
 sub _previous_report ( $directory, $select ) {
     return unless -d $directory;
     require Test::Mutation::Report::Publication;
-    my $lock_attempt = Test::Mutation::Report::Publication::directory_lock( $directory, LOCK_SH, $directory );
-    die $lock_attempt->{error}                      if $lock_attempt->{outcome} eq 'Failed';    ## no critic (ErrorHandling::RequireCarping)
-    die "blocking report directory lock was busy\n" if $lock_attempt->{outcome} eq 'Busy';
-    my $lock = $lock_attempt->{lock};
+    my $lock = Test::Mutation::Report::Publication::blocking_directory_lock( $directory, LOCK_SH, $directory );
     my $read = Test::Mutation::Try::attempt(
         sub {
             Test::Mutation::Report::Publication::validate_reader( $lock, $directory, $directory );
@@ -741,11 +735,8 @@ sub _read_report ( $path, $root ) {
 
     require Test::Mutation::Report::Publication;
     my $display = Test::Mutation::Tree::parent($path);
-    my $locked  = Test::Mutation::Report::Publication::directory_lock( $directory, LOCK_SH, $display );
-    die $locked->{error}                            if $locked->{outcome} eq 'Failed';    ## no critic (ErrorHandling::RequireCarping)
-    die "blocking report directory lock was busy\n" if $locked->{outcome} eq 'Busy';
-    my $lock = $locked->{lock};
-    my $read = Test::Mutation::Try::attempt(
+    my $lock    = Test::Mutation::Report::Publication::blocking_directory_lock( $directory, LOCK_SH, $display );
+    my $read    = Test::Mutation::Try::attempt(
         sub {
             Test::Mutation::Report::Publication::validate_reader( $lock, $directory, $display );
             my $report = _read_report_file( $path, $absolute );

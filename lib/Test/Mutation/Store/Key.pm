@@ -210,10 +210,7 @@ sub _walk ( $state, $relative, $reports ) {
 sub _directory_files ( $directory, $relative, $reports, $skip ) {
     my $lock;
     if ($reports) {
-        my $attempt = Test::Mutation::Report::Publication::directory_lock( $directory, LOCK_SH, $directory );
-        die $attempt->{error}                           if $attempt->{outcome} eq 'Failed';    ## no critic (ErrorHandling::RequireCarping)
-        die "blocking report directory lock was busy\n" if $attempt->{outcome} eq 'Busy';
-        $lock = $attempt->{lock};
+        $lock = Test::Mutation::Report::Publication::blocking_directory_lock( $directory, LOCK_SH, $directory );
     }
     require Test::Mutation::Try;
     my $read = Test::Mutation::Try::attempt(

@@ -66,6 +66,15 @@ sub directory_lock ( $directory, $mode, $display ) {
     };
 }
 
+signature_for blocking_directory_lock => ( positional => [ Str, Int, Str ], returns => $CAPABILITY );
+
+sub blocking_directory_lock ( $directory, $mode, $display ) {
+    my $attempt = directory_lock( $directory, $mode, $display );
+    die $attempt->{error}                                                if $attempt->{outcome} eq 'Failed';    ## no critic (ErrorHandling::RequireCarping)
+    Test::Mutation::Error::raise( 'report-lock-busy', path => $display ) if $attempt->{outcome} eq 'Busy';
+    return $attempt->{lock};
+}
+
 sub _directory_handle ( $directory, $mode, $display ) {
     if ( $^O eq 'MSWin32' ) {
         require Test::Mutation::Report::Windows;
