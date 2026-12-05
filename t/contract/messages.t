@@ -704,6 +704,37 @@ like raised( sub { measured( { %builder_files, 'Build.PL' => "die qq{broken buil
       'exec identifies both the unchanged generated product and the selected source';
 }
 
+subtest 'report lock failures preserve transaction state and secondary context' => sub {
+    require Test::Mutation::Report::Publication::Failure;
+    my $invalid = dies { Test::Mutation::Error::raise('report-lock-invalid') };
+    my $mismatch = dies {
+        Test::Mutation::Error::raise( 'report-lock-mismatch', path => 'mutation.json' );
+    };
+    my $released = dies { Test::Mutation::Error::raise('report-lock-released') };
+    my $shared   = dies { Test::Mutation::Error::raise('report-lock-shared') };
+    my $indeterminate = Test::Mutation::Report::Publication::Failure->new(
+        outcome  => 'Indeterminate',
+        primary  => $invalid,
+        rollback => $mismatch,
+        release  => $released
+    );
+    my $committed = Test::Mutation::Report::Publication::Failure->new(
+        outcome => 'Committed',
+        primary => $shared
+    );
+    my $unchanged = Test::Mutation::Report::Publication::Failure->new(
+        outcome => 'Unchanged',
+        primary => $released
+    );
+    my $render = Test::Mutation::CLI->can('_failure');
+    like $render->( $indeterminate, 'run' )->{text}, qr/rollback also failed.*lock release also failed/s,
+      'an indeterminate publication reports both secondary failures';
+    like $render->( $committed, 'run' )->{text}, qr/committed the new generation/,
+      'a committed publication keeps its state';
+    like $render->( $unchanged, 'run' )->{text}, qr/preceding generation unchanged/,
+      'an unchanged publication keeps its state';
+};
+
 my %inapplicable = $^O eq 'MSWin32' ? map { $_ => 1 } qw(test-directory-closed test-streams-unset) : ();
 my @applicable   = grep                   { !$inapplicable{$_} } @catalog;
 my @unsaid       = unsaid( \@applicable, \%said );
