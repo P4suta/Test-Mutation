@@ -77,8 +77,8 @@ my $unowned_running  = step( $unowned_ready,    'start' )->{state};
 my $unowned_cleaning = step( $unowned_running,  'command-reaped' )->{state};
 my $unowned_terminal = step( $unowned_cleaning, 'cleanup-unavailable' );
 is [ $unowned_terminal->@{qw(kind action)}, $unowned_terminal->{state}{terminal_replies} ],
-  [ 'transition', 'send-terminal', 1 ],
-  'a platform without verified custody reports unavailable cleanup once';
+  [ 'transition', 'send-terminal', 0 ],
+  'a platform without verified custody permits one unavailable-cleanup reply';
 
 my @phase = qw(partitioning ready running cleaning terminal closed failed);
 my @event =
@@ -108,5 +108,8 @@ is step( $initial, 'start' ),
 is step( $terminal->{state}, 'cleanup-drained' ),
   { kind => 'invalid-transition', phase => 'terminal', event => 'cleanup-drained' },
   'a second cleanup completion cannot emit another reply';
+is step( { $terminal->{state}->%*, terminal_replies => 1 }, 'reply-sent' ),
+  { kind => 'invalid-transition', phase => 'terminal', event => 'reply-sent' },
+  'a recorded terminal effect cannot be counted twice';
 
 done_testing;
