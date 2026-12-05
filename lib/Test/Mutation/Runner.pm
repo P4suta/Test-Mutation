@@ -184,7 +184,7 @@ sub _recheck ( $config, $options ) {
     my $named     = Test::Mutation::Settings::for_mutants( $config, \@ids );
     my $selection = Test::Mutation::Select::resolve(
         config           => $named,
-        reports          => $options->{reports} || 0,
+        reports          => $options->{reports} ? 1 : 0,
         summary          => $options->{summary},
         changed          => $changed,
         identifiers      => \@ids,
@@ -201,13 +201,14 @@ sub _recheck ( $config, $options ) {
     );
 }
 
+sub _recheckable_prefix ( $prefix, $historical, $all ) {
+    my @known = grep { index( $_, $prefix ) == 0 } @$all;
+    return 0 if length($prefix) >= 4 && @known == 1 && !exists $historical->{ $known[0] };
+    return 1;
+}
+
 sub _explicit_gaps ( $config, $historical, $all ) {
-    my @request;
-    for my $prefix ( $config->mutant->@* ) {
-        my @known = grep { index( $_, $prefix ) == 0 } @$all;
-        next if length($prefix) >= 4 && @known == 1 && !exists $historical->{ $known[0] };
-        push @request, $prefix;
-    }
+    my @request = grep { _recheckable_prefix( $_, $historical, $all ) } $config->mutant->@*;
     return unless @request;
     my $catalog  = Test::Mutation::Settings::for_mutants( $config, \@request, undef );
     my $explicit = Test::Mutation::Select::resolve(
