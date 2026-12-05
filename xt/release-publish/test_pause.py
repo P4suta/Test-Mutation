@@ -436,8 +436,10 @@ class Pause(unittest.TestCase):
 
     def test_refuses_changed_local_bytes_before_accessing_the_registry(self):
         self.archive.write_bytes(CONTENT + b"changed")
-        result = self.run_adapter("reconcile", self.archive, DIGEST)
-        self.assertEqual(result.returncode, 1, result.stderr)
+        reconciled = self.run_adapter("reconcile", self.archive, DIGEST)
+        self.assertEqual(reconciled.returncode, 1, reconciled.stderr)
+        published = self.run_adapter("publish", self.archive, DIGEST, token=TOKEN)
+        self.assertEqual(published.returncode, 6, published.stderr)
         self.assertEqual(self.server.requests, [])
 
     def test_refuses_an_empty_archive_even_with_its_expected_digest(self):
