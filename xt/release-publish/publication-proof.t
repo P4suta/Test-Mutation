@@ -70,6 +70,42 @@ subtest 'source drift is rejected before proof checking' => sub {
             'PublicationState::Rejected | PublicationState::NotSubmitted => "reconcile"'
         ],
         [
+            'stage claimed action',
+            'xt/release-publish/draft.rs',
+            'PublicationState::Claimed => "submit",',
+            'PublicationState::Claimed => "reconcile",'
+        ],
+        [
+            'stage attempted and public actions',
+            'xt/release-publish/draft.rs',
+            "PublicationState::Attempted\n                | PublicationState::PublishedClaimed\n                | PublicationState::PublishedAttempted => \"reconcile\",",
+            "PublicationState::Attempted\n                | PublicationState::PublishedClaimed\n                | PublicationState::PublishedAttempted => \"submit\","
+        ],
+        [
+            'claim claimed action',
+            'xt/release-publish/draft.rs',
+            'PublicationState::Claimed => println!("action=submit"),',
+            'PublicationState::Claimed => println!("action=reconcile"),'
+        ],
+        [
+            'claim attempted and public actions',
+            'xt/release-publish/draft.rs',
+            "PublicationState::Attempted\n            | PublicationState::PublishedClaimed\n            | PublicationState::PublishedAttempted => println!(\"action=reconcile\"),\n            PublicationState::Empty => {",
+            "PublicationState::Attempted\n            | PublicationState::PublishedClaimed\n            | PublicationState::PublishedAttempted => println!(\"action=submit\"),\n            PublicationState::Empty => {"
+        ],
+        [
+            'begin claimed action',
+            'xt/release-publish/draft.rs',
+            "self.check_submission(&release, &digest)?;\n                println!(\"action=submit\");",
+            "self.check_submission(&release, &digest)?;\n                println!(\"action=reconcile\");"
+        ],
+        [
+            'begin attempted and public actions',
+            'xt/release-publish/draft.rs',
+            "PublicationState::Attempted\n            | PublicationState::PublishedClaimed\n            | PublicationState::PublishedAttempted => println!(\"action=reconcile\"),\n            PublicationState::Empty\n            | PublicationState::Staged",
+            "PublicationState::Attempted\n            | PublicationState::PublishedClaimed\n            | PublicationState::PublishedAttempted => println!(\"action=submit\"),\n            PublicationState::Empty\n            | PublicationState::Staged"
+        ],
+        [
             'invalid candidate outcome',
             'xt/release-publish/pause.rs',
             'Err(error) if command == "publish" => Err(Failure::NotSubmitted(error))',
@@ -94,7 +130,7 @@ subtest 'source drift is rejected before proof checking' => sub {
         my ($status) = generate($root);
         isnt $status, 0, "$case->[0] drift is rejected";
     }
-    Gate::checked( 'publication proof drift fixtures', scalar @case, at_least => 4 );
+    Gate::checked( 'publication proof drift fixtures', scalar @case, at_least => 10 );
 };
 
 subtest 'the maintained proof gate checks publication transitions' => sub {
