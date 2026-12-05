@@ -78,15 +78,24 @@ struct Candidate {
     staging_dir: PathBuf,
 }
 
+#[derive(Clone, PartialEq)]
 struct Asset {
     id: u64,
     digest: String,
+    fields: String,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum AssetKind {
+    Archive,
+    Receipt,
+    Submission,
 }
 
 #[derive(PartialEq)]
 struct Starter {
     id: u64,
-    receipt: bool,
+    kind: AssetKind,
     fields: String,
 }
 
@@ -94,7 +103,37 @@ struct Release {
     draft: bool,
     archive: Option<Asset>,
     receipt: Option<Asset>,
+    submission: Option<Asset>,
     starter: Option<Starter>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum PublicationState {
+    Empty,
+    Staged,
+    Claimed,
+    Attempted,
+    PublishedClaimed,
+    PublishedAttempted,
+}
+
+impl Release {
+    fn state(&self) -> Result<PublicationState> {
+        match (
+            self.draft,
+            self.archive.is_some(),
+            self.receipt.is_some(),
+            self.submission.is_some(),
+        ) {
+            (true, false, false, false) => Ok(PublicationState::Empty),
+            (true, true, false, false) => Ok(PublicationState::Staged),
+            (true, true, true, false) => Ok(PublicationState::Claimed),
+            (true, true, true, true) => Ok(PublicationState::Attempted),
+            (false, true, true, false) => Ok(PublicationState::PublishedClaimed),
+            (false, true, true, true) => Ok(PublicationState::PublishedAttempted),
+            _ => Err("the release assets do not form a publication state".into()),
+        }
+    }
 }
 
 impl Candidate {
@@ -131,6 +170,10 @@ impl Candidate {
 
     fn receipt(&self) -> String {
         format!("{}.sha256", self.archive)
+    }
+
+    fn submission(&self) -> String {
+        format!("{}.submission", self.archive)
     }
 
     fn inspect_release(&self) -> Result<Release> {
@@ -171,6 +214,7 @@ impl Candidate {
             draft: *state == "true",
             archive: None,
             receipt: None,
+            submission: None,
             starter: None,
         };
         let assets = output(
@@ -184,6 +228,7 @@ impl Candidate {
             ],
         )?;
         let receipt = self.receipt();
+        let submission = self.submission();
         for row in assets.lines() {
             let fields: Vec<_> = row.split('\t').collect();
             let [raw_id, name, hash, label, login, state, size] = fields.as_slice() else {
@@ -194,12 +239,19 @@ impl Candidate {
                 .ok()
                 .filter(|value| *value > 0 && value.to_string() == *raw_id)
                 .ok_or("invalid asset ID")?;
-            let destination = if *name == self.archive {
-                &mut release.archive
+            let kind = if *name == self.archive {
+                AssetKind::Archive
             } else if *name == receipt {
-                &mut release.receipt
+                AssetKind::Receipt
+            } else if *name == submission {
+                AssetKind::Submission
             } else {
                 return Err(format!("unexpected release asset {name}"));
+            };
+            let destination = match kind {
+                AssetKind::Archive => &mut release.archive,
+                AssetKind::Receipt => &mut release.receipt,
+                AssetKind::Submission => &mut release.submission,
             };
             if destination.is_some() {
                 return Err(format!("duplicate release asset {name}"));
@@ -218,7 +270,7 @@ impl Candidate {
                 }
                 release.starter = Some(Starter {
                     id,
-                    receipt: *name == receipt,
+                    kind,
                     fields: row.to_owned(),
                 });
                 continue;
@@ -233,16 +285,36 @@ impl Candidate {
             *destination = Some(Asset {
                 id,
                 digest: hash.to_owned(),
+                fields: row.to_owned(),
             });
         }
         if let Some(starter) = &release.starter {
-            if release.receipt.is_some()
-                || release.archive.is_some() != starter.receipt
-                || release
-                    .archive
-                    .as_ref()
-                    .is_some_and(|archive| archive.id == starter.id)
-            {
+            let predecessors = match starter.kind {
+                AssetKind::Archive => {
+                    release.archive.is_none()
+                        && release.receipt.is_none()
+                        && release.submission.is_none()
+                }
+                AssetKind::Receipt => {
+                    release.archive.is_some()
+                        && release.receipt.is_none()
+                        && release.submission.is_none()
+                }
+                AssetKind::Submission => {
+                    release.archive.is_some()
+                        && release.receipt.is_some()
+                        && release.submission.is_none()
+                }
+            };
+            let duplicate_id = [
+                release.archive.as_ref(),
+                release.receipt.as_ref(),
+                release.submission.as_ref(),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|asset| asset.id == starter.id);
+            if !release.draft || !predecessors || duplicate_id {
                 return Err("the incomplete upload conflicts with other release assets".into());
             }
         }
@@ -262,6 +334,7 @@ impl Candidate {
         if release.starter.is_some() {
             return Err("restage the interrupted GitHub upload before continuing".into());
         }
+        release.state()?;
         Ok(release)
     }
 
@@ -317,17 +390,32 @@ impl Candidate {
         }
     }
 
-    fn check_receipt(&self, release: &Release, hash: &str) -> Result<()> {
-        let receipt = self.staging_dir.join(self.receipt());
-        fs::write(&receipt, format!("{hash}  {}\n", self.archive)).map_err(|e| e.to_string())?;
-        if let Some(asset) = &release.receipt {
-            if asset.digest != sha256(&receipt)? {
-                return Err("the uploaded checksum names different bytes".into());
+    fn marker(&self, name: &str, hash: &str) -> Result<PathBuf> {
+        let path = self.staging_dir.join(name);
+        fs::write(&path, format!("{hash}  {}\n", self.archive)).map_err(|e| e.to_string())?;
+        Ok(path)
+    }
+
+    fn check_marker(&self, asset: Option<&Asset>, name: &str, hash: &str) -> Result<()> {
+        let path = self.marker(name, hash)?;
+        if let Some(asset) = asset {
+            if asset.digest != sha256(&path)? {
+                return Err(format!("the uploaded {name} names different bytes"));
             }
-        } else if !release.draft {
+        }
+        Ok(())
+    }
+
+    fn check_receipt(&self, release: &Release, hash: &str) -> Result<()> {
+        self.check_marker(release.receipt.as_ref(), &self.receipt(), hash)?;
+        if release.receipt.is_none() && !release.draft {
             return Err("the public release lacks its checksum".into());
         }
         Ok(())
+    }
+
+    fn check_submission(&self, release: &Release, hash: &str) -> Result<()> {
+        self.check_marker(release.submission.as_ref(), &self.submission(), hash)
     }
 
     fn stage(&self) -> Result<()> {
@@ -336,16 +424,16 @@ impl Candidate {
             return Err("candidate archive checksum mismatch".into());
         }
         let mut release = self.prepare_release()?;
-        if release.archive.is_none() {
-            if !release.draft || release.receipt.is_some() {
-                return Err("release contains an incomplete upload".into());
-            }
+        if release.state()? == PublicationState::Empty {
             self.upload(&candidate)?;
             release = self.read_release()?;
-            if release.archive.as_ref().map(|a| &a.digest) != Some(&self.checksum) {
+            if release.state()? != PublicationState::Staged
+                || release.archive.as_ref().map(|a| &a.digest) != Some(&self.checksum)
+            {
                 return Err("GitHub did not retain the verified bytes".into());
             }
         }
+        let state = release.state()?;
         let archive = release.archive.as_ref().ok_or("missing release archive")?;
         fs::create_dir_all(&self.staging_dir).map_err(|e| e.to_string())?;
         let staged = self.staging_dir.join(&self.archive);
@@ -358,20 +446,24 @@ impl Candidate {
             return Err("staged archive differs from its original bytes".into());
         }
         self.check_receipt(&release, &archive.digest)?;
+        self.check_submission(&release, &archive.digest)?;
         println!("sha256={}", archive.digest);
         println!(
             "action={}",
-            if release.receipt.is_some() {
-                "reconcile"
-            } else {
-                "prepare"
+            match state {
+                PublicationState::Staged => "prepare",
+                PublicationState::Claimed => "submit",
+                PublicationState::Attempted
+                | PublicationState::PublishedClaimed
+                | PublicationState::PublishedAttempted => "reconcile",
+                PublicationState::Empty => return Err("release archive is missing".into()),
             }
         );
         Ok(())
     }
 
-    fn submission(&self, finish: bool) -> Result<()> {
-        let release = self.read_release()?;
+    fn claim(&self) -> Result<()> {
+        let mut release = self.prepare_release()?;
         let archive = release
             .archive
             .as_ref()
@@ -381,26 +473,121 @@ impl Candidate {
             return Err("staged bytes do not match the attached archive".into());
         }
         self.check_receipt(&release, &archive.digest)?;
-        if !finish {
-            if release.receipt.is_some() {
-                println!("action=reconcile");
-                return Ok(());
+        self.check_submission(&release, &archive.digest)?;
+        match release.state()? {
+            PublicationState::Staged => {
+                let digest = archive.digest.clone();
+                self.upload(&self.staging_dir.join(self.receipt()))?;
+                release = self.read_release()?;
+                if release.state()? != PublicationState::Claimed
+                    || release.archive.as_ref().map(|asset| &asset.digest) != Some(&digest)
+                {
+                    return Err("upload reservation is missing".into());
+                }
+                self.check_receipt(&release, &digest)?;
+                println!("action=submit");
             }
-            self.upload(&self.staging_dir.join(self.receipt()))?;
-            let reserved = self.read_release()?;
-            if reserved.receipt.is_none() || !reserved.draft {
-                return Err("upload reservation is missing".into());
+            PublicationState::Claimed => println!("action=submit"),
+            PublicationState::Attempted
+            | PublicationState::PublishedClaimed
+            | PublicationState::PublishedAttempted => println!("action=reconcile"),
+            PublicationState::Empty => {
+                return Err("cannot claim without a verified draft archive".into());
             }
-            if reserved.archive.as_ref().map(|a| &a.digest) != Some(&archive.digest) {
-                return Err("the attached archive changed during reservation".into());
-            }
-            self.check_receipt(&reserved, &archive.digest)?;
-            println!("action=submit");
-            return Ok(());
         }
-        if release.receipt.is_none() {
-            return Err("cannot publish without a reserved submission".into());
+        Ok(())
+    }
+
+    fn begin(&self) -> Result<()> {
+        let mut release = self.prepare_release()?;
+        let archive = release
+            .archive
+            .as_ref()
+            .ok_or("cannot begin without a verified draft archive")?;
+        let digest = archive.digest.clone();
+        let staged = self.staging_dir.join(&self.archive);
+        if sha256(&staged)? != digest {
+            return Err("staged bytes do not match the attached archive".into());
         }
+        self.check_receipt(&release, &digest)?;
+        self.check_submission(&release, &digest)?;
+        match release.state()? {
+            PublicationState::Claimed => {
+                self.upload(&self.staging_dir.join(self.submission()))?;
+                release = self.read_release()?;
+                if release.state()? != PublicationState::Attempted
+                    || release.archive.as_ref().map(|asset| &asset.digest) != Some(&digest)
+                {
+                    return Err("submission attempt is missing".into());
+                }
+                self.check_receipt(&release, &digest)?;
+                self.check_submission(&release, &digest)?;
+                println!("action=submit");
+            }
+            PublicationState::Attempted
+            | PublicationState::PublishedClaimed
+            | PublicationState::PublishedAttempted => println!("action=reconcile"),
+            PublicationState::Empty | PublicationState::Staged => {
+                return Err("cannot begin without a durable claim".into());
+            }
+        }
+        Ok(())
+    }
+
+    fn retry_rejected(&self) -> Result<()> {
+        let release = self.read_release()?;
+        match release.state()? {
+            PublicationState::Claimed => return Ok(()),
+            PublicationState::Attempted => {}
+            _ => return Err("only a rejected draft attempt can be retried".into()),
+        }
+        let attempted = release
+            .submission
+            .as_ref()
+            .ok_or("submission attempt is missing")?
+            .clone();
+        let current = self.read_release()?;
+        if current.state()? != PublicationState::Attempted
+            || current.submission.as_ref() != Some(&attempted)
+            || current.archive != release.archive
+            || current.receipt != release.receipt
+        {
+            return Err("the submission attempt changed before retry".into());
+        }
+        let path = format!("repos/{REPO}/releases/assets/{}", attempted.id);
+        let current_asset = output("gh", &["api", &path, "--jq", ASSET_FIELDS])?;
+        if current_asset.trim_end() != attempted.fields {
+            return Err("the submission attempt changed before retry".into());
+        }
+        output("gh", &["api", "--method", "DELETE", &path])?;
+        let recovered = self.read_release()?;
+        if recovered.state()? != PublicationState::Claimed
+            || recovered.archive != release.archive
+            || recovered.receipt != release.receipt
+        {
+            return Err("the rejected submission attempt was not released".into());
+        }
+        Ok(())
+    }
+
+    fn finish(&self) -> Result<()> {
+        let release = self.read_release()?;
+        match release.state()? {
+            PublicationState::Claimed
+            | PublicationState::Attempted
+            | PublicationState::PublishedClaimed
+            | PublicationState::PublishedAttempted => {}
+            PublicationState::Empty | PublicationState::Staged => {
+                return Err("cannot publish without a reserved submission".into());
+            }
+        }
+        let archive = release.archive.as_ref().ok_or("missing release archive")?;
+        let staged = self.staging_dir.join(&self.archive);
+        if sha256(&staged)? != archive.digest {
+            return Err("staged bytes do not match the attached archive".into());
+        }
+        self.check_receipt(&release, &archive.digest)?;
+        self.check_submission(&release, &archive.digest)?;
         let status = Command::new("pause")
             .args([
                 OsStr::new("reconcile"),
@@ -436,9 +623,11 @@ fn run() -> Result<()> {
     let candidate = Candidate::from_env()?;
     match env::args().nth(1).as_deref() {
         Some("stage") => candidate.stage(),
-        Some("claim") => candidate.submission(false),
-        Some("finish") => candidate.submission(true),
-        _ => Err("expected stage, claim or finish".into()),
+        Some("claim") => candidate.claim(),
+        Some("begin") => candidate.begin(),
+        Some("retry-rejected") => candidate.retry_rejected(),
+        Some("finish") => candidate.finish(),
+        _ => Err("expected stage, claim, begin, retry-rejected or finish".into()),
     }
 }
 
