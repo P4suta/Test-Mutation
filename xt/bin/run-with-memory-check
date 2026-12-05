@@ -33,7 +33,7 @@ sub reap ($pid) {
     while (1) {
         my $waited = waitpid $pid, 0;
         return $? if $waited == $pid;
-        next if $waited == -1 && $! == EINTR;
+        next      if $waited == -1 && $! == EINTR;
         die "Cannot reap the measured command.\n";
     }
     return;
@@ -44,8 +44,8 @@ sub stop_and_reap ($pid) {
     my $deadline = clock_gettime(CLOCK_MONOTONIC) + 1;
     while ( clock_gettime(CLOCK_MONOTONIC) < $deadline ) {
         my $waited = waitpid $pid, WNOHANG;
-        return $? if $waited == $pid;
-        next if $waited == -1 && $! == EINTR;
+        return $?                                    if $waited == $pid;
+        next                                         if $waited == -1 && $! == EINTR;
         die "Cannot observe the measured command.\n" if $waited == -1;
         sleep 0.05;
     }
@@ -54,7 +54,7 @@ sub stop_and_reap ($pid) {
 }
 
 sub public_status ($wait) {
-    return WEXITSTATUS($wait)     if WIFEXITED($wait);
+    return WEXITSTATUS($wait)    if WIFEXITED($wait);
     return 128 + WTERMSIG($wait) if WIFSIGNALED($wait);
     return 1;
 }
@@ -81,7 +81,7 @@ while (1) {
         $wait = $?;
         last;
     }
-    next if $waited == -1 && $! == EINTR;
+    next                                         if $waited == -1 && $! == EINTR;
     die "Cannot observe the measured command.\n" if $waited == -1;
 
     my $current = memory_counts();

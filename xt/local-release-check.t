@@ -1,9 +1,9 @@
 use v5.36;
 use Test2::V0;
-use Cwd        ();
-use File::Temp ();
+use Cwd         ();
+use File::Temp  ();
 use Time::HiRes ();
-use TOML::Tiny ();
+use TOML::Tiny  ();
 use lib 't/lib', 't/e2e/lib';
 use Fixture qw(write_file);
 use Gate;
@@ -200,9 +200,9 @@ subtest 'a memory event invalidates a successful self measurement' => sub {
 
     write_file( $counters, $normal );
     my $completed = "$scratch/memory-command-completed";
-    my $command = 'printf "%s" "$2" > "$1"; sleep 3; printf done > "$3"';
-    my $started = Time::HiRes::time();
-    my $aborted = run_in_project( 'sh', '-c', 'log=$1; shift; "$@" > "$log"',
+    my $command   = 'printf "%s" "$2" > "$1"; sleep 3; printf done > "$3"';
+    my $started   = Time::HiRes::time();
+    my $aborted   = run_in_project( 'sh', '-c', 'log=$1; shift; "$@" > "$log"',
         'fixture', $log, $^X, $guard, $counters, 'sh', '-c', $command, 'child', $counters,
         "oom 1\noom_kill 0\nmax 0\n", $completed );
     my $elapsed = Time::HiRes::time() - $started;
