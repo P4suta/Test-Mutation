@@ -74,7 +74,7 @@ sub publish () {
 }
 
 sub stable () {
-    return [ map { Test::Mutation::Source::read_bytes($_) } @paths ];
+    return [ map { -e $_ || -l $_ ? Test::Mutation::Source::read_bytes($_) : undef } @paths ];
 }
 
 subtest 'every staged format closes before any stable path changes' => sub {
@@ -110,6 +110,21 @@ subtest 'a recoverable rollback failure retains the original transaction error' 
       'the failed install remains the transaction error';
     is stable(),        $before, 'the preceding generation replaces an installed report that could not move aside';
     is $rename_denials, 2,       'the injected install and rollback failures both occurred';
+};
+
+subtest 'a rollback removes an installed format with no preceding file' => sub {
+    seed();
+    unlink $paths[0] or die "remove preceding JSON report: $!";
+    unlink $paths[2] or die "remove preceding publication receipt: $!";
+    Test::Mutation::Report::Publication::record( $root, $directory,
+        { 'mutation.html' => Digest::SHA::sha256_hex( Test::Mutation::Source::read_bytes( $paths[1] ) ) } );
+    my $before = stable();
+    local $deny_target          = $paths[1];
+    local $deny_rollback_source = $paths[0];
+    local $rename_denials       = 0;
+    like dies { publish() }, qr/cannot rename reports\/mutation[.]html/,
+      'the failed install remains the transaction error';
+    is stable(), $before, 'rollback removes a newly introduced report that could not move back to its stage';
 };
 
 subtest 'the publication receipt closes before any stable path changes' => sub {
