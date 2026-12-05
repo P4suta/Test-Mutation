@@ -184,7 +184,7 @@ sub _prepare ( $entries, $backups ) {
     }
     for my $backup (@$backups) {
         unlink $backup->{path}
-          or Test::Mutation::Error::raise( 'file-unrenamable', path => $backup->{name}, reason => "$!" );
+          or Test::Mutation::Error::raise( 'file-unremovable', path => $backup->{path}, reason => "$!" );
         $backup->{file}->unlink_on_destroy(0);
     }
     return 1;
@@ -253,7 +253,7 @@ sub publish ( $lock, $outputs ) {
                     sub {
                         unlink $backup->{path}
                           or
-                          Test::Mutation::Error::raise( 'file-unrenamable', path => $backup->{name}, reason => "$!" );
+                          Test::Mutation::Error::raise( 'file-unremovable', path => $backup->{path}, reason => "$!" );
                         return 1;
                     },
                     'interruption'
