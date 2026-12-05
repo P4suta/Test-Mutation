@@ -7,6 +7,7 @@ use Socket      ();
 use Time::HiRes ();
 use lib 't/lib';
 use Capability;
+use ManualClock;
 use Test::Mutation::Pool::Posix;
 
 Capability::need( 'posix-processes', $^O ne 'MSWin32', 'the POSIX terminal protocol uses fork and local sockets' );
@@ -40,6 +41,72 @@ my $fragmented_error = do {
 };
 is $fragmented_error, undef, 'the fragmented terminal frame completes within its bound';
 is $fragmented, { status => 9, requested => 1 }, 'finish reconstructs one fragmented terminal frame';
+
+sub stalled_terminal ($message) {
+    socketpair my $driver, my $supervisor, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
+      or die "create stalled terminal socket: $!";
+    pipe my $ready, my $announced or die "create stalled terminal gate: $!";
+    my $pid = fork;
+    die "fork stalled supervisor: $!" unless defined $pid;
+    if ( !$pid ) {
+        close $driver or POSIX::_exit(125);
+        close $ready  or POSIX::_exit(125);
+        syswrite( $supervisor, $message ) == length($message) or POSIX::_exit(125);
+        syswrite( $announced, q{.} ) == 1                  or POSIX::_exit(125);
+        kill 'STOP', $$;
+        POSIX::_exit(0);
+    }
+    close $supervisor or die "close stalled supervisor: $!";
+    close $announced  or die "close stalled terminal announcement: $!";
+    sysread( $ready, my $announcement, 1 ) == 1 or die "read stalled terminal announcement: $!";
+    close $ready or die "close stalled terminal gate: $!";
+    waitpid( $pid, POSIX::WUNTRACED() ) == $pid or die "observe stalled supervisor: $!";
+    return { pid => $pid, channel => $driver };
+}
+
+sub terminal_clock () {
+    return ManualClock->new(
+        steps => [
+            sub { return 1 },
+            sub ( $clock, $seconds, @ ) { return $clock->move($seconds) },
+        ],
+        limit => 2,
+    );
+}
+
+for my $case (
+    [ 'partial frame', substr( pack( 'CCN', 1, 0, 0 ), 0, 1 ) ],
+    [ 'live supervisor', pack( 'CCN', 1, 0, 0 ) ],
+  )
+{
+    my ( $name, $message ) = @$case;
+    subtest "$name shares the terminal deadline with exact reaping" => sub {
+        my $process = stalled_terminal($message);
+        my $clock   = terminal_clock();
+        my $error   = do {
+            local $SIG{ALRM} = sub {
+                kill 'KILL', $process->{pid};
+                die "terminal deadline escaped its bound\n";
+            };
+            alarm 2;
+            my $caught = dies { Test::Mutation::Pool::Posix::finish( $process, $clock ) };
+            alarm 0;
+            $caught;
+        };
+        my $waited = waitpid( $process->{pid}, POSIX::WNOHANG() );
+        if ( !$waited ) {
+            kill 'KILL', $process->{pid};
+            waitpid $process->{pid}, 0;
+        }
+        close $process->{channel} or die "close stalled terminal driver: $!";
+        my $timeout = do { local $! = Errno::ETIMEDOUT(); "$!" };
+
+        is $error, object { call id => 'process-wait-failed'; call message => match qr/\Q$timeout\E/ },
+          'the shared deadline reports its operating-system reason';
+        is $waited, -1, 'the deadline reaped the exact stalled supervisor before returning';
+        is $clock->asked, [ 1, 1 ], 'frame and reap observation consume one shared deadline';
+    };
+}
 
 subtest 'terminal reads remain bounded by the frame remainder' => sub {
     my $frame = pack 'CCN', 1, 1, 9;
