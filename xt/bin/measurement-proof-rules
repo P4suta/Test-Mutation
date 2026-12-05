@@ -262,12 +262,12 @@ write_report_compiler_rules(
     )
 );
 my $unchecked_publication_lock = ProofRules::replace_in_perl_subroutine(
-    $publication_source, '_authorize',
+    $publication_source, '_state',
     q{Test::Mutation::Error::raise('report-lock-invalid') unless $state;},
     q{return 1 unless $state;}
 );
 $unchecked_publication_lock =
-  ProofRules::replace_in_perl_subroutine( $unchecked_publication_lock, '_authorize',
+  ProofRules::replace_in_perl_subroutine( $unchecked_publication_lock, '_live_state',
     '$state->{active} && _handle_live( $state->{handle} )',
     '$state->{active}' );
 $unchecked_publication_lock =
@@ -281,6 +281,31 @@ $unchecked_publication_lock = ProofRules::replace_in_perl_subroutine(
     '$state->{active} = 1;'
 );
 write_report_compiler_rules( 'UncheckedPublicationCapability', publication => $unchecked_publication_lock );
+my $unchecked_reader_identity = ProofRules::replace_in_perl_subroutine(
+    $cli_source, '_read_report',
+    "            Test::Mutation::Report::Publication::validate_reader( \$lock, \$directory, \$display );\n"
+      . "            my \$report = _read_report_file( \$path, \$absolute );",
+    "            my \$report = _read_report_file( \$path, \$absolute );"
+);
+write_report_compiler_rules( 'UncheckedReaderDirectoryIdentity', cli => $unchecked_reader_identity );
+my $partial_report_installation = ProofRules::replace_in_perl_subroutine(
+    $publication_source, 'publish',
+    'for my $entry (@entries) {',
+    'for my $entry ($entries[0]) {'
+);
+write_report_compiler_rules( 'PartialReportInstallation', publication => $partial_report_installation );
+my $forked_publication_capability = ProofRules::replace_in_perl_subroutine(
+    $publication_source, '_state',
+    q{Test::Mutation::Error::raise('report-lock-foreign-process') unless $state->{issuer} == $$;},
+    q{Test::Mutation::Error::raise('report-lock-foreign-process') unless 1;}
+);
+write_report_compiler_rules( 'ForkedPublicationCapability', publication => $forked_publication_capability );
+my $forking_locked_reader = ProofRules::replace_in_perl_subroutine(
+    $cli_source, '_read_report',
+    '    my $lock = $locked->{lock};',
+    "    my \$lock = \$locked->{lock};\n    CORE::fork();"
+);
+write_report_compiler_rules( 'ForkingLockedCriticalSection', cli => $forking_locked_reader );
 write_report_compiler_rules(
     'LostPrimaryPublicationFailure',
     publication => ProofRules::replace_in_perl_subroutine(

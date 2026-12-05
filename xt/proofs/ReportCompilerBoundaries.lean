@@ -18,12 +18,13 @@ structure PublicationLock where
   exclusive : Bool
   live : Bool
   ownsDirectory : Bool
+  issuerMatches : Bool
   deriving DecidableEq, Repr
 
 def authorized (lock : PublicationLock) : Bool :=
-  lock.issued && lock.exclusive && lock.live && lock.ownsDirectory
+  lock.issued && lock.exclusive && lock.live && lock.ownsDirectory && lock.issuerMatches
 
-def validLock : PublicationLock := ⟨true, true, true, true⟩
+def validLock : PublicationLock := ⟨true, true, true, true, true⟩
 
 inductive PrimaryFault where
   | none
@@ -52,6 +53,75 @@ structure Generation where
   html : Nat
   receipt : Nat
   deriving DecidableEq, Repr
+
+inductive PublicationPhase where
+  | stableOld
+  | jsonInstalled
+  | htmlInstalled
+  | stableNew
+  deriving DecidableEq, Repr
+
+def visibleAt (phase : PublicationPhase) (previous staged : Generation) : Generation :=
+  match phase with
+  | .stableOld => previous
+  | .jsonInstalled => ⟨staged.json, previous.html, previous.receipt⟩
+  | .htmlInstalled => ⟨staged.json, staged.html, previous.receipt⟩
+  | .stableNew => staged
+
+structure ReaderLock where
+  issued : Bool
+  live : Bool
+  identityMatches : Bool
+  issuerMatches : Bool
+  writerExcluded : Bool
+  deriving DecidableEq, Repr
+
+def readerAuthorized (lock : ReaderLock) : Bool :=
+  lock.issued && lock.live && lock.identityMatches && lock.issuerMatches && lock.writerExcluded
+
+def validReaderLock : ReaderLock := ⟨true, true, true, true, true⟩
+
+def lockedReaderObservation (lock : ReaderLock) (phase : PublicationPhase)
+    (previous staged : Generation) : Option Generation :=
+  if readerAuthorized lock then
+    match phase with
+    | .stableOld => some (visibleAt phase previous staged)
+    | .stableNew => some (visibleAt phase previous staged)
+    | .jsonInstalled => none
+    | .htmlInstalled => none
+  else none
+
+theorem lockedReaderObservesOneGeneration (lock : ReaderLock) (phase : PublicationPhase)
+    (previous staged observed : Generation)
+    (seen : lockedReaderObservation lock phase previous staged = some observed) :
+    observed = previous ∨ observed = staged := by
+  cases lock with
+  | mk issued live identityMatches issuerMatches writerExcluded =>
+      cases issued <;> cases live <;> cases identityMatches <;> cases issuerMatches <;>
+        cases writerExcluded <;> cases phase <;>
+          simp [lockedReaderObservation, readerAuthorized, visibleAt] at seen ⊢
+      · exact Or.inl seen.symm
+      · exact Or.inr seen.symm
+
+theorem intermediateRenameCannotBeObserved (lock : ReaderLock) (previous staged : Generation) :
+    lockedReaderObservation lock .jsonInstalled previous staged = none ∧
+      lockedReaderObservation lock .htmlInstalled previous staged = none := by
+  cases lock with
+  | mk issued live identityMatches issuerMatches writerExcluded =>
+      cases issued <;> cases live <;> cases identityMatches <;> cases issuerMatches <;>
+        cases writerExcluded <;> simp [lockedReaderObservation, readerAuthorized]
+
+theorem identityMismatchCannotObserve (issued live issuerMatches writerExcluded : Bool)
+    (phase : PublicationPhase) (previous staged : Generation) :
+    lockedReaderObservation ⟨issued, live, false, issuerMatches, writerExcluded⟩
+      phase previous staged = none := by
+  simp [lockedReaderObservation, readerAuthorized]
+
+theorem forkedCapabilityCannotObserve (issued live identityMatches writerExcluded : Bool)
+    (phase : PublicationPhase) (previous staged : Generation) :
+    lockedReaderObservation ⟨issued, live, identityMatches, false, writerExcluded⟩
+      phase previous staged = none := by
+  simp [lockedReaderObservation, readerAuthorized]
 
 inductive PublishedState where
   | coherent (generation : Generation)
@@ -100,8 +170,8 @@ theorem successfulPublicationIff (outcome : LockOutcome) (lock : PublicationLock
       outcome = .acquired ∧ authorized lock = true ∧ primary = .none := by
   cases outcome <;>
     cases lock with
-    | mk issued exclusive live ownsDirectory =>
-      cases issued <;> cases exclusive <;> cases live <;> cases ownsDirectory <;>
+    | mk issued exclusive live ownsDirectory issuerMatches =>
+      cases issued <;> cases exclusive <;> cases live <;> cases ownsDirectory <;> cases issuerMatches <;>
         cases primary <;> cases rollback <;> cases cleanup <;>
           simp [publish, authorized, unchanged]
 
@@ -175,6 +245,22 @@ theorem ownedPublicationDirectoryIsSourceBound :
 theorem publicationReleaseInvalidationIsSourceBound :
     ReportCompilerBoundaryRules.publicationReleaseInvalidatesCapability = true := by
   simp [ReportCompilerBoundaryRules.publicationReleaseInvalidatesCapability]
+
+theorem capabilityIssuerIsSourceBound :
+    ReportCompilerBoundaryRules.capabilityIssuerChecked = true := by
+  simp [ReportCompilerBoundaryRules.capabilityIssuerChecked]
+
+theorem readerDirectoryIdentityIsSourceBound :
+    ReportCompilerBoundaryRules.readerDirectoryIdentityChecked = true := by
+  simp [ReportCompilerBoundaryRules.readerDirectoryIdentityChecked]
+
+theorem everyFormatInstallationIsSourceBound :
+    ReportCompilerBoundaryRules.publicationInstallsEveryFormat = true := by
+  simp [ReportCompilerBoundaryRules.publicationInstallsEveryFormat]
+
+theorem lockedCriticalSectionsAreSourceBound :
+    ReportCompilerBoundaryRules.lockedCriticalSectionsDoNotFork = true := by
+  simp [ReportCompilerBoundaryRules.lockedCriticalSectionsDoNotFork]
 
 theorem primaryFailureClassificationIsSourceBound :
     ReportCompilerBoundaryRules.primaryFailureClassified = true := by
@@ -270,6 +356,10 @@ theorem productionBoundariesAreSourceBound :
       ReportCompilerBoundaryRules.exclusivePublicationCapability = true ∧
       ReportCompilerBoundaryRules.ownedPublicationDirectory = true ∧
       ReportCompilerBoundaryRules.publicationReleaseInvalidatesCapability = true ∧
+      ReportCompilerBoundaryRules.capabilityIssuerChecked = true ∧
+      ReportCompilerBoundaryRules.readerDirectoryIdentityChecked = true ∧
+      ReportCompilerBoundaryRules.publicationInstallsEveryFormat = true ∧
+      ReportCompilerBoundaryRules.lockedCriticalSectionsDoNotFork = true ∧
       ReportCompilerBoundaryRules.primaryFailureClassified = true ∧
       ReportCompilerBoundaryRules.rollbackFailureClassified = true ∧
       ReportCompilerBoundaryRules.cleanupFailureClassified = true ∧
@@ -287,6 +377,10 @@ theorem productionBoundariesAreSourceBound :
     ReportCompilerBoundaryRules.exclusivePublicationCapability,
     ReportCompilerBoundaryRules.ownedPublicationDirectory,
     ReportCompilerBoundaryRules.publicationReleaseInvalidatesCapability,
+    ReportCompilerBoundaryRules.capabilityIssuerChecked,
+    ReportCompilerBoundaryRules.readerDirectoryIdentityChecked,
+    ReportCompilerBoundaryRules.publicationInstallsEveryFormat,
+    ReportCompilerBoundaryRules.lockedCriticalSectionsDoNotFork,
     ReportCompilerBoundaryRules.primaryFailureClassified,
     ReportCompilerBoundaryRules.rollbackFailureClassified,
     ReportCompilerBoundaryRules.cleanupFailureClassified,

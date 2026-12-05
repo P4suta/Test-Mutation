@@ -12,6 +12,11 @@ example (previous staged : Generation) :
       ⟨.indeterminate, .indeterminate, true, true, false⟩ :=
   unrecoveredRollbackIsIndeterminate previous staged
 
+example (previous staged observed : Generation)
+    (seen : lockedReaderObservation validReaderLock .stableNew previous staged = some observed) :
+    observed = previous ∨ observed = staged :=
+  lockedReaderObservesOneGeneration validReaderLock .stableNew previous staged observed seen
+
 example :
     ReportCompilerBoundaryRules.opaquePublicationCapability = true ∧
       ReportCompilerBoundaryRules.issuedPublicationCapability = true ∧
@@ -19,6 +24,10 @@ example :
       ReportCompilerBoundaryRules.exclusivePublicationCapability = true ∧
       ReportCompilerBoundaryRules.ownedPublicationDirectory = true ∧
       ReportCompilerBoundaryRules.publicationReleaseInvalidatesCapability = true ∧
+      ReportCompilerBoundaryRules.capabilityIssuerChecked = true ∧
+      ReportCompilerBoundaryRules.readerDirectoryIdentityChecked = true ∧
+      ReportCompilerBoundaryRules.publicationInstallsEveryFormat = true ∧
+      ReportCompilerBoundaryRules.lockedCriticalSectionsDoNotFork = true ∧
       ReportCompilerBoundaryRules.primaryFailureClassified = true ∧
       ReportCompilerBoundaryRules.rollbackFailureClassified = true ∧
       ReportCompilerBoundaryRules.cleanupFailureClassified = true ∧
@@ -41,6 +50,10 @@ example :
 #print axioms ReportCompilerBoundaries.recoveredPrimaryFailureIsUnchanged
 #print axioms ReportCompilerBoundaries.unrecoveredRollbackIsIndeterminate
 #print axioms ReportCompilerBoundaries.failureRolesRemainDistinct
+#print axioms ReportCompilerBoundaries.lockedReaderObservesOneGeneration
+#print axioms ReportCompilerBoundaries.intermediateRenameCannotBeObserved
+#print axioms ReportCompilerBoundaries.identityMismatchCannotObserve
+#print axioms ReportCompilerBoundaries.forkedCapabilityCannotObserve
 #print axioms ReportCompilerBoundaries.compilerInputPermutation
 #print axioms ReportCompilerBoundaries.aliasesHaveOneIdentity
 #print axioms ReportCompilerBoundaries.compilerProbePermutation
@@ -52,6 +65,10 @@ example :
 #print axioms ReportCompilerBoundaries.exclusivePublicationCapabilityIsSourceBound
 #print axioms ReportCompilerBoundaries.ownedPublicationDirectoryIsSourceBound
 #print axioms ReportCompilerBoundaries.publicationReleaseInvalidationIsSourceBound
+#print axioms ReportCompilerBoundaries.capabilityIssuerIsSourceBound
+#print axioms ReportCompilerBoundaries.readerDirectoryIdentityIsSourceBound
+#print axioms ReportCompilerBoundaries.everyFormatInstallationIsSourceBound
+#print axioms ReportCompilerBoundaries.lockedCriticalSectionsAreSourceBound
 #print axioms ReportCompilerBoundaries.primaryFailureClassificationIsSourceBound
 #print axioms ReportCompilerBoundaries.rollbackFailureClassificationIsSourceBound
 #print axioms ReportCompilerBoundaries.cleanupFailureClassificationIsSourceBound
