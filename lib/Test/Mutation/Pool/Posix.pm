@@ -710,47 +710,63 @@ sub _reap_adopted (
     local $SIG{CHLD} = 'DEFAULT';
     my $until = $clock->now + $DESCENDANT_CLEANUP_SECONDS;
     while (1) {
-        return _descendant_deadline_error() if _descendant_deadline_reached( $clock, $until );
-        my $presence = Test::Mutation::Pool::Linux::child_presence();
-        return _descendant_deadline_error() if _descendant_deadline_reached( $clock, $until );
-        return { kind => 'failed', error => $presence->{error} } if $presence->{kind} eq 'failed';
-        return { kind => 'drained' }                             if $presence->{kind} eq 'empty';
-
-        return _descendant_deadline_error() if _descendant_deadline_reached( $clock, $until );
-        my $snapshot = Test::Mutation::Pool::Linux::child_snapshot();
-        return _descendant_deadline_error()                      if _descendant_deadline_reached( $clock, $until );
-        return { kind => 'failed', error => $snapshot->{error} } if $snapshot->{kind} eq 'failed';
-        for my $child ( $snapshot->{children}->@* ) {
-            return _descendant_deadline_error() if _descendant_deadline_reached( $clock, $until );
-            my $pid = PosixChildPid->assert_return($child);
-            my ( $waited, $value ) = _wait( $pid, POSIX::WNOHANG() );
-            return _descendant_deadline_error() if _descendant_deadline_reached( $clock, $until );
-            next                                if $waited == $pid;
-            if ( !$waited ) {
-                my $signaled     = kill 'KILL', $pid;
-                my $signal_error = 0 + $!;
-                return _descendant_deadline_error() if _descendant_deadline_reached( $clock, $until );
-                if ( !$signaled && $signal_error != Errno::ESRCH() ) {
-                    return { kind => 'failed', error => $signal_error };
-                }
-                next;
-            }
-            if ( $waited < 0 ) {
-                return { kind => 'failed', error => $value };
-            }
-            return { kind => 'failed', error => Errno::ECHILD() };
-        }
-        return _descendant_deadline_error() if _descendant_deadline_reached( $clock, $until );
-        $presence = Test::Mutation::Pool::Linux::child_presence();
-        return _descendant_deadline_error() if _descendant_deadline_reached( $clock, $until );
-        return { kind => 'failed', error => $presence->{error} } if $presence->{kind} eq 'failed';
-        return { kind => 'drained' }                             if $presence->{kind} eq 'empty';
+        my $presence = _descendant_presence( $clock, $until );
+        return $presence unless $presence->{kind} eq 'present';
+        my $snapshot = _descendant_snapshot( $clock, $until );
+        return $snapshot if $snapshot->{kind} eq 'failed';
+        my $reaped = _reap_descendant_snapshot( $snapshot->{children}, $clock, $until );
+        return $reaped if $reaped->{kind} eq 'failed';
+        $presence = _descendant_presence( $clock, $until );
+        return $presence                                   unless $presence->{kind} eq 'present';
         return { kind => 'failed', error => Errno::EIO() } unless $retry->();
         return _descendant_deadline_error() if _descendant_deadline_reached( $clock, $until );
         $pause->($DESCENDANT_RETRY_SECONDS);
         return _descendant_deadline_error() if _descendant_deadline_reached( $clock, $until );
     }
     return;
+}
+
+sub _descendant_presence ( $clock, $until ) {
+    return _descendant_deadline_error() if _descendant_deadline_reached( $clock, $until );
+    my $presence = Test::Mutation::Pool::Linux::child_presence();
+    return _descendant_deadline_error() if _descendant_deadline_reached( $clock, $until );
+    return { kind => 'failed', error => $presence->{error} } if $presence->{kind} eq 'failed';
+    return { kind => 'drained' }                             if $presence->{kind} eq 'empty';
+    return { kind => 'present' };
+}
+
+sub _descendant_snapshot ( $clock, $until ) {
+    return _descendant_deadline_error() if _descendant_deadline_reached( $clock, $until );
+    my $snapshot = Test::Mutation::Pool::Linux::child_snapshot();
+    return _descendant_deadline_error() if _descendant_deadline_reached( $clock, $until );
+    return $snapshot;
+}
+
+sub _reap_descendant_snapshot ( $children, $clock, $until ) {
+    for my $child (@$children) {
+        my $reaped = _reap_descendant( $child, $clock, $until );
+        return $reaped if $reaped->{kind} eq 'failed';
+    }
+    return { kind => 'continued' };
+}
+
+sub _reap_descendant ( $child, $clock, $until ) {
+    return _descendant_deadline_error() if _descendant_deadline_reached( $clock, $until );
+    my $pid = PosixChildPid->assert_return($child);
+    my ( $waited, $value ) = _wait( $pid, POSIX::WNOHANG() );
+    return _descendant_deadline_error() if _descendant_deadline_reached( $clock, $until );
+    return { kind => 'continued' }      if $waited == $pid;
+    return _signal_descendant( $pid, $clock, $until ) unless $waited;
+    return { kind => 'failed', error => $value } if $waited < 0;
+    return { kind => 'failed', error => Errno::ECHILD() };
+}
+
+sub _signal_descendant ( $pid, $clock, $until ) {
+    my $signaled     = kill 'KILL', $pid;
+    my $signal_error = 0 + $!;
+    return _descendant_deadline_error() if _descendant_deadline_reached( $clock, $until );
+    return { kind => 'failed', error => $signal_error } if !$signaled && $signal_error != Errno::ESRCH();
+    return { kind => 'continued' };
 }
 
 sub _descendant_deadline_reached ( $clock, $until ) {
