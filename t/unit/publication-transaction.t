@@ -1,7 +1,8 @@
 use v5.36;
 use Test2::V0;
-use Errno      ();
-use File::Temp ();
+use Digest::SHA ();
+use Errno       ();
+use File::Temp  ();
 
 our ( $close_at, $close_calls, $deny_source, $deny_target, $rename_denials );    ## no critic (Variables::ProhibitPackageVars)
 
@@ -38,11 +39,19 @@ my $root      = File::Temp::tempdir( CLEANUP => 1 );
 my $directory = "$root/reports";
 my $config    = Test::Mutation::Settings::of_call( { root => $root, report_dir => 'reports' } );
 my $result    = Samples::result( statuses => ['Killed'] );
-my @paths     = map { "$directory/mutation.$_" } qw(json html);
+my @paths     = ( ( map { "$directory/mutation.$_" } qw(json html) ), "$directory/.test-mutation-outputs" );
 
 sub seed () {
-    write_file( $paths[0], "previous json\n" );
-    write_file( $paths[1], "previous html\n" );
+    my @previous = ( "previous json\n", "previous html\n" );
+    write_file( $paths[$_], $previous[$_] ) for 0 .. $#previous;
+    Test::Mutation::Report::Publication::record(
+        $root,
+        $directory,
+        {
+            'mutation.json' => Digest::SHA::sha256_hex( $previous[0] ),
+            'mutation.html' => Digest::SHA::sha256_hex( $previous[1] )
+        }
+    );
     return [ map { Test::Mutation::Source::read_bytes($_) } @paths ];
 }
 
@@ -76,6 +85,24 @@ subtest 'a backup failure restores the reports already moved aside' => sub {
     local $rename_denials = 0;
     like dies { publish() }, qr/cannot rename reports\/mutation[.]html/, 'the failed backup names its public path';
     is stable(), $before, 'the earlier backup returns to its public path';
+};
+
+subtest 'the publication receipt closes before any stable path changes' => sub {
+    my $before = seed();
+    local $close_at    = 3;
+    local $close_calls = 0;
+    like dies { publish() }, qr/cannot close .*?[.]test-mutation-outputs/,
+      'the failed receipt close reaches the caller';
+    is stable(), $before, 'a failed receipt close preserves the preceding report generation';
+};
+
+subtest 'a receipt install failure restores every report and the receipt' => sub {
+    my $before = seed();
+    local $deny_target    = $paths[2];
+    local $rename_denials = 0;
+    like dies { publish() }, qr/cannot rename .*?[.]test-mutation-outputs/,
+      'the failed receipt install reaches the caller';
+    is stable(), $before, 'the receipt and every report roll back together';
 };
 
 done_testing;
