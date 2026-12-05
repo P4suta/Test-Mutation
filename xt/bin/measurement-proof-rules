@@ -326,9 +326,11 @@ my $forked_publication_capability = ProofRules::replace_in_perl_subroutine(
 );
 write_report_compiler_rules( 'ForkedPublicationCapability', publication => $forked_publication_capability );
 my $forking_locked_reader = ProofRules::replace_in_perl_subroutine(
-    $cli_source, '_read_report',
-    '    my $lock = $locked->{lock};',
-    "    my \$lock = \$locked->{lock};\n    CORE::fork();"
+    $cli_source,
+    '_read_report',
+    q{Test::Mutation::Report::Publication::blocking_directory_lock( $directory, LOCK_SH, $display );},
+    q{Test::Mutation::Report::Publication::blocking_directory_lock( $directory, LOCK_SH, $display );}
+      . "\n    CORE::fork();"
 );
 write_report_compiler_rules( 'ForkingLockedCriticalSection', cli => $forking_locked_reader );
 write_report_compiler_rules(

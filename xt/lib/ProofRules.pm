@@ -3682,9 +3682,10 @@ sub report_compiler_boundary_lean (
           && in_order(
             $render_failure,
             'my$failure=_failure($error->primary,$command);',
-            q{Committed=>'report-publication-committed'},
-            q{Indeterminate=>'report-publication-indeterminate'},
-            q{Unchanged=>'report-publication-unchanged'},
+            q!Committed=>sub{returnTest::Mutation::Message::text_of('report-publication-committed')}!,
+            q!Indeterminate=>sub{returnTest::Mutation::Message::text_of('report-publication-indeterminate');}!,
+            q!Unchanged=>sub{returnTest::Mutation::Message::text_of('report-publication-unchanged')}!,
+            'my@context=($state{$error->outcome}->());',
             '$error->rollback',
             '$error->release',
             '$failure->{text}.=joinq{},map{Test::Mutation::Message::line($_)}@context;'
@@ -3707,8 +3708,8 @@ sub report_compiler_boundary_lean (
             '$error->rollback', '$error->release'
           ),
         mergeReaderUsesSharedLock =>
-          index( $read_report, 'Test::Mutation::Report::Publication::directory_lock($directory,LOCK_SH,$display)' ) >=
-          0,
+          index( $read_report,
+            'Test::Mutation::Report::Publication::blocking_directory_lock($directory,LOCK_SH,$display)' ) >= 0,
         mergeReaderReleasesAfterFailure => in_order(
             $read_report,
             'my$read=Test::Mutation::Try::attempt(',
