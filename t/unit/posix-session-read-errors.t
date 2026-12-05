@@ -32,6 +32,25 @@ sub live_session_fixture () {
     return ( $driver, $custodian, $guard, $pid );
 }
 
+sub ended_session_fixture ($message) {
+    socketpair my $driver, my $custodian, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
+      or die "create ended driver socket: $!";
+    socketpair my $guard, my $session, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
+      or die "create ended session socket: $!";
+    my $pid = fork;
+    die "fork ended session: $!" unless defined $pid;
+    if ( !$pid ) {
+        close $driver                                      or POSIX::_exit(125);
+        close $custodian                                   or POSIX::_exit(125);
+        close $guard                                       or POSIX::_exit(125);
+        syswrite( $session, $message ) == length($message) or POSIX::_exit(125) if length($message);
+        close $session                                     or POSIX::_exit(125);
+        POSIX::_exit(23);
+    }
+    close $session or die "close ended session peer: $!";
+    return ( $driver, $custodian, $guard, $pid );
+}
+
 sub reap_fixture ($pid) {
     my $waited = waitpid( $pid, POSIX::WNOHANG() );
     if ( !$waited ) {
@@ -92,6 +111,33 @@ for my $case ( [ startup => 0 ], [ running => 2 ] ) {
         close $guard     or die "close session guard: $!";
         close $custodian or die "close custodian driver: $!";
         close $driver    or die "close driver peer: $!";
+    };
+}
+
+for my $case ( [ empty => q{} ], [ partial => q{..} ] ) {
+    my ( $name, $message ) = @$case;
+    subtest "$name terminal EOF becomes a complete typed failure" => sub {
+        my ( $driver, $custodian, $guard, $pid ) = ended_session_fixture($message);
+        my ( $releases, $release_status, $outcome );
+        no warnings 'redefine';
+        local *Test::Mutation::Pool::Posix::_guard_release = sub ( $handle, $status ) {    ## no critic (Variables::ProtectPrivateVars)
+            $releases++;
+            $release_status = $status;
+            return $status;
+        };
+
+        $outcome = Test::Mutation::Pool::Posix->can('_guard_running')->( $custodian, $guard, $pid );
+        my $reaped = reap_fixture($pid);
+        my $count  = sysread $driver, my $frame, 6;
+
+        is $outcome,                            0,        'the custodian completed the semantic failure protocol';
+        is [ $releases || 0, $release_status ], [ 1, 0 ], 'the typed failure precedes one clean release';
+        is $reaped,                             -1,       'the custodian reaped the exact failed session';
+        is [ $count, [ unpack 'CCN', $frame ] ], [ 6, [ 2, 0, Errno::EIO() ] ],
+          'the driver received one complete terminal failure frame';
+        close $guard     or die "close ended session guard: $!";
+        close $custodian or die "close ended custodian driver: $!";
+        close $driver    or die "close ended driver peer: $!";
     };
 }
 
