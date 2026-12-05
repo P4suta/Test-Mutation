@@ -5,6 +5,26 @@ use File::Spec::Unix               ();
 use File::Spec::Win32              ();
 use Test::Mutation::CompilerInputs ();
 
+my $dependency = 'Test/Mutation/Windows/LexicalPath.pm';
+delete $INC{$dependency};
+my $loads = 0;
+{
+    local @INC = (
+        sub {
+            my ( undef, $name ) = @_;
+            return unless $name eq $dependency;
+            return if $loads++;
+            die "first path dependency load failed\n";
+        },
+        @INC
+    );
+    ok !eval { Test::Mutation::CompilerInputs::_load_windows_path(); 1 },    ## no critic (Subroutines::ProtectPrivateSubs)
+      'the first path dependency failure reaches the compiler';
+    ok eval { Test::Mutation::CompilerInputs::_load_windows_path(); 1 },     ## no critic (Subroutines::ProtectPrivateSubs)
+      'a later compiler can retry the path dependency';
+}
+ok exists $INC{$dependency}, 'the successful retry records the loaded dependency';
+
 for my $case (
     [ 'File::Spec::Unix',  '/usr/lib/sample.pm',         '/usr/lib/sample.pm' ],
     [ 'File::Spec::Unix',  '/source/an\ordinary-name',   '/source/an\ordinary-name' ],
