@@ -76,6 +76,31 @@ subtest 'a bounded process observes publication locks' => sub {
     closedir $dir or die "close the directory: $!";
 };
 
+subtest 'a forked child keeps an inherited kernel lock alive until exit' => sub {
+    return unless Capability::has( 'posix-processes', $^O ne 'MSWin32', 'the test needs native fork inheritance' );
+    my $inherited = File::Temp::tempdir( CLEANUP => 1 );
+    my $lock      = take( $inherited, LOCK_EX );
+    pipe my $reader, my $writer or die "create inherited lock pipe: $!";
+    my $pid = fork;
+    die "fork inherited lock holder: $!" unless defined $pid;
+    if ( !$pid ) {
+        close $writer or die "close inherited lock writer: $!";
+        my $size = sysread $reader, my $byte, 1;
+        POSIX::_exit( defined $size && $size == 1 ? 0 : 1 );
+    }
+    close $reader or die "close inherited lock reader: $!";
+    release( $lock, $inherited );
+    ok !take( $inherited, LOCK_EX ), 'the inherited descriptor retains the kernel lock after parent release';
+    my $written = syswrite $writer, q{.};
+    die "release inherited lock holder: $!" unless defined $written && $written == 1;
+    close $writer or die "close inherited lock release: $!";
+    waitpid $pid, 0;
+    is $?, 0, 'the inherited lock holder exits after release';
+    my $next = take( $inherited, LOCK_EX );
+    ok $next, 'a new process authority can acquire the lock after child exit';
+    release( $next, $inherited );
+};
+
 subtest 'a second Perl interpreter retains no Windows report handle' => sub {
     return unless Capability::has( 'windows-native', $^O eq 'MSWin32',     'Windows native handles' );
     return unless Capability::has( 'perl-threads',   $Config{useithreads}, 'Perl interpreter threads are unavailable' );
