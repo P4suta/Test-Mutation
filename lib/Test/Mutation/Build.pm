@@ -62,6 +62,15 @@ sub prepare ($arg) {
     return \@command;
 }
 
+sub _windows_product_is_current ( $current, $input ) {
+    return
+         defined $current
+      && defined $input
+      && Test::Mutation::Windows::FileTime::modified($current) ge Test::Mutation::Windows::FileTime::modified($input)
+      ? 1
+      : 0;
+}
+
 sub _is_current ( $product, $source ) {
     if ( $Config{osname} eq 'MSWin32' ) {
         my $current = Test::Mutation::Windows::FileTime::snapshot($product);
