@@ -12,7 +12,7 @@ local $ENV{LEAN_PATH} = $work;
 File::Copy::copy( "$inputs/$_", $_ )
   or die "copy $_: $!"
   for
-  qw(Measurement.lean Contracts.lean CacheVerification.lean CacheVerificationContracts.lean BoundedProcessCapture.lean BoundedProcessCaptureContracts.lean BoundedWindowsProcessCapture.lean BoundedWindowsProcessCaptureContracts.lean);
+  qw(Measurement.lean Contracts.lean CacheVerification.lean CacheVerificationContracts.lean ReportCompilerBoundaries.lean ReportCompilerBoundariesContracts.lean BoundedProcessCapture.lean BoundedProcessCaptureContracts.lean BoundedWindowsProcessCapture.lean BoundedWindowsProcessCaptureContracts.lean);
 
 sub run_lean ($module) {
     open my $process, q{-|}, 'lean', '-DwarningAsError=true', '-o', "$module.olean", "$module.lean"
@@ -56,6 +56,13 @@ sub cache_rules ($variant) {
     return;
 }
 
+sub report_compiler_rules ($variant) {
+    File::Copy::copy( "$inputs/$variant.lean", 'ReportCompilerBoundaryRules.lean' )
+      or die "copy $variant: $!";
+    checked('ReportCompilerBoundaryRules');
+    return;
+}
+
 my %allowed_axiom = map { $_ => 1 } qw(propext Classical.choice Quot.sound);
 
 sub verify_axioms ( $module, $namespace, @obligations ) {
@@ -92,6 +99,11 @@ checked('CacheVerification');
 verify_axioms( 'CacheVerificationContracts', 'CacheVerification',
     qw(stableInventoryGenerationCoveredWithinRounds interruptionReplaysPending interruptedStateIsUnchanged acceptedSnapshotUsesSameGeneration staleSnapshotCannotBegin staleSnapshotCannotPublish completeAgreementClearsPending nextAcceptedSampleUsesSuccessorSequence partialAgreementRetries malformedAgreementRetries partialMismatchInvalidates malformedPartialMismatchInvalidates lateSameGenerationMismatchInvalidates staleGenerationCompletionIsNoOp rollbackIdentity publicationRequiresAcceptedAgreement staleCompletionRetriesWithoutCache generationCoverageIsSourceBound snapshotReadIsSourceBound snapshotBeginIsSourceBound snapshotRetryIsSourceBound serializedTransactionIsSourceBound replayGenerationIsSourceBound tokenIdentityIsSourceBound agreementGuardIsSourceBound mismatchGuardIsSourceBound atomicRejectionIsSourceBound rollbackIsSourceBound interruptionIsSourceBound observationSetIsSourceBound completeSampleIsSourceBound mismatchDominanceIsSourceBound publicationGateIsSourceBound staleRetryIsSourceBound)
 );
+report_compiler_rules('ReportCompilerBoundaryRules');
+checked('ReportCompilerBoundaries');
+verify_axioms( 'ReportCompilerBoundariesContracts', 'ReportCompilerBoundaries',
+    qw(lockOutcomeExhaustive successfulPublicationIff unavailableLockPreservesGeneration unauthorizedLockCannotPublish completedPublicationIsOneGeneration postCommitCleanupPreservesCommittedGeneration recoveredPrimaryFailureIsUnchanged unrecoveredRollbackIsIndeterminate failureRolesRemainDistinct lockedReaderObservesOneGeneration intermediateRenameCannotBeObserved identityMismatchCannotObserve forkedCapabilityCannotObserve compilerInputPermutation aliasesHaveOneIdentity compilerProbePermutation privateDependencyDoesNotStopCollection terminalAdviceExhaustive opaquePublicationCapabilityIsSourceBound issuedPublicationCapabilityIsSourceBound livePublicationCapabilityIsSourceBound exclusivePublicationCapabilityIsSourceBound ownedPublicationDirectoryIsSourceBound publicationReleaseInvalidationIsSourceBound capabilityIssuerIsSourceBound readerDirectoryIdentityIsSourceBound everyFormatInstallationIsSourceBound lockedCriticalSectionsAreSourceBound primaryFailureClassificationIsSourceBound rollbackFailureClassificationIsSourceBound cleanupFailureClassificationIsSourceBound publicationFailureContextIsSourceBound primaryFailurePrecedenceIsSourceBound mergeSharedLockIsSourceBound mergeFailureReleaseIsSourceBound lockedReaderFailureContextIsSourceBound compilerCandidateIdentityIsSourceBound pathDependencyCacheOrderIsSourceBound privatePathDependencySkipIsSourceBound productionBoundariesAreSourceBound)
+);
 system( 'leanchecker',
     qw(Rules Measurement Contracts BoundedProcessCaptureRules BoundedProcessCapture BoundedProcessCaptureContracts) )
   == 0
@@ -101,6 +113,8 @@ system( 'leanchecker',
   or die "Windows capture kernel replay failed: $?";
 system( 'leanchecker', qw(CacheVerificationRules CacheVerification CacheVerificationContracts) ) == 0
   or die "cache verification kernel replay failed: $?";
+system( 'leanchecker', qw(ReportCompilerBoundaryRules ReportCompilerBoundaries ReportCompilerBoundariesContracts) ) == 0
+  or die "report and compiler boundary kernel replay failed: $?";
 
 sub declarations ($path) {
     open my $model, '<', $path or die "read $path: $!";
@@ -702,6 +716,37 @@ for my $case (
 {
     my ( $variant, @obligations ) = @$case;
     rejects_at( $variant, 'CacheVerification', \&cache_rules, $cache_declaration, \@obligations );
+}
+my $report_compiler_declaration = declarations('ReportCompilerBoundaries.lean');
+for my $case (
+    [ ForgeablePublicationLock => 'opaquePublicationCapabilityIsSourceBound' ],
+    [
+        UncheckedPublicationCapability => 'issuedPublicationCapabilityIsSourceBound',
+        'livePublicationCapabilityIsSourceBound', 'exclusivePublicationCapabilityIsSourceBound',
+        'ownedPublicationDirectoryIsSourceBound', 'publicationReleaseInvalidationIsSourceBound'
+    ],
+    [ UncheckedReaderDirectoryIdentity => 'readerDirectoryIdentityIsSourceBound' ],
+    [ PartialReportInstallation        => 'everyFormatInstallationIsSourceBound' ],
+    [ ForkedPublicationCapability      => 'capabilityIssuerIsSourceBound' ],
+    [ ForkingLockedCriticalSection     => 'lockedCriticalSectionsAreSourceBound' ],
+    [
+        LostPrimaryPublicationFailure => 'primaryFailureClassificationIsSourceBound',
+        'rollbackFailureClassificationIsSourceBound'
+    ],
+    [ LostRollbackPublicationFailure       => 'rollbackFailureClassificationIsSourceBound' ],
+    [ MisclassifiedCleanupFailure          => 'cleanupFailureClassificationIsSourceBound' ],
+    [ LostPublicationFailureContext        => 'publicationFailureContextIsSourceBound' ],
+    [ LostLockedReaderFailureContext       => 'lockedReaderFailureContextIsSourceBound' ],
+    [ UnlockedMergeReportRead              => 'mergeSharedLockIsSourceBound' ],
+    [ UnreleasedFailedMergeRead            => 'mergeFailureReleaseIsSourceBound' ],
+    [ UncanonicalCompilerInput             => 'compilerCandidateIdentityIsSourceBound' ],
+    [ PrematurePathDependencyCache         => 'pathDependencyCacheOrderIsSourceBound' ],
+    [ PrivatePathDependencyStopsCollection => 'privatePathDependencySkipIsSourceBound' ],
+  )
+{
+    my ( $variant, @obligations ) = @$case;
+    rejects_at( $variant, 'ReportCompilerBoundaries', \&report_compiler_rules,
+        $report_compiler_declaration, \@obligations, [ @obligations, 'productionBoundariesAreSourceBound' ] );
 }
 chdir $inputs or die "leave $work: $!";
 die join( "\n\n", @counterexample_failures ) . "\n" if @counterexample_failures;

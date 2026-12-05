@@ -3,7 +3,8 @@ use warnings;
 use Config qw(%Config);
 use Test::More;
 use lib 't/shim/lib';
-use ShimHarness qw(lib_dir project run_bare run_perl write_file);
+use ShimHarness                    qw(lib_dir project run_bare run_perl write_file);
+use Test::Mutation::CompilerInputs ();
 
 sub compile_record {
     my ( $root, $name, $operands, %environment ) = @_;
@@ -129,6 +130,27 @@ ok !$modules{ unpack 'H*', lib_dir() }, 'the initial search directory is already
 ok !$modules{ 'm' . unpack( 'H*', $INC{'Config.pm'} ) }, 'a Perl core module needs no source record';
 ok !$modules{ 'm' . unpack( 'H*', lib_dir() . '/Test/Mutation/CompilerInputs.pm' ) },
   'the recorder excludes its own source';
+
+{
+    ## no critic (Subroutines::ProtectPrivateSubs Variables::RequireLocalizedPunctuationVars)
+    Test::Mutation::CompilerInputs::_load_windows_path();
+    my $dependency = 'Test/Mutation/Windows/LexicalPath.pm';
+    local %INC = ( $dependency => lib_dir() . "/$dependency" );
+    my @files;
+    for my $number ( 1 .. 128 ) {
+        my $name = "Permutation$number.pm";
+        push @files, write_file( "$root/permutation/$name", "package Permutation$number; 1;\n" );
+        $INC{$name} = $files[-1];
+        my @order = keys %INC;
+        my ($at) = grep { $order[$_] eq $dependency } 0 .. $#order;
+        last if defined $at && $at < $#order;
+    }
+    my %paths;
+    my $observed = Test::Mutation::CompilerInputs::_modules( [], \%paths );
+    is_deeply [ sort keys %$observed ], [ sort @files ], 'the private path dependency cannot hide later loaded modules';
+    is_deeply [ sort keys %paths ],     [ sort @files ], 'every module outside the include roots remains an input';
+    ## use critic
+}
 
 my @optional = qw(FirstInput SecondInput);
 for my $module (@optional) {

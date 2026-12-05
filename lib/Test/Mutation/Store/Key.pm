@@ -208,25 +208,48 @@ sub _walk ( $state, $relative, $reports ) {
 }
 
 sub _directory_files ( $directory, $relative, $reports, $skip ) {
-    my $lock =
-      $reports ? Test::Mutation::Report::Publication::directory_lock( $directory, LOCK_SH, $directory ) : undef;
-    opendir my $dir, $directory
-      or Test::Mutation::Error::raise( 'directory-unopenable', path => $directory, reason => "$!" );
-    my @names = sort grep { $_ ne q{.} && $_ ne q{..} } readdir $dir;
-    closedir $dir or Test::Mutation::Error::raise( 'file-unclosable', path => $directory, reason => "$!" );
-    return ( \@names, {} ) unless $reports;
-    my %observed;
-    my $prefix     = length $relative ? "$relative/" : q{};
-    my @candidates = grep { $reports->{candidates}{$_} && !$skip->{"$prefix$_"} } @names;
-
-    if (@candidates) {
-        my $expected = Test::Mutation::Report::Publication::outputs( $directory, $relative );
-        for my $name (@candidates) {
-            $observed{$name} = _report_file( "$directory/$name", $name, $expected, $reports->{outputs_only} );
-        }
+    my $lock;
+    if ($reports) {
+        my $attempt = Test::Mutation::Report::Publication::directory_lock( $directory, LOCK_SH, $directory );
+        die $attempt->{error}                           if $attempt->{outcome} eq 'Failed';    ## no critic (ErrorHandling::RequireCarping)
+        die "blocking report directory lock was busy\n" if $attempt->{outcome} eq 'Busy';
+        $lock = $attempt->{lock};
     }
-    close $lock or Test::Mutation::Error::raise( 'file-unclosable', path => $directory, reason => "$!" );
-    return ( \@names, \%observed );
+    require Test::Mutation::Try;
+    my $read = Test::Mutation::Try::attempt(
+        sub {
+            Test::Mutation::Report::Publication::validate_reader( $lock, $directory, $directory ) if $reports;
+            opendir my $dir, $directory
+              or Test::Mutation::Error::raise( 'directory-unopenable', path => $directory, reason => "$!" );
+            my @names = sort grep { $_ ne q{.} && $_ ne q{..} } readdir $dir;
+            closedir $dir or Test::Mutation::Error::raise( 'file-unclosable', path => $directory, reason => "$!" );
+            return [ \@names, {} ] unless $reports;
+            my %observed;
+            my $prefix     = length $relative ? "$relative/" : q{};
+            my @candidates = grep { $reports->{candidates}{$_} && !$skip->{"$prefix$_"} } @names;
+
+            if (@candidates) {
+                my $expected = Test::Mutation::Report::Publication::outputs( $directory, $relative );
+                for my $name (@candidates) {
+                    $observed{$name} =
+                      _report_file( "$directory/$name", $name, $expected, $reports->{outputs_only} );
+                }
+            }
+            Test::Mutation::Report::Publication::validate_reader( $lock, $directory, $directory );
+            return [ \@names, \%observed ];
+        }
+    );
+    if ( !$reports ) {
+        die $read->{error} if exists $read->{error};    ## no critic (ErrorHandling::RequireCarping)
+        return $read->{value}->@*;
+    }
+    my $released = Test::Mutation::Try::attempt(
+        sub { return Test::Mutation::Report::Publication::release_lock( $lock, $directory ) } );
+    require Test::Mutation::Report::Publication::Failure;
+    my $failure =
+      Test::Mutation::Report::Publication::Failure->from_locked_operation( $read->{error}, $released->{error} );
+    die $failure if defined $failure;    ## no critic (ErrorHandling::RequireCarping)
+    return $read->{value}->@*;
 }
 
 sub _report_file ( $path, $name, $expected, $outputs_only ) {

@@ -1,0 +1,357 @@
+use v5.36;
+use Test2::V0;
+use Digest::SHA ();
+use Errno       ();
+use File::Temp  ();
+use Fcntl       qw(LOCK_EX LOCK_SH);
+
+## no critic (Variables::ProhibitPackageVars)
+our (
+    $close_at,      $close_calls,    $deny_rollback_source, $deny_source, $deny_target,
+    $lock_released, $rename_denials, $short_stage_write,    $unlink_at,   $unlink_calls,
+);
+## use critic
+
+BEGIN {    ## no critic (Subroutines::ProhibitExcessComplexity)
+    no warnings 'once';
+    *CORE::GLOBAL::close = sub : prototype(;*) (@handle) {
+        my $closed = @handle ? CORE::close( $handle[0] ) : CORE::close();
+        my $caller = ( caller 1 )[3] || 'main';
+        return $closed unless defined $close_at && $caller =~ /::Publication::_prepare\z/;
+        return $closed unless ++$close_calls == $close_at;
+        $! = Errno::EIO();    ## no critic (Variables::RequireLocalizedPunctuationVars)
+        return 0;
+    };
+    *CORE::GLOBAL::rename = sub : prototype($$) ( $source, $target ) {
+        my $denied = (
+            !$rename_denials && ( ( defined $deny_source && $source eq $deny_source )
+                || ( defined $deny_target && $target eq $deny_target ) )
+          )
+          || ( ( $rename_denials || 0 ) == 1 && defined $deny_rollback_source && $source eq $deny_rollback_source );
+        return CORE::rename( $source, $target ) unless $denied;
+        $rename_denials++;
+        $! = Errno::EACCES();    ## no critic (Variables::RequireLocalizedPunctuationVars)
+        return 0;
+    };
+    *CORE::GLOBAL::syswrite = sub : prototype(*$;$$) (@arguments) {
+        if ( $short_stage_write && caller eq 'Test::Mutation::CLI' ) {
+            $! = Errno::EIO();    ## no critic (Variables::RequireLocalizedPunctuationVars)
+            return 1;
+        }
+        return CORE::syswrite( $arguments[0], $arguments[1] ) if @arguments == 2;
+        return CORE::syswrite( $arguments[0], $arguments[1], $arguments[2] ) if @arguments == 3;
+        return CORE::syswrite( $arguments[0], $arguments[1], $arguments[2], $arguments[3] );
+    };
+    *CORE::GLOBAL::unlink = sub : prototype(@) (@paths) {
+        my $caller = ( caller 1 )[3] || 'main';
+        my $backup = @paths == 1 && $paths[0] =~ m{/[.]mutation-backup-};
+        if ( defined $unlink_at && $backup && $caller =~ /::Publication::/ && ++$unlink_calls == $unlink_at ) {
+            $! = Errno::EACCES();    ## no critic (Variables::RequireLocalizedPunctuationVars)
+            return 0;
+        }
+        return CORE::unlink(@paths);
+    };
+}
+
+use lib 't/contract/lib', 't/e2e/lib';
+use Fixture qw(write_file);
+use Samples;
+use Test::Mutation::CLI;
+use Test::Mutation::Report::Publication;
+use Test::Mutation::Settings;
+use Test::Mutation::Source;
+use Test::Mutation::Tree;
+
+my $root      = File::Temp::tempdir( CLEANUP => 1 );
+my $directory = "$root/reports";
+my $config    = Test::Mutation::Settings::of_call( { root => $root, report_dir => 'reports' } );
+my $result    = Samples::result( statuses => ['Killed'] );
+my @paths     = ( ( map { "$directory/mutation.$_" } qw(json html) ), "$directory/.test-mutation-outputs" );
+
+sub seed () {
+    my @previous = ( "previous json\n", "previous html\n" );
+    write_file( $paths[$_], $previous[$_] ) for 0 .. $#previous;
+    Test::Mutation::Report::Publication::record(
+        $root,
+        $directory,
+        {
+            'mutation.json' => Digest::SHA::sha256_hex( $previous[0] ),
+            'mutation.html' => Digest::SHA::sha256_hex( $previous[1] )
+        }
+    );
+    return [ map { Test::Mutation::Source::read_bytes($_) } @paths ];
+}
+
+sub publish () {
+    return [ Test::Mutation::CLI->can('_file_reports')->( $result, $config, [qw(json html)] ) ];
+}
+
+sub stable () {
+    return [ map { -e $_ || -l $_ ? Test::Mutation::Source::read_bytes($_) : undef } @paths ];
+}
+
+sub staged () {
+    my @staged;
+    my %digests;
+    for my $index ( 0, 1 ) {
+        my $name   = $paths[$index] =~ s{\A\Q$directory/\E}{}r;
+        my $output = Test::Mutation::CLI->can('_stage_report')->( $paths[$index], $name );
+        my $text   = "next $name\n";
+        $output->{write}->($text);
+        $digests{$name} = Digest::SHA::sha256_hex($text);
+        push @staged, { path => $output->{path}, name => $output->{name}, file => $output->{file} };
+    }
+    my $receipt = Test::Mutation::Report::Publication::stage_receipt( $root, $directory, \%digests );
+    push @staged, $receipt if $receipt;
+    return \@staged;
+}
+
+sub acquire ($mode) {
+    my $attempt = Test::Mutation::Report::Publication::directory_lock( $directory, $mode, $directory );
+    die $attempt->{error}       if $attempt->{outcome} eq 'Failed';
+    die "report lock is busy\n" if $attempt->{outcome} eq 'Busy';
+    return $attempt;
+}
+
+sub transaction ( $mode = LOCK_EX ) {
+    my $locked  = acquire($mode);
+    my $outcome = Test::Mutation::Report::Publication::publish( capability($locked), staged() );
+    release_lock($locked);
+    return ( $locked, $outcome );
+}
+
+sub staged_in ($target_directory) {
+    my $path   = "$target_directory/mutation.json";
+    my $output = Test::Mutation::CLI->can('_stage_report')->( $path, $path );
+    $output->{write}->("foreign generation\n");
+    return [ { path => $output->{path}, name => $output->{name}, file => $output->{file} } ];
+}
+
+sub capability ($locked) {
+    return $locked->{lock};
+}
+
+sub release_lock ($locked) {
+    return Test::Mutation::Report::Publication::release_lock( capability($locked), $directory );
+}
+
+subtest 'a staging failure releases the lock and retains a release failure' => sub {
+    seed();
+    my $primary = dies {
+        Test::Mutation::Error::raise( 'file-unwritable', path => 'staging', reason => 'injected primary' );
+    };
+    my $release = dies {
+        Test::Mutation::Error::raise( 'file-unclosable', path => 'reports', reason => 'injected release' );
+    };
+    my $released = 0;
+    my $held     = q{};
+    no warnings 'redefine';
+    ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Report::Publication::directory_lock =
+      sub (@) { return { outcome => 'Acquired', lock => \$held } };
+    local *Test::Mutation::CLI::_stage_report                = sub (@) { die $primary };                ## no critic (Subroutines::ProtectPrivateSubs)
+    local *Test::Mutation::Report::Publication::release_lock = sub (@) { ++$released; die $release };
+    ## use critic
+    my $failure = dies { publish() };
+    isa_ok $failure, ['Test::Mutation::Report::Publication::Failure'];
+    is $failure->outcome, 'Unchanged', 'a pre-publication failure certifies the preceding generation';
+    is $failure->primary, $primary,    'the staging failure remains primary';
+    is $failure->release, $release,    'the release failure remains secondary context';
+    is $released,         1,           'the acquired lock receives one release attempt';
+};
+
+subtest 'an exclusive lock owns a committed publication outcome' => sub {
+    seed();
+    my ( $locked, $outcome ) = transaction();
+    isa_ok $locked->{lock}, ['Test::Mutation::Report::Publication::Lock'],
+      'the publication receives opaque exclusive lock evidence';
+    is $outcome, { outcome => 'Committed' }, 'a complete transaction reports its committed state';
+};
+
+subtest 'an exclusive capability owns one directory identity' => sub {
+    my $foreign = File::Temp::tempdir( CLEANUP => 1 );
+    my $locked  = acquire(LOCK_EX);
+    ok ref $locked->{lock}, 'an acquired lock exposes only an opaque capability';
+    my $outcome = Test::Mutation::Report::Publication::publish( capability($locked), staged_in($foreign) );
+    release_lock($locked);
+    is $outcome->{outcome}, 'Unchanged', 'a lock for another directory cannot authorize publication';
+    my $primary = $outcome->{primary} || q{};
+    like $primary, qr/report lock does not own/, 'the refusal identifies the ownership mismatch';
+    ok !-e "$foreign/mutation.json", 'the foreign public path remains unchanged';
+};
+
+subtest 'a released capability cannot authorize publication' => sub {
+    my $before = seed();
+    my $locked = acquire(LOCK_EX);
+    release_lock($locked);
+    my $outcome = Test::Mutation::Report::Publication::publish( capability($locked), staged() );
+    is $outcome->{outcome}, 'Unchanged', 'a released lock cannot authorize publication';
+    my $primary = $outcome->{primary} || q{};
+    like $primary, qr/report lock is no longer held/, 'the refusal identifies the expired capability';
+    is stable(), $before, 'an expired capability changes no public path';
+};
+
+subtest 'a shared lock cannot authorize publication' => sub {
+    my $before  = seed();
+    my $locked  = acquire(LOCK_SH);
+    my $outcome = Test::Mutation::Report::Publication::publish( capability($locked), staged() );
+    release_lock($locked);
+    is $outcome->{outcome}, 'Unchanged', 'shared ownership cannot authorize publication';
+    like $outcome->{primary}, qr/report lock is not exclusive/, 'the refusal identifies insufficient ownership';
+    is stable(), $before, 'shared lock evidence changes no public path';
+};
+
+subtest 'a recovered primary failure has an unchanged outcome' => sub {
+    my $before = seed();
+    local $deny_target    = $paths[1];
+    local $rename_denials = 0;
+    my ( undef, $outcome ) = transaction();
+    is $outcome->{outcome}, 'Unchanged', 'a completed rollback reports the preceding generation';
+    like $outcome->{primary}, qr/cannot rename mutation[.]html/, 'the transaction retains its primary failure';
+    is [ sort keys %$outcome ], [qw(outcome primary)], 'an unchanged outcome owns no recovery failure';
+    is stable(),                $before,               'the typed outcome agrees with the restored files';
+};
+
+subtest 'a backup placeholder removal failure preserves its private path' => sub {
+    my $before = seed();
+    local $unlink_at    = 1;
+    local $unlink_calls = 0;
+    my ( undef, $outcome ) = transaction();
+    is $outcome->{outcome},     'Unchanged',        'a failed preparation leaves the preceding generation unchanged';
+    is $outcome->{primary}->id, 'file-unremovable', 'placeholder cleanup reports its remove operation';
+    like $outcome->{primary}, qr{cannot remove \Q$directory/.mutation-backup-\E},
+      'placeholder cleanup preserves the private path that resisted removal';
+    is stable(), $before, 'a failed placeholder removal changes no public path';
+};
+
+subtest 'a failed rollback has an indeterminate outcome' => sub {
+    seed();
+    my $rollback = dies {
+        Test::Mutation::Error::raise( 'file-unremovable', path => 'rollback', reason => 'injected failure' );
+    };
+    local $deny_target    = $paths[1];
+    local $rename_denials = 0;
+    no warnings 'redefine';
+    local *Test::Mutation::Report::Publication::_rollback = sub (@) { die $rollback };    ## no critic (Subroutines::ProtectPrivateSubs Variables::ProtectPrivateVars)
+    my ( undef, $outcome ) = transaction();
+    is $outcome->{outcome}, 'Indeterminate', 'an unrecovered transaction reports an unknown public generation';
+    like $outcome->{primary},  qr/cannot rename mutation[.]html/, 'the primary install failure remains distinct';
+    like $outcome->{rollback}, qr/cannot remove rollback/,        'the rollback failure remains distinct';
+};
+
+subtest 'a post-commit cleanup failure retains the committed outcome' => sub {
+    seed();
+    local $unlink_at    = 4;
+    local $unlink_calls = 0;
+    my ( undef, $outcome ) = transaction();
+    is $outcome->{outcome},     'Committed',        'installed reports remain a committed generation';
+    is $outcome->{cleanup}->id, 'file-unremovable', 'backup cleanup reports its remove operation';
+    like $outcome->{cleanup}, qr{cannot remove \Q$directory/.mutation-backup-\E},
+      'backup cleanup preserves the private path that resisted removal';
+    is [ sort keys %$outcome ], [qw(cleanup outcome)], 'a cleanup failure cannot masquerade as a primary failure';
+};
+
+{
+    ## no critic (Modules::RequireFilenameMatchesPackage)
+    package Local::PublicationLock;
+    ## use critic
+    sub TIEHANDLE ( $class, @ ) { return bless {}, $class }
+
+    sub CLOSE ($self) {
+        $main::lock_released = 1;    ## no critic (Variables::ProhibitPackageVars)
+        return 1;
+    }
+}
+
+subtest 'the CLI releases the lock before reporting the primary failure' => sub {
+    my $primary = dies { Test::Mutation::Error::raise( 'file-unrenamable', path => 'primary', reason => 'injected' ) };
+    my $rollback =
+      dies { Test::Mutation::Error::raise( 'file-unremovable', path => 'rollback', reason => 'injected' ) };
+    tie *transaction_lock, 'Local::PublicationLock';
+    local $lock_released = 0;
+    no warnings 'redefine';
+    local *Test::Mutation::Report::Publication::directory_lock =
+      sub (@) { return { outcome => 'Acquired', lock => \*transaction_lock } };
+    local *Test::Mutation::Report::Publication::release_lock = sub ( $lock, @ ) { return close $lock };
+    local *Test::Mutation::Report::Publication::publish =
+      sub (@) { return { outcome => 'Indeterminate', primary => $primary, rollback => $rollback } };
+    like dies { publish() }, qr/cannot rename primary/, 'the command reports the primary transaction failure';
+    is $lock_released, 1, 'the command releases exclusive ownership before reporting the failure';
+};
+
+subtest 'every staged format closes before any stable path changes' => sub {
+    my $before = seed();
+    local $close_at    = 2;
+    local $close_calls = 0;
+    like dies { publish() }, qr/cannot close reports\/mutation[.]html/, 'the second failed close reaches the caller';
+    is stable(), $before, 'a failed close preserves every preceding report';
+};
+
+subtest 'an install failure restores every report generation' => sub {
+    my $before = seed();
+    local $deny_target    = $paths[1];
+    local $rename_denials = 0;
+    like dies { publish() }, qr/cannot rename reports\/mutation[.]html/, 'the failed install names its public path';
+    is stable(), $before, 'the earlier install rolls back to the preceding generation';
+};
+
+subtest 'a backup failure restores the reports already moved aside' => sub {
+    my $before = seed();
+    local $deny_source    = $paths[1];
+    local $rename_denials = 0;
+    like dies { publish() }, qr/cannot rename reports\/mutation[.]html/, 'the failed backup names its public path';
+    is stable(), $before, 'the earlier backup returns to its public path';
+};
+
+subtest 'a recoverable rollback failure retains the original transaction error' => sub {
+    my $before = seed();
+    local $deny_target          = $paths[1];
+    local $deny_rollback_source = $paths[0];
+    local $rename_denials       = 0;
+    like dies { publish() }, qr/cannot rename reports\/mutation[.]html/,
+      'the failed install remains the transaction error';
+    is stable(),        $before, 'the preceding generation replaces an installed report that could not move aside';
+    is $rename_denials, 2,       'the injected install and rollback failures both occurred';
+};
+
+subtest 'a rollback removes an installed format with no preceding file' => sub {
+    seed();
+    unlink $paths[0] or die "remove preceding JSON report: $!";
+    unlink $paths[2] or die "remove preceding publication receipt: $!";
+    Test::Mutation::Report::Publication::record( $root, $directory,
+        { 'mutation.html' => Digest::SHA::sha256_hex( Test::Mutation::Source::read_bytes( $paths[1] ) ) } );
+    my $before = stable();
+    local $deny_target          = $paths[1];
+    local $deny_rollback_source = $paths[0];
+    local $rename_denials       = 0;
+    like dies { publish() }, qr/cannot rename reports\/mutation[.]html/,
+      'the failed install remains the transaction error';
+    is stable(), $before, 'rollback removes a newly introduced report that could not move back to its stage';
+};
+
+subtest 'the publication receipt closes before any stable path changes' => sub {
+    my $before = seed();
+    local $close_at    = 3;
+    local $close_calls = 0;
+    like dies { publish() }, qr/cannot close .*?[.]test-mutation-outputs/,
+      'the failed receipt close reaches the caller';
+    is stable(), $before, 'a failed receipt close preserves the preceding report generation';
+};
+
+subtest 'a partial staged write preserves the preceding generation' => sub {
+    my $before = seed();
+    local $short_stage_write = 1;
+    like dies { publish() }, qr/cannot write reports\/mutation[.](?:json|html)/, 'the partial write reaches the caller';
+    is stable(), $before, 'no stable path changes after a partial write';
+};
+
+subtest 'a receipt install failure restores every report and the receipt' => sub {
+    my $before = seed();
+    local $deny_target    = Test::Mutation::Tree::physical($directory) . '/.test-mutation-outputs';
+    local $rename_denials = 0;
+    like dies { publish() }, qr/cannot rename .*?[.]test-mutation-outputs/,
+      'the failed receipt install reaches the caller';
+    is stable(), $before, 'the receipt and every report roll back together';
+};
+
+done_testing;

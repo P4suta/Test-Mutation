@@ -96,7 +96,7 @@ my @reports = ( 'part1/mutation.json', 'part2/mutation.json' );
     like $diagnostic, qr/cannot write .*mutation[.]json/, 'the refusal names the destination';
 }
 
-my ( $status, $errors ) = failing_in( qr/::CLI::_read_report\z/, sub { command( 'merge', @reports ) } );
+my ( $status, $errors ) = failing_in( qr/::CLI::_read_report_file\z/, sub { command( 'merge', @reports ) } );
 is [ $status, $errors =~ s/: [^:\n]+\n\z//r ], [ 5, 'mutation: cannot close part1/mutation.json' ],
   'a report that does not close is an error of the environment';
 
@@ -117,16 +117,29 @@ is [ $status, $errors =~ s/: [^:\n]+\n\z//r ], [ 5, 'mutation: cannot close part
 }
 
 ( $status, $errors ) =
-  failing_in( qr/::CLI::_publish_report\z/,
+  failing_in( qr/::Publication::_prepare\z/,
     sub { command( 'merge', @reports, '--format', 'json', '--report-dir', 'whole' ) } );
-is [ $status, $errors =~ s/: [^:\n]+\n\z//r ], [ 5, 'mutation: cannot close whole/mutation.json' ],
-  'a report file that does not close after the write fails the command';
+is $status, 5, 'a report file that does not close after the write fails the command';
+like $errors,
+  qr{\Amutation: cannot close whole/mutation[.]json: [^\n]+\nmutation: report publication left the preceding generation unchanged\n\z},
+  'the close failure remains the headline above the unchanged outcome';
 
 {
-    my ( $exit, $diagnostic, $output ) = failing_in( qr/::CLI::_file_reports\z/,
-        sub { command( 'merge', @reports, '--format', 'json', '--report-dir', 'whole' ) } );
-    is [ $exit, $diagnostic =~ s/: [^:\n]+\n\z//r, $output ], [ 5, 'mutation: cannot close whole', q{} ],
-      'the command reports a failed release of the report lock before announcing the files';
+    my $release = \&Test::Mutation::Report::Publication::release_lock;
+    no warnings 'redefine';
+    local *Test::Mutation::Report::Publication::release_lock = sub ( $lock, $display ) {
+        Test::Mutation::Error::raise( 'file-unclosable', path => $display, reason => 'injected failure' )
+          if $display eq 'whole';
+        return $release->( $lock, $display );
+    };
+    my ( $exit, $diagnostic, $output ) = command( 'merge', @reports, '--format', 'json', '--report-dir', 'whole' );
+    is [ $exit, $diagnostic, $output ],
+      [
+        5,
+        "mutation: cannot close whole: injected failure\nmutation: report publication committed the new generation\n",
+        q{}
+      ],
+      'the command reports a failed release and the committed state before announcing the files';
 }
 
 {

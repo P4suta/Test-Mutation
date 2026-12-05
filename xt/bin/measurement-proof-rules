@@ -14,6 +14,12 @@ my $windows_capture_source     = Test::Mutation::Source::read_bytes('t/lib/Bound
 my $windows_job_source         = Test::Mutation::Source::read_bytes('native/job.h');
 my $windows_xs_source          = Test::Mutation::Source::read_bytes('native/Mutation.xs.MSWin32');
 my $windows_report_source      = Test::Mutation::Source::read_bytes('native/report.xsi');
+my $publication_source         = Test::Mutation::Source::read_bytes('lib/Test/Mutation/Report/Publication.pm');
+my $publication_lock_source    = Test::Mutation::Source::read_bytes('lib/Test/Mutation/Report/Publication/Lock.pm');
+my $publication_failure_source = Test::Mutation::Source::read_bytes('lib/Test/Mutation/Report/Publication/Failure.pm');
+my $cli_source                 = Test::Mutation::Source::read_bytes('lib/Test/Mutation/CLI.pm');
+my $compiler_input_source      = Test::Mutation::Source::read_bytes('lib/Test/Mutation/CompilerInputs.pm');
+my $store_key_source           = Test::Mutation::Source::read_bytes('lib/Test/Mutation/Store/Key.pm');
 my $script_directory           = File::Basename::dirname( Cwd::abs_path(__FILE__) );
 my $windows_baseline_directory = File::Spec->catdir( $script_directory, '..', 'proofs', 'baselines', 'native' );
 my $windows_xs_baseline =
@@ -61,6 +67,33 @@ sub write_cache_rules ( $name, $store, $runner ) {
     print {$output} $rules or die "write $name: $!";
     close $output          or die "close $name: $!";
     return;
+}
+
+my %report_compiler_source = (
+    publication => $publication_source,
+    lock        => $publication_lock_source,
+    failure     => $publication_failure_source,
+    cli         => $cli_source,
+    compiler    => $compiler_input_source,
+    runner      => $source{Runner},
+    store_key   => $store_key_source
+);
+
+sub write_report_compiler_rules ( $name, %override ) {
+    my %input = ( %report_compiler_source, %override );
+    my $rules =
+      ProofRules::report_compiler_boundary_lean( @input{qw(publication lock failure cli compiler runner store_key)} );
+    open my $output, '>:encoding(UTF-8)', "$ARGV[0]/$name.lean" or die "create $name: $!";
+    print {$output} $rules or die "write $name: $!";
+    close $output          or die "close $name: $!";
+    return;
+}
+
+sub altered_boundary_source ( $name, $source, $before, $after ) {
+    my $altered = $source;
+    my $count   = $altered =~ s/\Q$before\E/$after/g;
+    die "expected one boundary source change for $name" unless $count == 1;
+    return $altered;
 }
 
 sub altered_capture ( $name, $before, $after, $scope = undef ) {
@@ -228,6 +261,127 @@ for my $case (
     die "expected one cache source change for $name in $module" unless $count == 1;
     write_cache_rules( $name, $store, $runner );
 }
+
+write_report_compiler_rules('ReportCompilerBoundaryRules');
+write_report_compiler_rules(
+    'ForgeablePublicationLock',
+    lock => altered_boundary_source(
+        'ForgeablePublicationLock', $publication_lock_source,
+        'sub CLONE_SKIP ($self) { return 1 }',
+        "sub new (\$class) { return bless {}, \$class }\n\nsub CLONE_SKIP (\$self) { return 1 }"
+    )
+);
+my $unchecked_publication_lock =
+  ProofRules::replace_in_perl_subroutine( $publication_source, '_state', q{unless $state;}, q{unless 0;} );
+$unchecked_publication_lock =
+  ProofRules::replace_in_perl_subroutine( $unchecked_publication_lock, '_live_state',
+    '$state->{active} && _handle_live( $state->{handle} )',
+    '$state->{active}' );
+$unchecked_publication_lock =
+  ProofRules::replace_in_perl_subroutine( $unchecked_publication_lock, '_authorize', '$state->{exclusive}', '1' );
+$unchecked_publication_lock =
+  ProofRules::replace_in_perl_subroutine( $unchecked_publication_lock, '_authorize', '$identity eq $state->{identity}',
+    '1' );
+$unchecked_publication_lock = ProofRules::replace_in_perl_subroutine(
+    $unchecked_publication_lock, 'release_lock',
+    '$state->{active} = 0;',
+    '$state->{active} = 1;'
+);
+write_report_compiler_rules( 'UncheckedPublicationCapability', publication => $unchecked_publication_lock );
+my $unchecked_reader_identity = ProofRules::replace_in_perl_subroutine(
+    $cli_source,
+    '_read_report',
+    "            Test::Mutation::Report::Publication::validate_reader( \$lock, \$directory, \$display );\n"
+      . "            my \$report = _read_report_file( \$path, \$absolute );",
+    "            my \$report = _read_report_file( \$path, \$absolute );"
+);
+write_report_compiler_rules( 'UncheckedReaderDirectoryIdentity', cli => $unchecked_reader_identity );
+my $partial_report_installation = ProofRules::replace_in_perl_subroutine(
+    $publication_source, 'publish',
+    'for my $entry (@entries) {',
+    'for my $entry ($entries[0]) {'
+);
+write_report_compiler_rules( 'PartialReportInstallation', publication => $partial_report_installation );
+my $forked_publication_capability = ProofRules::replace_in_perl_subroutine(
+    $publication_source, '_state',
+    q{Test::Mutation::Error::raise('report-lock-foreign-process') unless $state->{issuer} == $$;},
+    q{Test::Mutation::Error::raise('report-lock-foreign-process') unless 1;}
+);
+write_report_compiler_rules( 'ForkedPublicationCapability', publication => $forked_publication_capability );
+my $forking_locked_reader = ProofRules::replace_in_perl_subroutine(
+    $cli_source, '_read_report',
+    '    my $lock = $locked->{lock};',
+    "    my \$lock = \$locked->{lock};\n    CORE::fork();"
+);
+write_report_compiler_rules( 'ForkingLockedCriticalSection', cli => $forking_locked_reader );
+write_report_compiler_rules(
+    'LostPrimaryPublicationFailure',
+    publication => ProofRules::replace_in_perl_subroutine(
+        $publication_source,                                                 'publish',
+        q{return { outcome => 'Unchanged', primary => $attempt->{error} };}, q{return { outcome => 'Committed' };}
+    )
+);
+write_report_compiler_rules(
+    'LostRollbackPublicationFailure',
+    publication => ProofRules::replace_in_perl_subroutine(
+        $publication_source, 'publish',
+        q{outcome  => 'Indeterminate'},
+        q{outcome  => 'Unchanged'}
+    )
+);
+my $misclassified_cleanup = ProofRules::replace_in_perl_subroutine(
+    $publication_source, 'publish',
+    q{return { outcome => 'Committed', cleanup => $cleanup->{error} };},
+    q{return { outcome => 'Unchanged', primary => $cleanup->{error} };}
+);
+$misclassified_cleanup =
+  ProofRules::replace_in_perl_subroutine( $misclassified_cleanup, 'publish', q{'file-unremovable'},
+    q{'file-unrenamable'} );
+write_report_compiler_rules( 'MisclassifiedCleanupFailure', publication => $misclassified_cleanup );
+my $lost_publication_context = ProofRules::replace_in_perl_subroutine(
+    $cli_source, '_publication_failure',
+    'rollback => $published->{rollback}',
+    'rollback => undef'
+);
+$lost_publication_context = ProofRules::replace_in_perl_subroutine(
+    $lost_publication_context, '_publication_failure',
+    'release  => $release',
+    'release  => undef'
+);
+$lost_publication_context = ProofRules::replace_in_perl_subroutine(
+    $lost_publication_context, '_publication_failure',
+    'primary  => $primary',
+    'primary  => $released->{error}'
+);
+write_report_compiler_rules( 'LostPublicationFailureContext', cli => $lost_publication_context );
+my $lost_locked_reader_context = ProofRules::replace_in_perl_subroutine(
+    $publication_failure_source, 'from_locked_operation',
+    'release => $release',
+    'release => undef'
+);
+write_report_compiler_rules( 'LostLockedReaderFailureContext', failure => $lost_locked_reader_context );
+my $exclusive_merge_reader =
+  ProofRules::replace_in_perl_subroutine( $cli_source, '_read_report', 'LOCK_SH', 'LOCK_EX' );
+write_report_compiler_rules( 'UnlockedMergeReportRead', cli => $exclusive_merge_reader );
+my $unreleased_merge_reader =
+  ProofRules::replace_in_perl_subroutine( $cli_source, '_read_report', '_release_merge_lock( $lock, $display )', '1' );
+write_report_compiler_rules( 'UnreleasedFailedMergeRead', cli => $unreleased_merge_reader );
+my $uncanonical_runner =
+  ProofRules::replace_in_perl_subroutine( $source{Runner}, '_compiler_inputs', 'Test::Mutation::Tree::physical($path)',
+    '$path' );
+write_report_compiler_rules( 'UncanonicalCompilerInput', runner => $uncanonical_runner );
+my $premature_path_cache = ProofRules::replace_in_perl_subroutine(
+    $compiler_input_source, '_load_windows_path',
+    "    require \$dependency;\n    \$path_dependency = \$dependency;",
+    "    \$path_dependency = \$dependency;\n    require \$dependency;"
+);
+write_report_compiler_rules( 'PrematurePathDependencyCache', compiler => $premature_path_cache );
+my $stopping_path_dependency = ProofRules::replace_in_perl_subroutine(
+    $compiler_input_source, '_modules',
+    'next   if defined $path_dependency',
+    'return if defined $path_dependency'
+);
+write_report_compiler_rules( 'PrivatePathDependencyStopsCollection', compiler => $stopping_path_dependency );
 
 write_capture_rules( 'BoundedProcessCaptureRules', $capture_source );
 for my $case (

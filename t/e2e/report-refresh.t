@@ -30,6 +30,35 @@ my $whole = report('json');
 my %first = map { $_->{mutant}->id => $_->{status} } $whole->entries->@*;
 my ($id)  = grep { $first{$_} eq 'Survived' } sort keys %first;
 ok defined $id, 'the original suite misses a change';
+subtest 'inspection skips pending entries without hiding later measurements' => sub {
+    my $history  = File::Temp::tempdir( CLEANUP => 1 );
+    my ($usable) = grep { $_->{mutant}->id eq $id } $whole->entries->@*;
+    my ($other)  = grep { $_->{mutant}->id ne $id } $whole->entries->@*;
+    my $pending  = {
+        %$other,
+        status => 'Pending',
+        reason => 'interrupted',
+        detail => 'the run was interrupted',
+        by     => undef,
+    };
+    my @rest = grep { $_->{mutant}->id ne $id && $_->{mutant}->id ne $other->{mutant}->id } $whole->entries->@*;
+
+    for my $case (
+        [ 'after a pending entry',  [ $pending, $usable,  @rest ] ],
+        [ 'before a pending entry', [ $usable,  $pending, @rest ] ],
+      )
+    {
+        my ( $label, $entries ) = @$case;
+        my $prior = Test::Mutation::Result->new( $whole->%*, entries => $entries, finished => 123 );
+        write_file( "$history/mutation.json", Test::Mutation::Report::Json::render( $prior, high => 80, low => 60 ) );
+        my $listed = ran( 0, $project, 'list', '--no-cache', '--report-dir', $history );
+        like $listed->{stdout}, qr/^\Q$id\E .* \[Survived\] 1970-01-01T00:02:03Z$/m,
+          "list retains a usable result $label";
+        my $shown = ran( 0, $project, 'show', $id, '--no-cache', '--report-dir', $history );
+        like $shown->{stdout}, qr/^Last result: Survived\nMeasured at: 1970-01-01T00:02:03Z$/m,
+          "show retains a usable result $label";
+    }
+};
 subtest 'inspection uses the older valid report when the newer file is incomplete' => sub {
     my $history = File::Temp::tempdir( CLEANUP => 1 );
     for my $case ( [ json => 'html', q{} ], [ json => 'html', '{"files":' ], [ html => 'json', '<html></html>' ], ) {

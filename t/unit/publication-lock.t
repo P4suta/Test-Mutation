@@ -9,8 +9,18 @@ use POSIX      ();
 use Test::Mutation::Report::Publication;
 use BoundedWorkerProtocol qw(await_worker_start bounded_workers_available run_bounded_workers);
 
+sub take ( $path, $mode ) {
+    my $attempt = Test::Mutation::Report::Publication::directory_lock( $path, $mode | LOCK_NB, $path );
+    die $attempt->{error} if $attempt->{outcome} eq 'Failed';
+    return $attempt->{outcome} eq 'Acquired' ? $attempt->{lock} : undef;
+}
+
+sub release ( $lock, $path ) {
+    return Test::Mutation::Report::Publication::release_lock( $lock, $path );
+}
+
 if ( @ARGV && $ARGV[0] eq 'writer' ) {
-    my $lock  = Test::Mutation::Report::Publication::directory_lock( $ARGV[1], LOCK_EX | LOCK_NB, $ARGV[1] );
+    my $lock  = take( $ARGV[1], LOCK_EX );
     my $reply = $lock ? "locked\n" : "busy\n";
     die "write lock reply: $!" if syswrite( STDOUT, $reply ) != length($reply);
     await_worker_start();
@@ -20,18 +30,14 @@ if ( @ARGV && $ARGV[0] eq 'writer' ) {
 my $directory = File::Temp::tempdir( CLEANUP => 1 );
 my $other     = File::Temp::tempdir( CLEANUP => 1 );
 
-sub take ( $path, $mode ) {
-    return Test::Mutation::Report::Publication::directory_lock( $path, $mode | LOCK_NB, $path );
-}
-
 my $reader = take( $directory,     LOCK_SH );
 my $alias  = take( "$directory/.", LOCK_SH );
 ok $reader && $alias, 'readers share the same directory through different paths';
 ok !take( $directory, LOCK_EX ), 'a writer waits for the readers';
 ok take( $other,      LOCK_EX ), 'a second directory can publish independently';
-close $reader or die "close the first reader: $!";
+release( $reader, $directory );
 ok !take( $directory, LOCK_EX ), 'the last reader still excludes writers';
-close $alias or die "close the second reader: $!";
+release( $alias, $directory );
 
 like dies {
     my $writer = take( $directory, LOCK_EX ) or die "no writer";
@@ -70,17 +76,41 @@ subtest 'a bounded process observes publication locks' => sub {
     closedir $dir or die "close the directory: $!";
 };
 
+subtest 'a forked child keeps an inherited kernel lock alive until exit' => sub {
+    return if !Capability::has( 'posix-processes', $^O ne 'MSWin32', 'the test needs native fork inheritance' );
+    my $inherited = File::Temp::tempdir( CLEANUP => 1 );
+    my $lock      = take( $inherited, LOCK_EX );
+    pipe my $reader, my $writer or die "create inherited lock pipe: $!";
+    my $pid = fork;
+    die "fork inherited lock holder: $!" unless defined $pid;
+    if ( !$pid ) {
+        close $writer or die "close inherited lock writer: $!";
+        my $size = sysread $reader, my $byte, 1;
+        POSIX::_exit( defined $size && $size == 1 ? 0 : 1 );
+    }
+    close $reader or die "close inherited lock reader: $!";
+    release( $lock, $inherited );
+    ok !take( $inherited, LOCK_EX ), 'the inherited descriptor retains the kernel lock after parent release';
+    my $written = syswrite $writer, q{.};
+    die "release inherited lock holder: $!" unless defined $written && $written == 1;
+    close $writer or die "close inherited lock release: $!";
+    waitpid $pid, 0;
+    is $?, 0, 'the inherited lock holder exits after release';
+    my $next = take( $inherited, LOCK_EX );
+    ok $next, 'a new process authority can acquire the lock after child exit';
+    release( $next, $inherited );
+};
+
 subtest 'a second Perl interpreter retains no Windows report handle' => sub {
     return unless Capability::has( 'windows-native', $^O eq 'MSWin32',     'Windows native handles' );
     return unless Capability::has( 'perl-threads',   $Config{useithreads}, 'Perl interpreter threads are unavailable' );
     require threads;
     require Scalar::Util;
     my $writer = take( $directory, LOCK_EX );
-    my $guard  = tied *{$writer};
-    my $copy   = threads->create( sub { return Scalar::Util::blessed($guard) } )->join;
+    my $copy   = threads->create( sub { return Scalar::Util::blessed($writer) } )->join;
     is $copy, undef, 'a second interpreter cannot close handles from the first';
-    ok !take( $directory, LOCK_SH ), 'the writer still holds its lock after the other interpreter exits';
-    ok close($writer),               'the creating interpreter owns both handles until it closes them';
+    ok !take( $directory, LOCK_SH ),   'the writer still holds its lock after the other interpreter exits';
+    ok release( $writer, $directory ), 'the creating interpreter owns both handles until it releases them';
 };
 
 done_testing;

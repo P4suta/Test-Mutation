@@ -127,26 +127,32 @@ subtest 'generated Windows probes load the same private path module' => sub {
     ok -f $helper, 'the generated probes have a path module in their own workspace' or return;
     my $probe = <<'PERL';
 BEGIN {
-    my ($work, $generation, $package, $helper) = @ARGV;
+    my ($kind, $work, $generation, $package, $helper) = @ARGV;
     local $^O = 'MSWin32';
     local $INC{'Win32.pm'} = 'fixture';
     local *Win32::GetACP = sub { return };
     local @INC = (sub { die "searched for $_[1]\n" if $_[1] =~ m{/LexicalPath\.pm\z}; return }, @INC);
     local $ENV{TEST_MUTATION_COMPILER_INPUTS} = q{};
-    require "$work/trace.pl";
-    require "$work/compiler/B/Test/Mutation/CompilerInputs/G$generation.pm";
-    my $trace = $package->can('_disk_path');
-    my $compiler = "B::Test::Mutation::CompilerInputs::G$generation"->can('_absolute');
+    my $convert;
+    if ($kind eq 'trace') {
+        require "$work/trace.pl";
+        $convert = $package->can('_disk_path');
+    } else {
+        require "$work/compiler/B/Test/Mutation/CompilerInputs/G$generation.pm";
+        $convert = "B::Test::Mutation::CompilerInputs::G$generation"->can('_absolute');
+    }
     my $native = pack('H*', '835c');
-    print join "\n", $trace->("C:\\source\\$native.pm"), $compiler->("C:\\source\\$native.pm"), $INC{$helper};
+    print join "\n", $convert->("C:\\source\\$native.pm"), $INC{$helper};
 }
 PERL
     my $package = Test::Mutation::Witness::trace_package($work);
-    my $result  = run_bare( root => $root, args => [ '-e', $probe, $work, $generation, $package, $helper ] );
-    is $result->{status}, 0, 'the standalone probes need only their own path module' or diag $result->{stderr};
-    my $native = pack( 'H*', '835c' );
-    is [ split /\n/, $result->{stdout} ], [ "C:/source/$native.pm", "C:/source/$native.pm", $helper ],
-      'both probes preserve the filename and load the exact workspace file';
+    my $native  = pack( 'H*', '835c' );
+    for my $kind (qw(trace compiler)) {
+        my $result = run_bare( root => $root, args => [ '-e', $probe, $kind, $work, $generation, $package, $helper ] );
+        is $result->{status}, 0, "the standalone $kind probe loads its own path module" or diag $result->{stderr};
+        is [ split /\n/, $result->{stdout} ], [ "C:/source/$native.pm", $helper ],
+          "the $kind probe preserves the filename and loads the exact workspace file";
+    }
 };
 
 subtest 'the standalone trace keeps its package with CRLF source' => sub {
