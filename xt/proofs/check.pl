@@ -109,7 +109,7 @@ verify_axioms( 'CacheVerificationContracts', 'CacheVerification',
 report_compiler_rules('ReportCompilerBoundaryRules');
 checked('ReportCompilerBoundaries');
 verify_axioms( 'ReportCompilerBoundariesContracts', 'ReportCompilerBoundaries',
-    qw(lockOutcomeExhaustive successfulPublicationIff unavailableLockPreservesGeneration unauthorizedLockCannotPublish completedPublicationIsOneGeneration postCommitCleanupPreservesCommittedGeneration recoveredPrimaryFailureIsUnchanged unrecoveredRollbackIsIndeterminate failureRolesRemainDistinct lockedReaderObservesOneGeneration intermediateRenameCannotBeObserved identityMismatchCannotObserve forkedCapabilityCannotObserve compilerInputPermutation aliasesHaveOneIdentity compilerProbePermutation privateDependencyDoesNotStopCollection terminalAdviceExhaustive opaquePublicationCapabilityIsSourceBound issuedPublicationCapabilityIsSourceBound livePublicationCapabilityIsSourceBound exclusivePublicationCapabilityIsSourceBound ownedPublicationDirectoryIsSourceBound publicationReleaseInvalidationIsSourceBound capabilityIssuerIsSourceBound readerDirectoryIdentityIsSourceBound everyFormatInstallationIsSourceBound lockedCriticalSectionsAreSourceBound primaryFailureClassificationIsSourceBound rollbackFailureClassificationIsSourceBound cleanupFailureClassificationIsSourceBound publicationFailureContextIsSourceBound primaryFailurePrecedenceIsSourceBound mergeSharedLockIsSourceBound mergeFailureReleaseIsSourceBound lockedReaderFailureContextIsSourceBound compilerCandidateIdentityIsSourceBound pathDependencyCacheOrderIsSourceBound privatePathDependencySkipIsSourceBound productionBoundariesAreSourceBound)
+    qw(lockOutcomeExhaustive successfulPublicationIff unavailableLockPreservesGeneration unauthorizedLockCannotPublish logicalBindingMismatchCannotPublish completedPublicationIsOneGeneration postCommitCleanupPreservesCommittedGeneration recoveredPrimaryFailureIsUnchanged unrecoveredRollbackIsIndeterminate failureRolesRemainDistinct lockedReaderObservesOneGeneration intermediateRenameCannotBeObserved identityMismatchCannotObserve forkedCapabilityCannotObserve compilerInputPermutation aliasesHaveOneIdentity compilerProbePermutation privateDependencyDoesNotStopCollection terminalAdviceExhaustive opaquePublicationCapabilityIsSourceBound issuedPublicationCapabilityIsSourceBound livePublicationCapabilityIsSourceBound exclusivePublicationCapabilityIsSourceBound ownedPublicationDirectoryIsSourceBound logicalPublicationBindingIsSourceBound publicationReleaseInvalidationIsSourceBound capabilityIssuerIsSourceBound readerDirectoryIdentityIsSourceBound everyFormatInstallationIsSourceBound lockedCriticalSectionsAreSourceBound primaryFailureClassificationIsSourceBound rollbackFailureClassificationIsSourceBound cleanupFailureClassificationIsSourceBound publicationFailureContextIsSourceBound primaryFailurePrecedenceIsSourceBound mergeSharedLockIsSourceBound mergeFailureReleaseIsSourceBound lockedReaderFailureContextIsSourceBound compilerCandidateIdentityIsSourceBound pathDependencyCacheOrderIsSourceBound privatePathDependencySkipIsSourceBound productionBoundariesAreSourceBound)
 );
 memory_rules('SelfMeasurementMemoryRules');
 checked('SelfMeasurementMemory');
@@ -739,10 +739,11 @@ for my $case (
         'livePublicationCapabilityIsSourceBound', 'exclusivePublicationCapabilityIsSourceBound',
         'ownedPublicationDirectoryIsSourceBound', 'publicationReleaseInvalidationIsSourceBound'
     ],
-    [ UncheckedReaderDirectoryIdentity => 'readerDirectoryIdentityIsSourceBound' ],
-    [ PartialReportInstallation        => 'everyFormatInstallationIsSourceBound' ],
-    [ ForkedPublicationCapability      => 'capabilityIssuerIsSourceBound' ],
-    [ ForkingLockedCriticalSection     => 'lockedCriticalSectionsAreSourceBound' ],
+    [ UncheckedReaderDirectoryIdentity   => 'readerDirectoryIdentityIsSourceBound' ],
+    [ UncheckedLogicalPublicationBinding => 'logicalPublicationBindingIsSourceBound' ],
+    [ PartialReportInstallation          => 'everyFormatInstallationIsSourceBound' ],
+    [ ForkedPublicationCapability        => 'capabilityIssuerIsSourceBound' ],
+    [ ForkingLockedCriticalSection       => 'lockedCriticalSectionsAreSourceBound' ],
     [
         LostPrimaryPublicationFailure => 'primaryFailureClassificationIsSourceBound',
         'rollbackFailureClassificationIsSourceBound'

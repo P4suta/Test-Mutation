@@ -3590,6 +3590,7 @@ sub report_compiler_boundary_lean (
     my $validate_reader      = body( $publication, 'validate_reader' );
     my $authorize            = body( $publication, '_authorize' );
     my $file_reports         = body( $cli,         '_file_reports' );
+    my $stage_report         = body( $cli,         '_stage_report' );
     my $failure              = body( $cli,         '_publication_failure' );
     my $render_failure       = body( $cli,         '_failure' );
     my $locked_failure       = body( $transaction, 'from_locked_operation' );
@@ -3622,7 +3623,21 @@ sub report_compiler_boundary_lean (
           0,
         exclusivePublicationCapability =>
           index( $authorize, q{Test::Mutation::Error::raise('report-lock-shared')unless$state->{exclusive};} ) >= 0,
-        ownedPublicationDirectory               => index( $authorize, 'unless$identityeq$state->{identity};' ) >= 0,
+        ownedPublicationDirectory        => index( $authorize, 'unless$identityeq$state->{identity};' ) >= 0,
+        logicalPublicationBindingChecked => in_order(
+            $stage_report,                                           'my$logical_path=$path;',
+            '$path=Test::Mutation::Tree::physical($path)if-l$path;', 'logical_path=>$logical_path,'
+          )
+          && index( $file_reports, 'logical_path=>$report->{logical_path},' ) >= 0
+          && index( $publish,      'logical_path=>$output->{logical_path},' ) >= 0
+          && in_order(
+            $authorize,
+            'my$parent=Test::Mutation::Tree::parent($entry->{logical_path});',
+            'my$destination=$entry->{logical_path};',
+            '$destination=Test::Mutation::Tree::physical($destination)if-l$destination;',
+            'unlessdefined$destination&&$destinationeq$entry->{path};'
+          )
+          && index( $publication_text, 'return{path=>$path,logical_path=>$path,name=>$path,file=>$file};' ) >= 0,
         publicationReleaseInvalidatesCapability => in_order(
             $release_lock,         'my$state=_state($lock);',
             '$state->{active}=0;', 'my$handle=delete$state->{handle};',

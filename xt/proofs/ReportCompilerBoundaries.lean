@@ -18,13 +18,15 @@ structure PublicationLock where
   exclusive : Bool
   live : Bool
   ownsDirectory : Bool
+  bindingMatches : Bool
   issuerMatches : Bool
   deriving DecidableEq, Repr
 
 def authorized (lock : PublicationLock) : Bool :=
-  lock.issued && lock.exclusive && lock.live && lock.ownsDirectory && lock.issuerMatches
+  lock.issued && lock.exclusive && lock.live && lock.ownsDirectory &&
+    lock.bindingMatches && lock.issuerMatches
 
-def validLock : PublicationLock := ⟨true, true, true, true, true⟩
+def validLock : PublicationLock := ⟨true, true, true, true, true, true⟩
 
 inductive PrimaryFault where
   | none
@@ -170,10 +172,10 @@ theorem successfulPublicationIff (outcome : LockOutcome) (lock : PublicationLock
       outcome = .acquired ∧ authorized lock = true ∧ primary = .none := by
   cases outcome <;>
     cases lock with
-    | mk issued exclusive live ownsDirectory issuerMatches =>
-      cases issued <;> cases exclusive <;> cases live <;> cases ownsDirectory <;> cases issuerMatches <;>
-        cases primary <;> cases rollback <;> cases cleanup <;>
-          simp [publish, authorized, unchanged]
+    | mk issued exclusive live ownsDirectory bindingMatches issuerMatches =>
+      cases issued <;> cases exclusive <;> cases live <;> cases ownsDirectory <;>
+        cases bindingMatches <;> cases issuerMatches <;> cases primary <;> cases rollback <;>
+          cases cleanup <;> simp [publish, authorized, unchanged]
 
 theorem unavailableLockPreservesGeneration (outcome : LockOutcome) (lock : PublicationLock)
     (primary : PrimaryFault) (rollback : RollbackFault)
@@ -192,6 +194,16 @@ theorem unauthorizedLockCannotPublish (outcome : LockOutcome) (lock : Publicatio
     (unauthorized : authorized lock = false) :
     publish outcome lock primary rollback cleanup previous staged = unchanged previous := by
   cases outcome <;> simp [publish, unauthorized]
+
+theorem logicalBindingMismatchCannotPublish (outcome : LockOutcome) (lock : PublicationLock)
+    (primary : PrimaryFault) (rollback : RollbackFault)
+    (cleanup : PostCommitCleanupFault) (previous staged : Generation)
+    (mismatch : lock.bindingMatches = false) :
+    publish outcome lock primary rollback cleanup previous staged = unchanged previous := by
+  apply unauthorizedLockCannotPublish
+  cases lock with
+  | mk issued exclusive live ownsDirectory bindingMatches issuerMatches =>
+      simp_all [authorized]
 
 theorem completedPublicationIsOneGeneration (previous staged : Generation) :
     publish .acquired validLock .none .none .none previous staged =
@@ -241,6 +253,10 @@ theorem exclusivePublicationCapabilityIsSourceBound :
 theorem ownedPublicationDirectoryIsSourceBound :
     ReportCompilerBoundaryRules.ownedPublicationDirectory = true := by
   simp [ReportCompilerBoundaryRules.ownedPublicationDirectory]
+
+theorem logicalPublicationBindingIsSourceBound :
+    ReportCompilerBoundaryRules.logicalPublicationBindingChecked = true := by
+  simp [ReportCompilerBoundaryRules.logicalPublicationBindingChecked]
 
 theorem publicationReleaseInvalidationIsSourceBound :
     ReportCompilerBoundaryRules.publicationReleaseInvalidatesCapability = true := by
@@ -355,6 +371,7 @@ theorem productionBoundariesAreSourceBound :
       ReportCompilerBoundaryRules.livePublicationCapability = true ∧
       ReportCompilerBoundaryRules.exclusivePublicationCapability = true ∧
       ReportCompilerBoundaryRules.ownedPublicationDirectory = true ∧
+      ReportCompilerBoundaryRules.logicalPublicationBindingChecked = true ∧
       ReportCompilerBoundaryRules.publicationReleaseInvalidatesCapability = true ∧
       ReportCompilerBoundaryRules.capabilityIssuerChecked = true ∧
       ReportCompilerBoundaryRules.readerDirectoryIdentityChecked = true ∧
@@ -376,6 +393,7 @@ theorem productionBoundariesAreSourceBound :
     ReportCompilerBoundaryRules.livePublicationCapability,
     ReportCompilerBoundaryRules.exclusivePublicationCapability,
     ReportCompilerBoundaryRules.ownedPublicationDirectory,
+    ReportCompilerBoundaryRules.logicalPublicationBindingChecked,
     ReportCompilerBoundaryRules.publicationReleaseInvalidatesCapability,
     ReportCompilerBoundaryRules.capabilityIssuerChecked,
     ReportCompilerBoundaryRules.readerDirectoryIdentityChecked,

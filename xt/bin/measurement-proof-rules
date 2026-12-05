@@ -305,6 +305,12 @@ $unchecked_publication_lock = ProofRules::replace_in_perl_subroutine(
     '$state->{active} = 1;'
 );
 write_report_compiler_rules( 'UncheckedPublicationCapability', publication => $unchecked_publication_lock );
+my $unchecked_logical_publication_binding =
+  ProofRules::replace_in_perl_subroutine( $publication_source, '_authorize',
+    'unless defined $destination && $destination eq $entry->{path};',
+    'unless 1;' );
+write_report_compiler_rules( 'UncheckedLogicalPublicationBinding',
+    publication => $unchecked_logical_publication_binding );
 my $unchecked_reader_identity = ProofRules::replace_in_perl_subroutine(
     $cli_source,
     '_read_report',

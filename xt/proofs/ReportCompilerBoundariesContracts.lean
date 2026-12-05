@@ -23,6 +23,7 @@ example :
       ReportCompilerBoundaryRules.livePublicationCapability = true ∧
       ReportCompilerBoundaryRules.exclusivePublicationCapability = true ∧
       ReportCompilerBoundaryRules.ownedPublicationDirectory = true ∧
+      ReportCompilerBoundaryRules.logicalPublicationBindingChecked = true ∧
       ReportCompilerBoundaryRules.publicationReleaseInvalidatesCapability = true ∧
       ReportCompilerBoundaryRules.capabilityIssuerChecked = true ∧
       ReportCompilerBoundaryRules.readerDirectoryIdentityChecked = true ∧
@@ -45,6 +46,7 @@ example :
 #print axioms ReportCompilerBoundaries.successfulPublicationIff
 #print axioms ReportCompilerBoundaries.unavailableLockPreservesGeneration
 #print axioms ReportCompilerBoundaries.unauthorizedLockCannotPublish
+#print axioms ReportCompilerBoundaries.logicalBindingMismatchCannotPublish
 #print axioms ReportCompilerBoundaries.completedPublicationIsOneGeneration
 #print axioms ReportCompilerBoundaries.postCommitCleanupPreservesCommittedGeneration
 #print axioms ReportCompilerBoundaries.recoveredPrimaryFailureIsUnchanged
@@ -64,6 +66,7 @@ example :
 #print axioms ReportCompilerBoundaries.livePublicationCapabilityIsSourceBound
 #print axioms ReportCompilerBoundaries.exclusivePublicationCapabilityIsSourceBound
 #print axioms ReportCompilerBoundaries.ownedPublicationDirectoryIsSourceBound
+#print axioms ReportCompilerBoundaries.logicalPublicationBindingIsSourceBound
 #print axioms ReportCompilerBoundaries.publicationReleaseInvalidationIsSourceBound
 #print axioms ReportCompilerBoundaries.capabilityIssuerIsSourceBound
 #print axioms ReportCompilerBoundaries.readerDirectoryIdentityIsSourceBound
