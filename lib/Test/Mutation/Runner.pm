@@ -410,8 +410,6 @@ sub _retire_baseline_references ($run) {
     push @roots, map { $_->{root} } grep { defined $_->{root} } values %$controls;
     push @roots, delete $run->{pristine};
     _discard( _defined_once(@roots) );
-    $run->{free}     = {};
-    $run->{controls} = {};
     return;
 }
 
