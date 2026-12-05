@@ -228,4 +228,23 @@ subtest 'a silent supervisor cannot keep startup pending' => sub {
     ok !-e $ran, 'the timed-out supervisor started no command';
 };
 
+subtest 'published READY leaves the session startable until its custodian decides' => sub {
+    my $driver         = $$;
+    my $message_before = Test::Mutation::Pool::Posix->can('_message_before');
+    my ( $process, $result );
+    no warnings 'redefine';
+    local *Test::Mutation::Pool::Posix::_message_before = sub (@args) {    ## no critic (Variables::ProtectPrivateVars)
+        return if $$ != $driver && getppid() != $driver;
+        return $message_before->(@args);
+    };
+
+    my $error = dies {
+        $process = Test::Mutation::Pool::Posix::start( sub { POSIX::_exit(0) }, [] );
+        $result  = Test::Mutation::Pool::Posix::finish($process);
+    };
+
+    is $error, undef, 'the session cannot expire the custodian-owned START handoff';
+    is $result, { status => 0, requested => 0 }, 'the command completes after the published readiness';
+};
+
 done_testing;
