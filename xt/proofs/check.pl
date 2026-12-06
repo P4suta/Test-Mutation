@@ -142,10 +142,18 @@ sub declarations ($path) {
 }
 
 my @counterexample_failures;
+my %compilations;
 
 sub rejects_at ( $variant, $module, $rules, $declaration, $obligations, $allowed = $obligations ) {
-    $rules->($variant);
-    my ( $status, $diagnostic ) = run_lean($module);
+    open my $input, '<:raw', "$inputs/$variant.lean" or die "open $variant: $!";
+    my $source = do { local $/ = undef; readline $input };
+    close $input or die "close $variant: $!";
+    die "empty rule input for $variant" unless defined $source && length $source;
+    if ( !exists $compilations{$module}{$source} ) {
+        $rules->($variant);
+        $compilations{$module}{$source} = [ run_lean($module) ];
+    }
+    my ( $status, $diagnostic ) = $compilations{$module}{$source}->@*;
     my @lines = $diagnostic =~ /^\Q$module\E\.lean:(\d+):\d+: error\b/gm;
     my %found = map { ( $declaration->{$_} || q{} ) => 1 } @lines;
     if ( !ProofCounterexampleGate::valid_rejection( $status, [ keys %found ], $obligations, $allowed ) ) {
