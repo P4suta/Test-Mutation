@@ -170,6 +170,50 @@ mkdir "$work/records" or die "create records: $!";
     undef $replacement;
     ok !-e $hint, 'a replacement owner is not blocked by a ghost reference from failed fallback cleanup';
 }
+subtest 'released marker leases cannot remove a marker acquired by another handle' => sub {
+    my $class = 'Test::Mutation::Witness::MarkerLease';
+    my $path  = "$work/records/reused-handle";
+    my %counts;
+    my $acquire = sub {
+        write_file( $path, 'identity' );
+        return $class->new( path => $path, owners => \%counts );
+    };
+    like dies { $class->new( path => $path, owners => \%counts, handle => 42 ) }, qr/takes no argument handle/,
+      'a misspelled lease option cannot register an owner';
+    my $first = $acquire->();
+    my $last  = $acquire->();
+    for my $method (qw(release DESTROY)) {
+        isa_ok dies { $first->$method('extra') }, ['Error::TypeTiny'], "$method rejects extra arguments";
+    }
+    $first->release;
+    $first->release;
+    is $counts{$path}, 1, 'repeated release leaves the other lease registered';
+    ok -f $path, 'the other lease still has its marker';
+
+    unlink $path or die "remove $path: $!";
+    is dies { $last->release }, undef, 'a marker already removed from disk completes the last release';
+    is \%counts, {}, 'the last release removes the shared count';
+    my $retired = $acquire->();
+    $last->release;
+    ok -f $path, 'a completed last release leaves a newly acquired marker intact';
+
+    delete $counts{$path};
+    $retired->release;
+    my $abandoned = $acquire->();
+    $retired->release;
+    ok -f $path, 'a lease retired without a registry entry cannot unlink a later marker';
+    {
+        local $failed_observation_unlink = 1;
+        $abandoned->DESTROY;
+        is \%counts, {}, 'best-effort cleanup releases the registration after an unlink failure';
+    }
+    my $replacement = $acquire->();
+    $abandoned->release;
+    ok -f $path, 'cleanup after a failed destructor cannot remove the replacement marker';
+    $replacement->release;
+    ok !-e $path, 'the current lease can remove its own marker';
+};
+
 my $child = write_file( "$work/reserve.pl", <<'PERL' );
 use strict;
 use warnings;
