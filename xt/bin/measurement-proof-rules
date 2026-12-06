@@ -181,7 +181,11 @@ for my $case (
     [ ReservedPid => 'Types', 'IntRange [ 2,', 'IntRange [ 1,' ],
     [
         ForeignGroup => 'Pool/Posix',
-        'return 0 unless $group == $pid;', 'return 0 unless $group != $pid;'
+        'getpgrp($pid) == $pid', 'getpgrp($pid) != $pid'
+    ],
+    [
+        DroppedPortableGroupCleanup => 'Pool/Posix',
+        q{$member || $signal eq 'KILL'}, q{$member || 0}
     ],
     [ ForeignSession => 'Pool/Posix', '$session == $$', '$session != $$' ],
     [

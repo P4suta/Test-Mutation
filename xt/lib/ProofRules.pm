@@ -832,9 +832,9 @@ sub supervisor_guards ($posix) {
     my ($session_check) =
       $serve =~ /\A\{my\$session=POSIX::setsid\(\);return_reply\([^;]*\)unlessdefined\$session&&\$session(==|!=)\$\$;/;
     die 'unknown dedicated session' unless defined $session_check;
-    my ($group_check) =
+    my ( $group_check, $cleanup_check ) =
       $portable =~
-      /\A\{my\$pid=PosixChildPid->assert_return\(\$child\);my\$group=getpgrp\(\$pid\);return0unless\$group(==|!=)\$pid;returnkill\$signal,-\$pid;\}\z/;
+      /\A\{my\$pid=PosixChildPid->assert_return\(\$child\);my\$member=getpgrp\(\$pid\)(==|!=)\$pid;return0unless\$member\|\|(\$signaleq'KILL'|0);my\$sent=kill\$signal,-\$pid;return\$member\?\$sent:0;\}\z/;
     die 'unknown supervisor group target' unless defined $group_check;
 
     die 'unknown custodian partition'
@@ -910,7 +910,7 @@ sub supervisor_guards ($posix) {
         '_command_finished($lifecycle,$outcome)',
         q@_publish_terminal($channel,$lifecycle,'cleanup-unavailable',$outcome)@
       );
-    return ( $session_check, $group_check );
+    return ( $session_check, $group_check, $cleanup_check );
 }
 
 sub session_protocol_rules ($posix) {
@@ -1050,6 +1050,8 @@ sub check_command_runtime ( $posix, $drive, $drive_ready, $terminate, $force, $w
         q@kill'KILL',$pidunless$requested;@,
         '_wait($pid,0)'
       )
+      && body( $posix, '_wake_observation' ) eq
+      q@{my$noticed=_receive($wake,64);return{terminal=>0,requested=>0}if$linux||!defined$noticed||!length$noticed;_signal_portable($pid,'KILL');my($waited,$status)=_wait($pid,POSIX::WNOHANG());return{terminal=>$waited?1:0,waited=>$waited,status=>$status,requested=>0};}@
       && body( $posix, '_observed' ) eq
       q@{returnunlessTest::Mutation::Pool::Linux::exited($pid);_signal_command($pid,'KILL');return_wait($pid,0);}@
       && $wait eq
@@ -1335,7 +1337,8 @@ sub process_rules ( $types, $posix, $signals, $linux ) {
           unless compact($source) =~ /useTest::Mutation::Typesqw\(PosixChildPid\);/;
     }
 
-    my ( $session_check, $group_check ) = supervisor_guards($posix);
+    my ( $session_check, $group_check, $cleanup_check ) = supervisor_guards($posix);
+    my $cleanup          = $cleanup_check eq '0' ? 'False' : 'force = true';
     my %session_protocol = session_protocol_rules($posix);
     my ( $readiness_retry, $bounded_observation ) = check_command_custody($posix);
     controller_targets($posix);
@@ -1353,7 +1356,7 @@ sub process_rules ( $types, $posix, $signals, $linux ) {
         "def dedicatedSession (pid session limit : Int) : Prop := $minimum ≤ pid ∧ pid ≤ limit ∧ session $equality{$session_check} pid",
         "instance (pid session limit : Int) : Decidable (dedicatedSession pid session limit) := "
           . "inferInstanceAs (Decidable ($minimum ≤ pid ∧ pid ≤ limit ∧ session $equality{$session_check} pid))",
-        "def portableGroup (pid group limit : Int) : Option Int := if $minimum ≤ pid ∧ pid ≤ limit ∧ group $equality{$group_check} pid then some (groupTarget pid) else none",
+        "def portableGroup (pid group limit : Int) (force : Bool) : Option Int := if $minimum ≤ pid ∧ pid ≤ limit ∧ (group $equality{$group_check} pid ∨ $cleanup) then some (groupTarget pid) else none",
         "def directCommand (pending : Option Int) (limit : Int) : Option Int := pending.bind fun pid => if $minimum ≤ pid ∧ pid ≤ limit then some pid else none",
         'def readinessRetrySafe : Bool := ' .         ( $readiness_retry     ? 'true' : 'false' ),
         'def lostWakeObservationBounded : Bool := ' . ( $bounded_observation ? 'true' : 'false' ),

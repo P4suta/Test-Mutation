@@ -61,8 +61,10 @@ Counterexamples that repeat a stable request or fail to clear the latch must fai
 
 The driver sends termination requests over a private socket.
 The supervisor calls `setsid` before starting the command.
-On the portable POSIX path, the supervisor signals its group only when its PID matches both its new session ID and its current process group ID.
-Before signaling its command directly, the supervisor checks that the child remains unreaped.
+Before releasing the command, the supervisor verifies that the command leads its own process group inside the new session.
+On the portable POSIX path, the supervisor sends `SIGTERM` to the group while the command still belongs to it.
+Forced cleanup sends `SIGKILL` to the original group before reaping the command, even when macOS can no longer look up the exited leader.
+If group delivery cannot confirm a signal to the command, forced cleanup also signals the unreaped command directly.
 The proofs distinguish a running supervisor from a controller, a collected supervisor, and a process observed through a workspace lease.
 A reported PID gives the last three states no signal target.
 

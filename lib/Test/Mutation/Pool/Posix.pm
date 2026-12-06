@@ -776,10 +776,11 @@ sub _force ( $child, $linux ) {
 }
 
 sub _signal_portable ( $child, $signal ) {
-    my $pid   = PosixChildPid->assert_return($child);
-    my $group = getpgrp($pid);
-    return 0 unless $group == $pid;
-    return kill $signal, -$pid;
+    my $pid    = PosixChildPid->assert_return($child);
+    my $member = getpgrp($pid) == $pid;
+    return 0 unless $member || $signal eq 'KILL';
+    my $sent = kill $signal, -$pid;
+    return $member ? $sent : 0;
 }
 
 sub _signal_command ( $child, $signal ) {

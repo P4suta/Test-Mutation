@@ -212,6 +212,7 @@ inductive ProcessState where
 
 inductive SignalRequest where
   | group
+  | cleanupGroup
   | command
 
 def signalTarget (state : ProcessState) (request : SignalRequest) (limit : Int) : Option Int :=
@@ -223,7 +224,8 @@ def signalTarget (state : ProcessState) (request : SignalRequest) (limit : Int) 
   | .leaseObserver listed => leaseTarget listed
   | .commandSupervisor pid group unreaped =>
     match request with
-    | .group => portableGroup pid group limit
+    | .group => portableGroup pid group limit false
+    | .cleanupGroup => if unreaped = some pid then portableGroup pid group limit true else none
     | .command => directCommand unreaped limit
 
 theorem passiveProcessTargets (pid limit : Int) (request : SignalRequest) :
@@ -269,6 +271,13 @@ theorem unreapedCommandTarget (pid group limit target : Int) (pending : Option I
       · rintro ⟨same, valid⟩
         cases same
         exact False.elim (invalid valid)
+
+theorem portableGroupCleanupBeforeReap (pid group limit target : Int) (pending : Option Int) :
+    signalTarget (.commandSupervisor pid group pending) .cleanupGroup limit = some target ↔
+      pending = some pid ∧ child pid limit ∧ target = -pid := by
+  by_cases reserved : pending = some pid
+  · simp [signalTarget, reserved, portableGroup, groupTarget, child, and_assoc, eq_comm]
+  · simp [signalTarget, reserved]
 
 theorem reservedCommandGroup (pid limit reported target : Int) (ok term : Bool) :
     linuxGroup pid limit reported ok term = some target ↔

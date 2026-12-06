@@ -92,6 +92,11 @@ example (pid group limit target : Int) (pending : Option Int) :
   ownedGroupTarget pid group limit target pending
 
 example (pid group limit target : Int) (pending : Option Int) :
+    signalTarget (.commandSupervisor pid group pending) .cleanupGroup limit = some target ↔
+      pending = some pid ∧ child pid limit ∧ target = -pid :=
+  portableGroupCleanupBeforeReap pid group limit target pending
+
+example (pid group limit target : Int) (pending : Option Int) :
     signalTarget (.commandSupervisor pid group pending) .command limit = some target ↔
       pending = some target ∧ child target limit :=
   unreapedCommandTarget pid group limit target pending
@@ -134,6 +139,7 @@ example (error noChild : Int) (nonzero : noChild ≠ 0) (listing : List Int) :
 #print axioms Measurement.exactCustodianTarget
 #print axioms Measurement.dedicatedSessionIdentity
 #print axioms Measurement.ownedGroupTarget
+#print axioms Measurement.portableGroupCleanupBeforeReap
 #print axioms Measurement.unreapedCommandTarget
 #print axioms Measurement.reservedCommandGroup
 #print axioms Measurement.liveCommandFallback

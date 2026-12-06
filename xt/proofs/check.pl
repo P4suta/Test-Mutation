@@ -89,7 +89,7 @@ sub verify_axioms ( $module, $namespace, @obligations ) {
 rules('Rules');
 checked('Measurement');
 verify_axioms( 'Contracts', 'Measurement',
-    qw(shardPosition sameVerdicts preparedBound twoConfirmations specificProcessTargets falseReadinessRetriesObservation lostWakeRetriesObservationWithinBound readySessionWaitsForCustodianStart queuedStartRemainsObservableAtDeadline sessionEofPublishesTypedFailure closedStopRelaysQueuedReply sessionFailurePrecedesCustodianExit lostSessionReapCannotExitCleanly failedSessionReplyCannotExitCleanly failedStartPublishesTypedFailure passiveProcessTargets exactCustodianTarget dedicatedSessionIdentity ownedGroupTarget unreapedCommandTarget reservedCommandGroup liveCommandFallback confirmedAdoptedChild exhaustedChildWait compactCoverageMembership coverageMergeCommutative coverageMergeAssociative coverageMergeIdempotent compactedRunCountBound)
+    qw(shardPosition sameVerdicts preparedBound twoConfirmations specificProcessTargets falseReadinessRetriesObservation lostWakeRetriesObservationWithinBound readySessionWaitsForCustodianStart queuedStartRemainsObservableAtDeadline sessionEofPublishesTypedFailure closedStopRelaysQueuedReply sessionFailurePrecedesCustodianExit lostSessionReapCannotExitCleanly failedSessionReplyCannotExitCleanly failedStartPublishesTypedFailure passiveProcessTargets exactCustodianTarget dedicatedSessionIdentity ownedGroupTarget portableGroupCleanupBeforeReap unreapedCommandTarget reservedCommandGroup liveCommandFallback confirmedAdoptedChild exhaustedChildWait compactCoverageMembership coverageMergeCommutative coverageMergeAssociative coverageMergeIdempotent compactedRunCountBound)
 );
 capture_rules('BoundedProcessCaptureRules');
 checked('BoundedProcessCapture');
@@ -183,6 +183,7 @@ for my $case (
     [ DroppedStartFailureReply              => 'failedStartPublishesTypedFailure' ],
     [ ForeignSession                        => 'dedicatedSessionIdentity' ],
     [ ForeignGroup                          => 'ownedGroupTarget' ],
+    [ DroppedPortableGroupCleanup           => 'portableGroupCleanupBeforeReap' ],
     [ DifferentChild                        => 'reservedCommandGroup' ],
     [ FailedChildWait                       => 'confirmedAdoptedChild' ],
     [ FailedDrain                           => 'exhaustedChildWait' ],

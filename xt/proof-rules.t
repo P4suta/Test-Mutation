@@ -247,8 +247,9 @@ subtest 'the source check follows the supervisor and its direct child' => sub {
     $changed{Types} =~ s/IntRange \[ 2,/IntRange [ 1,/ or die 'missing child identifier range';
     like ProofRules::lean( \%changed ), qr/1 ≤ pid ∧ pid ≤ limit/, 'a wider identifier range reaches Lean';
     for my $case (
-        [ 'return 0 unless $group == $pid;', 'return 0 unless $group != $pid;', qr/group ≠ pid/ ],
-        [ '$session == $$',                  '$session != $$',                  qr/session ≠ pid/ ],
+        [ 'getpgrp($pid) == $pid',         'getpgrp($pid) != $pid', qr/group ≠ pid/ ],
+        [ q{$member || $signal eq 'KILL'}, q{$member || 0},         qr/group = pid ∨ False/ ],
+        [ '$session == $$',                '$session != $$',        qr/session ≠ pid/ ],
       )
     {
         my ( $from, $to, $model ) = @$case;
@@ -258,6 +259,7 @@ subtest 'the source check follows the supervisor and its direct child' => sub {
     }
     for my $case (
         [ '_signal_portable',         q{kill $signal, -$pid},                   q{kill $signal, $pid} ],
+        [ '_wake_observation',        q{_signal_portable( $pid, 'KILL' );},     q{} ],
         [ '_custodian',               q{PosixChildPid->assert_return($child)},  q{PosixChildPid->assert_return($$)} ],
         [ '_stop_session_supervisor', q{if $waited;},                           q{if $waited < 0;} ],
         [ '_guard_terminal_release',  q{$events->can_read(0.01)},               q{$events->can_read()} ],
