@@ -168,6 +168,7 @@ subtest 'a damaged build setting preserves independently recorded baseline obser
     my $tests = { 't/sum.t' => { inputs => 'measured', includes => [], duration => 1, files => {}, breakable => {} } };
     Test::Mutation::Store::save( $path, {}, undef, {}, { build => $build, tests => $tests } );
     is Test::Mutation::Store::originals($path), { build => $build, tests => $tests }, 'valid build arguments survive';
+    my $valid      = begin_verification( $path, [] );
     my $connection = Test::Mutation::Store::database($path);
     for my $case (
         [ 'broken JSON'   => '{' ],
@@ -182,6 +183,14 @@ subtest 'a damaged build setting preserves independently recorded baseline obser
         my $error = dies { $saved = Test::Mutation::Store::originals($path) };
         is [ $error, $saved ], [ undef, { build => [], tests => $tests } ], "the baseline survives $fault";
     }
+    $connection->do(q{DELETE FROM setting WHERE id = 'build'});
+    my $absent = begin_verification( $path, [] );
+    isnt $absent->{generation}, $valid->{generation}, 'removing only the build changes the cache generation';
+    $connection->do(q{INSERT INTO setting (id, data) VALUES ('build', '0')});
+    ok !Test::Mutation::Store::finish_verification( $path, $absent, 0 ),
+      'a mismatch from before the damaged build record cannot invalidate the cache';
+    is Test::Mutation::Store::originals($path), { build => [], tests => $tests },
+      'a stale mismatch leaves the independently measured baseline intact';
 };
 
 subtest 'invalidating one source takes bounded work as unrelated verdicts grow' => sub {
