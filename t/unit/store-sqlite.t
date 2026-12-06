@@ -1,6 +1,8 @@
 use v5.36;
 use Test2::V0;
 use DBI;
+use DBD::SQLite::Constants qw(SQLITE_DENY);
+
 use Cwd        ();
 use Errno      qw(EACCES EBUSY EPERM);
 use File::Temp ();
@@ -137,6 +139,32 @@ subtest 'an unsupported SQLite schema remains an actionable error' => sub {
     like dies { Test::Mutation::Store::save( $path, { later => $record } ) }, qr/unsupported database schema 314/,
       'the writer preserves an unsupported schema';
     is $connection->selectrow_array('PRAGMA user_version'), 314, 'the original schema version survives';
+};
+
+subtest 'a denied schema probe preserves the SQLite error for each access mode' => sub {
+    my $path = "$directory/denied/measurement.sqlite";
+    Test::Mutation::Store::save( $path, { present => $record } );
+    my $connect = \&DBI::connect;
+    no warnings 'redefine';
+    local *DBI::connect = sub (@args) {
+        my $connection = $connect->(@args);
+        $connection->sqlite_set_authorizer( sub { return SQLITE_DENY } );
+        return $connection;
+    };
+    for my $case (
+        [ 'file-unreadable', sub { Test::Mutation::Store::read_database($path) } ],
+        [ 'file-unwritable', sub { Test::Mutation::Store::database($path) } ],
+      )
+    {
+        my ( $id, $open ) = @$case;
+        is dies { $open->() }, object {
+            call id      => $id;
+            call message => match qr/\Q$path\E.*not authorized/i;
+        }, "$id keeps the denied schema query and database path";
+    }
+    local *DBI::db::selectrow_array = sub { die "schema probe stopped\n" };
+    is dies { Test::Mutation::Store::read_database($path) }, "schema probe stopped\n",
+      'a callback failure before SQLite assigns an error code keeps its original exception';
 };
 
 subtest 'an unreadable SQLite database reports the access failure' => sub {
