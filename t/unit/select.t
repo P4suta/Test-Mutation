@@ -257,6 +257,30 @@ subtest 'the selection carries matching files, mutants and the bytes that produc
     is $phases[-1], 'release', 'the failed copy releases its workspace';
 };
 
+subtest 'an interruption after parsing stops the file before mutant generation' => sub {
+    require Test::Mutation::Syntax::PPI;
+    require Test::Mutation::Mutant::Generator;
+    my $config   = Test::Mutation::Settings::of_call( { root => $root, source => ['lib/A.pm'], cache => 0 } );
+    my $parse    = Test::Mutation::Syntax::PPI->can('analyze');
+    my $generate = Test::Mutation::Mutant::Generator->can('generate');
+    my @stages;
+    no warnings 'redefine';
+    local *Test::Mutation::Syntax::PPI::analyze = sub ($source) {
+        my $analysis = $parse->($source);
+        push @stages, 'parsed';
+        $SIG{INT}->('INT');
+        return $analysis;
+    };
+    local *Test::Mutation::Mutant::Generator::generate = sub (@arguments) {
+        push @stages, 'generated';
+        return $generate->(@arguments);
+    };
+    isa_ok dies {
+        Test::Mutation::Signals::watch( sub { Test::Mutation::Select::resolve( config => $config ) } )
+    }, ['Test::Mutation::Interrupted'], 'selection reports the pending interruption';
+    is \@stages, ['parsed'], 'generation has not started when selection stops';
+};
+
 subtest 'the analysis identifies both parsers when only one version is loaded' => sub {
     require PPI;
     require PPIx::Regexp;
