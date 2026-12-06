@@ -11,7 +11,7 @@ our (
     $close_at,          $close_calls,           $deny_rollback_source, $deny_source,
     $deny_target,       $deny_installed_remove, $lock_released,        $rename_denials,
     $short_stage_write, $unlink_at,             $unlink_calls,         $receipt_close_failure,
-    $receipt_write,
+    $receipt_write,     $receipt_read_error,
 );
 ## use critic
 
@@ -62,15 +62,24 @@ BEGIN {    ## no critic (Subroutines::ProhibitExcessComplexity)
         return CORE::syswrite( $arguments[0], $arguments[1], $arguments[2] ) if @arguments == 3;
         return CORE::syswrite( $arguments[0], $arguments[1], $arguments[2], $arguments[3] );
     };
+    *CORE::GLOBAL::sysread = sub : prototype(*\$$;$) ( $file, $buffer, $length, @offset ) {
+        if ( $receipt_read_error && caller eq 'Test::Mutation::Report::Publication' ) {
+            $! = $receipt_read_error;    ## no critic (Variables::RequireLocalizedPunctuationVars)
+            return;
+        }
+        return @offset
+          ? CORE::sysread( $file, $$buffer, $length, $offset[0] )
+          : CORE::sysread( $file, $$buffer, $length );
+    };
     *CORE::GLOBAL::unlink = sub : prototype(@) (@paths) {
         if ( @paths == 1 && defined $deny_installed_remove && same_path( $paths[0], $deny_installed_remove ) ) {
-            $! = Errno::EACCES();    ## no critic (Variables::RequireLocalizedPunctuationVars)
+            $! = Errno::EACCES();        ## no critic (Variables::RequireLocalizedPunctuationVars)
             return 0;
         }
         my $caller = ( caller 1 )[3] || 'main';
         my $backup = @paths == 1 && path_spelling( $paths[0] ) =~ m{/[.]mutation-backup-};
         if ( defined $unlink_at && $backup && $caller =~ /::Publication::/ && ++$unlink_calls == $unlink_at ) {
-            $! = Errno::EACCES();    ## no critic (Variables::RequireLocalizedPunctuationVars)
+            $! = Errno::EACCES();        ## no critic (Variables::RequireLocalizedPunctuationVars)
             return 0;
         }
         return CORE::unlink(@paths);
@@ -581,6 +590,23 @@ subtest 'a failed receipt read close or incomplete write preserves the preceding
             call primary => object { call id => 'file-unwritable'; call message => match qr/[.]test-mutation-outputs/ };
         }, 'the caller receives an error unless every receipt byte was written';
         is stable(), $before, 'an incomplete receipt cannot commit either report';
+    }
+};
+
+subtest 'receipt reads and direct writes report incomplete I/O' => sub {
+    seed();
+    {
+        local $receipt_read_error = Errno::EIO();
+        my $outputs;
+        is warnings { $outputs = Test::Mutation::Report::Publication::outputs( $directory, 'reports' ) }, [],
+          'an unreadable receipt is discarded before its bytes are parsed';
+        is $outputs, {}, 'a failed read identifies no published outputs';
+    }
+    for my $written ( undef, 1 ) {
+        local $receipt_write = sub { $! = Errno::EIO(); return $written };    ## no critic (Variables::RequireLocalizedPunctuationVars)
+        is dies { Test::Mutation::Report::Publication::record( $root, $directory, {} ) },
+          object { call id => 'file-unwritable'; call message => match qr/[.]test-mutation-outputs/ },
+          'the direct writer reports a failed or short receipt write';
     }
 };
 
