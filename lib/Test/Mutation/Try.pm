@@ -1,7 +1,7 @@
 package Test::Mutation::Try;
 use v5.36;
 use Scalar::Util    ();
-use Types::Standard qw(CodeRef Defined Dict Enum);
+use Types::Standard qw(CodeRef Defined Dict Enum Optional);
 use Type::Params    qw(signature_for);
 use Test::Mutation::Signals;
 
@@ -24,6 +24,17 @@ sub _outcome ( $code, $catches ) {
 
 sub attempt ( $code, $catches ) {
     return _outcome( $code, $catches );
+}
+
+signature_for attempt_effect => (
+    positional => [ CodeRef, Enum [qw(failure interruption)], { default => 'failure' } ],
+    returns    => Dict [ error => Optional [Defined] ],
+);
+
+sub attempt_effect ( $code, $catches ) {
+    my $outcome = _outcome( sub { $code->(); return }, $catches );
+    delete $outcome->{value};
+    return $outcome;
 }
 
 signature_for with_cleanup => ( positional => [ CodeRef, CodeRef ], returns => Defined );
@@ -68,6 +79,12 @@ Runs the code and returns a hash with its C<value>, or with the C<error> that en
 The code returns a defined value.
 The second argument names what the call catches, and C<failure> is its default.
 An interruption dies on through such a call, and the word C<interruption> returns it as the error too.
+
+=head2 attempt_effect
+
+Runs the callback in void context and returns an empty hash reference on success.
+On failure, the C<error> field holds the original exception.
+The second argument controls interruptions as in C<attempt>.
 
 =head2 with_cleanup
 

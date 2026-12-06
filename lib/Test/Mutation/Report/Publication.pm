@@ -169,18 +169,18 @@ sub _authorize ( $lock, $entries ) {
         Test::Mutation::Error::raise( 'report-lock-mismatch', path => $entry->{name} )
           unless defined $destination && $destination eq $entry->{path};
     }
-    return 1;
+    return;
 }
 
 sub _rename ( $source, $target, $name ) {
     rename $source, $target or Test::Mutation::Error::raise( 'file-unrenamable', path => $name, reason => "$!" );
-    return 1;
+    return;
 }
 
 sub _remove_installed ($entry) {
     unlink $entry->{path}
       or Test::Mutation::Error::raise( 'file-unremovable', path => $entry->{name}, reason => "$!" );
-    return 1;
+    return;
 }
 
 sub _rollback ( $entries, $backups ) {
@@ -189,20 +189,20 @@ sub _rollback ( $entries, $backups ) {
     for my $entry ( reverse @$entries ) {
         next unless $entry->{installed};
         my $attempt =
-          Test::Mutation::Try::attempt( sub { return _rename( $entry->{path}, $entry->{stage}, $entry->{name} ) } );
+          Test::Mutation::Try::attempt_effect( sub { _rename( $entry->{path}, $entry->{stage}, $entry->{name} ) } );
         $blocked{ $entry->{path} } = $entry if exists $attempt->{error};
     }
     for my $backup ( reverse @$backups ) {
         next unless $backup->{moved};
         my $blocked = delete $blocked{ $backup->{target} };
-        Test::Mutation::Try::attempt( sub { return _remove_installed($blocked) } ) if $blocked;
+        Test::Mutation::Try::attempt_effect( sub { _remove_installed($blocked) } ) if $blocked;
         my $attempt =
-          Test::Mutation::Try::attempt( sub { return _rename( $backup->{path}, $backup->{target}, $backup->{name} ) } );
+          Test::Mutation::Try::attempt_effect( sub { _rename( $backup->{path}, $backup->{target}, $backup->{name} ) } );
         push @errors, $attempt->{error} if exists $attempt->{error};
     }
     for my $entry ( reverse @$entries ) {
         next unless delete $blocked{ $entry->{path} };
-        my $attempt = Test::Mutation::Try::attempt( sub { return _remove_installed($entry) } );
+        my $attempt = Test::Mutation::Try::attempt_effect( sub { _remove_installed($entry) } );
         push @errors, $attempt->{error} if exists $attempt->{error};
     }
     die $errors[0] if @errors;    ## no critic (ErrorHandling::RequireCarping)
@@ -229,7 +229,7 @@ sub _prepare ( $entries, $backups ) {
           or Test::Mutation::Error::raise( 'file-unremovable', path => $backup->{path}, reason => "$!" );
         $backup->{file}->unlink_on_destroy(0);
     }
-    return 1;
+    return;
 }
 
 signature_for publish => ( positional => [ $CAPABILITY, ArrayRef [$STAGED] ], returns => $PUBLICATION );
@@ -247,10 +247,11 @@ sub publish ( $lock, $outputs ) {
           };
     }
     my @backups;
-    my $prepared = Test::Mutation::Try::attempt(
+    my $prepared = Test::Mutation::Try::attempt_effect(
         sub {
             _authorize( $lock, \@entries );
-            return _prepare( \@entries, \@backups );
+            _prepare( \@entries, \@backups );
+            return;
         },
         'interruption'
     );
@@ -258,7 +259,7 @@ sub publish ( $lock, $outputs ) {
         return { outcome => 'Unchanged', primary => $prepared->{error} };
     }
 
-    my $attempt = Test::Mutation::Try::attempt(
+    my $attempt = Test::Mutation::Try::attempt_effect(
         sub {
             for my $backup (@backups) {
                 _rename( $backup->{target}, $backup->{path}, $backup->{name} );
@@ -268,18 +269,12 @@ sub publish ( $lock, $outputs ) {
                 _rename( $entry->{stage}, $entry->{path}, $entry->{name} );
                 $entry->{installed} = 1;
             }
-            return 1;
+            return;
         },
         'interruption'
     );
     if ( exists $attempt->{error} ) {
-        my $rollback = Test::Mutation::Try::attempt(
-            sub {
-                _rollback( \@entries, \@backups );
-                return 1;
-            },
-            'interruption'
-        );
+        my $rollback = Test::Mutation::Try::attempt_effect( sub { _rollback( \@entries, \@backups ) }, 'interruption' );
         return {
             outcome  => 'Indeterminate',
             primary  => $attempt->{error},
@@ -288,23 +283,23 @@ sub publish ( $lock, $outputs ) {
           if exists $rollback->{error};
         return { outcome => 'Unchanged', primary => $attempt->{error} };
     }
-    my $cleanup = Test::Mutation::Try::attempt(
+    my $cleanup = Test::Mutation::Try::attempt_effect(
         sub {
             my @errors;
             for my $backup (@backups) {
-                my $removed = Test::Mutation::Try::attempt(
+                my $removed = Test::Mutation::Try::attempt_effect(
                     sub {
                         unlink $backup->{path}
                           or
                           Test::Mutation::Error::raise( 'file-unremovable', path => $backup->{path}, reason => "$!" );
-                        return 1;
+                        return;
                     },
                     'interruption'
                 );
                 push @errors, $removed->{error} if exists $removed->{error};
             }
             die $errors[0] if @errors;    ## no critic (ErrorHandling::RequireCarping)
-            return 1;
+            return;
         },
         'interruption'
     );

@@ -24,6 +24,21 @@ subtest 'attempt gives the value of the code or the error that ended it' => sub 
     }, qr/did not pass type constraint/, 'code without a value breaks the contract of the function';
 };
 
+subtest 'attempt_effect reports only an exception and runs its callback for side effects' => sub {
+    my @contexts;
+    is Test::Mutation::Try::attempt_effect( sub { push @contexts, defined wantarray; return } ), {},
+      'a completed effect needs no return value';
+    is \@contexts, [q{}], 'the effect runs once in void context';
+    my $failure = bless {}, 'Some::Exception';
+    ref_is Test::Mutation::Try::attempt_effect( sub { die $failure } )->{error}, $failure,
+      'the original exception identifies the failed effect';
+    ref_is dies {
+        Test::Mutation::Try::attempt_effect( sub { die $interruption } )
+    }, $interruption, 'an unrequested interruption escapes';
+    ref_is Test::Mutation::Try::attempt_effect( sub { die $interruption }, 'interruption' )->{error}, $interruption,
+      'an effect can request interruption handling';
+};
+
 subtest 'an interruption passes an attempt that asks for no interruption' => sub {
     ref_is dies {
         Test::Mutation::Try::attempt( sub { die $interruption } )

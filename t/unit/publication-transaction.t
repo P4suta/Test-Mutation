@@ -8,8 +8,9 @@ use Test::Mutation::Windows::Path;
 
 ## no critic (Variables::ProhibitPackageVars)
 our (
-    $close_at,      $close_calls,    $deny_rollback_source, $deny_source, $deny_target,
-    $lock_released, $rename_denials, $short_stage_write,    $unlink_at,   $unlink_calls,
+    $close_at,          $close_calls,           $deny_rollback_source, $deny_source,
+    $deny_target,       $deny_installed_remove, $lock_released,        $rename_denials,
+    $short_stage_write, $unlink_at,             $unlink_calls,
 );
 ## use critic
 
@@ -54,6 +55,10 @@ BEGIN {    ## no critic (Subroutines::ProhibitExcessComplexity)
         return CORE::syswrite( $arguments[0], $arguments[1], $arguments[2], $arguments[3] );
     };
     *CORE::GLOBAL::unlink = sub : prototype(@) (@paths) {
+        if ( @paths == 1 && defined $deny_installed_remove && same_path( $paths[0], $deny_installed_remove ) ) {
+            $! = Errno::EACCES();    ## no critic (Variables::RequireLocalizedPunctuationVars)
+            return 0;
+        }
         my $caller = ( caller 1 )[3] || 'main';
         my $backup = @paths == 1 && path_spelling( $paths[0] ) =~ m{/[.]mutation-backup-};
         if ( defined $unlink_at && $backup && $caller =~ /::Publication::/ && ++$unlink_calls == $unlink_at ) {
@@ -452,6 +457,13 @@ subtest 'a recoverable rollback failure retains the original transaction error' 
     local $deny_target          = $paths[1];
     local $deny_rollback_source = $paths[0];
     local $rename_denials       = 0;
+    my $rename = Test::Mutation::Report::Publication->can('_rename');
+    no warnings 'redefine';
+    local *Test::Mutation::Report::Publication::_rename = sub ( $source, $target, $name ) {    ## no critic (Variables::ProtectPrivateVars)
+        Test::Mutation::Error::raise( 'file-unrenamable', path => $name, reason => 'destination still exists' )
+          if path_spelling($source) =~ m{/[.]mutation-backup-} && -e $target;
+        return $rename->( $source, $target, $name );
+    };
     like dies { publish() }, qr/cannot rename reports\/mutation[.]html/,
       'the failed install remains the transaction error';
     is stable(),        $before, 'the preceding generation replaces an installed report that could not move aside';
@@ -480,6 +492,61 @@ subtest 'the publication receipt closes before any stable path changes' => sub {
     like dies { publish() }, qr/cannot close .*?[.]test-mutation-outputs/,
       'the failed receipt close reaches the caller';
     is stable(), $before, 'a failed receipt close preserves the preceding report generation';
+};
+
+subtest 'a backup close failure prevents the first public rename' => sub {
+    my $before = seed();
+    local $close_at    = 4;
+    local $close_calls = 0;
+    my ( undef, $outcome ) = transaction();
+    is $outcome, hash {
+        field outcome => 'Unchanged';
+        field primary => object { call id => 'file-unclosable'; call message => match qr/mutation[.]json/ };
+        end;
+    }, 'the first backup close follows the three staged closes';
+    is stable(), $before, 'the staged generation was never installed';
+};
+
+subtest 'a failed backup restore preserves the only copy of the previous report' => sub {
+    my $before = seed();
+    local $deny_target    = $paths[1];
+    local $rename_denials = 0;
+    my $backup;
+    my $rename = Test::Mutation::Report::Publication->can('_rename');
+    no warnings 'redefine';
+    local *Test::Mutation::Report::Publication::_rename = sub ( $source, $target, $name ) {    ## no critic (Variables::ProtectPrivateVars)
+        if ( path_spelling($source) =~ m{/[.]mutation-backup-} && same_path( $target, $paths[0] ) ) {
+            $backup = $source;
+            Test::Mutation::Error::raise( 'file-unrenamable', path => $name, reason => 'backup restore failed' );
+        }
+        return $rename->( $source, $target, $name );
+    };
+    my ( undef, $outcome ) = transaction();
+    is $outcome, hash {
+        field outcome  => 'Indeterminate';
+        field primary  => object { call message => match qr/cannot rename mutation[.]html/ };
+        field rollback => object { call id => 'file-unrenamable'; call message => match qr/backup restore failed/ };
+        end;
+    }, 'the primary install error and restore error both reach the caller';
+    ok defined $backup && -f $backup, 'the failed restore leaves its backup file' or return;
+    is Test::Mutation::Source::read_bytes($backup), $before->[0], 'the previous JSON bytes remain recoverable';
+};
+
+subtest 'a failed removal during rollback leaves a newly installed report indeterminate' => sub {
+    seed();
+    unlink $paths[0] or die "remove preceding JSON: $!";
+    local $deny_target           = $paths[1];
+    local $deny_rollback_source  = $paths[0];
+    local $deny_installed_remove = $paths[0];
+    local $rename_denials        = 0;
+    my ( undef, $outcome ) = transaction();
+    is $outcome, hash {
+        field outcome  => 'Indeterminate';
+        field primary  => object { call id => 'file-unrenamable'; call message => match qr/mutation[.]html/ };
+        field rollback => object { call id => 'file-unremovable'; call message => match qr/mutation[.]json/ };
+        end;
+    }, 'the failed removal identifies the report that rollback could not recover';
+    ok -f $paths[0], 'the report still exists when its removal fails';
 };
 
 subtest 'a partial staged write preserves the preceding generation' => sub {
