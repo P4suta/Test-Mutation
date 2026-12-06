@@ -1,6 +1,7 @@
 use v5.36;
 use Test2::V0;
 use Errno        ();
+use IO::Select   ();
 use POSIX        ();
 use Scalar::Util ();
 use Socket       ();
@@ -12,6 +13,11 @@ my %kernel;
 
 BEGIN {
     no warnings 'once';
+    *CORE::GLOBAL::syswrite = sub : prototype(*$;$$) ( $handle, $bytes, @range ) {
+        return $kernel{write}->( $handle, $bytes, @range ) if caller eq 'Test::Mutation::Pool::Posix' && $kernel{write};
+        return CORE::syswrite( $handle, $bytes, $range[0], $range[1] ) if @range == 2;
+        return @range ? CORE::syswrite( $handle, $bytes, $range[0] ) : CORE::syswrite( $handle, $bytes );
+    };
     *CORE::GLOBAL::sysread = sub : prototype(*\$$;$) ( $handle, $buffer, $size, @offset ) {
         my $errors = caller eq 'Test::Mutation::Pool::Posix' ? $kernel{read} : undef;
         if ($errors) {
@@ -50,6 +56,57 @@ subtest 'channel reads distinguish interruptions, temporary unavailability, erro
     is $receive->( $reader, 1 ), 'B', 'the next byte remains available after a failed read';
     is $receive->( $reader, 1 ), q{}, 'the peer closing yields an empty message';
     is $kernel{read}, [], 'each final outcome consumed exactly one syscall';
+};
+
+subtest 'the child notifier retries interruptions and preserves the interrupted code errno' => sub {
+    pipe my $wake, my $woken or die "create child notification pipe: $!";
+    my $action = Test::Mutation::Pool::Posix->can('_child_action')->($woken);
+    is $action->safe, 1, 'the child handler runs through safe signal delivery';
+    my $notify = Test::Mutation::Pool::Posix->can('_child_notifier')->($woken);
+    for my $case ( [ [ Errno::EINTR(), 0 ], 1 ], [ [ Errno::EAGAIN() ], 0 ], [ [ Errno::EIO() ], 0 ] ) {
+        my ( $writes, $expected ) = @$case;
+        local $kernel{write} = sub ( $handle, $bytes ) {
+            die 'unexpected child notification write' unless @$writes;
+            my $error = shift @$writes;
+            if ($error) {
+                $! = $error;    ## no critic (Variables::RequireLocalizedPunctuationVars)
+                return;
+            }
+            return CORE::syswrite( $handle, $bytes );
+        };
+        local $! = Errno::ENOENT();
+        $notify->();
+        my $preserved = int $!;
+        is $preserved, Errno::ENOENT(), 'the handler preserves the interrupted operation errno';
+        is $writes,    [],              'the handler stops at the first successful or nonretryable write';
+        my $received = q{};
+        sysread $wake, $received, 2 if IO::Select->new($wake)->can_read(0);
+        is $received, $expected ? q{.} : q{}, 'only a successful notification reaches the wake pipe';
+    }
+};
+
+subtest 'frame writes retry interruptions and send only the unsent suffix' => sub {
+    socketpair my $driver, my $peer, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0 or die "create reply channel: $!";
+    my $send = Test::Mutation::Pool::Posix->can('_send');
+    for my $case (
+        [ [ undef, 2, 2 ], Errno::EINTR(), 1, [qw(ABCD ABCD CD)] ],
+        [ [undef],         Errno::EIO(),   0, ['ABCD'] ],
+        [ [0],             0,              0, ['ABCD'] ],
+      )
+    {
+        my ( $writes, $error, $expected, $messages ) = @$case;
+        my @sent;
+        local $kernel{write} = sub ( $handle, $bytes ) {
+            die 'unexpected reply write' unless @$writes;
+            push @sent, $bytes;
+            my $size = shift @$writes;
+            $! = $error;    ## no critic (Variables::RequireLocalizedPunctuationVars)
+            return $size;
+        };
+        is $send->( $driver, 'ABCD' ), $expected, 'only a complete frame reports success';
+        is \@sent,                     $messages, 'each write uses the outstanding portion of the frame';
+        is $writes,                    [],        'the write loop consumes the required operations exactly once';
+    }
 };
 
 sub live_guard_fixture () {

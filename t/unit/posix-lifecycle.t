@@ -80,6 +80,18 @@ is [ $unowned_terminal->@{qw(kind action)}, $unowned_terminal->{state}{terminal_
   [ 'transition', 'send-terminal', 0 ],
   'a platform without verified custody permits one unavailable-cleanup reply';
 
+is step( $initial, 'partitioned' ),
+  { kind => 'invalid-transition', phase => 'partitioning', event => 'partitioned' },
+  'endpoint partitioning must report whether the supervisor obtained custody';
+for my $event (qw(cleanup-drained cleanup-failed)) {
+    is step( $unowned_cleaning, $event ),
+      { kind => 'invalid-transition', phase => 'cleaning', event => $event },
+      "a supervisor without custody cannot report $event";
+}
+is step( $cleaning->{state}, 'cleanup-unavailable' ),
+  { kind => 'invalid-transition', phase => 'cleaning', event => 'cleanup-unavailable' },
+  'a supervisor with custody must report the outcome of its cleanup';
+
 my @phase = qw(partitioning ready running cleaning terminal closed failed);
 my @event =
   qw(partitioned start command-reaped cleanup-retry cleanup-drained cleanup-failed cleanup-unavailable reply-sent failure);

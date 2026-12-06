@@ -23,6 +23,16 @@ BEGIN {
       if grep { exists $INC{$_} }
       qw(FixtureProcess.pm Test/Mutation/Pool.pm Test/Mutation/Pool/Posix.pm Test/Mutation/Signals.pm Test/Mutation/Workspace/Processes.pm);
     no warnings 'once';
+    *CORE::GLOBAL::pipe = sub : prototype(**) {
+        if ( caller eq 'Test::Mutation::Pool::Posix' && $kernel{pipe_errors} ) {
+            die "unexpected command pipe\n" unless $kernel{pipe_errors}->@*;
+            if ( my $error = shift $kernel{pipe_errors}->@* ) {
+                $OS_ERROR = $error;    ## no critic (Variables::RequireLocalizedPunctuationVars)
+                return;
+            }
+        }
+        return CORE::pipe( $_[0], $_[1] );
+    };
     *CORE::GLOBAL::socketpair = sub : prototype(**$$$) {
         if ( caller eq 'Test::Mutation::Pool::Posix' && $kernel{pair_error} ) {
             $OS_ERROR = $kernel{pair_error};    ## no critic (Variables::RequireLocalizedPunctuationVars)
@@ -34,14 +44,16 @@ BEGIN {
         }
         return $ok;
     };
-    *CORE::GLOBAL::close = sub : prototype(;*) {
-        my $closed = CORE::close( $_[0] );
-        if ( caller eq 'Test::Mutation::Pool::Posix' && $kernel{close_error} && $_[0] == $kernel{pair}[1] ) {
-            $OS_ERROR = $kernel{close_error};    ## no critic (Variables::RequireLocalizedPunctuationVars)
-            return;
-        }
+    *CORE::GLOBAL::close = sub : prototype(;*) (@handles) {
+        my $closed = @handles ? CORE::close( $handles[0] ) : CORE::close();
+        return $kernel{closed}->( $handles[0], $closed )
+          if @handles && caller eq 'Test::Mutation::Pool::Posix' && $kernel{closed};
         return $closed;
     };
+}
+
+BEGIN {
+    no warnings 'once';
     *CORE::GLOBAL::fork = sub {
         die "unexpected fork\n" unless exists $kernel{fork};
         $OS_ERROR = $kernel{fork_error} if exists $kernel{fork_error};    ## no critic (Variables::RequireLocalizedPunctuationVars)
@@ -52,10 +64,17 @@ BEGIN {
         die "unexpected process group lookup\n" unless exists $kernel{group};
         return $kernel{group};
     };
+    *CORE::GLOBAL::setpgrp = sub : prototype(;$$) (@args) {
+        return @args ? CORE::setpgrp( $args[0], $args[1] ) : CORE::setpgrp()
+          unless caller eq 'Test::Mutation::Pool::Posix';
+        return $kernel{set_group}->(@args) if $kernel{set_group};
+        $OS_ERROR = Errno::ESRCH();                                       ## no critic (Variables::RequireLocalizedPunctuationVars)
+        return 0;
+    };
     *CORE::GLOBAL::kill = sub {
         record_request( signal => @_ );
         if ( $kernel{signal_error} ) {
-            $OS_ERROR = $kernel{signal_error};    ## no critic (Variables::RequireLocalizedPunctuationVars)
+            $OS_ERROR = $kernel{signal_error};                            ## no critic (Variables::RequireLocalizedPunctuationVars)
             return 0;
         }
         return scalar @_ - 1;
@@ -313,6 +332,225 @@ subtest 'a rejected command start reports whether exact cleanup kept custody' =>
     }
 };
 
+subtest 'command supervisor setup preserves the failed operation and its errno' => sub {
+    posix_channels() or return;
+    my $supervise = Test::Mutation::Pool::Posix->can('_supervise');
+    for my $case (
+        [ wake        => Errno::EMFILE() ],
+        [ release     => Errno::ENFILE() ],
+        [ nonblocking => Errno::EBADF() ],
+        [ mask        => Errno::EINVAL() ],
+        [ handler     => Errno::EPERM() ],
+        [ fork        => Errno::EAGAIN() ],
+      )
+    {
+        my ( $phase, $error ) = @$case;
+        local $kernel{pipe_errors} = $phase eq 'wake' ? [$error] : [ 0, $phase eq 'release' ? $error : 0 ];
+        local $kernel{fork}        = undef  if $phase eq 'fork';
+        local $kernel{fork_error}  = $error if $phase eq 'fork';
+        my $operation = sub ($name) {
+            return 1 unless $phase eq $name;
+            $OS_ERROR = $error;    ## no critic (Variables::RequireLocalizedPunctuationVars)
+            return;
+        };
+        my @actions;
+        no warnings 'redefine';
+        local *Test::Mutation::Pool::Posix::_nonblocking = sub { return $operation->('nonblocking') };    ## no critic (Variables::ProtectPrivateVars)
+        local *POSIX::sigprocmask                        = sub { return $operation->('mask') };
+        local *POSIX::sigaction                          = sub ( $signal, $action, @previous ) {
+            push @actions, @previous ? 'install' : 'restore';
+            return $operation->('handler');
+        };
+        is $supervise->( undef, sub { die 'unexpected command' }, [], 0 ), [ 0, 0, $error ],
+          "the $phase failure reaches the driver in a startup frame";
+        my $expected = $phase eq 'fork' ? [qw(install restore)] : $phase eq 'handler' ? ['install'] : [];
+        is \@actions, $expected, 'only an installed signal action needs restoration';
+    }
+};
+
+subtest 'the command child closes inherited endpoints and requires START and its original signal mask' => sub {
+    posix_channels() or return;
+    my $child = Test::Mutation::Pool::Posix->can('_run_command_child');
+    for my $case ( [ 'S', 1, 1 ], [ 'S', 0, 0 ], [ 'A', 1, 0 ], [ q{}, 1, 0 ] ) {
+        my ( $permission, $restored, $runs ) = @$case;
+        pipe my $start, my $writer or die "start pipe: $!";
+        syswrite( $writer, $permission ) == length $permission or die "write command permission: $!";
+        close $writer                                          or die "close permission writer: $!";
+        my ( $channel, $wake, $woken, $release ) = map { File::Temp->new } 1 .. 4;
+        my $previous = POSIX::SigSet->new;
+        my ( @masks, @commands );
+        local $SIG{TERM} = sub { die 'unexpected signal' };
+        local $SIG{CHLD} = sub { return };
+        no warnings 'redefine';
+        local *POSIX::_exit       = sub ($status) { die "command exit $status\n" };    ## no critic (Variables::ProtectPrivateVars)
+        local *POSIX::sigprocmask = sub ( $how, $mask ) {
+            push @masks, [ $how, $mask ];
+            return $restored ? 0 : undef;
+        };
+        my $command = sub {
+            push @commands,
+              [ $SIG{TERM}, $SIG{CHLD}, map { defined fileno($_) ? 1 : 0 } $channel, $wake, $woken, $start, $release ];
+            return;
+        };
+        is dies { $child->( $channel, $wake, $woken, $start, $release, $previous, $command ) }, "command exit 127\n",
+          'the command child never returns to its caller';
+        is \@masks, $permission eq 'S' ? [ [ POSIX::SIG_SETMASK(), $previous ] ] : [],
+          'only permission to start authorizes signal mask restoration';
+        is \@commands, $runs ? [ [ 'DEFAULT', 'DEFAULT', 0, 0, 0, 0, 0 ] ] : [],
+          'the command sees its signal handlers and no inherited control descriptors';
+    }
+};
+
+subtest 'the command result distinguishes completed waits from execution and custody failures' => sub {
+    my $supervise = Test::Mutation::Pool::Posix->can('_supervise_command');
+    for my $case (
+        [ [ 42, 23 << 8,         1 ], [ 1, 1, 23 << 8 ] ],
+        [ [ -1, Errno::ECHILD(), 0 ], [ 2, 0, Errno::ECHILD() ] ],
+        [ undef, [ 2, 0, Errno::EIO() ] ],
+      )
+    {
+        my ( $waited, $expected ) = @$case;
+        my @stops;
+        no warnings 'redefine';
+        ## no critic (Variables::ProtectPrivateVars)
+        local *Test::Mutation::Pool::Posix::_start_command = sub { return { kind => 'started' } };
+        local *Test::Mutation::Pool::Posix::_drive =
+          sub { die 'control channel failed' unless $waited; return @$waited };
+        local *Test::Mutation::Pool::Posix::_force = sub (@target) { push @stops, \@target; return };
+        ## use critic
+        is $supervise->( 42, undef, undef, undef, undef, [], 1 ), $expected,
+          'the terminal frame retains the exact result';
+        is \@stops, $waited ? [] : [ [ 42, 1 ] ],
+          'an exception forces the acquired command before reporting the failure';
+    }
+};
+
+subtest 'command release failures close the permission channel before exact cleanup' => sub {
+    posix_channels() or return;
+    for my $case (
+        [ start   => Errno::EBADF(), [42],        -1 ],
+        [ start   => Errno::EBADF(), [42],        42 ],
+        [ stream  => Errno::EPERM(), [ -42, 42 ], 42 ],
+        [ send    => Errno::EPIPE(), [ -42, 42 ], 52 ],
+        [ send    => Errno::EPIPE(), [ -42, 42 ], 42 ],
+        [ release => 0,              [ -42, 42 ], 42 ],
+      )
+    {
+        my ( $phase, $error, $targets, $waited ) = @$case;
+        pipe my $start, my $release or die "permission pipe: $!";
+        my $stream  = File::Temp->new;
+        my %handles = ( start => $start, stream => $stream, release => $release );
+        local $kernel{closed} = sub ( $handle, $closed ) {
+            return $closed unless $handles{$phase} && $handle == $handles{$phase};
+            $OS_ERROR = $error;    ## no critic (Variables::RequireLocalizedPunctuationVars)
+            return;
+        };
+        my @released;
+        local $kernel{wait} = sub ( $pid, $flags ) {
+            push @released, defined fileno($release) ? 0 : 1;
+            $OS_ERROR = Errno::ECHILD() if $waited == -1;    ## no critic (Variables::RequireLocalizedPunctuationVars)
+            return $waited;
+        };
+        no warnings 'redefine';
+        ## no critic (Variables::ProtectPrivateVars)
+        local *Test::Mutation::Pool::Posix::_establish_command_group = sub { return 1 };
+        local *Test::Mutation::Pool::Posix::_send                    = sub {
+            return 1 unless $phase eq 'send';
+            $OS_ERROR = $error;                              ## no critic (Variables::RequireLocalizedPunctuationVars)
+            return 0;
+        };
+        ## use critic
+        @requests = ();
+        my $outcome = Test::Mutation::Pool::Posix->can('_start_command')->( 42, $start, $release, [$stream] );
+        my $expected =
+          $waited == 42
+          ? { kind => 'start-error', error => $error || Errno::EIO() }
+          : { kind => 'wait-error',  error => Errno::ECHILD() };
+        is $outcome,   $expected, 'startup preserves the partition error or reports loss of exact custody';
+        is \@released, [1],       'the permission writer was closed before the only wait';
+        is \@requests, [ ( map { [ signal => 'KILL', $_ ] } @$targets ), [ wait => 42, 0 ] ],
+          'group cleanup applies only after establishment and the exact child is always reaped';
+    }
+};
+
+subtest 'a successfully partitioned command receives one START and enters supervision' => sub {
+    posix_channels() or return;
+    pipe my $start, my $release or die "command pipe: $!";
+    my $stream = File::Temp->new;
+    my @sent;
+    no warnings 'redefine';
+    ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Posix::_establish_command_group = sub { return 1 };
+    local *Test::Mutation::Pool::Posix::_send                    = sub ( $channel, $message ) {
+        push @sent, [ $channel == $release, $message, defined fileno($start) ? 1 : 0, defined fileno($stream) ? 1 : 0 ];
+        return 1;
+    };
+    ## use critic
+    @requests = ();
+    is Test::Mutation::Pool::Posix->can('_start_command')->( 42, $start, $release, [$stream] ), { kind => 'started' },
+      'the command enters the running state';
+    is \@sent, [ [ 1, 'S', 0, 0 ] ], 'START uses the owned writer after partitioning the other streams';
+    ok !defined fileno($release), 'the successful send closes the permission writer';
+    is \@requests, [], 'the running command remains available for supervision';
+};
+
+subtest 'group establishment requires the group actually observed for the command' => sub {
+    my $group = Test::Mutation::Pool::Posix->can('_establish_command_group');
+    for my $case (
+        [ 1, 52, 0,               Errno::EPERM() ],
+        [ 0, 52, Errno::EACCES(), Errno::EACCES() ],
+        [ 0, 52, 0,               Errno::EPERM() ],
+        [ 0, 42, Errno::EPERM(),  0 ]
+      )
+    {
+        my ( $changed, $actual, $error, $expected ) = @$case;
+        local $kernel{group}     = $actual;
+        local $kernel{set_group} = sub ( $pid, $requested ) {
+            record_request( set_group => $pid, $requested );
+            $OS_ERROR = $error;    ## no critic (Variables::RequireLocalizedPunctuationVars)
+            return $changed;
+        };
+        @requests = ();
+        local $OS_ERROR = 0;
+        my $established = $group->(42);
+        my $reason      = int $OS_ERROR;
+        is $established, $actual == 42 ? 1 : 0, 'observed membership determines whether the group was established';
+        is $reason,      $expected,             'unverified membership retains the establishing error' if $expected;
+        is \@requests, [ [ set_group => 42, 42 ], [ group => 42 ] ],
+          'establishment and confirmation target the same child';
+    }
+};
+
+subtest 'failed command supervision restores the child handler before propagating its error' => sub {
+    posix_channels() or return;
+    local $kernel{fork} = 42;
+    my $supervise = Test::Mutation::Pool::Posix->can('_supervise');
+    for my $restore ( 1, 0 ) {
+        my @actions;
+        no warnings 'redefine';
+        local *POSIX::sigprocmask = sub { return 0 };
+        local *POSIX::sigaction   = sub ( $signal, $action, @previous ) {
+            push @actions, @previous ? 'install' : 'restore';
+            return 0 if @previous || $restore;
+            $OS_ERROR = Errno::EIO();    ## no critic (Variables::RequireLocalizedPunctuationVars)
+            return;
+        };
+        local *Test::Mutation::Pool::Posix::_supervise_command = sub { die "command supervision failed\n" };    ## no critic (Variables::ProtectPrivateVars)
+        my $failed = dies {
+            $supervise->( undef, sub { die 'unexpected command' }, [], 0 )
+        };
+        if ($restore) {
+            is $failed, "command supervision failed\n", 'successful restoration propagates the command exception';
+        }
+        else {
+            my $reason = do { local $OS_ERROR = Errno::EIO(); "$OS_ERROR" };
+            is $failed, object { call id => 'process-wait-failed'; call message => match qr/\Q$reason\E/ },
+              'failed restoration reports the kernel error';
+        }
+        is \@actions, [qw(install restore)], 'the previous handler is restored exactly once';
+    }
+};
+
 subtest 'a false wake readiness cannot block child observation' => sub {
     posix_channels() or return;
     socketpair my $controller, my $worker, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0 or die "socketpair: $!";
@@ -565,9 +803,13 @@ subtest 'failed parent partition releases the session after an exact stop' => su
         my ( $phase, $error, $kind, $status ) = @$case;
         my ( $process, $driver ) = controller(42);
         syswrite( $process->{channel}, 'R' ) == 1 or die "release failed partition: $!";
-        local $kernel{fork}        = 42;
-        local $kernel{pair}        = [];
-        local $kernel{close_error} = $phase eq 'close' ? $error : undef;
+        local $kernel{fork}   = 42;
+        local $kernel{pair}   = [];
+        local $kernel{closed} = sub ( $handle, $closed ) {
+            return $closed unless $phase eq 'close' && $handle == $kernel{pair}[1];
+            $OS_ERROR = $error;    ## no critic (Variables::RequireLocalizedPunctuationVars)
+            return;
+        };
         my ( @stops, @release );
         my $release = Test::Mutation::Pool::Posix->can('_guard_release');
         no warnings 'redefine';
