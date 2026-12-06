@@ -27,15 +27,6 @@ if ( @ARGV && $ARGV[0] eq 'writer' ) {
     POSIX::_exit(0);
 }
 
-if ( @ARGV && $ARGV[0] eq 'thread-clone' ) {
-    require threads;
-    require Scalar::Util;
-    my $writer = take( $ARGV[1], LOCK_EX ) or die "no writer";
-    release( $writer, $ARGV[1] ) if $ARGV[2] eq 'released';
-    my $copy = threads->create( sub { return Scalar::Util::blessed($writer) } )->join;
-    POSIX::_exit( defined $copy ? 1 : 0 );
-}
-
 my $directory = File::Temp::tempdir( CLEANUP => 1 );
 my $other     = File::Temp::tempdir( CLEANUP => 1 );
 
@@ -116,8 +107,8 @@ subtest 'a second Perl interpreter retains no Windows report handle' => sub {
     return unless Capability::has( 'windows-native', $^O eq 'MSWin32',     'Windows native handles' );
     return unless Capability::has( 'perl-threads',   $Config{useithreads}, 'Perl interpreter threads are unavailable' );
     for my $state (qw(live released)) {
-        my @command = ( $^X, '-It/lib', '-Ilib', '-Iblib/arch', __FILE__, 'thread-clone', $directory, $state );
-        system {$^X} @command;
+        my @command = ( $^X, '-Ilib', '-Iblib/arch', 't/helper/publication-lock-thread.pl', $directory, $state );
+        system @command;
         is $?, 0, "a second interpreter receives no $state publication capability";
     }
 };
