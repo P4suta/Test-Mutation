@@ -15,6 +15,7 @@ use ManualClock;
 use Test::Mutation::Settings;
 use Test::Mutation::Source;
 use Test::Mutation::Store;
+use Test::Mutation::Store::PrivateDirectory;
 
 if ( @ARGV && $ARGV[0] eq 'writer' ) {
     my ( undef, $path, $number ) = @ARGV;
@@ -35,6 +36,19 @@ if ( @ARGV && $ARGV[0] eq 'verification' ) {
 
 my $directory = File::Temp::tempdir( CLEANUP => 1 );
 my $database  = "$directory/measurement.sqlite";
+subtest 'only a valid private cache owner can release its directory' => sub {
+    my $class = 'Test::Mutation::Store::PrivateDirectory';
+    my $path  = "$directory/private-cache";
+    mkdir $path or die "create private cache: $!";
+    like dies { $class->new( dirname => $path, directory => $path ) }, qr/takes no argument directory/,
+      'an unknown constructor option cannot transfer cleanup responsibility';
+    my $guard = $class->new( dirname => $path );
+    isa_ok dies { $guard->DESTROY('extra') }, ['Error::TypeTiny'], 'cleanup rejects extra arguments';
+    ok -d $path, 'the directory remains available while the guard is live';
+    undef $guard;
+    ok !-d $path, 'dropping the guard removes its directory';
+};
+
 subtest 'an empty lookup leaves the project tree untouched' => sub {
     my $missing = "$directory/absent/measurement.sqlite";
     is Test::Mutation::Store::load($missing),      {},                           'a new checkout has no saved verdicts';
