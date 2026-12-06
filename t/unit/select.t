@@ -140,6 +140,7 @@ subtest 'the selection carries matching files, mutants and the bytes that produc
     my $prefix = substr $add->id, 0, 8;
     my $part   = $resolve->( source => ['lib/**/*.pm'], mutant => [ $prefix, $add->id ], shard => '2/2' );
     is $part->narrowed, 1, 'a chosen prefix narrows a measurement';
+    is $part->selection, { mutants => [ $prefix, $add->id ] }, 'the report retains each requested identifier in order';
     is $part->matches,
       {
         source => { 'lib/**/*.pm' => ['lib/Example.pm'] },
@@ -162,6 +163,29 @@ subtest 'the selection carries matching files, mutants and the bytes that produc
     my $explicit = Test::Mutation::Settings::of_call( { root => $clean, source => $defaults->source } );
     is Raised::error( sub { Test::Mutation::Select::resolve( config => $explicit ) } )->[1], 'glob-unmatched',
       'writing the default pattern explicitly requires a match';
+    {
+        my @lookups;
+        no warnings 'redefine';
+        local *Test::Mutation::Git::changed = sub ( $directory, $revision ) {
+            push @lookups, [ $directory, $revision ];
+            return {};
+        };
+        for my $since ( undef, '0' ) {
+            my $config =
+              Test::Mutation::Settings::of_call( { root => $project, defined $since ? ( since => $since ) : () } );
+            my $prepared =
+              Test::Mutation::Select::resolve( config => $config, changed => { 'lib/Example.pm' => [ [ 2, 2 ] ] } );
+            is $prepared->inventory, $whole->inventory, 'prepared changed lines select the mutants on that line';
+            is Test::Mutation::Select::resolve( config => $config, changed => {} )->mutants, [],
+              'a prepared empty diff selects no mutants';
+            my $discovered = Test::Mutation::Select::resolve( config => $config );
+            is $discovered->mutants, defined $since ? [] : $whole->mutants,
+              'a revision without prepared lines uses the Git diff';
+            is $discovered->selection, defined $since ? { since => $since } : {},
+              'the report identifies the requested revision';
+        }
+        is \@lookups, [ [ $project, '0' ] ], 'only the revision without prepared lines requires Git';
+    }
     my $as_output = sub ( $format, $directory, $summary = undef ) {
         my $config = Test::Mutation::Settings::of_call(
             {
