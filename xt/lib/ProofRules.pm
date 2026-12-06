@@ -3802,9 +3802,12 @@ sub report_compiler_boundary_lean (
             $render_failure,    'my$failure=_failure($error->primary,$command);',
             '$error->rollback', '$error->release'
           ),
-        mergeReaderUsesSharedLock =>
-          index( $read_report,
-            'Test::Mutation::Report::Publication::blocking_directory_lock($directory,LOCK_SH,$display)' ) >= 0,
+        mergeReaderUsesSharedLock => count_fragment( $read_report, '_read_report_file(' ) == 1 && in_order(
+            $read_report,
+            'Test::Mutation::Report::Publication::blocking_directory_lock($directory,LOCK_SH,$display)',
+            'my$read=Test::Mutation::Try::attempt(',
+            'my$report=_read_report_file($path,$absolute);'
+        ),
         mergeReaderReleasesAfterFailure => in_order(
             $read_report,
             'my$read=Test::Mutation::Try::attempt(',

@@ -739,9 +739,10 @@ sub _release_merge_lock ( $lock, $directory ) {
 }
 
 sub _read_report ( $path, $root ) {
-    my $absolute  = Test::Mutation::Tree::absolute( $path, $root );
-    my $directory = Test::Mutation::Tree::parent($absolute);
-    return _read_report_file( $path, $absolute ) unless -d $directory;
+    my $absolute    = Test::Mutation::Tree::absolute( $path, $root );
+    my $directory   = Test::Mutation::Tree::parent($absolute);
+    my $unavailable = _closed($directory);
+    Test::Mutation::Error::raise( 'input-unreadable', path => $path, reason => $unavailable ) if defined $unavailable;
 
     require Test::Mutation::Report::Publication;
     my $display = Test::Mutation::Tree::parent($path);

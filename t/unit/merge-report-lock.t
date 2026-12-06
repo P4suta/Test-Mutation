@@ -15,6 +15,25 @@ my $path      = "$directory/mutation.json";
 my $result    = Samples::result( statuses => ['Killed'] );
 write_file( $path, Test::Mutation::Report::Json::render( $result, high => 80, low => 60 ) );
 
+subtest 'a missing or non-directory parent cannot supply an unlocked merge input' => sub {
+    my $reads = 0;
+    no warnings 'redefine';
+    local *Test::Mutation::CLI::_read_report_file = sub (@) {    ## no critic (Variables::ProtectPrivateVars)
+        $reads++;
+        return $result;
+    };
+    for my $case ( [ 'absent/part.json', Errno::ENOENT() ], [ 'mutation.json/part.json', Errno::ENOTDIR() ] ) {
+        my ( $input, $errno ) = @$case;
+        my $reason = do { local $! = $errno; "$!" };
+        my $error  = dies { Test::Mutation::CLI->can('_read_report')->( $input, $directory ) };
+        is $error, object {
+            call id      => 'input-unreadable';
+            call message => "cannot read $input: $reason";
+        }, 'the merge preserves the requested path and the filesystem error';
+    }
+    is $reads, 0, 'the merge never opens a report without its parent lock';
+};
+
 my $lock = File::Temp->new();
 my ( @request, @validation );
 no warnings 'redefine';

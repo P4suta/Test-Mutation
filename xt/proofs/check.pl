@@ -766,6 +766,7 @@ for my $case (
     [ LostPublicationFailureContext        => 'publicationFailureContextIsSourceBound' ],
     [ LostLockedReaderFailureContext       => 'lockedReaderFailureContextIsSourceBound' ],
     [ UnlockedMergeReportRead              => 'mergeSharedLockIsSourceBound' ],
+    [ MergeReadBeforeDirectoryLock         => 'mergeSharedLockIsSourceBound' ],
     [ UnreleasedFailedMergeRead            => 'mergeFailureReleaseIsSourceBound' ],
     [ UncanonicalCompilerTarget            => 'compilerTargetCanonicalizationIsSourceBound' ],
     [ PhysicalCompilerBinding              => 'compilerBindingIdentityIsSourceBound' ],

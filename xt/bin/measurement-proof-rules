@@ -450,6 +450,13 @@ write_report_compiler_rules( 'LostLockedReaderFailureContext', failure => $lost_
 my $exclusive_merge_reader =
   ProofRules::replace_in_perl_subroutine( $cli_source, '_read_report', 'LOCK_SH', 'LOCK_EX' );
 write_report_compiler_rules( 'UnlockedMergeReportRead', cli => $exclusive_merge_reader );
+my $early_merge_read = ProofRules::replace_in_perl_subroutine(
+    $cli_source,
+    '_read_report',
+    'Test::Mutation::Tree::parent($absolute);',
+    "Test::Mutation::Tree::parent(\$absolute);\n    return _read_report_file( \$path, \$absolute ) unless -d \$directory;"
+);
+write_report_compiler_rules( 'MergeReadBeforeDirectoryLock', cli => $early_merge_read );
 my $unreleased_merge_reader =
   ProofRules::replace_in_perl_subroutine( $cli_source, '_read_report', '_release_merge_lock( $lock, $display )', '1' );
 write_report_compiler_rules( 'UnreleasedFailedMergeRead', cli => $unreleased_merge_reader );
