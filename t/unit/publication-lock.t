@@ -27,17 +27,28 @@ if ( @ARGV && $ARGV[0] eq 'writer' ) {
     POSIX::_exit(0);
 }
 
+if ( @ARGV && $ARGV[0] eq 'thread-clone' ) {
+    require threads;
+    require Scalar::Util;
+    my $writer = take( $ARGV[1], LOCK_EX ) or die "no writer";
+    release( $writer, $ARGV[1] ) if $ARGV[2] eq 'released';
+    my $copy = threads->create( sub { return Scalar::Util::blessed($writer) } )->join;
+    POSIX::_exit( defined $copy ? 1 : 0 );
+}
+
 my $directory = File::Temp::tempdir( CLEANUP => 1 );
 my $other     = File::Temp::tempdir( CLEANUP => 1 );
 
-my $reader = take( $directory,     LOCK_SH );
-my $alias  = take( "$directory/.", LOCK_SH );
-ok $reader && $alias, 'readers share the same directory through different paths';
-ok !take( $directory, LOCK_EX ), 'a writer waits for the readers';
-ok take( $other,      LOCK_EX ), 'a second directory can publish independently';
-release( $reader, $directory );
-ok !take( $directory, LOCK_EX ), 'the last reader still excludes writers';
-release( $alias, $directory );
+{
+    my $reader = take( $directory,     LOCK_SH );
+    my $alias  = take( "$directory/.", LOCK_SH );
+    ok $reader && $alias, 'readers share the same directory through different paths';
+    ok !take( $directory, LOCK_EX ), 'a writer waits for the readers';
+    ok take( $other,      LOCK_EX ), 'a second directory can publish independently';
+    release( $reader, $directory );
+    ok !take( $directory, LOCK_EX ), 'the last reader still excludes writers';
+    release( $alias, $directory );
+}
 
 like dies {
     my $writer = take( $directory, LOCK_EX ) or die "no writer";
@@ -104,13 +115,11 @@ subtest 'a forked child keeps an inherited kernel lock alive until exit' => sub 
 subtest 'a second Perl interpreter retains no Windows report handle' => sub {
     return unless Capability::has( 'windows-native', $^O eq 'MSWin32',     'Windows native handles' );
     return unless Capability::has( 'perl-threads',   $Config{useithreads}, 'Perl interpreter threads are unavailable' );
-    require threads;
-    require Scalar::Util;
-    my $writer = take( $directory, LOCK_EX );
-    my $copy   = threads->create( sub { return Scalar::Util::blessed($writer) } )->join;
-    is $copy, undef, 'a second interpreter cannot close handles from the first';
-    ok !take( $directory, LOCK_SH ),   'the writer still holds its lock after the other interpreter exits';
-    ok release( $writer, $directory ), 'the creating interpreter owns both handles until it releases them';
+    for my $state (qw(live released)) {
+        my @command = ( $^X, '-It/lib', '-Ilib', '-Iblib/arch', __FILE__, 'thread-clone', $directory, $state );
+        system {$^X} @command;
+        is $?, 0, "a second interpreter receives no $state publication capability";
+    }
 };
 
 done_testing;
