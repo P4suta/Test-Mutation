@@ -195,7 +195,7 @@ run = "gitleaks dir --no-banner ."
 
 [tasks.test-release-tools]
 description = "Test release proposals, PAUSE uploads, and GitHub draft recovery"
-tools = { node = "26.13.1", rust = "1.100.0" }
+tools = { node = "26.14.0", rust = "1.100.1" }
 run = [
   '''
   set -eu
