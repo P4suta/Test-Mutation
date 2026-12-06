@@ -94,14 +94,24 @@ subtest 'READY accepts only the exact startup frame' => sub {
 subtest 'startup abort requests and reaps the exact custodian' => sub {
     socketpair my $driver, my $custodian, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
       or die "create abort controller: $!";
+    pipe my $release, my $hold or die "create abort reap barrier: $!";
     my $pid = fork;
     die "fork abort custodian: $!" unless defined $pid;
     if ( !$pid ) {
         close $driver or POSIX::_exit(125);
+        close $hold   or POSIX::_exit(125);
         my $read = sysread $custodian, my $request, 1;
-        POSIX::_exit( defined $read && $read == 1 && $request eq 'A' ? 0 : 125 );
+        POSIX::_exit(125) unless defined $read && $read == 1 && $request eq 'A';
+        my $end = sysread $release, my $byte, 1;
+        POSIX::_exit( defined $end && $end == 0 ? 0 : 125 );
     }
     close $custodian or die "close abort custodian: $!";
+    close $release   or die "close abort reap reader: $!";
+    my $clock = ManualClock->new(
+        at    => 10,
+        steps => [ sub { close $hold or die "release abort reap: $!"; return 1 } ],
+        limit => 1
+    );
 
     my $timed_out = 0;
     local $SIG{ALRM} = sub {
@@ -112,7 +122,8 @@ subtest 'startup abort requests and reaps the exact custodian' => sub {
     };
     alarm 1;
     my $error = dies {
-        Test::Mutation::Pool::Posix->can('_abort_startup')->( { pid => $pid, channel => $driver, guarded => 1 } );
+        Test::Mutation::Pool::Posix->can('_abort_startup')
+          ->( { pid => $pid, channel => $driver, guarded => 1 }, $clock );
     };
     alarm 0;
     my $waited = waitpid $pid, POSIX::WNOHANG();
@@ -122,9 +133,10 @@ subtest 'startup abort requests and reaps the exact custodian' => sub {
     }
     close $driver or die "close abort driver: $!";
 
-    is $error,     undef, 'startup abort completed without an internal error';
-    is $timed_out,  0,    'startup abort did not wait past the cooperative stop';
-    is $waited,    -1,    'startup abort already reaped the exact custodian';
+    is $error,        undef, 'startup abort completed without an internal error';
+    is $clock->asked, [1],   'the custodian has one second to exit after the abort request';
+    is $timed_out,     0,    'startup abort did not wait past the cooperative stop';
+    is $waited,       -1,    'startup abort already reaped the exact custodian';
 };
 
 subtest 'startup abort reports loss of reap custody' => sub {
