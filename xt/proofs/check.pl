@@ -740,7 +740,12 @@ for my $case (
 }
 my $report_compiler_declaration = declarations('ReportCompilerBoundaries.lean');
 for my $case (
-    [ ForgeablePublicationLock => 'opaquePublicationCapabilityIsSourceBound' ],
+    [ ForgeablePublicationLock   => 'opaquePublicationCapabilityIsSourceBound' ],
+    [ RegisteredPublicationState => 'opaquePublicationCapabilityIsSourceBound' ],
+    [ StrongPublicationOwner     => 'opaquePublicationCapabilityIsSourceBound' ],
+    [ ClonedPublicationLock      => 'opaquePublicationCapabilityIsSourceBound' ],
+    [ UncheckedPublicationOwner  => 'issuedPublicationCapabilityIsSourceBound' ],
+    [ UncheckedPublicationSeal   => 'issuedPublicationCapabilityIsSourceBound' ],
     [
         UncheckedPublicationCapability => 'issuedPublicationCapabilityIsSourceBound',
         'livePublicationCapabilityIsSourceBound', 'exclusivePublicationCapabilityIsSourceBound',

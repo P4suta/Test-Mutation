@@ -3633,6 +3633,7 @@ sub report_compiler_boundary_lean (
     my $publication_text     = compact($publication);
     my $lock_text            = compact($lock);
     my $transaction_text     = compact($transaction);
+    my $directory_lock       = body( $publication, 'directory_lock' );
     my $publish              = body( $publication, 'publish' );
     my $release_lock         = body( $publication, 'release_lock' );
     my $state                = body( $publication, '_state' );
@@ -3656,16 +3657,27 @@ sub report_compiler_boundary_lean (
     my $locked_critical_sections_do_not_fork = !grep { index( $_, 'fork' ) >= 0 || index( $_, 'Pool::' ) >= 0 }
       ( $file_reports, $previous_report, $read_report, $directory_files );
     my %rule = (
-        opaquePublicationCapability => index( $publication_text, 'fieldhashmy%LOCKS;' ) >= 0
-          && in_order(
-            $publication_text, 'my$token=0;',
-            q{my$lock=bless\$token,'Test::Mutation::Report::Publication::Lock';},
-            '$LOCKS{$lock}={active=>1,exclusive=>$exclusive,handle=>$handle,identity=>$identity,issuer=>$$};'
-          )
+        opaquePublicationCapability => in_order( $publication_text, 'my$CAPABILITY_SEAL={};',
+                'my$issue_lock=sub($handle,$identity,$exclusive){my$state;'
+              . q{my$lock=bless\$state,'Test::Mutation::Report::Publication::Lock';}
+              . '$state={active=>1,exclusive=>$exclusive,handle=>$handle,identity=>$identity,issuer=>$$,'
+              . 'owner=>$lock,seal=>$CAPABILITY_SEAL};Scalar::Util::weaken($state->{owner});return$lock;};' )
+          && index(
+            $directory_lock,
+            q!return{outcome=>'Acquired',!
+              . 'lock=>$issue_lock->($attempt->{value}{handle},$attempt->{value}{identity},$mode&LOCK_EX?1:0)};'
+          ) >= 0
+          && index( $lock_text, 'subCLONE_SKIP($self){return1}' ) >= 0
           && index( $lock_text, 'subnew' ) < 0
           && index( $lock_text, '->{' ) < 0,
-        issuedPublicationCapability => in_order( $state, 'my$state=$LOCKS{$lock};',
-            q{Test::Mutation::Error::raise('report-lock-invalid')unless$state;} )
+        issuedPublicationCapability => index(
+            $state,
+            q!{my$state=Scalar::Util::reftype($lock)eq'REF'?$$lock:undef;!
+              . q{Test::Mutation::Error::raise('report-lock-invalid')unlessref$stateeq'HASH'}
+              . '&&ref$state->{owner}&&Scalar::Util::refaddr($state->{owner})==Scalar::Util::refaddr($lock)'
+              . '&&ref$state->{seal}&&Scalar::Util::refaddr($state->{seal})==Scalar::Util::refaddr($CAPABILITY_SEAL);'
+          ) >= 0
+          && index( $live_state,      'my$state=_state($lock);' ) >= 0
           && index( $authorize,       'my$state=_live_state($lock);' ) >= 0
           && index( $validate_reader, 'my$state=_live_state($lock);' ) >= 0
           && index( $release_lock,    'my$state=_state($lock);' ) >= 0,
