@@ -2,6 +2,7 @@ use v5.36;
 use Test2::V0;
 use Test::Mutation::CLI;
 use Test::Mutation::Error;
+use Test::Mutation::Report::Publication::Failure;
 
 sub failure ( $id, $path ) {
     return dies { Test::Mutation::Error::raise( $id, path => $path, reason => 'injected' ) };
@@ -10,6 +11,19 @@ sub failure ( $id, $path ) {
 my $primary  = failure( 'file-unrenamable', 'primary' );
 my $rollback = failure( 'file-unremovable', 'rollback' );
 my $release  = failure( 'file-unclosable',  'reports' );
+
+subtest 'locked operation failures retain the identity and role of each exception' => sub {
+    my $class = 'Test::Mutation::Report::Publication::Failure';
+    is $class->from_locked_operation( undef, undef ), undef, 'a successful operation and release have no error';
+    ref_is $class->from_locked_operation( $primary, undef ),    $primary, 'a lone primary failure retains its identity';
+    ref_is $class->from_locked_operation( undef,    $release ), $release, 'a lone release failure retains its identity';
+    my $combined = $class->from_locked_operation( $primary, $release );
+    is $combined->outcome, 'Unchanged', 'a failed read leaves the generation unchanged';
+    ref_is $combined->primary, $primary, 'the primary exception determines the headline';
+    ref_is $combined->release, $release, 'the release exception stays secondary';
+    like dies { $class->new( outcome => 'Unchanged', primary => $primary, release_error => $release ) },
+      qr/takes no argument release_error/, 'a misspelled release field cannot silently discard the secondary failure';
+};
 
 my $indeterminate = Test::Mutation::CLI->can('_publication_failure')
   ->( { outcome => 'Indeterminate', primary => $primary, rollback => $rollback }, { error => $release } );
