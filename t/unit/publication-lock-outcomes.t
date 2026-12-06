@@ -52,12 +52,11 @@ is $failed->{error}, object { call id => 'directory-unopenable'; call message =>
 is [ sort keys %{$failed} ], [qw(error outcome)], 'a failed outcome owns no handle';
 
 subtest 'only a nonblocking conflict returns a busy POSIX lock' => sub {
-    return
-      unless Capability::has(
+    Capability::has(
         'posix-directory-locks',
         $^O ne 'MSWin32',
         'the POSIX adapter locks a directory descriptor with flock'
-      );
+    ) or return;
     for my $case (
         [ LOCK_SH | LOCK_NB, Errno::EAGAIN(),      'Busy' ],
         [ LOCK_EX | LOCK_NB, Errno::EWOULDBLOCK(), 'Busy' ],
