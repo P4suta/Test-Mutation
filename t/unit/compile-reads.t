@@ -44,6 +44,8 @@ subtest 'the compiler cannot identify an indirect read from its operands' => sub
     is reads(q{BEGIN { open my $in, '<', $ENV{TABLE} . '.other' }}), undef,
       'a path expression is not a single variable';
     is reads(q{BEGIN { read_table() }}), undef, 'a helper may run arbitrary code';
+    is reads(q{BEGIN { $setting + 1 }}), undef,
+      'a standalone arithmetic expression can invoke an overloaded operator during compilation';
     is reads(q{BEGIN { $ENV{TABLE} = '/other'; open my $in, '<', $ENV{TABLE} }}), undef,
       'the launch environment does not determine a reassigned variable';
     is reads(q{use lib (do { $ENV{TABLE} = 'alternate'; 'lib' }); BEGIN { open my $in, '<', $ENV{TABLE} }}), undef,
@@ -51,8 +53,9 @@ subtest 'the compiler cannot identify an indirect read from its operands' => sub
 };
 
 subtest 'literal numeric guards have no external compiler inputs' => sub {
-    is reads(q{BEGIN { die "broken\n" if 3 - 1 != 2 }}),            [], 'a fixed arithmetic comparison reads no file';
-    is reads(q{BEGIN { CORE::die 'broken' unless 2 <= 3 }}),        [], 'a fixed lower bound reads no file';
+    is reads(q{BEGIN { my $limit = 2 + 3 * 4 }}),        [], 'a literal arithmetic assignment has no external input';
+    is reads(q{BEGIN { die "broken\n" if 3 - 1 != 2 }}), [], 'a fixed arithmetic comparison reads no file';
+    is reads(q{BEGIN { CORE::die 'broken' unless 2 <= 3 }}),        [],    'a fixed lower bound reads no file';
     is reads(q{BEGIN { die "broken\n" if 3 - read_limit() != 2 }}), undef, 'a call can read an external limit';
     is reads(q{BEGIN { die "broken\n" if -e '/outside' }}),         undef, 'a file test depends on the filesystem';
     is reads(q{BEGIN { die "@{[read_limit()]}" if 1 }}),            undef, 'the error message can execute code';
@@ -71,6 +74,8 @@ subtest 'an imported module must preserve an environment-derived file operand' =
       'a computed fallback directory can read an outside file';
     is $at_load->(q{package Data; $ENV{TABLE} = 'other'; 1;}), undef, 'a file-scope assignment runs on import';
     is $at_load->(q{package Data; apply_settings(); 1;}),      undef, 'a file-scope helper can alter the environment';
+    is $at_load->(q{package Data; require $ENV{SETTINGS_MODULE}; 1;}), undef,
+      'a module selected by an environment variable can run load-time code';
     is $at_load->(q{package Data; use strict; sub choose { $ENV{TABLE} = 'other' } choose; 1;}), undef,
       'a bare call after a fixed import runs when the compiler loads the module';
     is $at_load->(q{package Data; sub import { $ENV{TABLE} = 'other' } 1;}), undef, 'an import hook executes on use';
