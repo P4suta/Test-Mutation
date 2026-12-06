@@ -22,6 +22,22 @@ is $count,               1,        'only one entry below the source is copied';
 is [ sort keys %state ], ['kept'], 'copy state contains only the included child';
 ok -d "$to/kept" && !-e "$to/ignored", 'the destination contains the selected directory';
 
+subtest 'ordinary starting paths use File::Find without changing directory' => sub {
+    for my $case ( [ linux => 'tree\\literal' ], [ MSWin32 => 'Q:/tree' ] ) {
+        my ( $platform, $root ) = @$case;
+        my ( @roots, $visits );
+        local $^O = $platform;
+        no warnings 'redefine';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+        local *File::Find::find = sub ( $options, $top ) {
+            push @roots, [ $top, $options->{no_chdir} ];
+            $options->{wanted}->();
+        };
+        Test::Mutation::Tree::find_entries( $root, sub { ++$visits } );
+        is \@roots, [ [ $root, 1 ] ], "$platform passes its starting path to File::Find";
+        is $visits, 1,                'the traversal invokes the requested callback';
+    }
+};
+
 subtest 'a Windows traversal keeps a backslash-valued trail byte in its starting directory' => sub {
     my $root = "Q:/\x83\x5c";
     local $^O = 'MSWin32';

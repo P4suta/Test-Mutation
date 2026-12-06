@@ -379,6 +379,20 @@ subtest 'make creates a directory with every parent that it lacks' => sub {
     ok -d "$root/a/b/c" && -d "$root/a/d", 'each directory stands';
     is Test::Mutation::Tree::make( "$root/a/b", $root ), 0, 'a directory that stands counts nothing';
     is Test::Mutation::Tree::make(),                     0, 'and neither does no directory at all';
+    {
+        my $ancestor = "$root/shared";
+        my $leaf     = "$ancestor/leaf";
+        my $make     = Test::Mutation::Tree->can('_make');
+        no warnings 'redefine';                               ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+        local *Test::Mutation::Tree::_make = sub ($path) {    ## no critic (Variables::ProtectPrivateVars)
+            my $made = $make->($path);
+            mkdir $leaf or die "create competing directory: $!" if $path eq $ancestor;
+            return $made;
+        };
+        is Test::Mutation::Tree::make($leaf), 1,
+          'a competing mkdir preserves the count of parents created by the caller';
+        ok -d $leaf, 'the concurrently created leaf is available to the caller';
+    }
     is Raised::error( sub { Test::Mutation::Tree::make("$root/plain.txt/below") } ),
       [ 'environment', 'directory-uncreatable', "cannot create $root/plain.txt: File exists" ],
       'a file in the way is named with the reason of the system';
