@@ -394,6 +394,38 @@ subtest 'one comparison ends when the original and the uncovered mutant have com
     ok $workspace->release(0), 'the workspace is released after the comparison';
 };
 
+subtest 'only comparisons with known compiler inputs can establish equivalent code' => sub {
+    my $mutant        = $mutants[0];
+    my $digest        = 'ab' x 32;
+    my $original      = { 'original-input' => 'cd' x 32 };
+    my $mutant_inputs = { 'mutant-input'   => 'ef' x 32 };
+    for my $case (
+        [ $original, 0, $digest,   'Ignored',    $digest ],
+        [ $original, 0, '12' x 32, 'NoCoverage', '12' x 32 ],
+        [ undef,     0, $digest,   'NoCoverage', undef ],
+        [ $original, 1, $digest,   'NoCoverage', undef ],
+        [ $original, 0, undef,     'NoCoverage', undef ],
+      )
+    {
+        my ( $inputs, $unbound, $compiled, $status, $saved ) = @$case;
+        my $run = { original_compile => { $mutant->path => { inputs => $inputs, code => $inputs ? $digest : q{} } } };
+        my $job = {
+            mutant           => $mutant,
+            tests            => [],
+            duration         => 0,
+            verdict          => Test::Mutation::Verdict::start(),
+            compiler_inputs  => $mutant_inputs,
+            unbound_compiler => $unbound,
+            code             => $compiled,
+        };
+        my $entry = Test::Mutation::Runner::_finish( $run, $job );
+        is $entry->{status},                      $status, 'an unverified comparison preserves the test verdict';
+        is $run->{code_of_mutant}{ $mutant->id }, $saved,  'only a verified digest can identify equivalent mutants';
+        is $run->{compiler_of_mutant}{ $mutant->id }, $inputs && !$unbound ? { %$original, %$mutant_inputs } : undef,
+          'the binding includes the inputs to both compilations or remains unavailable';
+    }
+};
+
 subtest 'every original compiler observation records the result before the job continues' => sub {
     my $path   = $mutants[0]->path;
     my $inputs = { '/external/modules' => 'de' x 32 };
