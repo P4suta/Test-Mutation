@@ -4,7 +4,6 @@ use Errno        ();
 use POSIX        ();
 use Scalar::Util ();
 use Socket       ();
-use Time::HiRes  ();
 use lib 't/lib';
 use Capability;
 use Test::Mutation::Clock;
@@ -23,8 +22,8 @@ sub live_guard_fixture () {
         close $driver    or POSIX::_exit(125);
         close $custodian or POSIX::_exit(125);
         close $guard     or POSIX::_exit(125);
-        Time::HiRes::sleep(30);
-        POSIX::_exit(0);
+        my $read = sysread $session, my $request, 1;
+        POSIX::_exit( defined($read) && $read == 0 ? 0 : 125 );
     }
     close $session                 or die "close session peer: $!";
     syswrite( $driver, q{.} ) == 1 or die "make driver readable: $!";

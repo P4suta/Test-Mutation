@@ -5,7 +5,6 @@ use IO::Select   ();
 use POSIX        ();
 use Scalar::Util ();
 use Socket       ();
-use Time::HiRes  ();
 use lib 't/lib';
 use Capability;
 use Test::Mutation::Clock;
@@ -25,8 +24,8 @@ sub live_session_fixture () {
         close $custodian                or POSIX::_exit(125);
         close $guard                    or POSIX::_exit(125);
         syswrite( $session, q{.} ) == 1 or POSIX::_exit(125);
-        Time::HiRes::sleep(30);
-        POSIX::_exit(0);
+        my $read = sysread $session, my $request, 1;
+        POSIX::_exit( defined($read) && $read == 0 ? 0 : 125 );
     }
     close $session or die "close session peer: $!";
     return ( $driver, $custodian, $guard, $pid );
