@@ -521,10 +521,16 @@ subtest 'measurements in a read-only checkout' => sub {
     my $legacy    = "$read_only/.mutation/cache.json";
     Test::Mutation::Store::save( $legacy, { first => $record } );
     chmod oct('555'), $read_only or die "chmod: $!";
+    my $stored = "$read_only/.mutation/measurement.sqlite";
+    is Test::Mutation::Store::path( $config, 0 ), $stored, 'a reader looks in the checkout for the cache';
+    my $disabled = Test::Mutation::Settings::of_call( { root => $read_only, cache => 0 } );
+    is Test::Mutation::Store::path($disabled), $stored, 'disabling the cache avoids copying it for a write';
+    my $shared = Test::Mutation::Settings::of_call( { root => $read_only, cache_dir => $directory } );
+    is Test::Mutation::Store::path($shared), $database, 'a writer uses the explicitly selected cache directory';
     my $private = Test::Mutation::Store::path($config);
     is Test::Mutation::Store::load($private), { first => $record },
       'input-identified verdicts migrate from a read-only checkout into the private database';
-    ok !-e "$read_only/.mutation/measurement.sqlite", 'migration leaves the checkout intact';
+    ok !-e $stored, 'migration leaves the checkout intact';
     chmod oct('755'), $read_only or die "chmod: $!";
     ok index( $private, "$read_only/" ) != 0, 'a read-only project uses a private database outside the checkout';
     is Test::Mutation::Store::path($config), $private, 'the configuration keeps its private database for the whole run';
