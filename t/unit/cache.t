@@ -206,6 +206,12 @@ subtest 'an interrupted verification repeats its exact pending sample' => sub {
     ok !Test::Mutation::Store::finish_verification( $path, $first ), 'a stale completion cannot clear the replacement';
     is begin_verification( $path, \@changed ), $next, 'the replacement remains pending after stale completion';
 
+    for my $field (qw(sequence token)) {
+        my $mixed = { %$next, $field => $first->{$field} };
+        ok !Test::Mutation::Store::finish_verification( $path, $mixed ),
+          "completion requires the pending $field even when the other fields match";
+    }
+
     ok Test::Mutation::Store::finish_verification( $path,  $next ), 'the current sample completes once';
     ok !Test::Mutation::Store::finish_verification( $path, $next ), 'completion is idempotent';
     my $later = begin_verification( $path, \@changed );
@@ -230,6 +236,10 @@ subtest 'verification outcomes apply only to their observed cache generation' =>
     my $stale   = begin_verification( $changed_path, ['aaaaaaaaaaaa'] );
     my $updated = { aaaaaaaaaaaa => { %$record, inputs => 'updated' } };
     Test::Mutation::Store::save( $changed_path, $updated );
+    my $snapshot = Test::Mutation::Store::verification_snapshot( $changed_path, ['aaaaaaaaaaaa'] );
+    my $mixed    = { %$stale, generation => $snapshot->{generation} };
+    ok !Test::Mutation::Store::finish_verification( $changed_path, $mixed ),
+      'the current cache generation cannot complete a sample pending for earlier content';
     my $current = begin_verification( $changed_path, ['aaaaaaaaaaaa'] );
     isnt $current->{generation}, $stale->{generation}, 'a cache update changes its content generation';
     ok !Test::Mutation::Store::finish_verification( $changed_path, $stale, 0 ),
