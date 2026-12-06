@@ -351,13 +351,9 @@ sub _guard_startup_frame ( $driver, $session, $pid, $clock ) {
             if ( $handle == $driver ) {
                 my $request = _custodian_receive( $driver, 1 );
                 next unless defined $request;
-                if ( !length($request) || $request eq 'A' ) {
-                    my $stopped = _stop_session_supervisor($pid);
-                    return { kind => 'done', status => $stopped->{kind} eq 'reaped' ? 0 : 127 };
-                }
+                my $aborted = !length($request) || $request eq 'A';
                 my $stopped = _stop_session_supervisor($pid);
-                return { kind => 'done', status => 127 } if $stopped->{kind} eq 'reaped';
-                return { kind => 'done', status => 127 };
+                return { kind => 'done', status => $aborted && $stopped->{kind} eq 'reaped' ? 0 : 127 };
             }
             my $read = _read( $session, $REPLY_SIZE - length $frame );
             next if $read->{kind} eq 'retry';

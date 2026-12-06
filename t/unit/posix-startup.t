@@ -259,6 +259,45 @@ subtest 'a queued START wins at its deadline' => sub {
     close $driver    or die "close queued START driver: $!";
 };
 
+subtest 'requests before READY stop the exact session' => sub {
+    my $reaped = { kind => 'reaped', status => 0 };
+    my $lost   = { kind => 'failed', error  => Errno::ECHILD() };
+    for my $case (
+        [ q{}, $reaped, 0 ],
+        [ q{}, $lost,   127 ],
+        [ 'A', $reaped, 0 ],
+        [ 'A', $lost,   127 ],
+        [ 'S', $reaped, 127 ],
+        [ 'S', $lost,   127 ],
+        [ '0', $reaped, 127 ],
+        [ '0', $lost,   127 ],
+      )
+    {
+        my ( $request, $stopped, $status ) = @$case;
+        socketpair my $driver, my $custodian, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
+          or die "create startup controller: $!";
+        socketpair my $guard, my $session, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
+          or die "create startup session: $!";
+        if ( length $request ) {
+            syswrite( $driver, $request ) == 1 or die "write startup request: $!";
+        }
+        else {
+            shutdown $driver, Socket::SHUT_WR() or die "close startup request stream: $!";
+        }
+        my @stops;
+        no warnings 'redefine';
+        local *Test::Mutation::Pool::Posix::_stop_session_supervisor = sub ($pid) {    ## no critic (Variables::ProtectPrivateVars)
+            push @stops, $pid;
+            return $stopped;
+        };
+        my $result = Test::Mutation::Pool::Posix->can('_guard_startup_frame')
+          ->( $custodian, $guard, 42, ManualClock->new( limit => 1 ) );
+        my $name = length($request) ? $request : 'EOF';
+        is [ $result, \@stops ], [ { kind => 'done', status => $status }, [42] ],
+          "$name with $stopped->{kind} custody stops the session once before READY";
+    }
+};
+
 subtest 'the custodian forwards only an exact START request' => sub {
     my $start_request = Test::Mutation::Pool::Posix->can('_guard_start_request');
     for my $case (
