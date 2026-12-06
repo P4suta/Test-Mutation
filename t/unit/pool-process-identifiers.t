@@ -343,8 +343,10 @@ subtest 'shutting down while output drains respects completed and newly reaped c
     );
     my ( $completed_process, $completed_peer ) = controller(51);
     my ( $active_process,    $active_peer )    = controller(52);
-    for my $peer ( $completed_peer, $active_peer ) {
-        my $reply = pack 'CCN', 1, 0, 0;
+    my ( $failed_process,    $failed_peer )    = controller(53);
+    for my $terminal ( [ $completed_peer, 1, 0 ], [ $active_peer, 1, 0 ], [ $failed_peer, 2, Errno::EIO() ] ) {
+        my ( $peer, $kind, $value ) = @$terminal;
+        my $reply = pack 'CCN', $kind, 0, $value;
         syswrite( $peer, $reply ) == length $reply or die "write result: $!";
         shutdown $peer, 1 or die "shutdown worker: $!";
     }
@@ -356,17 +358,16 @@ subtest 'shutting down while output drains respects completed and newly reaped c
         open    => 1
     };
     my $exiting = { process => $active_process, handles => { control => $active_process->{channel} }, open => 0 };
+    my $failed  = { process => $failed_process, handles => { control => $failed_process->{channel} }, open => 0 };
     my $pool    = {
-        slots  => { completed => $draining, active => $exiting },
+        slots  => { completed => $draining, active => $exiting, failed => $failed },
         clock  => $clock,
         wake   => $wake,
         select => IO::Select->new($wake),
         owners => {},
     };
-    Test::Mutation::Pool->can('_register_endpoints')->( $pool, $draining );
-    Test::Mutation::Pool->can('_register_endpoints')->( $pool, $exiting );
-    local $kernel{wait} =
-      supervisor_waits( [ 51, undef, POSIX::WNOHANG() ], [ 52, undef, POSIX::WNOHANG() ] );
+    Test::Mutation::Pool->can('_register_endpoints')->( $pool, $_ ) for $draining, $exiting, $failed;
+    local $kernel{wait} = supervisor_waits( map { [ $_, undef, POSIX::WNOHANG() ] } 51, 53, 52 );
     my $finished = Test::Mutation::Pool->can('_finished');
     my $end_all  = Test::Mutation::Pool->can('_end_all');
     my $take     = Test::Mutation::Pool->can('_take');
@@ -374,12 +375,16 @@ subtest 'shutting down while output drains respects completed and newly reaped c
     $take->( $pool, $completed_process->{channel} );
     is $draining->{status}, 0, 'the completed command has a result';
     ok !$finished->( $draining, $clock->now ), 'the first output stream is still draining';
+    is dies { $take->( $pool, $failed_process->{channel} ) }, object { call id => 'process-wait-failed' },
+      'the failed terminal reply reaches the caller after reaping';
+    is $failed->{status}, undef, 'the failed reply supplies no command exit status';
     $end_all->($pool);
     is channel_bytes($completed_peer), q{}, 'the completed command receives no shutdown request';
+    is channel_bytes($failed_peer),    q{}, 'the reaped supervisor receives no request after a failed reply';
     is channel_bytes($active_peer),    'T', 'the running command receives its own graceful request';
     is $exiting->{status},             0,   'the second result arrived during the grace period';
-    is \@requests, [ [ wait => 51, POSIX::WNOHANG() ], [ wait => 52, POSIX::WNOHANG() ] ],
-      'neither reassigned identifier received a signal';
+    is \@requests, [ map { [ wait => $_, POSIX::WNOHANG() ] } 51, 53, 52 ],
+      'each supervisor is reaped once and reassigned identifiers receive no signals';
 };
 
 subtest 'reserved and out-of-range process identifiers never reach the operating system' => sub {
