@@ -1,11 +1,11 @@
 package Test::Mutation::Report::Publication;
 use v5.36;
-use Digest::SHA           ();
-use Fcntl                 qw(LOCK_EX LOCK_NB O_CREAT O_EXCL O_NOFOLLOW O_NONBLOCK O_RDONLY O_RDWR SEEK_SET S_ISREG);
-use File::Temp            ();
-use Hash::Util::FieldHash qw(fieldhash);
-use Types::Standard       qw(ArrayRef Bool Defined Dict Enum HashRef InstanceOf Int Maybe Optional Str StrMatch Undef);
-use Type::Params          qw(signature_for);
+use Digest::SHA     ();
+use Fcntl           qw(LOCK_EX LOCK_NB O_CREAT O_EXCL O_NOFOLLOW O_NONBLOCK O_RDONLY O_RDWR SEEK_SET S_ISREG);
+use File::Temp      ();
+use Scalar::Util    ();
+use Types::Standard qw(ArrayRef Bool Defined Dict Enum HashRef InstanceOf Int Maybe Optional Str StrMatch Undef);
+use Type::Params    qw(signature_for);
 use Test::Mutation::Error;
 use Test::Mutation::Report::Publication::Lock;
 use Test::Mutation::Tree;
@@ -30,18 +30,21 @@ my $PUBLICATION =
   Dict [ outcome => Enum ['Unchanged'],     primary => Defined ] |
   Dict [ outcome => Enum ['Indeterminate'], primary => Defined, rollback => Defined ];
 my $BUSY = bless {}, __PACKAGE__ . '::Busy';
-fieldhash my %LOCKS;
+my $CAPABILITY_SEAL = {};
 
 my $issue_lock = sub ( $handle, $identity, $exclusive ) {
-    my $token = 0;
-    my $lock  = bless \$token, 'Test::Mutation::Report::Publication::Lock';
-    $LOCKS{$lock} = {
+    my $state;
+    my $lock = bless \$state, 'Test::Mutation::Report::Publication::Lock';
+    $state = {
         active    => 1,
         exclusive => $exclusive,
         handle    => $handle,
         identity  => $identity,
-        issuer    => $$
+        issuer    => $$,
+        owner     => $lock,
+        seal      => $CAPABILITY_SEAL
     };
+    Scalar::Util::weaken( $state->{owner} );
     return $lock;
 };
 
@@ -125,8 +128,13 @@ sub _directory_identity ( $directory, $display ) {
 }
 
 sub _state ($lock) {
-    my $state = $LOCKS{$lock};
-    Test::Mutation::Error::raise('report-lock-invalid')         unless $state;
+    my $state = Scalar::Util::reftype($lock) eq 'REF' ? $$lock : undef;
+    Test::Mutation::Error::raise('report-lock-invalid')
+      unless ref $state eq 'HASH'
+      && ref $state->{owner}
+      && Scalar::Util::refaddr( $state->{owner} ) == Scalar::Util::refaddr($lock)
+      && ref $state->{seal}
+      && Scalar::Util::refaddr( $state->{seal} ) == Scalar::Util::refaddr($CAPABILITY_SEAL);
     Test::Mutation::Error::raise('report-lock-foreign-process') unless $state->{issuer} == $$;
     return $state;
 }
