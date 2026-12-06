@@ -1,6 +1,7 @@
 use v5.36;
-use lib 'lib';
+use lib 'lib', 't/lib';
 use Test2::V0;
+use ManualClock;
 use Test::Mutation::Pool;
 
 ## no critic (Modules::RequireFilenameMatchesPackage)
@@ -58,10 +59,20 @@ subtest 'a blocked checkpoint stops the current turn' => sub {
 
 subtest 'a completed checkpoint reopens an exhausted source' => sub {
     my @checkpoints;
-    my $calls = 0;
+    my $calls    = 0;
+    my @expected = qw(retry stop);
+    my $decide   = Test::Mutation::Pool->can('_idle_action');
+    no warnings 'redefine';                                       ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+    local *Test::Mutation::Pool::_idle_action = sub (@state) {    ## no critic (Variables::ProtectPrivateVars)
+        my $action = $decide->(@state);
+        my $next   = shift @expected;
+        bail_out("the pool reached an unexpected idle action $action") unless defined $next && $action eq $next;
+        return $action;
+    };
 
     my $count = Test::Mutation::Pool::run(
         jobs        => 1,
+        clock       => ManualClock->new( limit => 0 ),
         checkpoints => \@checkpoints,
         next        => sub {
             $calls++;
@@ -72,8 +83,9 @@ subtest 'a completed checkpoint reopens an exhausted source' => sub {
         done => sub { die 'unexpected task completion' },
     );
 
-    is $count, 0, 'no task ran';
-    is $calls, 2, 'the source is queried again after the checkpoint completes';
+    is $count,     0,  'no task ran';
+    is $calls,     2,  'the source is queried again after the checkpoint completes';
+    is \@expected, [], 'the pool retries once and stops on the second turn';
 };
 
 subtest 'a finished slot releases its streams before it leaves the pool' => sub {
