@@ -368,7 +368,7 @@ sub _guard_startup_frame ( $driver, $session, $pid, $clock ) {
             if ( $read->{kind} eq 'error' ) {
                 return {
                     kind   => 'done',
-                    status => _stop_after_session_read_error( $driver, $pid, 0, $read->{error} )
+                    status => _stop_after_session_io_error( $driver, $pid, 0, $read->{error} )
                 };
             }
             my $reaped = _reap_session_supervisor($pid);
@@ -399,14 +399,8 @@ sub _guard_running ( $driver, $session, $pid ) {
     while (1) {
         for my $handle ( $events->can_read ) {
             if ( $handle == $driver ) {
-                my $request = _custodian_receive( $driver, 1 );
-                if ( defined $request ) {
-                    my $accepted = length($request) && ( $request eq 'T' || $request eq 'K' );
-                    if ( !$accepted || !_send( $session, $request ) ) {
-                        my $stopped = _stop_session_supervisor($pid);
-                        return $stopped->{kind} eq 'reaped' ? 0 : 127;
-                    }
-                }
+                my $status = _guard_driver_request( $driver, $session, $pid );
+                return $status if defined $status;
             }
             else {
                 my $read = _read( $session, $REPLY_SIZE - length $frame );
@@ -418,7 +412,7 @@ sub _guard_running ( $driver, $session, $pid ) {
                     }
                 }
                 elsif ( $read->{kind} eq 'error' ) {
-                    return _stop_after_session_read_error( $driver, $pid, 2, $read->{error} );
+                    return _stop_after_session_io_error( $driver, $pid, 2, $read->{error} );
                 }
                 elsif ( $read->{kind} ne 'retry' ) {
                     return _guard_unreported_session_exit( $driver, $pid );
@@ -427,6 +421,19 @@ sub _guard_running ( $driver, $session, $pid ) {
         }
     }
     return;
+}
+
+sub _guard_driver_request ( $driver, $session, $pid ) {
+    my $request = _custodian_receive( $driver, 1 );
+    return unless defined $request;
+    if ( $request eq 'T' || $request eq 'K' ) {
+        return if _send( $session, $request );
+        my $error = 0 + $!;
+        return if $error == Errno::EPIPE() || $error == Errno::ECONNRESET();
+        return _stop_after_session_io_error( $driver, $pid, 2, $error );
+    }
+    my $stopped = _stop_session_supervisor($pid);
+    return $stopped->{kind} eq 'reaped' ? 0 : 127;
 }
 
 sub _guard_unreported_session_exit ( $driver, $pid ) {
@@ -446,7 +453,7 @@ sub _guard_release ( $driver, $status ) {
     return 127;
 }
 
-sub _stop_after_session_read_error ( $driver, $pid, $result, $error ) {
+sub _stop_after_session_io_error ( $driver, $pid, $result, $error ) {
     my $stopped = _stop_session_supervisor($pid);
     _reply( $driver, $result, 0, $error );
     return _guard_release( $driver, $stopped->{kind} eq 'reaped' ? 0 : 127 );

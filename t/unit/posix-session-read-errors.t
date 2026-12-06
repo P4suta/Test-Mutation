@@ -32,7 +32,7 @@ sub live_session_fixture () {
     return ( $driver, $custodian, $guard, $pid );
 }
 
-sub ended_session_fixture ($message) {
+sub ended_session_fixture ( $message, $status = 23 ) {
     socketpair my $driver, my $custodian, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
       or die "create ended driver socket: $!";
     socketpair my $guard, my $session, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
@@ -40,12 +40,13 @@ sub ended_session_fixture ($message) {
     my $pid = fork;
     die "fork ended session: $!" unless defined $pid;
     if ( !$pid ) {
-        close $driver                                      or POSIX::_exit(125);
-        close $custodian                                   or POSIX::_exit(125);
-        close $guard                                       or POSIX::_exit(125);
+        close $driver    or POSIX::_exit(125);
+        close $custodian or POSIX::_exit(125);
+        close $guard     or POSIX::_exit(125);
+        shutdown $session, Socket::SHUT_RD() or POSIX::_exit(125);
         syswrite( $session, $message ) == length($message) or POSIX::_exit(125) if length($message);
         close $session                                     or POSIX::_exit(125);
-        POSIX::_exit(23);
+        POSIX::_exit($status);
     }
     close $session or die "close ended session peer: $!";
     return ( $driver, $custodian, $guard, $pid );
@@ -141,6 +142,65 @@ for my $case ( [ empty => q{} ], [ partial => q{..} ] ) {
     };
 }
 
+for my $request (qw(T K)) {
+    subtest "a late $request preserves the queued terminal result" => sub {
+        my $frame = pack 'CCN', 1, 0, 23 << 8;
+        my ( $driver, $custodian, $guard, $pid ) = ended_session_fixture( $frame, 0 );
+        my $ready = IO::Select->new($guard);
+        $ready->can_read(5)                      or die 'the session did not publish its result';
+        syswrite( $driver, $request . 'R' ) == 2 or die "queue driver requests: $!";
+
+        my @order    = ( $custodian, $guard );
+        my $can_read = IO::Select->can('can_read');
+        no warnings 'redefine';
+        local *IO::Select::can_read = sub ( $selector, @timeout ) {
+            return shift @order if @order;
+            return $can_read->( $selector, @timeout );
+        };
+        local $SIG{ALRM} = sub { die "terminal handoff exceeded its bound\n" };
+        alarm 2;
+        my $outcome = Test::Mutation::Pool::Posix->can('_guard_running')->( $custodian, $guard, $pid );
+        alarm 0;
+        my $received;
+        sysread $driver, $received, 6 if $can_read->( IO::Select->new($driver), 0 );
+        is $received,                         $frame, 'the driver receives the complete original result';
+        is $outcome,                           0,     'the custodian completes the handoff';
+        is waitpid( $pid, POSIX::WNOHANG() ), -1,     'the session was reaped';
+    };
+}
+
+subtest 'stop transfer outcomes preserve the session or publish the I/O error' => sub {
+    for my $case (
+        [ undef, 0,                   [],    undef ],
+        [ 'T',   0,                   ['T'], undef ],
+        [ 'K',   Errno::EPIPE(),      ['K'], undef ],
+        [ 'T',   Errno::ECONNRESET(), ['T'], undef ],
+        [ 'K',   Errno::EIO(),        ['K'], 127 ],
+      )
+    {
+        my ( $request, $error, $forwarded, $status ) = @$case;
+        my ( @sent, @failures );
+        no warnings 'redefine';
+        ## no critic (Variables::ProtectPrivateVars)
+        local *Test::Mutation::Pool::Posix::_custodian_receive = sub { return $request };
+        local *Test::Mutation::Pool::Posix::_send              = sub ( $session, $message ) {
+            push @sent, $message;
+            return !$error;
+        };
+        local *Test::Mutation::Pool::Posix::_stop_after_session_io_error = sub ( $driver, $pid, $kind, $errno ) {
+            push @failures, [ $pid, $kind, $errno ];
+            return 127;
+        };
+        local *Test::Mutation::Pool::Posix::_stop_session_supervisor = sub { die 'unexpected abort' };
+        ## use critic
+        local $! = $error;
+        is Test::Mutation::Pool::Posix->can('_guard_driver_request')->( undef, undef, 42 ), $status,
+          'only the failed transfer finishes the custodian';
+        is \@sent,     $forwarded, 'the custodian forwards each available request once';
+        is \@failures, defined($status) ? [ [ 42, 2, $error ] ] : [], 'the failed transfer retains its exact error';
+    }
+};
+
 subtest 'the running custodian rejects unknown driver requests' => sub {
     for my $case (
         [ { kind => 'reaped', status => 23 },              0,   'an exact reap' ],
@@ -164,8 +224,11 @@ subtest 'the running custodian rejects unknown driver requests' => sub {
             return $stopped;
         };
 
+        local $SIG{ALRM} = sub { die "unknown driver request exceeded its cleanup bound\n" };
+        alarm 1;
         is Test::Mutation::Pool::Posix->can('_guard_running')->( $custodian, $guard, 42 ), $expected,
           "$name determines the custodian result";
+        alarm 0;
         is \@sent, [], 'an unknown request never reaches the session';
         is $stops, 1,  'an unknown request stops the exact session once';
 

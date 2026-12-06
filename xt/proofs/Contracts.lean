@@ -55,6 +55,9 @@ example : afterExpiredStartWithQueuedMessage = .queued :=
 example : afterSessionEof = .typedFailure :=
   sessionEofPublishesTypedFailure
 
+example (frame : Vector UInt8 6) : terminalAfterClosedStop frame = some frame :=
+  closedStopRelaysQueuedReply frame
+
 example : sessionFailureEffects = [.publishFailure, .awaitRelease, .exit] :=
   sessionFailurePrecedesCustodianExit
 
@@ -122,6 +125,7 @@ example (error noChild : Int) (nonzero : noChild ≠ 0) (listing : List Int) :
 #print axioms Measurement.readySessionWaitsForCustodianStart
 #print axioms Measurement.queuedStartRemainsObservableAtDeadline
 #print axioms Measurement.sessionEofPublishesTypedFailure
+#print axioms Measurement.closedStopRelaysQueuedReply
 #print axioms Measurement.sessionFailurePrecedesCustodianExit
 #print axioms Measurement.lostSessionReapCannotExitCleanly
 #print axioms Measurement.failedSessionReplyCannotExitCleanly

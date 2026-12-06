@@ -283,7 +283,7 @@ subtest 'the source check follows the supervisor and its direct child' => sub {
 
 subtest 'the READY session protocol has one deadline and a total terminal result' => sub {
     for my $rule (
-        qw(custodianOwnsStartDeadline expiredStartChecksQueue sessionEofHasTypedFailure sessionFailurePublishPrecedesExit sessionFailureRejectsLostReap sessionFailureRejectsFailedReply failedStartHasTypedFailure)
+        qw(custodianOwnsStartDeadline expiredStartChecksQueue sessionEofHasTypedFailure closedStopDrainsReply sessionFailurePublishPrecedesExit sessionFailureRejectsLostReap sessionFailureRejectsFailedReply failedStartHasTypedFailure)
       )
     {
         like $rules, qr/def \Q$rule\E : Bool := true/, "$rule is bound to the production protocol";
@@ -305,6 +305,13 @@ subtest 'the READY session protocol has one deadline and a total terminal result
             'DroppedSessionEofReply',                                  '_guard_running',
             'return _guard_unreported_session_exit( $driver, $pid );', 'return 0;',
             'sessionEofHasTypedFailure'
+        ],
+        [
+            'LostReplyAfterClosedStop',
+            '_guard_driver_request',
+            'return if $error == Errno::EPIPE() || $error == Errno::ECONNRESET();',
+            'return 0 if $error == Errno::EPIPE() || $error == Errno::ECONNRESET();',
+            'closedStopDrainsReply'
         ],
         [
             'DroppedSessionFailureRelease',         '_guard_report_session_failure',

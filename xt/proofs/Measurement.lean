@@ -152,6 +152,13 @@ def afterSessionEof : SessionTerminalObservation :=
 theorem sessionEofPublishesTypedFailure : afterSessionEof = .typedFailure := by
   simp [afterSessionEof, sessionEofHasTypedFailure]
 
+def terminalAfterClosedStop (frame : Vector UInt8 6) : Option (Vector UInt8 6) :=
+  if closedStopDrainsReply then some frame else none
+
+theorem closedStopRelaysQueuedReply (frame : Vector UInt8 6) :
+    terminalAfterClosedStop frame = some frame := by
+  simp [terminalAfterClosedStop, closedStopDrainsReply]
+
 inductive SessionFailureEffect where
   | publishFailure
   | awaitRelease

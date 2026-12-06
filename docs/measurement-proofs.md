@@ -96,6 +96,7 @@ An already queued start request remains observable after a scheduling delay.
 
 After the start request, the custodian accepts only termination or force requests from the driver.
 It relays exactly one complete terminal frame and doesn't consume bytes from a later frame.
+If the session closes its socket before a stop request arrives, the custodian still reads the queued reply.
 A session end-of-file event and a failed start transfer require an exact child reap followed by a typed I/O error result.
 The custodian waits for driver release only after the result reaches the driver.
 A lost reap or failed result write gives the custodian a nonzero exit, so a clean channel close can't replace a terminal result.

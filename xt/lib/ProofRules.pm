@@ -727,21 +727,22 @@ sub check_supervisor_callers ($document) {
         _guard_startup_frame           => { _guard_session_protocol => 1 },
         _guard_start_request           => { _guard_session_protocol => 1 },
         _guard_running                 => { _guard_session_protocol => 1 },
+        _guard_driver_request          => { _guard_running          => 1 },
         _guard_unreported_session_exit => { _guard_running          => 1 },
         _guard_report_session_failure  => {
             _guard_start_request           => 1,
             _guard_unreported_session_exit => 1,
         },
-        _guard_terminal_release        => { _guard_session_protocol => 1, _guard_running => 1 },
-        _stop_after_session_read_error => { _guard_startup_frame    => 1, _guard_running => 1 },
-        _stop_session_supervisor       => {
-            _custodian_stop_after_error    => 1,
-            _guard_session                 => 1,
-            _guard_start_request           => 1,
-            _guard_startup_frame           => 1,
-            _guard_running                 => 1,
-            _guard_terminal_release        => 1,
-            _stop_after_session_read_error => 1,
+        _guard_terminal_release      => { _guard_session_protocol => 1, _guard_running => 1 },
+        _stop_after_session_io_error => { _guard_startup_frame => 1, _guard_running => 1, _guard_driver_request => 1 },
+        _stop_session_supervisor     => {
+            _custodian_stop_after_error  => 1,
+            _guard_session               => 1,
+            _guard_start_request         => 1,
+            _guard_startup_frame         => 1,
+            _guard_driver_request        => 1,
+            _guard_terminal_release      => 1,
+            _stop_after_session_io_error => 1,
         },
         _reap_session_supervisor => {
             _guard_startup_frame           => 1,
@@ -919,6 +920,7 @@ sub session_protocol_rules ($posix) {
     my $before     = body( $posix, '_message_before' );
     my $start      = body( $posix, '_guard_start_request' );
     my $running    = body( $posix, '_guard_running' );
+    my $request    = body( $posix, '_guard_driver_request' );
     my $unreported = body( $posix, '_guard_unreported_session_exit' );
     my $report     = body( $posix, '_guard_report_session_failure' );
     return (
@@ -938,11 +940,26 @@ sub session_protocol_rules ($posix) {
           && count_fragment( $before, '$select->can_read(0)' ) == 1,
         sessionEofHasTypedFailure => in_order(
             $running,
-            '_stop_after_session_read_error($driver,$pid,2,$read->{error})',
+            '_stop_after_session_io_error($driver,$pid,2,$read->{error})',
             '_guard_unreported_session_exit($driver,$pid)'
           )
           && $unreported eq
           '{my$reaped=_reap_session_supervisor($pid);return_guard_report_session_failure($driver,$reaped);}',
+        closedStopDrainsReply => in_order(
+            $request,
+            q@if($requesteq'T'||$requesteq'K'){@,
+            'returnif_send($session,$request);my$error=0+$!;',
+            'returnif$error==Errno::EPIPE()||$error==Errno::ECONNRESET();'
+          )
+          && in_order(
+            $running,
+            'my$status=_guard_driver_request($driver,$session,$pid);',
+            'return$statusifdefined$status;',
+            'my$read=_read($session,$REPLY_SIZE-length$frame);',
+            '$frame.=$read->{message};',
+            'if(length($frame)>=$REPLY_SIZE){return127unless_send($driver,$frame);',
+            'return_guard_terminal_release($driver,$pid);'
+          ),
         sessionFailurePublishPrecedesExit =>
           in_order( $report, '_reply($driver,2,0,Errno::EIO())', 'return_guard_release($driver,0);' ),
         sessionFailureRejectsLostReap => count_fragment( $report, q@return127unless$reaped->{kind}eq'reaped';@ ) == 1,

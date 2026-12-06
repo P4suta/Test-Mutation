@@ -198,6 +198,11 @@ for my $case (
         'return _guard_unreported_session_exit( $driver, $pid );', 'return 0;'
     ],
     [
+        LostReplyAfterClosedStop => 'Pool/Posix',
+        'return if $error == Errno::EPIPE() || $error == Errno::ECONNRESET();',
+        'return 0 if $error == Errno::EPIPE() || $error == Errno::ECONNRESET();'
+    ],
+    [
         DroppedSessionFailureRelease => 'Pool/Posix',
         'return _guard_release( $driver, 0 );', 'return 0;'
     ],
