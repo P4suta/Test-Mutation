@@ -72,8 +72,8 @@ subtest 'Windows interpreter lookup decodes the command and its search path befo
         push @locations, $path;
         return $^X;
     };
-    my ($program) = Test::Mutation::Select->can('_interpreter')->( 'Q:/project', "perl-$bytes" );
-    is $program, $^X, 'the executable found on the search path supplies the interpreter';
+    my @interpreter = Test::Mutation::Select->can('_interpreter')->( 'Q:/project', "perl-$bytes" );
+    is \@interpreter, [ $^X, 0 + $] ], 'finding the running interpreter returns its executable and Perl version';
     is \@locations, ["Q:\\tools-$character\\perl-$character.exe"],
       'the backslash byte inside either CP932 character stays inside its path component';
 };

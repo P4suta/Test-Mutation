@@ -204,6 +204,16 @@ subtest 'the selection carries matching files, mutants and the bytes that produc
     is $as_output->( 'json', 'future/nested' )->inventory, $whole->inventory, 'a future report directory is valid';
     ok !-e "$project/future", 'validation creates no directory';
     {
+        my $probes = 0;
+        no warnings 'redefine';
+        local *Test::Mutation::Pool::capture = sub { ++$probes; return { exit => 1 } };
+        my $missing = './absent-perl';
+        is Raised::error( sub { $resolve->( perl => $missing ) } ),
+          [ 'usage', 'interpreter-invalid', qq{cannot use "$missing" as the Perl interpreter} ],
+          'selection rejects a missing interpreter by its requested name';
+        is $probes, 0, 'selection never attempts to execute a missing interpreter';
+    }
+    {
         local $ENV{PATH} = 'tools';
         my $suffix  = $Config{osname} eq 'MSWin32' ? '.exe' : q{};
         my $program = File::Spec->rel2abs( "tools/perl-under-test$suffix", $project );
