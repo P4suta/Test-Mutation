@@ -429,7 +429,11 @@ subtest 'each saved verdict requires the observations that justify its status' =
             detail     => undef,
           };
     }
-    $run->{compiler_of_mutant} = { map { ( $_->id, {} ) } $hit, $uncovered };
+    my @external = map { write_text( "cached-compiler-$_.txt", "$_\n" ) } qw(first second);
+    my %compiler = map { $_ => Test::Mutation::Store::Key::file($_) } @external;
+    my $code     = Test::Mutation::Store::Key::digest('deparsed mutant');
+    $run->{compiler_of_mutant} = { $hit->id => \%compiler, $uncovered->id => {} };
+    $run->{code_of_mutant}     = { $hit->id => $code };
     Test::Mutation::Runner::_save_observation( $run, $cache, $_ ) for @entries;
     $cache->{records} = Test::Mutation::Store::load( $cache->{path} );
     is [ sort keys $cache->{records}->%* ], [ sort map { $_->id } $hit, $uncovered ],
@@ -455,7 +459,19 @@ subtest 'each saved verdict requires the observations that justify its status' =
     is $reuse->( $cache, $hit, ['t/add.t'] ), undef,
       'a legacy detection with unverified module imports needs new tests';
     $cache->{records}{ $hit->id }{compiler_inputs} = $proof;
-    is $reuse->( $cache, $hit, ['t/add.t'] )->{by}, 't/add.t', 'the verified detecting test is retained';
+    my %existing = ( $project => Test::Mutation::Store::Key::digest('previous compiler input') );
+    $run->{compiler_inputs} = {%existing};
+    $run->{code_of_mutant}  = {};
+
+    for my $path (@external) {
+        local $cache->{records}{ $hit->id }{compiler_inputs} = { %compiler, $path => 'changed' };
+        is $reuse->( $cache, $hit, ['t/add.t'] ), undef, 'a changed compiler input invalidates the verdict';
+        is $run->{compiler_inputs}, \%existing, 'a rejected verdict contributes no compiler inputs to the report';
+    }
+    is $reuse->( $cache, $hit, ['t/add.t'] )->{by},       't/add.t', 'the verified detecting test is retained';
+    is $run->{compiler_inputs}, { %existing, %compiler }, 'a reused verdict retains every verified compiler input';
+    is $run->{code_of_mutant}{ $hit->id }, $code, 'the cached comparison restores the deparsed code identity';
+    is $run->{reused},                     1,     'only the accepted verdict counts as reused';
     my $binding = Test::Mutation::Mutant->new( $hit->%*, introduced_call => [ 'Calc::adjust', $hit->start ] );
     is $reuse->( $cache, $binding, ['t/add.t'] ), undef,
       'a candidate that probes a different function needs fresh tests';
