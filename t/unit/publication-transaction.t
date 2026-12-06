@@ -10,7 +10,8 @@ use Test::Mutation::Windows::Path;
 our (
     $close_at,          $close_calls,           $deny_rollback_source, $deny_source,
     $deny_target,       $deny_installed_remove, $lock_released,        $rename_denials,
-    $short_stage_write, $unlink_at,             $unlink_calls,
+    $short_stage_write, $unlink_at,             $unlink_calls,         $receipt_close_failure,
+    $receipt_write,
 );
 ## use critic
 
@@ -27,9 +28,13 @@ BEGIN {    ## no critic (Subroutines::ProhibitExcessComplexity)
     *CORE::GLOBAL::close = sub : prototype(;*) (@handle) {
         my $closed = @handle ? CORE::close( $handle[0] ) : CORE::close();
         my $caller = ( caller 1 )[3] || 'main';
+        if ( $receipt_close_failure && $caller eq 'Test::Mutation::Report::Publication::stage_receipt' ) {
+            $! = Errno::EIO();    ## no critic (Variables::RequireLocalizedPunctuationVars)
+            return 0;
+        }
         return $closed unless defined $close_at && $caller =~ /::Publication::_prepare\z/;
         return $closed unless ++$close_calls == $close_at;
-        $! = Errno::EIO();    ## no critic (Variables::RequireLocalizedPunctuationVars)
+        $! = Errno::EIO();        ## no critic (Variables::RequireLocalizedPunctuationVars)
         return 0;
     };
     *CORE::GLOBAL::rename = sub : prototype($$) ( $source, $target ) {
@@ -46,6 +51,9 @@ BEGIN {    ## no critic (Subroutines::ProhibitExcessComplexity)
         return 0;
     };
     *CORE::GLOBAL::syswrite = sub : prototype(*$;$$) (@arguments) {
+        if ( $receipt_write && caller eq 'Test::Mutation::Report::Publication' ) {
+            return $receipt_write->();
+        }
         if ( $short_stage_write && caller eq 'Test::Mutation::CLI' ) {
             $! = Errno::EIO();    ## no critic (Variables::RequireLocalizedPunctuationVars)
             return 1;
@@ -528,7 +536,7 @@ subtest 'a failed backup restore preserves the only copy of the previous report'
         field rollback => object { call id => 'file-unrenamable'; call message => match qr/backup restore failed/ };
         end;
     }, 'the primary install error and restore error both reach the caller';
-    ok defined $backup && -f $backup, 'the failed restore leaves its backup file' or return;
+    ok( defined $backup && -f $backup, 'the failed restore leaves its backup file' ) or return;
     is Test::Mutation::Source::read_bytes($backup), $before->[0], 'the previous JSON bytes remain recoverable';
 };
 
@@ -554,6 +562,26 @@ subtest 'a partial staged write preserves the preceding generation' => sub {
     local $short_stage_write = 1;
     like dies { publish() }, qr/cannot write reports\/mutation[.](?:json|html)/, 'the partial write reaches the caller';
     is stable(), $before, 'no stable path changes after a partial write';
+};
+
+subtest 'a failed receipt read close or incomplete write preserves the preceding generation' => sub {
+    my $before = seed();
+    {
+        local $receipt_close_failure = 1;
+        is dies { publish() }, object {
+            call outcome => 'Unchanged';
+            call primary => object { call id => 'file-unclosable'; call message => match qr/[.]test-mutation-outputs/ };
+        }, 'staging reports an error closing the preceding receipt';
+        is stable(), $before, 'the reports and receipt keep their previous bytes';
+    }
+    for my $written ( undef, 1 ) {
+        local $receipt_write = sub { $! = Errno::EIO(); return $written };    ## no critic (Variables::RequireLocalizedPunctuationVars)
+        is dies { publish() }, object {
+            call outcome => 'Unchanged';
+            call primary => object { call id => 'file-unwritable'; call message => match qr/[.]test-mutation-outputs/ };
+        }, 'the caller receives an error unless every receipt byte was written';
+        is stable(), $before, 'an incomplete receipt cannot commit either report';
+    }
 };
 
 subtest 'a receipt install failure restores every report and the receipt' => sub {

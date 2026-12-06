@@ -172,6 +172,54 @@ subtest 'a report in a Unicode directory has the same record for characters and 
     }
 };
 
+subtest 'a Windows receipt identifies the same report from code-page bytes and characters' => sub {
+    require Test::Mutation::Report::Windows;
+    require Test::Mutation::Windows::Path;
+    my $relative = chr(0x5831) . chr(0x544a);
+    my $native   = Encode::encode( 'cp932', $relative );
+    my $digest   = Digest::SHA::sha256_hex('report');
+    my $seal     = Digest::SHA::sha256_hex( join "\0", Encode::encode( 'UTF-8', $relative ), $digest, '-' );
+    my $path     = write_file( "$root/windows-record", join "\n", $seal, $digest, '-', q{} );
+    local $^O = 'MSWin32';
+    local $INC{'Win32.pm'} = __FILE__;
+    no warnings qw(once redefine);
+    local *Win32::GetACP = sub { return 932 };
+    local *Test::Mutation::Report::Windows::marker =
+      sub { open my $file, '<:raw', $path or die "open receipt: $!"; return $file };
+
+    for my $name ( $native, $relative ) {
+        is Test::Mutation::Report::Publication::outputs( 'reports', $name )->{'mutation.json'}, $digest,
+          'the Windows reader verifies the digest using the UTF-8 directory name';
+    }
+};
+
+subtest 'an unresolved project or destination creates no publication receipt' => sub {
+    my $missing = "$root/unavailable/child";
+    my $inside  = "$root/existing-directory";
+    mkdir $inside or die "create report directory: $!";
+    for my $locations ( [ $missing, $inside ], [ $root, $missing ] ) {
+        my $values = { 'mutation.json' => 'b' x 64 };
+        is Test::Mutation::Report::Publication::stage_receipt( @$locations, $values ), undef,
+          'the unresolved path supplies no staged receipt';
+        is Test::Mutation::Report::Publication::record( @$locations, $values ), undef,
+          'the publisher accepts the unresolved path without writing a receipt';
+    }
+    ok !-e "$inside/.test-mutation-outputs", 'the unresolved project leaves the existing destination untouched';
+};
+
+subtest 'a dangling receipt link remains a project input during staging' => sub {
+    Capability::has_file_symlinks() or return;
+    my $directory = "$root/dangling-receipt";
+    mkdir $directory or die "create report directory: $!";
+    my $path = "$directory/.test-mutation-outputs";
+    symlink 'absent', $path or die "link receipt: $!";
+    my $receipt;
+    is warnings { $receipt = Test::Mutation::Report::Publication::stage_receipt( $root, $directory, {} ) }, [],
+      'an unopened link reaches no receipt reader';
+    is $receipt,        undef,    'publication cannot replace an unrelated directory entry';
+    is readlink($path), 'absent', 'the original link keeps its target';
+};
+
 subtest 'publishing preserves a user file with the metadata name and leaves external directories alone' => sub {
     require Test::Mutation::Report::Publication;
     my $directory = "$root/conflict";
