@@ -26,18 +26,20 @@ use Time::HiRes ();
 my $until = Time::HiRes::time() + 15;
 Time::HiRes::sleep(0.01) while -e $ARGV[-1] && Time::HiRes::time() < $until;
 PERL
-my $child = script( 'child', <<'PERL' . $hold );
-%ENV = ();
-open my $file, '>', $ARGV[0] or die $!;
-print {$file} "$$\n";
+my $publish_pid = <<'PERL';
+open my $file, '>', $pid_file or die $!;
+print {$file} "$$\n" or die $!;
 close $file or die $!;
+open my $ready, '>', "$pid_file.ready" or die $!;
+close $ready or die $!;
 PERL
-my $root = script( 'root', <<'PERL' . $hold );
-my ($child, $child_pid, $root_pid, $lease) = @ARGV;
+my $child = script( 'child', <<'PERL' . $publish_pid . $hold );
+%ENV = ();
+my $pid_file = $ARGV[0];
+PERL
+my $root = script( 'root', <<'PERL' . $publish_pid . $hold );
+my ($child, $child_pid, $pid_file, $lease) = @ARGV;
 system(1, $^X, $child, $child_pid, $lease) > 0 or die $!;
-open my $file, '>', $root_pid or die $!;
-print {$file} "$$\n";
-close $file or die $!;
 PERL
 my $driver = script( 'driver', <<'PERL' );
 use v5.36;
@@ -66,8 +68,9 @@ my $command =
 ok Win32::Process::Create( $supervisor, $^X, $command, 0, 0, Cwd::getcwd() ), 'the test driver started'
   or bail_out "driver failed to start: $^E";
 my $until = Time::HiRes::time() + 10;
-Time::HiRes::sleep(0.01) while ( grep { !-s $_ } @files ) && Time::HiRes::time() < $until;
+Time::HiRes::sleep(0.01) while ( grep { !-e "$_.ready" } @files ) && Time::HiRes::time() < $until;
 for my $file (@files) {
+    -e "$file.ready" or die "the job member did not publish its PID in $file\n";
     my $wait = observe_exit($file);
     ok !$wait->(0), 'the observed job member is running before the driver exits';
     push @waiters, $wait;
