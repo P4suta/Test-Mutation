@@ -291,7 +291,11 @@ subtest 'rejecting a sample invalidates verdicts and pending state atomically' =
 };
 
 subtest 'completed samples cover a stable inventory within one rotation' => sub {
-    my $path   = "$dir/verification-rotation/measurement.sqlite";
+    my $path  = "$dir/verification-rotation/measurement.sqlite";
+    my $empty = begin_verification( $path, [] );
+    is $empty->{ids},                   [],     'verification of an empty inventory returns an empty sample';
+    is begin_verification( $path, [] ), $empty, 'a retry recovers the same pending empty sample';
+    ok Test::Mutation::Store::finish_verification( $path, $empty ), 'the empty verification can complete';
     my @ids    = map { sprintf '%012x', $_ } 1 .. 151;
     my $cycles = 38;
     for ( 1 .. 7 ) {
