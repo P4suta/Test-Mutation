@@ -460,6 +460,21 @@ sub checkpoints_on ( $path, $connection ) {
     return Test::Mutation::Store::checkpoints($path);
 }
 
+subtest 'new cache connections share a bounded lock wait' => sub {
+    my $path    = "$directory/lock-budget/measurement.sqlite";
+    my $connect = \&DBI::connect;
+    no warnings 'redefine';
+    local *DBI::connect = sub (@args) {
+        my $connection = $connect->(@args);
+        $connection->sqlite_busy_timeout(0);
+        return $connection;
+    };
+    my $writer = Test::Mutation::Store::database($path);
+    my $reader = Test::Mutation::Store::read_database($path);
+    is [ $writer->sqlite_busy_timeout, $reader->sqlite_busy_timeout ], [ 30_000, 30_000 ],
+      'both access modes set the measurement lock timeout on a connection that initially returns immediately';
+};
+
 subtest 'a nonblocking checkpoint retries only a competing writer' => sub {
     my $path   = "$directory/checkpoints/measurement.sqlite";
     my $writer = Test::Mutation::Store::database($path);
