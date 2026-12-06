@@ -1,6 +1,8 @@
 use v5.36;
 use Test2::V0;
+use File::Spec::Win32 ();
 use Test::Mutation::NativePath;
+use Test::Mutation::Select;
 
 subtest 'native path operations require one string argument' => sub {
     for my $name (qw(bytes literal)) {
@@ -54,6 +56,26 @@ subtest 'Windows native bytes use the active ANSI code page' => sub {
     utf8::upgrade($unrepresentable);
     like dies { Test::Mutation::NativePath::bytes($unrepresentable) }, qr/does not map|represent/,
       'an unrepresentable Windows path fails instead of selecting another file';
+};
+
+subtest 'Windows interpreter lookup decodes the command and its search path before splitting components' => sub {
+    my $bytes     = pack 'H*', '835c';
+    my $character = chr 0x30bd;
+    my @locations;
+    local $^O              = 'MSWin32';
+    local @File::Spec::ISA = ('File::Spec::Win32');    ## no critic (Variables::ProtectPrivateVars)
+    local $INC{'Win32.pm'} = __FILE__;
+    no warnings qw(once redefine);
+    local *Win32::GetACP                  = sub { return 932 };
+    local *File::Spec::path               = sub { return "Q:/tools-$bytes" };
+    local *Test::Mutation::Tree::absolute = sub ( $path, $root ) {
+        push @locations, $path;
+        return $^X;
+    };
+    my ($program) = Test::Mutation::Select->can('_interpreter')->( 'Q:/project', "perl-$bytes" );
+    is $program, $^X, 'the executable found on the search path supplies the interpreter';
+    is \@locations, ["Q:\\tools-$character\\perl-$character.exe"],
+      'the backslash byte inside either CP932 character stays inside its path component';
 };
 
 done_testing;
