@@ -409,11 +409,12 @@ subtest 'each saved verdict requires the observations that justify its status' =
     my @entries;
 
     for my $case (
-        [ $excluded,  'Ignored',    'suppressed', undef,             [] ],
-        [ $unknown,   'Killed',     undef,        't/00-volatile.t', ['t/00-volatile.t'] ],
-        [ $unrelated, 'Killed',     undef,        't/sign.t',        ['t/add.t'] ],
-        [ $hit,       'Killed',     undef,        't/add.t',         ['t/add.t'] ],
-        [ $uncovered, 'NoCoverage', 'not-loaded', undef,             [] ],
+        [ $excluded,   'Ignored',    'suppressed', undef,             [] ],
+        [ $unknown,    'Killed',     undef,        't/00-volatile.t', ['t/00-volatile.t'] ],
+        [ $unrelated,  'Killed',     undef,        't/sign.t',        ['t/add.t'] ],
+        [ $unrecorded, 'Killed',     undef,        't/add.t',         ['t/add.t'] ],
+        [ $hit,        'Killed',     undef,        't/add.t',         ['t/add.t'] ],
+        [ $uncovered,  'NoCoverage', 'not-loaded', undef,             [] ],
       )
     {
         my ( $mutant, $status, $reason, $by, $tests ) = @$case;
@@ -432,12 +433,14 @@ subtest 'each saved verdict requires the observations that justify its status' =
     my @external = map { write_text( "cached-compiler-$_.txt", "$_\n" ) } qw(first second);
     my %compiler = map { $_ => Test::Mutation::Store::Key::file($_) } @external;
     my $code     = Test::Mutation::Store::Key::digest('deparsed mutant');
-    $run->{compiler_of_mutant} = { $hit->id => \%compiler, $uncovered->id => {} };
-    $run->{code_of_mutant}     = { $hit->id => $code };
-    Test::Mutation::Runner::_save_observation( $run, $cache, $_ ) for @entries;
+    $run->{compiler_of_mutant}                  = { $hit->id => \%compiler, $uncovered->id => {} };
+    $run->{code_of_mutant}                      = { $hit->id => $code };
+    $run->{unbound_compiler}{ $unrecorded->id } = 1;
+    my @settled = map { Test::Mutation::Runner::_save_observation( $run, $cache, $_ ) } @entries;
+    is \@settled, [ (1) x @entries ], 'stored verdicts and ineligible verdicts both acknowledge the checkpoint';
     $cache->{records} = Test::Mutation::Store::load( $cache->{path} );
     is [ sort keys $cache->{records}->%* ], [ sort map { $_->id } $hit, $uncovered ],
-      'suppression, an unverified detector and a detector outside coverage leave independent verdicts intact';
+      'only verdicts with verified inputs and eligible detectors enter the cache';
     my $snapshot_ids = sub ( $narrowed, $mutants ) {
         local $run->{narrowed} = $narrowed;
         my $snapshot = Test::Mutation::Runner::_open_cache( $run, $baseline, $mutants );
@@ -486,12 +489,15 @@ subtest 'each saved verdict requires the observations that justify its status' =
       'an uncovered result still depends on the original project and interpreter';
     my $saved = $reuse->( $cache, $uncovered, [] );
     $saved->{mutant} = Test::Mutation::Mutant->new( $uncovered->%*, comparable => 0 );
+    ok !exists $saved->{observations}, 'an older verdict can omit its observation history';
+    $saved->{observations} = [];
     Test::Mutation::Runner::_save_observation( $run, $cache, $saved );
     $cache->{records} = Test::Mutation::Store::load( $cache->{path} );
     my @values       = map { Test::Mutation::Mutant->new( $uncovered->%*, comparable => $_ ) } ( q{}, undef );
     my @observations = map { $reuse->( $cache, $_, [] ) } @values;
     is [ map { $_ && $_->{status} } @observations ],
       [qw(NoCoverage NoCoverage)], 'empty and undefined false values reuse a verdict recorded with numeric zero';
+    is $observations[0]{observations}, [], 'an explicitly empty observation history survives a cache round trip';
     my @warnings;
     local $SIG{__WARN__} = sub { push @warnings, @_; return };
     is $reuse->( $cache, $unrecorded, [] ), undef, 'an unknown mutant needs a fresh measurement';
