@@ -757,7 +757,7 @@ sub _termination_request ( $pid, $linux ) {
 }
 
 sub _observed ($pid) {
-    return ( 0, 0 ) unless Test::Mutation::Pool::Linux::exited($pid);
+    return unless Test::Mutation::Pool::Linux::exited($pid);
     _signal_command( $pid, 'KILL' );
     return _wait( $pid, 0 );
 }

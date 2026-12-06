@@ -551,6 +551,80 @@ subtest 'failed command supervision restores the child handler before propagatin
     }
 };
 
+subtest 'supervision requires both input handles to be nonblocking' => sub {
+    posix_channels() or return;
+    my ( $channel, $wake ) = map { File::Temp->new } 1 .. 2;
+    my $drive = Test::Mutation::Pool::Posix->can('_drive');
+    for my $expected ( [$channel], [ $channel, $wake ] ) {
+        my @checked;
+        no warnings 'redefine';
+        local *Test::Mutation::Pool::Posix::_nonblocking = sub ($handle) {    ## no critic (Variables::ProtectPrivateVars)
+            push @checked, $handle;
+            return 1 unless $handle == $expected->[-1];
+            $OS_ERROR = Errno::EBADF();                                       ## no critic (Variables::RequireLocalizedPunctuationVars)
+            return 0;
+        };
+        local *Test::Mutation::Pool::Posix::_observed = sub { die 'observed a child before checking descriptors' };    ## no critic (Variables::ProtectPrivateVars)
+        my $reason = do { local $OS_ERROR = Errno::EBADF(); "$OS_ERROR" };
+        is dies { $drive->( $channel, $wake, 42, 1 ) },
+          object { call id => 'process-unstartable'; call message => match qr/\Q$reason\E/ },
+          'a descriptor setup failure aborts observation with the original errno';
+        is \@checked, $expected, 'descriptor setup stops at the failed handle';
+    }
+};
+
+subtest 'a portable wake authorizes a nonblocking wait only after reading data' => sub {
+    posix_channels() or return;
+    my $wake    = File::Temp->new;
+    my $observe = Test::Mutation::Pool::Posix->can('_wake_observation');
+    for my $case (
+        [ 1, q{.},  undef ],
+        [ 0, undef, undef ],
+        [ 0, q{},   undef ],
+        [ 0, q{0},  0 ],
+        [ 0, q{.},  42 ],
+        [ 0, q{.},  -1 ],
+      )
+    {
+        my ( $linux, $message, $waited ) = @$case;
+        my $status = defined $waited && $waited < 0 ? Errno::ECHILD() : 0x700;
+        my @reads;
+        no warnings 'redefine';
+        local *Test::Mutation::Pool::Posix::_receive = sub (@args) { push @reads, \@args; return $message };    ## no critic (Variables::ProtectPrivateVars)
+        local $kernel{group}                         = 42;
+        local $kernel{wait}                          = sub {
+            die 'unexpected child wait' unless defined $waited;
+            $OS_ERROR    = $status if $waited < 0;                                                              ## no critic (Variables::RequireLocalizedPunctuationVars)
+            $CHILD_ERROR = $status;                                                                             ## no critic (Variables::RequireLocalizedPunctuationVars)
+            return $waited;
+        };
+        @requests = ();
+        my $expected = { terminal => 0, requested => 0 };
+        if ( defined $waited ) {
+            $expected = { terminal => $waited ? 1 : 0, requested => 0, waited => $waited, status => $status };
+        }
+        is $observe->( $wake, 42, $linux ), $expected, 'the wake preserves the exact observation and request state';
+        is \@reads,                         [ [ $wake, 64 ] ], 'one read consumes the wake notification';
+        is \@requests,
+          defined $waited ? [ [ group => 42 ], [ signal => 'KILL', -42 ], [ wait => 42, POSIX::WNOHANG() ] ] : [],
+          'only readable portable data checks the group and waits on its child';
+    }
+};
+
+subtest 'readiness selects the command or wake descriptor that supplied the event' => sub {
+    my ( $channel, $wake ) = map { File::Temp->new } 1 .. 2;
+    my $ready = Test::Mutation::Pool::Posix->can('_drive_ready');
+    for my $handle ( $channel, $wake ) {
+        my @reads;
+        no warnings 'redefine';
+        local *Test::Mutation::Pool::Posix::_receive = sub (@args) { push @reads, \@args; return };    ## no critic (Variables::ProtectPrivateVars)
+        is $ready->( $handle, $channel, $wake, 42, 0 ), { terminal => 0, requested => 0 },
+          'a temporarily unavailable descriptor returns control to the driver';
+        is \@reads, $handle == $channel ? [ [ $channel, 1 ] ] : [ [ $wake, 64 ] ],
+          'a control event reads one command byte and a wake event drains its notification';
+    }
+};
+
 subtest 'a false wake readiness cannot block child observation' => sub {
     posix_channels() or return;
     socketpair my $controller, my $worker, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0 or die "socketpair: $!";
@@ -595,6 +669,53 @@ subtest 'a consumed wake cannot hide a later child exit' => sub {
     is \@waits,  [1],               'the readiness wait has a one-second observation bound';
 };
 
+subtest 'a command request preserves the result of the child observation and its signal target' => sub {
+    posix_channels() or return;
+    my $observe   = Test::Mutation::Pool::Posix->can('_observed');
+    my $terminate = Test::Mutation::Pool::Posix->can('_termination_request');
+    my $force     = Test::Mutation::Pool::Posix->can('_force');
+    my $dispatch  = Test::Mutation::Pool::Posix->can('_signal_command');
+    for my $case (
+        [
+            1, 1, 42,
+            { terminal => 1, waited => 42, status => 0x700, requested => 0 },
+            [ [ signal => 'KILL', -42 ], [ wait => 42, 0 ] ]
+        ],
+        [ 1, 0, 42, { terminal => 0, requested => 1 }, [ [ signal => 'TERM', -42 ], [ group => 42 ] ] ],
+        [
+            1, 0, 91,
+            { terminal => 0, requested => 1 },
+            [ [ signal => 'TERM', -42 ], [ group => 42 ], [ signal => 'TERM', 42 ] ]
+        ],
+        [ 0, 0, 42, { terminal => 0, requested => 1 }, [ [ group => 42 ], [ signal => 'TERM', -42 ] ] ],
+        [ 0, 0, 91, { terminal => 0, requested => 0 }, [ [ group => 42 ] ] ],
+      )
+    {
+        my ( $linux, $ended, $group, $expected, $effects ) = @$case;
+        @requests = ();
+        local $kernel{group} = $group;
+        local $kernel{wait}  = sub {
+            $CHILD_ERROR = 0x700;    ## no critic (Variables::RequireLocalizedPunctuationVars)
+            return 42;
+        };
+        no warnings 'redefine';
+        local *Test::Mutation::Pool::Linux::exited =
+          sub ($child) { die 'unrelated child' unless $child == 42; return $ended };
+        if ( $linux && !$ended ) {
+            is [ $observe->(42) ], [], 'a live child has no wait result';
+            is \@requests,         [], 'a live observation neither signals nor waits on the child';
+        }
+        is $terminate->( 42, $linux ), $expected, 'a termination request reflects child completion and signal delivery';
+        is \@requests, $effects, 'the recorded operations address only the command and its reserved group';
+        next unless $linux && $ended;
+        @requests = ();
+        is $dispatch->( 42, 'TERM' ), 0,                'a later termination request has no live recipient';
+        is \@requests,                [],               'a terminated leader receives no further termination signal';
+        is [ $force->( 42, 1 ) ],     [ 42, 0x700, 0 ], 'forced cleanup retains the already-ended child status';
+        is \@requests,                $effects, 'force releases only the reserved group before collecting the leader';
+    }
+};
+
 subtest 'the supervisor signals the validated command group before reaping its leader' => sub {
     posix_channels() or return;
     my $mask                = POSIX->can('sigprocmask');
@@ -630,6 +751,12 @@ subtest 'the supervisor signals the validated command group before reaping its l
         shutdown $process->{channel}, 1 or die "shutdown controller: $!";
         @requests = ();
         local $kernel{group} = $group;
+        my $select = IO::Select->can('can_read');
+        my $polls  = 0;
+        local *IO::Select::can_read = sub ( $events, @timeout ) {
+            die 'the simulated command ignored a ready descriptor' if ++$polls > 6;
+            return $select->( $events, @timeout );
+        };
         my $reaped = 0;
         local $kernel{wait} = sub ( $pid, $flags ) {
             die "wait for unrelated PID $pid\n" unless $pid == $kernel{fork};

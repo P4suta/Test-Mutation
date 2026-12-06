@@ -366,6 +366,15 @@ subtest 'false readiness cannot enter a blocking read' => sub {
 };
 
 subtest 'a lost child wake cannot block reobservation' => sub {
+    my %early = %source;
+    $early{'Pool/Posix'} = ProofRules::replace_in_perl_subroutine(
+        $early{'Pool/Posix'}, '_observed',
+        'return unless Test::Mutation::Pool::Linux::exited($pid);',
+        'return if Test::Mutation::Pool::Linux::exited($pid);'
+    );
+    like dies { ProofRules::lean( \%early ) }, qr/direct command runtime custody/,
+      'observing a live command cannot enter terminal cleanup';
+
     my %changed = %source;
     $changed{'Pool/Posix'} =~ s/\$events->can_read\(\$CHILD_OBSERVATION_INTERVAL\)/\$events->can_read/
       or die 'missing bounded child observation wait';

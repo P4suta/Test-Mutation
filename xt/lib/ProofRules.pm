@@ -1051,7 +1051,7 @@ sub check_command_runtime ( $posix, $drive, $drive_ready, $terminate, $force, $w
         '_wait($pid,0)'
       )
       && body( $posix, '_observed' ) eq
-      q@{return(0,0)unlessTest::Mutation::Pool::Linux::exited($pid);_signal_command($pid,'KILL');return_wait($pid,0);}@
+      q@{returnunlessTest::Mutation::Pool::Linux::exited($pid);_signal_command($pid,'KILL');return_wait($pid,0);}@
       && $wait eq
       '{my$waited;do{$waited=waitpid($pid,$flags)}while$waited<0&&$!==Errno::EINTR();return($waited,$waited<0?0+$!:$?);}';
     return;
