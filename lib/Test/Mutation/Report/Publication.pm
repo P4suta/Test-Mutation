@@ -1,6 +1,7 @@
 package Test::Mutation::Report::Publication;
 use v5.36;
 use Digest::SHA     ();
+use Errno           ();
 use Fcntl           qw(LOCK_EX LOCK_NB O_CREAT O_EXCL O_NOFOLLOW O_NONBLOCK O_RDONLY O_RDWR SEEK_SET S_ISREG);
 use File::Temp      ();
 use Scalar::Util    ();
@@ -29,8 +30,9 @@ my $PUBLICATION =
   Dict [ outcome => Enum ['Committed'] ] | Dict [ outcome => Enum ['Committed'], cleanup => Defined ] |
   Dict [ outcome => Enum ['Unchanged'],     primary => Defined ] |
   Dict [ outcome => Enum ['Indeterminate'], primary => Defined, rollback => Defined ];
-my $BUSY = bless {}, __PACKAGE__ . '::Busy';
+my $BUSY            = bless {}, __PACKAGE__ . '::Busy';
 my $CAPABILITY_SEAL = {};
+my %WOULD_BLOCK     = map { $_ => 1 } ( Errno::EAGAIN(), Errno::EWOULDBLOCK() );
 
 my $issue_lock = sub ( $handle, $identity, $exclusive ) {
     my $state;
@@ -92,7 +94,7 @@ sub _directory_handle ( $directory, $mode, $display ) {
         Test::Mutation::Error::raise( 'directory-unopenable', path => $display, reason => "$!" ) unless @identity;
         return { handle => $handle, identity => join( q{:}, @identity[ 0, 1 ] ) };
     }
-    return if $mode & LOCK_NB && ( $!{EWOULDBLOCK} || $!{EAGAIN} );
+    return if $mode & LOCK_NB && exists $WOULD_BLOCK{ int $! };
     return Test::Mutation::Error::raise( 'file-unwritable', path => $display, reason => "$!" ) if $mode & LOCK_EX;
     return Test::Mutation::Error::raise( 'file-unreadable', path => $display, reason => "$!" );
 }

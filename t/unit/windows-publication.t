@@ -1,10 +1,11 @@
 use v5.36;
 use Test2::V0;
 use Encode     ();
-use Fcntl      qw(LOCK_EX LOCK_NB LOCK_SH);
+use Fcntl      qw(LOCK_EX LOCK_NB LOCK_SH O_CREAT O_RDONLY O_RDWR);
 use File::Temp ();
 use IO::File   ();
 use XSLoader   ();
+use Test::Mutation::Report::Publication;
 use Test::Mutation::Report::Windows;
 use Test::Mutation::Signals;
 
@@ -130,6 +131,17 @@ subtest 'a pending interruption releases a waiting directory' => sub {
     is \@closes, [12], 'the interrupted attempt holds no handle';
 };
 
+subtest 'publication uses the Windows handle and identity from the native lock' => sub {
+    local $^O = 'MSWin32';
+    @tokens = ( 0, 19 );
+    my $busy = Test::Mutation::Report::Publication::directory_lock( 'base', LOCK_SH | LOCK_NB, 'shown' );
+    is $busy, { outcome => 'Busy' }, 'a missing native token returns a busy acquisition';
+    my $held = Test::Mutation::Report::Publication::blocking_directory_lock( 'base', LOCK_SH, 'shown' );
+    ok Test::Mutation::Report::Publication::validate_reader( $held, 'base', 'shown' ),
+      'the issued lock accepts its live Windows directory identity';
+    ok Test::Mutation::Report::Publication::release_lock( $held, 'shown' ), 'the native lock releases both handles';
+};
+
 subtest 'marker access retains the opened file and rejects unknown objects' => sub {
     my $scratch = File::Temp->newdir;
     my $fixture = File::Temp->new( DIR => "$scratch" );
@@ -150,6 +162,17 @@ subtest 'marker access retains the opened file and rejects unknown objects' => s
     is \@modes, [ [ 17, 'rb' ], [ 17, 'rwb' ], [ 17, 'rwb' ] ], 'the native file is opened in binary mode';
     is \@markers, [ map { [ Encode::encode( 'UTF-16LE', "record\0" ), @$_ ] } [ 0, 0 ], [ 1, 1 ], [ 1, 0 ] ],
       'the adapter distinguishes new records, updates, and reads';
+    {
+        local $^O = 'MSWin32';
+        @markers = ();
+        my $open = Test::Mutation::Report::Publication->can('_marker');
+        for my $flags ( O_RDONLY, O_RDWR, O_RDWR | O_CREAT ) {
+            my $file = $open->( 'record', $flags );
+            ok close($file), 'the publication caller owns its native marker';
+        }
+        is \@markers, [ map { [ Encode::encode( 'UTF-16LE', "record\0" ), @$_ ] } [ 0, 0 ], [ 1, 0 ], [ 1, 1 ] ],
+          'publication maps open flags to native write and creation modes';
+    }
     $raw = 0;
     is Test::Mutation::Report::Windows::marker( 'record', 0, 0 ), undef,
       'an unsuitable metadata object stays untouched';

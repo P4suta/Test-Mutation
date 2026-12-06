@@ -1,7 +1,18 @@
 use v5.36;
 use Test2::V0;
+use Errno      ();
 use Fcntl      qw(LOCK_EX LOCK_NB LOCK_SH);
 use File::Temp ();
+
+my %kernel;
+
+BEGIN {
+    no warnings 'once';
+    *CORE::GLOBAL::flock = sub : prototype(*$) ( $handle, $mode ) {
+        return CORE::flock( $handle, $mode ) unless caller eq 'Test::Mutation::Report::Publication' && $kernel{flock};
+        return $kernel{flock}->($handle);
+    };
+}
 use Test::Mutation::Report::Publication;
 
 my $directory = File::Temp::tempdir( CLEANUP => 1 );
@@ -22,6 +33,9 @@ my $busy = Test::Mutation::Report::Publication::directory_lock( $directory, LOCK
 is outcome($busy),         'Busy',      'a nonblocking conflict has a busy outcome';
 is [ sort keys %{$busy} ], ['outcome'], 'a busy outcome owns no handle or error';
 
+is dies { Test::Mutation::Report::Publication::validate_reader( capability($reader), "$directory/missing", 'probe' ) },
+  object { call id => 'directory-unopenable'; call message => match qr/probe/ },
+  'a reader reports an unavailable identity probe';
 Test::Mutation::Report::Publication::release_lock( capability($reader), $directory );
 
 my ( $failed, $escaped );
@@ -34,6 +48,38 @@ is outcome($failed), 'Failed', 'an unavailable directory has a failed outcome';
 is $failed->{error}, object { call id => 'directory-unopenable'; call message => match qr/shown/ },
   'the failed outcome retains the typed error';
 is [ sort keys %{$failed} ], [qw(error outcome)], 'a failed outcome owns no handle';
+
+subtest 'only a nonblocking conflict returns a busy POSIX lock' => sub {
+    plan skip_all => 'the Windows adapter uses its native lock token' if $^O eq 'MSWin32';
+    for my $case (
+        [ LOCK_SH | LOCK_NB, Errno::EAGAIN(),      'Busy' ],
+        [ LOCK_EX | LOCK_NB, Errno::EWOULDBLOCK(), 'Busy' ],
+        [ LOCK_SH,           Errno::EWOULDBLOCK(), 'file-unreadable' ],
+        [ LOCK_EX,           Errno::EAGAIN(),      'file-unwritable' ],
+        [ LOCK_SH | LOCK_NB, Errno::EIO(),         'file-unreadable' ],
+        [ LOCK_EX | LOCK_NB, Errno::EIO(),         'file-unwritable' ],
+      )
+    {
+        my ( $mode, $errno, $expected ) = @$case;
+        local $kernel{flock} = sub { $! = $errno; return 0 };    ## no critic (Variables::RequireLocalizedPunctuationVars)
+        my $attempt = Test::Mutation::Report::Publication::directory_lock( $directory, $mode, 'shown' );
+        my $actual  = $attempt->{outcome} eq 'Failed' ? $attempt->{error}->id : $attempt->{outcome};
+        is $actual, $expected, "lock mode $mode with errno $errno";
+    }
+    local $kernel{flock} = sub ($handle) { close $handle or die "close lock probe: $!"; return 1 };
+    my $attempt;
+    like warnings { $attempt = Test::Mutation::Report::Publication::directory_lock( $directory, LOCK_SH, 'shown' ) },
+      array { all_items match qr/closed filehandle/; etc; }, 'the probe only warns about its closed descriptor';
+    is $attempt->{error}, object { call id => 'directory-unopenable'; call message => match qr/shown/ },
+      'an acquired descriptor must supply its directory identity';
+};
+
+subtest 'unexpected adapter exceptions escape the acquisition outcome' => sub {
+    no warnings 'redefine';
+    local *Test::Mutation::Report::Publication::_directory_handle = sub { die "unexpected adapter failure\n" };    ## no critic (Variables::ProtectPrivateVars)
+    is dies { Test::Mutation::Report::Publication::directory_lock( $directory, LOCK_SH, 'shown' ) },
+      "unexpected adapter failure\n", 'the caller receives the original exception';
+};
 
 subtest 'a blocking request returns one capability or raises one typed failure' => sub {
     my $blocking = Test::Mutation::Report::Publication->can('blocking_directory_lock');
