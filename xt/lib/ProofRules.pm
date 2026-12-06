@@ -1226,12 +1226,16 @@ sub linux_wait_rules ($linux) {
     my $candidates = body( $linux, '_children' );
     die 'unknown child enumeration namespace'
       unless in_order(
-        $candidates,                                         q!my$status=_read_proc('/proc/self/status');!,
-        'if(!defined$status){',                              '$!||=Errno::EIO();',
-        'if($status!~/^NStgid:[ \t]+\Q$$\E[ \t]*$/m){',      '$!=Errno::EIO();',
-        'my$raw=_read_proc("/proc/self/task/$$/children");', 'if(!defined$raw){',
-        'my@pids=split',                                     'formy$pid(@pids){',
-        '!PosixChildPid->check($pid)',                       '$pid==$$',
+        $candidates,
+        q!my$status=_read_proc('/proc/self/status');!,
+        'returnunlessdefined$status;',
+        'if($status!~/^NStgid:[ \t]+\Q$$\E[ \t]*$/m){$!=Errno::EIO();return;}',
+        'my$raw=_read_proc("/proc/self/task/$$/children");',
+        'returnunlessdefined$raw;',
+        'my@pids=split',
+        'formy$pid(@pids){',
+        '!PosixChildPid->check($pid)',
+        '$pid==$$){$!=Errno::EIO();return;}',
         'return\@pids;'
       );
     die 'unknown child snapshot outcome'

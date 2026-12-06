@@ -464,6 +464,7 @@ subtest 'Linux child identity and final wait state supply the proof input' => su
         [ 'Pool/Linux', '_waitid( 1, $pid )',                    '_waitid( 0, 0 )' ],
         [ 'Pool/Linux', 'my $calls = _calls();',                 'return 1; my $calls = _calls();' ],
         [ 'Pool/Linux', 'my $info = "\0" x 128;',                'return (0, 0); my $info = "\0" x 128;' ],
+        [ 'Pool/Linux', '$! = Errno::EIO();',                    '$! ||= Errno::EIO();' ],
         [ 'Pool/Posix', q{my $signaled     = kill 'KILL', $pid}, q{$pid = $other; my $signaled = kill 'KILL', $pid} ],
         [ 'Pool/Posix', q{_signal_command( $pid, 'KILL' );}, q{_wait( $pid, 0 ); _signal_command( $pid, 'KILL' );} ],
         [ 'Pool/Posix', 'my $child = fork;',     'Test::Mutation::Pool::Linux::adopt(); my $child = fork;' ],

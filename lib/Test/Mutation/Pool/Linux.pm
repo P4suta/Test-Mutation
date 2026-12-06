@@ -40,19 +40,13 @@ sub _read_proc ($path) {
 
 sub _children () {
     my $status = _read_proc('/proc/self/status');
-    if ( !defined $status ) {
-        $! ||= Errno::EIO();    ## no critic (Variables::RequireLocalizedPunctuationVars)
-        return;
-    }
+    return unless defined $status;
     if ( $status !~ /^NStgid:[ \t]+\Q$$\E[ \t]*$/m ) {
-        $! = Errno::EIO();      ## no critic (Variables::RequireLocalizedPunctuationVars)
+        $! = Errno::EIO();    ## no critic (Variables::RequireLocalizedPunctuationVars)
         return;
     }
     my $raw = _read_proc("/proc/self/task/$$/children");
-    if ( !defined $raw ) {
-        $! ||= Errno::EIO();    ## no critic (Variables::RequireLocalizedPunctuationVars)
-        return;
-    }
+    return unless defined $raw;
     my @pids = split ' ', $raw;
     for my $pid (@pids) {
         if ( $pid !~ /\A[1-9][0-9]*\z/ || !PosixChildPid->check($pid) || $pid == $$ ) {
