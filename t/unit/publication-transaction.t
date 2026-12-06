@@ -184,6 +184,23 @@ subtest 'a staging failure releases the lock and retains a release failure' => s
     is $released,         1,           'the acquired lock receives one release attempt';
 };
 
+subtest 'losing the publication result leaves the public generation indeterminate' => sub {
+    seed();
+    my $publish = \&Test::Mutation::Report::Publication::publish;
+    my $primary = "the publisher lost its result\n";
+    my $committed;
+    no warnings 'redefine';
+    local *Test::Mutation::Report::Publication::publish = sub ( $lock, $staged ) {
+        $committed = $publish->( $lock, $staged );
+        die $primary;
+    };
+    my $failure = dies { publish() };
+    is $committed, { outcome => 'Committed' }, 'the publisher installed the files before losing its result';
+    isa_ok $failure, ['Test::Mutation::Report::Publication::Failure'];
+    is $failure->outcome, 'Indeterminate', 'the caller cannot certify the preceding generation';
+    is $failure->primary, $primary,        'the lost publication result remains the primary failure';
+};
+
 subtest 'an exclusive lock owns a committed publication outcome' => sub {
     seed();
     my ( $locked, $outcome ) = transaction();
