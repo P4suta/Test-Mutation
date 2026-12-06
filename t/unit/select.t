@@ -257,6 +257,19 @@ subtest 'the selection carries matching files, mutants and the bytes that produc
     is $phases[-1], 'release', 'the failed copy releases its workspace';
 };
 
+subtest 'the analysis identifies both parsers when only one version is loaded' => sub {
+    require PPI;
+    require PPIx::Regexp;
+    my ( $ppi, $regexp ) = ( PPI->VERSION, PPIx::Regexp->VERSION );
+    my $versions = Test::Mutation::Select->can('_parser_versions');
+    local @INC = grep { !ref } @INC;
+    for my $case ( [ undef, undef ], [ '9.001', undef ], [ undef, '9.002' ], [ '9.001', '9.002' ] ) {
+        local ( $PPI::VERSION, $PPIx::Regexp::VERSION ) = @$case;
+        is [ $versions->() ], [ $case->[0] // $ppi, $case->[1] // $regexp ],
+          'the ordered version pair preserves loaded values and fills missing values from disk';
+    }
+};
+
 subtest 'the Windows executable suffix is resolved in search path order' => sub {
     my $project = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
     my $first   = write_file( "$project/first/task-perl.exe",  'first interpreter' );
