@@ -2,6 +2,15 @@ use v5.36;
 use Test2::V0;
 use Test::Mutation::NativePath;
 
+subtest 'native path operations require one string argument' => sub {
+    for my $name (qw(bytes literal)) {
+        my $convert = Test::Mutation::NativePath->can($name);
+        isa_ok dies { $convert->( 'path', 'extra' ) }, ['Error::TypeTiny::WrongNumberOfParameters'],
+          "$name rejects a second path argument";
+        isa_ok dies { $convert->(undef) }, ['Error::TypeTiny::Assertion'], "$name rejects an undefined path";
+    }
+};
+
 subtest 'POSIX native bytes preserve byte paths and UTF-8 encode characters' => sub {
     local $^O = 'linux';
     my $bytes = pack 'H*', '66ff';
