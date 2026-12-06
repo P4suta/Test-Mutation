@@ -1,7 +1,9 @@
 use v5.36;
 use Test2::V0;
-use POSIX  ();
-use Socket ();
+use Errno      ();
+use IO::Select ();
+use POSIX      ();
+use Socket     ();
 use lib 't/lib';
 use Capability;
 use Test::Mutation::Pool::Posix;
@@ -32,7 +34,7 @@ for my $custody ( 0, 1 ) {
     local *Test::Mutation::Pool::Posix::_reap_adopted = sub (@arguments) {                              ## no critic (Variables::ProtectPrivateVars)
         push @event, 'cleanup-attempt';
         if ( my $retry = $arguments[2] ) {
-            $retry->();
+            is $retry->(), 1, 'a cleanup retry retains its current custody';
             push @event, 'retry-effect';
         }
         push @event, 'cleanup-effect';
@@ -99,7 +101,13 @@ subtest 'a terminal authorization is consumed by its first effect' => sub {
     my $publish = Test::Mutation::Pool::Posix->can('_publish_terminal');
     my $replies = 0;
     no warnings 'redefine';
-    local *Test::Mutation::Pool::Posix::_reply = sub { $replies++; return 1 };    ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Posix::_reply = sub {    ## no critic (Variables::ProtectPrivateVars)
+        die 'duplicate terminal reply' if $replies++;
+        is $owner->{state}{phase}, 'terminal', 'the effect observes the committed terminal transition';
+        is $publish->( undef, $owner, 'cleanup-unavailable', [ 1, 0, 0 ] ), undef,
+          'a nested publication cannot consume the same authorization';
+        return 1;
+    };
 
     is $publish->( undef, $owner, 'cleanup-unavailable', [ 1, 0, 0 ] ), 1,
       'the cleaning authorization publishes one terminal frame';
@@ -133,6 +141,72 @@ subtest 'the session exit reflects both attempt outcome and terminal phase' => s
       'an exception remains visible after terminal state';
     is $session_exit->( { value => 1 }, $running ), 127,
       'a returned attempt cannot bypass an incomplete terminal phase';
+    for my $case ( [ [], $closed ], [ { value => 0 }, $closed ], [ { value => 1 }, {} ], [ { value => 1 }, [] ] ) {
+        is warnings { is $session_exit->(@$case), 127, 'an incomplete attempt or lifecycle fails the session' },
+          [], 'rejecting an incomplete session does not dereference a missing state';
+    }
+};
+
+subtest 'an unavailable or unexpected session identity cannot publish readiness' => sub {
+    for my $session ( undef, $$ + 1 ) {
+        my @frames;
+        no warnings 'redefine';
+        local *POSIX::setsid = sub {
+            $! = Errno::EPERM();    ## no critic (Variables::RequireLocalizedPunctuationVars)
+            return $session;
+        };
+        local *Test::Mutation::Pool::Posix::_reply = sub ( $channel, @frame ) {    ## no critic (Variables::ProtectPrivateVars)
+            push @frames, \@frame;
+            return 1;
+        };
+        local *Test::Mutation::Pool::Posix::_receive = sub { die 'unexpected START wait' };    ## no critic (Variables::ProtectPrivateVars)
+        is $serve->( undef, sub { die 'unexpected command' }, [], 0 ), 1,
+          'the failed startup report reaches the driver';
+        is \@frames, [ [ 0, 0, Errno::EPERM() ] ], 'a missing session identity returns exactly one failure';
+    }
+};
+
+subtest 'an abort after READY leaves the session before command startup' => sub {
+    socketpair my $driver, my $session, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0 or die "startup socket: $!";
+    syswrite( $driver, 'A' ) == 1 or die "abort startup: $!";
+    no warnings 'redefine';
+    local *POSIX::setsid                           = sub { return $$ };
+    local *Test::Mutation::Pool::Posix::_supervise = sub { die 'unexpected command supervision' };    ## no critic (Variables::ProtectPrivateVars)
+    is $serve->( $session, sub { die 'unexpected command' }, [], 0 ), undef, 'only START releases the command';
+};
+
+subtest 'a command startup failure survives successful descendant cleanup' => sub {
+    socketpair my $driver, my $session, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0 or die "terminal socket: $!";
+    syswrite( $driver, 'S' ) == 1 or die "start session: $!";
+    my @events;
+    no warnings 'redefine';
+    local *POSIX::setsid = sub { return $$ };
+    ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Posix::_supervise            = sub { return [ 0, 0, Errno::ENOENT() ] };
+    local *Test::Mutation::Pool::Posix::_reap_adopted         = sub { return { kind => 'drained' } };
+    local *Test::Mutation::Pool::Posix::Lifecycle::transition = sub ( $state, $event ) {
+        push @events, $event->{type};
+        return $transition->( $state, $event );
+    };
+    ## use critic
+    is $serve->( $session, sub { die 'unexpected command' }, [], 1 ), 1, 'the primary error is published successfully';
+    is \@events, [qw(partitioned start failure cleanup-failed reply-sent)],
+      'a drained session cannot report an unstarted command as reaped';
+    my $frames = q{};
+    sysread $driver, $frames, 12 if IO::Select->new($driver)->can_read(0);
+    is $frames, pack( 'CCNCCN', 3, 1, 0, 0, 0, Errno::ENOENT() ), 'READY precedes the original startup failure';
+};
+
+subtest 'only a matching action advances a live lifecycle' => sub {
+    my $advance = Test::Mutation::Pool::Posix->can('_advance_lifecycle');
+    my $initial = Test::Mutation::Pool::Posix::Lifecycle::initial();
+    my $guard   = { state => $initial };
+    is $advance->( $guard, 'partitioned', 'begin-cleanup', custody => 0 ), undef,
+      'a transition for another effect cannot grant authority';
+    ref_is $guard->{state}, $initial, 'an unperformed effect retains the prior state';
+    for my $inactive ( {}, [] ) {
+        is $advance->( $inactive, 'start', 'start-command' ), undef, 'a missing state cannot advance';
+    }
 };
 
 done_testing;

@@ -888,7 +888,6 @@ sub supervisor_guards ($posix) {
         'Test::Mutation::Pool::Posix::Lifecycle::transition($state,{type=>$event,%fact})',
         'returnunless$transition->{kind}eq',
         '$transition->{action}eq$action;',
-        'delete$lifecycle->{state};',
         '$lifecycle->{state}=$transition->{state};',
         'return1;'
       )

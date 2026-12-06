@@ -583,7 +583,6 @@ sub _advance_lifecycle ( $lifecycle, $event, $action, %fact ) {
     my $state      = $lifecycle->{state};
     my $transition = Test::Mutation::Pool::Posix::Lifecycle::transition( $state, { type => $event, %fact } );
     return unless $transition->{kind} eq 'transition' && $transition->{action} eq $action;
-    delete $lifecycle->{state};
     $lifecycle->{state} = $transition->{state};
     return 1;
 }
