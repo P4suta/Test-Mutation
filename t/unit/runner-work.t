@@ -277,29 +277,41 @@ subtest 'compilation retains the selected interpreter, file and working tree' =>
     ok $workspace->release(0),    'the compiler leaves its workspace releasable';
 };
 
-subtest 'compiler input records distinguish a rejection from an interrupted compiler' => sub {
+subtest 'compiler exit and input records determine whether a verdict can be reused' => sub {
     my $tmp = File::Temp::tempdir( CLEANUP => 1 );
     for my $case (
-        [ 'syntax-mutant',   { exit       => 25 },                 ".\n",  1, 0 ],
-        [ 'syntax-mutant',   { exit       => 25 },                 "ab\n", 0, 1 ],
-        [ 'syntax-mutant',   { signal     => 9 },                  ".\n",  0, 1 ],
-        [ 'syntax-mutant',   { timed_out  => 1 },                  ".\n",  0, 1 ],
-        [ 'syntax-mutant',   { overflowed => 1 },                  ".\n",  0, 1 ],
-        [ 'syntax-mutant',   { exit       => 25, timed_out => 1 }, ".\n",  0, 1 ],
-        [ 'code-mutant',     { exit       => 25 },                 ".\n",  0, 0 ],
-        [ 'syntax-original', { exit       => 25 },                 ".\n",  0, 1 ],
-        [ 'code-original',   { exit       => 25 },                 ".\n",  0, 1 ],
+        [ 'syntax-mutant',   { exit       => 0 },                  ".\n",  1, 0, 0 ],
+        [ 'syntax-mutant',   { exit       => 0 },                  "ab\n", 0, 1, 1 ],
+        [ 'code-mutant',     { exit       => 0 },                  "ab\n", 0, 0, 1 ],
+        [ 'syntax-mutant',   { exit       => 25 },                 ".\n",  1, 0, 1 ],
+        [ 'syntax-mutant',   { exit       => 25 },                 "ab\n", 0, 1, 1 ],
+        [ 'syntax-mutant',   { signal     => 9 },                  ".\n",  0, 1, 1 ],
+        [ 'syntax-mutant',   { timed_out  => 1 },                  ".\n",  0, 1, 1 ],
+        [ 'syntax-mutant',   { overflowed => 1 },                  ".\n",  0, 1, 1 ],
+        [ 'syntax-mutant',   { exit       => 25, timed_out => 1 }, ".\n",  0, 1, 1 ],
+        [ 'code-mutant',     { exit       => 25 },                 ".\n",  0, 0, 1 ],
+        [ 'syntax-original', { exit       => 25 },                 ".\n",  0, 1, 1 ],
+        [ 'code-original',   { exit       => 25 },                 ".\n",  0, 1, 1 ],
       )
     {
-        my ( $kind, $outcome, $record, $known, $missing ) = @$case;
+        my ( $kind, $outcome, $record, $known, $missing, $unbound ) = @$case;
         write_file( "$tmp/inputs", $record );
-        my ( $run, $job, $result ) = ( {}, {}, {%$outcome} );
+        my ( $run, $job, $result ) = ( {}, {}, { %$outcome, digest => 'compiler output digest' } );
         my $task = { payload => { tmp => $tmp, kind => $kind }, env => { TEST_MUTATION_COMPILER_READS => q{} } };
         Test::Mutation::Runner::_remember_compiler_inputs( $run, $job, $task, $result );
         my $label = join q{ }, $kind, sort keys %$outcome;
         is $result->{compiler_inputs}, $known ? {} : undef, "$label checks the record of the performed compilation";
-        is $run->{missing_compiler_inputs} || 0, $missing,  "$label preserves the completeness of the run";
-        ok $job->{unbound_compiler}, "$label requires the mutant to be checked again";
+        is $run->{missing_compiler_inputs} || 0, $missing, "$label preserves the completeness of the run";
+        is $job->{unbound_compiler} || 0, $unbound, "$label records whether the mutant needs new compiler evidence";
+        is $result->{digest}, $known ? 'compiler output digest' : q{}, "$label discards output with unknown inputs";
+    }
+
+    for my $requested ( q{}, 'f' . unpack( 'H*', 'table' ) ) {
+        my $result = { exit    => 0, compiler_inputs => undef };
+        my $task   = { payload => { kind => 'code-mutant' }, env => { TEST_MUTATION_COMPILER_READS => $requested } };
+        Test::Mutation::Runner::_remember_compiler_inputs( {}, {}, $task, $result );
+        is $result->{opaque_reads} || 0, length($requested) ? 1 : 0,
+          'a missing input record leaves a requested read opaque';
     }
 };
 
