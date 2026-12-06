@@ -260,6 +260,7 @@ subtest 'the source check follows the supervisor and its direct child' => sub {
         [ '_signal_portable',         q{kill $signal, -$pid},                  q{kill $signal, $pid} ],
         [ '_custodian',               q{PosixChildPid->assert_return($child)}, q{PosixChildPid->assert_return($$)} ],
         [ '_stop_session_supervisor', q{if $waited;},                          q{if $waited < 0;} ],
+        [ '_guard_terminal_release',  q{$events->can_read(0.01)},              q{$events->can_read()} ],
         [ 'start',                    q@if ($pid) {@,                          q@if (!$pid) {@ ],
       )
     {

@@ -2,6 +2,7 @@ use v5.36;
 use Test2::V0;
 use Errno        ();
 use File::Temp   ();
+use IO::Select   ();
 use POSIX        ();
 use Scalar::Util ();
 use Socket       ();
@@ -271,6 +272,29 @@ subtest 'a queued START wins at its deadline' => sub {
     close $driver    or die "close queued START driver: $!";
 };
 
+subtest 'expiry before READY reports a timeout and releases exact session custody' => sub {
+    for my $case ( [ { kind => 'reaped', status => 0 }, 0 ], [ { kind => 'failed', error => Errno::ECHILD() }, 127 ] ) {
+        my ( $stopped, $expected ) = @$case;
+        socketpair my $driver, my $control, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0 or die "create controller: $!";
+        socketpair my $guard,  my $session, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0 or die "create session: $!";
+        syswrite( $driver, 'R' ) == 1 or die "release timed-out session: $!";
+        my @stops;
+        no warnings 'redefine';
+        local *Test::Mutation::Pool::Posix::_stop_session_supervisor = sub ($pid) {    ## no critic (Variables::ProtectPrivateVars)
+            push @stops, $pid;
+            return $stopped;
+        };
+        my $outcome = Test::Mutation::Pool::Posix->can('_guard_startup_frame')
+          ->( $control, $guard, 42, Local::ExpiredStartClock->new );
+        is $outcome, { kind => 'done', status => $expected }, 'the release status records whether cleanup had custody';
+        is \@stops, [42], 'the timeout applies to one session';
+        my ( $size, $frame ) = ( 0, q{} );
+        $size = sysread( $driver, $frame, 6 ) if IO::Select->new($driver)->can_read(0);
+        is [ $size, [ unpack 'CCN', $frame ] ], [ 6, [ 0, 0, Errno::ETIMEDOUT() ] ],
+          'the driver receives a complete startup timeout frame';
+    }
+};
+
 subtest 'requests before READY stop the exact session' => sub {
     my $reaped = { kind => 'reaped', status => 0 };
     my $lost   = { kind => 'failed', error  => Errno::ECHILD() };
@@ -332,6 +356,23 @@ subtest 'the custodian forwards only an exact START request' => sub {
 
         is $start_request->( undef, undef, 42, ManualClock->new ), $expected, "$name stops before command release";
         is [ $sends || 0, $stops || 0 ],                           [ 0, 1 ],  "$name is not forwarded";
+    }
+};
+
+subtest 'a completed startup or failed relay cannot enter the running protocol' => sub {
+    my $protocol = Test::Mutation::Pool::Posix->can('_guard_session_protocol');
+    my $frame    = pack 'CCN', 3, 0, 0;
+    for my $case ( [ { kind => 'done', status => 0 }, [] ], [ { kind => 'frame', frame => $frame }, [$frame] ] ) {
+        my ( $startup, $forwarded ) = @$case;
+        my @sent;
+        no warnings 'redefine';
+        ## no critic (Variables::ProtectPrivateVars)
+        local *Test::Mutation::Pool::Posix::_guard_startup_frame = sub { return $startup };
+        local *Test::Mutation::Pool::Posix::_send = sub ( $driver, $message ) { push @sent, $message; return 0 };
+        local *Test::Mutation::Pool::Posix::_guard_start_request = sub { die 'unexpected START' };
+        ## use critic
+        is $protocol->( undef, undef, 42, undef ), @$forwarded ? 127 : 0, 'the startup boundary returns its status';
+        is \@sent,                                 $forwarded,            'only an available frame reaches the driver';
     }
 };
 

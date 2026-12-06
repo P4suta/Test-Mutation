@@ -145,4 +145,34 @@ subtest 'a cleanup failure remains secondary to its driver read failure' => sub 
     is [ $reads, $stops, $waited ], [ 1, 1, -1 ], 'the failed cleanup report follows one exact stop and reap';
 };
 
+subtest 'session cleanup preserves the original exception and reports a second exception' => sub {
+    my $guard        = Test::Mutation::Pool::Posix->can('_guard_session');
+    my $interruption = Test::Mutation::Interrupted->new( signal => 'TERM' );
+    my $read_error   = dies { Test::Mutation::Error::raise( 'process-wait-failed', reason => 'driver read failed' ) };
+    no warnings 'redefine';
+    for my $failure ( $read_error, $interruption, "driver unavailable\n" ) {
+        local *Test::Mutation::Pool::Posix::_guard_session_protocol = sub { die $failure };    ## no critic (Variables::ProtectPrivateVars)
+        {
+            local *Test::Mutation::Pool::Posix::_stop_session_supervisor = sub {               ## no critic (Variables::ProtectPrivateVars)
+                return { kind => 'reaped', status => 0 };
+            };
+            is dies { $guard->( undef, undef, 42, undef ) }, $failure,
+              'exact cleanup passes the original failure to the driver';
+        }
+        local *Test::Mutation::Pool::Posix::_stop_session_supervisor = sub { die "reap failed\n" };    ## no critic (Variables::ProtectPrivateVars)
+        my $error = dies { $guard->( undef, undef, 42, undef ) };
+        if ( Scalar::Util::blessed($failure) && $failure->isa('Test::Mutation::Interrupted') ) {
+            ref_is $error, $interruption, 'an interruption keeps its identity after cleanup fails';
+        }
+        else {
+            my $message = "$failure";
+            chomp $message;
+            is $error, object {
+                call id => 'process-wait-failed';
+                call message => match qr/\Q$message\E; session cleanup failed: reap failed\z/
+            }, 'the driver reports both failures in order without embedded newlines';
+        }
+    }
+};
+
 done_testing;

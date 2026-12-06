@@ -28,7 +28,19 @@ BEGIN {
             $OS_ERROR = $kernel{pair_error};    ## no critic (Variables::RequireLocalizedPunctuationVars)
             return;
         }
-        return CORE::socketpair( $_[0], $_[1], $_[2], $_[3], $_[4] );
+        my $ok = CORE::socketpair( $_[0], $_[1], $_[2], $_[3], $_[4] );
+        if ( $ok && caller eq 'Test::Mutation::Pool::Posix' && $kernel{pair} ) {
+            $kernel{pair}->@* = @_[ 0, 1 ];
+        }
+        return $ok;
+    };
+    *CORE::GLOBAL::close = sub : prototype(;*) {
+        my $closed = CORE::close( $_[0] );
+        if ( caller eq 'Test::Mutation::Pool::Posix' && $kernel{close_error} && $_[0] == $kernel{pair}[1] ) {
+            $OS_ERROR = $kernel{close_error};    ## no critic (Variables::RequireLocalizedPunctuationVars)
+            return;
+        }
+        return $closed;
     };
     *CORE::GLOBAL::fork = sub {
         die "unexpected fork\n" unless exists $kernel{fork};
@@ -42,6 +54,10 @@ BEGIN {
     };
     *CORE::GLOBAL::kill = sub {
         record_request( signal => @_ );
+        if ( $kernel{signal_error} ) {
+            $OS_ERROR = $kernel{signal_error};    ## no critic (Variables::RequireLocalizedPunctuationVars)
+            return 0;
+        }
         return scalar @_ - 1;
     };
     *CORE::GLOBAL::waitpid = sub ( $pid, $flags ) {
@@ -209,6 +225,34 @@ subtest 'the custodian stops only its unreaped direct supervisor' => sub {
     is \@requests,
       [ [ wait => 42, POSIX::WNOHANG() ], [ signal => 'KILL', 42 ], [ wait => 42, 0 ] ],
       'the custodian confirms live custody before signaling and reaps the same child';
+
+    for my $case (
+        [ 42, 23 << 8, { kind => 'reaped', status => 23 << 8 } ],
+        [ 52, 0,       { kind => 'failed', error  => Errno::ECHILD() } ],
+      )
+    {
+        local $kernel{wait} = sub {
+            $CHILD_ERROR = $case->[1];    ## no critic (Variables::RequireLocalizedPunctuationVars)
+            return $case->[0];
+        };
+        @requests = ();
+        is $stop->(42), $case->[2],                           'a completed poll retains its exact identity and status';
+        is \@requests,  [ [ wait => 42, POSIX::WNOHANG() ] ], 'a completed poll never signals or waits again';
+    }
+    for my $error ( Errno::EPERM(), Errno::ESRCH() ) {
+        local $kernel{signal_error} = $error;
+        local $kernel{wait}         = sub ( $pid, $flags ) {
+            return 0 if $flags == POSIX::WNOHANG();
+            $OS_ERROR = Errno::ECHILD();    ## no critic (Variables::RequireLocalizedPunctuationVars)
+            return -1;
+        };
+        @requests = ();
+        my @expected = ( [ wait => 42, POSIX::WNOHANG() ], [ signal => 'KILL', 42 ] );
+        push @expected, [ wait => 42, 0 ] if $error == Errno::ESRCH();
+        my $reason = $error == Errno::ESRCH() ? Errno::ECHILD() : $error;
+        is $stop->(42), { kind => 'failed', error => $reason }, 'the failed stop preserves the authoritative errno';
+        is \@requests, \@expected, 'only a vanished signal target requires a final exact wait';
+    }
 };
 
 subtest 'a false controller readiness cannot block child observation' => sub {
@@ -471,11 +515,83 @@ subtest 'custodian setup errors reach the driver before session startup' => sub 
         local $kernel{pair_error} = $error if $operation eq 'pair';
         local $kernel{fork}       = undef  if $operation eq 'fork';
         local $kernel{fork_error} = $error if $operation eq 'fork';
+        local $kernel{pair}       = [];
+        my $release = Test::Mutation::Pool::Posix->can('_guard_release');
+        local *Test::Mutation::Pool::Posix::_guard_release = sub (@args) {    ## no critic (Variables::ProtectPrivateVars)
+            is [ map { defined fileno($_) ? 1 : 0 } $kernel{pair}->@* ], $operation eq 'fork' ? [ 0, 0 ] : [],
+              'the release wait retains neither end of the failed session';
+            return $release->(@args);
+        };
         my $status =
           Test::Mutation::Pool::Posix->can('_custodian')->( $driver, sub { die "unexpected command\n" }, [] );
         is $status, 127, 'failed setup cannot start a session';
         is [ unpack 'CCN', channel_bytes( $process->{channel} ) ], [ 0, 0, $error ],
           "the startup frame preserves the $operation error and reports no custody";
+    }
+};
+
+subtest 'the session child partitions its sockets and restores child notifications before serving' => sub {
+    posix_channels() or return;
+    my ( $process, $driver ) = controller(42);
+    local $kernel{fork} = 0;
+    local $kernel{pair} = [];
+    my ( @masks, @endpoints );
+    no warnings 'redefine';
+    local *POSIX::sigprocmask = sub ( $how, $signals, @ ) {
+        push @masks, [ $how, $signals->ismember( POSIX::SIGCHLD() ) ];
+        return 0;
+    };
+    local *POSIX::_exit                        = sub ($status) { die "session exited $status\n" };    ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Posix::_serve = sub ( $session, @ ) {                                ## no critic (Variables::ProtectPrivateVars)
+        @endpoints = map { defined fileno($_) ? 1 : 0 } ( $kernel{pair}[0], $driver, $session );
+        return;
+    };
+    like dies {
+        Test::Mutation::Pool::Posix->can('_custodian')->( $driver, sub { die 'unexpected command' }, [] )
+    }, qr/session exited 127/, 'the session child exits after serving';
+    is \@masks, [ [ POSIX::SIG_BLOCK(), 1 ], [ POSIX::SIG_UNBLOCK(), 1 ] ],
+      'the session restores the signal before command supervision';
+    is \@endpoints, [ 0, 0, 1 ], 'only the session socket remains open for serving';
+};
+
+subtest 'failed parent partition releases the session after an exact stop' => sub {
+    posix_channels() or return;
+    for my $case (
+        [ close => Errno::EIO(),   'reaped', 0 ],
+        [ split => Errno::EBADF(), 'failed', 127 ],
+        [ split => 0,              'reaped', 0 ],
+      )
+    {
+        my ( $phase, $error, $kind, $status ) = @$case;
+        my ( $process, $driver ) = controller(42);
+        syswrite( $process->{channel}, 'R' ) == 1 or die "release failed partition: $!";
+        local $kernel{fork}        = 42;
+        local $kernel{pair}        = [];
+        local $kernel{close_error} = $phase eq 'close' ? $error : undef;
+        my ( @stops, @release );
+        my $release = Test::Mutation::Pool::Posix->can('_guard_release');
+        no warnings 'redefine';
+        local *POSIX::sigprocmask = sub { return 0 };
+        ## no critic (Variables::ProtectPrivateVars)
+        local *Test::Mutation::Pool::Posix::_partition_supervisor = sub {
+            die 'partition after failed close' if $phase eq 'close';
+            return $error;
+        };
+        local *Test::Mutation::Pool::Posix::_stop_session_supervisor = sub ($pid) {
+            push @stops, $pid;
+            return { kind => $kind };
+        };
+        local *Test::Mutation::Pool::Posix::_guard_release = sub (@args) {
+            @release = map { defined fileno($_) ? 1 : 0 } $kernel{pair}->@*;
+            return $release->(@args);
+        };
+        ## use critic
+        is Test::Mutation::Pool::Posix->can('_custodian')->( $driver, sub { die 'unexpected command' }, [] ),
+          $status, 'the release reports whether the exact session was collected';
+        is \@stops, [42], 'only the acquired session is stopped';
+        is \@release, [ 0, 0 ], 'both endpoints are closed before waiting for release';
+        is [ unpack 'CCN', channel_bytes( $process->{channel} ) ], [ 0, 0, $error || Errno::EIO() ],
+          'the driver receives the partition error before release';
     }
 };
 
@@ -500,6 +616,22 @@ subtest 'only a specific fork result can identify the supervisor' => sub {
     my $supervisor = Test::Mutation::Pool::Posix::start( $command, [] );
     is $supervisor->{pid},                      2,   'the first specific child PID is accepted';
     is channel_bytes( $supervisor->{channel} ), q{}, 'the parent closed its copy of the peer';
+};
+
+subtest 'startup preserves its original failure after a successful abort' => sub {
+    posix_channels() or return;
+    local $kernel{fork} = 42;
+    my @aborted;
+    no warnings 'redefine';
+    local *Test::Mutation::Pool::Posix::_ready         = sub { die "handshake refused\n" };    ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Posix::_abort_startup = sub ( $process, $clock ) {            ## no critic (Variables::ProtectPrivateVars)
+        push @aborted, $process->{pid};
+        return;
+    };
+    is dies {
+        Test::Mutation::Pool::Posix::start( sub { die 'unexpected command' }, [] )
+    }, "handshake refused\n", 'a successful cleanup leaves the handshake error intact';
+    is \@aborted, [42], 'startup aborts the acquired child once';
 };
 
 subtest 'an inherited signal handler only addresses a specific process' => sub {

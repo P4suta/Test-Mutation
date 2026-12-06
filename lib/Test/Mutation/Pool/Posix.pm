@@ -60,7 +60,7 @@ sub start ( $command, $controllers, $streams, $clock ) {
         );
         if ( exists $started->{error} ) {
             my $process = { pid => $pid, channel => $host, guarded => 1 };
-            Test::Mutation::Try::attempt( sub { _abort_startup( $process, $clock ); return }, 'interruption' );
+            Test::Mutation::Try::attempt_effect( sub { _abort_startup( $process, $clock ) }, 'interruption' );
             die $started->{error};    ## no critic (ErrorHandling::RequireCarping)
         }
         return $started->{value};
@@ -252,7 +252,7 @@ sub _custodian ( $driver, $command, $streams ) {
         defined POSIX::sigprocmask( POSIX::SIG_UNBLOCK(), $child_signals ) or POSIX::_exit(127);
         my $lifecycle = _lifecycle_owner();
         my $served =
-          Test::Mutation::Try::attempt( sub { return _serve( $session, $command, $streams, undef, $lifecycle ) },
+          Test::Mutation::Try::attempt( sub { return !!_serve( $session, $command, $streams, undef, $lifecycle ) },
             'interruption' );
         POSIX::_exit( _session_exit( $served, $lifecycle ) );
     }
@@ -466,21 +466,20 @@ sub _guard_terminal_release ( $driver, $pid ) {
             return 127 if $waited < 0;
         }
         return $status == 0 ? 0 : 127 if $released && defined $status;
-        for my $handle ( $events->can_read(0.01) ) {
-            my $request = _custodian_receive( $handle, 1 );
-            next unless defined $request;
-            if ( length($request) && $request eq 'R' ) {
-                $released = 1;
-                next;
-            }
-            next if length($request) && ( $request eq 'T' || $request eq 'K' );
-            if ( !length($request) || $request eq 'A' ) {
-                return 0 if defined $status;
-                my $stopped = _stop_session_supervisor($pid);
-                return $stopped->{kind} eq 'reaped' ? 0 : 127;
-            }
-            return 127;
+        next unless $events->can_read(0.01);
+        my $request = _custodian_receive( $driver, 1 );
+        next unless defined $request;
+        if ( $request eq 'R' ) {
+            $released = 1;
+            next;
         }
+        next if $request eq 'T' || $request eq 'K';
+        if ( !length($request) || $request eq 'A' ) {
+            return 0 if defined $status;
+            my $stopped = _stop_session_supervisor($pid);
+            return $stopped->{kind} eq 'reaped' ? 0 : 127;
+        }
+        return 127;
     }
     return;
 }

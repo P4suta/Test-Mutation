@@ -251,6 +251,51 @@ subtest 'session failure publication requires exact reap custody' => sub {
     is $replies, 0, 'lost custody cannot publish a terminal result';
 };
 
+subtest 'startup EOF reports a complete failure and requires a clean exact reap' => sub {
+    for my $case ( [ 0, 0, 0 ], [ 23, 0, 127 ], [ 0, 1, 127 ] ) {
+        my ( $exit, $already_reaped, $status ) = @$case;
+        my ( $driver, $custodian, $guard, $pid ) = ended_session_fixture( q{}, $exit );
+        waitpid( $pid, 0 ) == $pid or die "reap ended session: $!" if $already_reaped;
+        no warnings 'redefine';
+        local *Test::Mutation::Pool::Posix::_guard_release = sub ( $handle, $value ) { return $value };    ## no critic (Variables::ProtectPrivateVars)
+        my $outcome = Test::Mutation::Pool::Posix->can('_guard_startup_frame')
+          ->( $custodian, $guard, $pid, Test::Mutation::Clock->new );
+        is $outcome, { kind => 'done', status => $status }, 'EOF distinguishes clean, failed, and lost sessions';
+        is waitpid( $pid, POSIX::WNOHANG() ), -1, 'the session was collected exactly once';
+        my $frame = q{};
+        sysread $driver, $frame, 6 if IO::Select->new($driver)->can_read(0);
+        is $frame, pack( 'CCN', 0, 0, Errno::EIO() ), 'the driver receives the complete startup failure';
+    }
+};
+
+subtest 'the release protocol recognizes its two requests and closed channels' => sub {
+    for my $case ( [ undef, 23 ], [ q{}, 23 ], [ 'R', 23 ], [ 'A', 23 ], [ 'T', 127 ], [ '0', 127 ] ) {
+        no warnings 'redefine';
+        local *Test::Mutation::Pool::Posix::_custodian_receive = sub { return $case->[0] };    ## no critic (Variables::ProtectPrivateVars)
+        is Test::Mutation::Pool::Posix->can('_guard_release')->( undef, 23 ), $case->[1],
+          'only a release, an abort, or an unavailable channel preserves the supplied status';
+    }
+};
+
+subtest 'session I/O failure reports the original errno and exact cleanup outcome' => sub {
+    for my $case ( [ 'reaped', 0 ], [ 'failed', 127 ] ) {
+        socketpair my $driver, my $custodian, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0 or die "driver socket: $!";
+        syswrite( $driver, 'R' ) == 1 or die "release failed session: $!";
+        my @stops;
+        no warnings 'redefine';
+        local *Test::Mutation::Pool::Posix::_stop_session_supervisor = sub ($child) {          ## no critic (Variables::ProtectPrivateVars)
+            push @stops, $child;
+            return { kind => $case->[0] };
+        };
+        is Test::Mutation::Pool::Posix->can('_stop_after_session_io_error')->( $custodian, 42, 2, Errno::EPERM() ),
+          $case->[1], 'the release status reflects exact cleanup';
+        is \@stops, [42], 'cleanup stops the acquired session once';
+        my $frame = q{};
+        sysread $driver, $frame, 6 if IO::Select->new($driver)->can_read(0);
+        is $frame, pack( 'CCN', 2, 0, Errno::EPERM() ), 'the terminal frame preserves its kind and errno';
+    }
+};
+
 subtest 'session failure publication must reach the driver' => sub {
     my $releases = 0;
     no warnings 'redefine';

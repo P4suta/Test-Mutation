@@ -71,6 +71,82 @@ sub fragmented_terminal () {
     return Test::Mutation::Pool::Posix::finish( { pid => $pid, channel => $driver } );
 }
 
+subtest 'a fragmented startup frame processes every ready endpoint before the next wait' => sub {
+    socketpair my $driver, my $custodian, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0 or die "driver socket: $!";
+    socketpair my $guard,  my $session,   Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0 or die "session socket: $!";
+    my $clock =
+      Local::StaticWaitClock->new( [], [ $custodian, $guard ], [ $guard, $custodian ], [ $guard, $custodian ] );
+    my @parts = ( 'AB', undef, 'CDEF' );
+    my @reads;
+    no warnings 'redefine';
+    local *Test::Mutation::Pool::Posix::_custodian_receive = sub ( $handle, $size ) {    ## no critic (Variables::ProtectPrivateVars)
+        push @reads, [ driver => $size ];
+        return;
+    };
+    local *Test::Mutation::Pool::Posix::_read = sub ( $handle, $size ) {                 ## no critic (Variables::ProtectPrivateVars)
+        die 'unexpected session read' unless @parts;
+        push @reads, [ session => $size ];
+        my $part = shift @parts;
+        return defined $part ? { kind => 'data', message => $part } : { kind => 'retry' };
+    };
+    is Test::Mutation::Pool::Posix->can('_guard_startup_frame')->( $custodian, $guard, 42, $clock ),
+      { kind => 'frame', frame => 'ABCDEF' }, 'a retry and a temporary empty wait retain the partial frame';
+    is \@reads,
+      [ [ driver => 1 ], [ session => 6 ], [ session => 4 ], [ driver => 1 ], [ session => 4 ], [ driver => 1 ] ],
+      'each readiness batch observes both channels and requests only the missing bytes';
+};
+
+subtest 'terminal release waits for both the driver and the exact session' => sub {
+    socketpair my $driver, my $peer, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0 or die "release socket: $!";
+    my $release = Test::Mutation::Pool::Posix->can('_guard_terminal_release');
+    my $ended   = [ 42, 0 ];
+    my $failed  = [ 42, 23 << 8 ];
+    my $live    = [  0, 0 ];
+    my $lost    = [ -1, Errno::ECHILD() ];
+    for my $case (
+        [ [$lost],           [],                       undef,    127 ],
+        [ [ $live, $ended ], ['R'],                    undef,    0 ],
+        [ [ $live, $ended ], [ [], 'R' ],              undef,    0 ],
+        [ [$failed],         [ undef, 'T', 'K', 'R' ], undef,    127 ],
+        [ [$ended],          ['X'],                    undef,    127 ],
+        [ [$failed],         ['A'],                    undef,    0 ],
+        [ [$failed],         [q{}],                    undef,    0 ],
+        [ [$live],           ['A'],                    'reaped', 0 ],
+        [ [$live],           [q{}],                    'failed', 127 ],
+      )
+    {
+        my ( $waits, $requests, $cleanup, $status ) = @$case;
+        my @stops;
+        no warnings 'redefine';
+        local *IO::Select::can_read = sub ( $select, $seconds ) {
+            die 'unexpected driver readiness poll' if $seconds != 0.01 || !@$requests;
+            if ( ref $requests->[0] eq 'ARRAY' ) {
+                shift @$requests;
+                return;
+            }
+            return $driver;
+        };
+        ## no critic (Variables::ProtectPrivateVars)
+        local *Test::Mutation::Pool::Posix::_wait = sub ( $pid, $flags ) {
+            die 'unexpected session poll' unless @$waits && $pid == 42 && $flags == POSIX::WNOHANG();
+            return ( shift @$waits )->@*;
+        };
+        local *Test::Mutation::Pool::Posix::_custodian_receive = sub ( $handle, $size ) {
+            die 'unexpected release read' unless @$requests && $handle == $driver && $size == 1;
+            return shift @$requests;
+        };
+        local *Test::Mutation::Pool::Posix::_stop_session_supervisor = sub ($pid) {
+            die 'unexpected session stop' unless defined $cleanup;
+            push @stops, $pid;
+            return { kind => $cleanup };
+        };
+        ## use critic
+        is $release->( $driver, 42 ), $status, 'the terminal status follows the release and exact wait results';
+        is [ $waits, $requests, \@stops ], [ [], [], defined($cleanup) ? [42] : [] ],
+          'each required observation is consumed once';
+    }
+};
+
 my $fragmented;
 my $fragmented_error = do {
     local $SIG{ALRM} = sub { die "terminal frame did not complete\n" };

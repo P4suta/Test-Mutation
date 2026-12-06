@@ -863,11 +863,10 @@ sub supervisor_guards ($posix) {
         'return_raise_guard_session_error($attempt->{error},$cleanup);'
       )
       && in_order(
-        $release,
-        '_wait($pid,POSIX::WNOHANG())',
-        'return$status==0?0:127if$released&&defined$status;',
-        q!if(length($request)&&$requesteq'R'){!,
-        q@if(!length($request)||$requesteq'A'){@,
+        $release,                             'my$events=IO::Select->new($driver);',
+        '_wait($pid,POSIX::WNOHANG())',       'return$status==0?0:127if$released&&defined$status;',
+        'nextunless$events->can_read(0.01);', 'my$request=_custodian_receive($driver,1);',
+        q!if($requesteq'R'){!,                q@if(!length($request)||$requesteq'A'){@,
         '_stop_session_supervisor($pid)'
       )
       && in_order(
