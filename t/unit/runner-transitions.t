@@ -69,27 +69,41 @@ subtest 'confirmation has one finite transition for every verdict phase' => sub 
 subtest 'an explicit verdict makes exactly one confirmation attempt' => sub {
     my $trial  = killed();
     my $config = Test::Mutation::Settings::of_call( { root => '.', mutant => ['0123456789ab'] } );
-    my $job    = { tests   => ['t/example.t'], index => 1, verdict => $trial };
+    my $job    = { tests   => ['t/example.t'], index => 1, verdict => $trial, spec => 'first-spec' };
     my $run    = { config  => $config };
     my $task   = { payload => { job => $job, kind => 'test' } };
     my $repeats;
+    my @released;
+    my $starting;
 
-    no warnings qw(redefine);                                                                             ## no critic (TestingAndDebugging::ProhibitNoWarnings)
-    local *Test::Mutation::Runner::_after_test         = sub { return };                                  ## no critic (Variables::ProtectPrivateVars)
-    local *Test::Mutation::Runner::_record_observation = sub { return };                                  ## no critic (Variables::ProtectPrivateVars)
-    local *Test::Mutation::Runner::_release            = sub { return };                                  ## no critic (Variables::ProtectPrivateVars)
-    local *Test::Mutation::Runner::_next_test          = sub ( $actual_run, $actual_job, $baseline ) {    ## no critic (Variables::ProtectPrivateVars)
+    no warnings qw(redefine);                                                                  ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+    local *Test::Mutation::Runner::_after_test         = sub { return };                       ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Runner::_record_observation = sub { return };                       ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Runner::_release            = sub ( $actual_run, $actual_job ) {    ## no critic (Variables::ProtectPrivateVars)
+        push @released, $actual_job->{spec};
+        $actual_job->{restore_error} = 'first copy could not be restored';
+        return;
+    };
+    local *Test::Mutation::Runner::_next_test = sub ( $actual_run, $actual_job, $baseline ) {    ## no critic (Variables::ProtectPrivateVars)
         ++$repeats;
+        $starting = [
+            $actual_job->{index},               $actual_job->{verdict},
+            exists $actual_job->{spec} ? 1 : 0, exists $actual_job->{restore_error} ? 1 : 0
+        ];
         $actual_job->{verdict} = $trial;
         $actual_job->{index}   = 1;
         return 'repeat';
     };
-    local *Test::Mutation::Runner::_next_code = sub { return 'done' };                                    ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Runner::_next_code = sub { return 'done' };                           ## no critic (Variables::ProtectPrivateVars)
 
     is Test::Mutation::Runner::_after_task( $run, {}, $task, {} ), 'repeat', 'the first verdict starts confirmation';
     is $job->{first},                                              $trial, 'the confirmation retains the first verdict';
+    is $starting, [ 0, Test::Mutation::Verdict::start(), 0, 0 ],
+      'the confirmation starts a fresh verdict and discards the old copy state';
     is Test::Mutation::Runner::_after_task( $run, {}, $task, {} ), 'done', 'the repeated verdict completes the job';
-    is $repeats, 1, 'the completed confirmation schedules no third attempt';
+    is $repeats,               1,              'the completed confirmation schedules no third attempt';
+    is \@released,             ['first-spec'], 'the first copy is released exactly once before confirmation';
+    is $job->{verdict}{tests}, 2,              'the confirmed verdict accounts for both observations';
     ok !exists $job->{first}, 'the completed confirmation consumes its first verdict';
 };
 
@@ -140,6 +154,17 @@ subtest 'verification inspects the full observation sequence after malformed row
         is $outcome->{changed_id}, $label eq 'duplicate mutant' ? undef : $expected->id,
           "$label does not hide a later changed verdict";
     }
+    is Test::Mutation::Runner::_verification_outcome( [ $expected->id ], [$same], $entries ),
+      { complete => 1, changed_id => undef }, 'one matching row completes verification of the sample';
+    for my $field (qw(status reason by)) {
+        my $before = { status => 'Killed', reason => 'fail', by => 't/old.t' };
+        my $after  = { mutant => $expected, %$before, $field => 'changed' };
+        my $got =
+          Test::Mutation::Runner::_verification_outcome( [ $expected->id ], [$after], { $expected->id => $before } );
+        is $got, { complete => 1, changed_id => $expected->id }, "a changed $field invalidates the cached verdict";
+    }
+    my $partial = Test::Mutation::Runner::_verification_outcome( [ $expected->id, $unknown->id ], [$same], $entries );
+    ok !$partial->{complete}, 'one missing sampled observation prevents complete verification';
 };
 
 ## no critic (Subroutines::ProtectPrivateSubs)
@@ -221,6 +246,8 @@ subtest 'observation transitions separate normal and detector phases' => sub {
         my $recorded = 0;
         $recorded += @$_ for @{ $job->{observations} || [] };
         is $recorded, $observations, "$label retains only accepted observations";
+        is $run->{stats}{verifications} || 0, $detector && !$observations ? 1 : 0,
+          "$label accounts for each discarded detector";
     }
 };
 
