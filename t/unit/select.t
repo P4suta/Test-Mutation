@@ -26,6 +26,20 @@ sub selection (@operands) {
     return Test::Mutation::Select::paths( $root, \@operands, \@files );
 }
 
+subtest 'a source operand must resolve before its name can match the inventory' => sub {
+    my $operand  = 'lib/A.pm:2';
+    my $file     = Test::Mutation::Tree::absolute( 'lib/A.pm', $root );
+    my $physical = Test::Mutation::Tree->can('physical');
+    no warnings 'redefine';
+    local *Test::Mutation::Tree::physical = sub ($path) {
+        return if $path eq $file;
+        return $physical->($path);
+    };
+    is Raised::error( sub { selection($operand) } ),
+      [ 'usage', 'path-selector-invalid', "invalid path selection $operand: the path does not exist" ],
+      'an existing source with an unavailable physical path reports the original operand';
+};
+
 subtest 'directory and file links select source paths under their physical project' => sub {
     my $directory = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
     my $project   = "$directory/project";
