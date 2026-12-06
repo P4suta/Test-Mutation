@@ -394,6 +394,18 @@ subtest 'each saved verdict requires the observations that justify its status' =
     my $cache = Test::Mutation::Runner::_open_cache( $run, $baseline );
     is [ sort keys $cache->{facts}->%* ], [qw(t/add.t t/sign.t)],
       'an unusable observation before the passing tests does not hide their input digests';
+    my @through_detector = qw(t/add.t t/sign.t);
+    my $key              = sub ( $status, $detector, @tests ) {
+        return Test::Mutation::Runner::_verdict_key( $cache, $hit, \@tests, $status, $detector );
+    };
+    my $detected = $key->( 'Killed', 't/sign.t', @through_detector );
+    like $detected, qr/\A[0-9a-f]{64}\z/, 'a later detector has a reusable verdict key';
+    is $key->( 'Killed', 't/sign.t', @through_detector, 't/later.t' ), $detected,
+      'a test after the first failure contributes no inputs to the cached verdict';
+    is $key->( 'Killed', 't/sign.t', 't/earlier.t', @through_detector ), undef,
+      'a test before the first failure must have known inputs';
+    isnt $key->( 'Survived', undef, @through_detector ), $detected,
+      'a passing suite and a failure on its last test have different verdict keys';
     my @entries;
 
     for my $case (
