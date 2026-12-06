@@ -418,9 +418,11 @@ subtest 'only a specific fork result can identify the supervisor' => sub {
     local *Test::Mutation::Pool::Posix::_send  = sub { return 1 };                                                 ## no critic (Variables::ProtectPrivateVars)
     for my $pid ( undef, -1, 1, 1.5, 'anything', 4_294_967_295 ) {
         local $kernel{fork} = $pid;
+        my $stream = File::Temp->new;
         @requests = ();
-        ok dies { return scalar Test::Mutation::Pool::Posix::start( $command, [] ) },
+        ok dies { return scalar Test::Mutation::Pool::Posix::start( $command, [], [$stream] ) },
           'the invalid fork result is rejected';
+        ok defined fileno($stream), 'the caller retains its command stream after an invalid fork result';
         is \@requests, [], 'neither a signal nor a wait used the rejected result';
     }
     local $kernel{fork} = 2;
