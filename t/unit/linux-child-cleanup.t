@@ -99,11 +99,15 @@ subtest 'an adopted child signal failure preserves the operating system reason' 
 };
 
 subtest 'adopted child cleanup has one monotonic retry budget' => sub {
-    my $clock  = Local::BoundaryClock->new;
-    my $sleeps = 0;
+    my $clock        = Local::BoundaryClock->new;
+    my $sleeps       = 0;
+    my $observations = 0;
     no warnings qw(once redefine);
-    local *Test::Mutation::Pool::Linux::child_presence = sub { return { kind => 'present' } };    ## no critic (Variables::ProtectPrivateVars)
-    local *Test::Mutation::Pool::Linux::child_snapshot = sub {                                    ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Linux::child_presence = sub {    ## no critic (Variables::ProtectPrivateVars)
+        die 'observed children after the retry budget' if ++$observations > 2;
+        return { kind => 'present' };
+    };
+    local *Test::Mutation::Pool::Linux::child_snapshot = sub {    ## no critic (Variables::ProtectPrivateVars)
         return { kind => 'snapshot', children => [] };
     };
 
@@ -178,6 +182,155 @@ subtest 'Linux observation errno remains typed through cleanup' => sub {
 
         is $cleanup->(), { kind => 'failed', error => $error }, "$boundary preserves its operating-system errno";
     }
+};
+
+subtest 'descendant cleanup requires each operation to finish inside the same deadline' => sub {
+    my $presence = Test::Mutation::Pool::Posix->can('_descendant_presence');
+    my $snapshot = Test::Mutation::Pool::Posix->can('_descendant_snapshot');
+    my $reap     = Test::Mutation::Pool::Posix->can('_reap_descendant');
+    my $signal   = Test::Mutation::Pool::Posix->can('_signal_descendant');
+    my $timeout  = { kind => 'failed', error => Errno::ETIMEDOUT() };
+    for my $at ( 1, 2 ) {
+        my $expired = Local::BoundaryClock->new($at);
+        no warnings 'redefine';
+        ## no critic (Variables::ProtectPrivateVars)
+        local *Test::Mutation::Pool::Linux::child_presence = sub { die 'late child observation' };
+        local *Test::Mutation::Pool::Linux::child_snapshot = sub { die 'late child snapshot' };
+        local *Test::Mutation::Pool::Posix::_wait          = sub { die 'late child wait' };
+        ## use critic
+        is $presence->( $expired, 1 ),   $timeout, 'an expired observation never enters procfs';
+        is $snapshot->( $expired, 1 ),   $timeout, 'an expired snapshot never reads the process table';
+        is $reap->( $pid, $expired, 1 ), $timeout, 'an expired reap never waits on the process identifier';
+    }
+    for my $case (
+        [ 1, 0,              0, { kind => 'continued' } ],
+        [ 0, Errno::ESRCH(), 0, { kind => 'continued' } ],
+        [ 0, Errno::EPERM(), 0, { kind => 'failed', error => Errno::EPERM() } ],
+        [ 0, Errno::EPERM(), 1, $timeout ]
+      )
+    {
+        my ( $ok, $error, $elapsed, $expected ) = @$case;
+        my $clock = Local::BoundaryClock->new;
+        my @requests;
+        local $kill_request = sub (@args) {
+            push @requests, \@args;
+            $clock->move($elapsed);
+            $! = $error;    ## no critic (Variables::RequireLocalizedPunctuationVars)
+            return $ok;
+        };
+        is $signal->( $pid, $clock, 1 ), $expected,            'the signal result is accepted only within the deadline';
+        is \@requests,                   [ [ 'KILL', $pid ] ], 'cleanup sends one signal to the acquired child';
+    }
+    for my $case (
+        [ $pid,     11,             { kind => 'continued' } ],
+        [ $pid + 1, 0,              { kind => 'failed', error => Errno::ECHILD() } ],
+        [ -1,       Errno::EPERM(), { kind => 'failed', error => Errno::EPERM() } ]
+      )
+    {
+        my ( $waited, $value, $expected ) = @$case;
+        no warnings 'redefine';
+        local *Test::Mutation::Pool::Posix::_wait = sub { return ( $waited, $value ) };    ## no critic (Variables::ProtectPrivateVars)
+        is $reap->( $pid, Local::BoundaryClock->new, 1 ), $expected, 'the exact wait identity determines its outcome';
+    }
+};
+
+subtest 'descendant retries retain the measured delay and the original cleanup reason' => sub {
+    my $drain = Test::Mutation::Pool::Posix->can('_reap_adopted');
+    for my $allow ( 0, 1 ) {
+        my $clock = Local::BoundaryClock->new;
+        my ( @pauses, @retry );
+        no warnings 'redefine';
+        ## no critic (Variables::ProtectPrivateVars)
+        local *Test::Mutation::Pool::Linux::child_presence = sub { return { kind => 'present' } };
+        local *Test::Mutation::Pool::Linux::child_snapshot = sub { return { kind => 'snapshot', children => [] } };
+        ## use critic
+        my $status = $drain->(
+            $clock,
+            sub ($seconds) { push @pauses, $seconds; $clock->move(1) },
+            sub { die 'unexpected second retry' if @retry; push @retry, 1; return $allow }
+        );
+        is $status, { kind => 'failed', error => $allow ? Errno::ETIMEDOUT() : Errno::EIO() },
+          'a refused retry and a lapsed deadline retain distinct reasons';
+        is \@pauses, $allow ? [0.005] : [], 'the pause follows retry authorization';
+        is \@retry,  [1],                   'one retry decision covers the observation';
+    }
+    my $cleanup = Test::Mutation::Pool::Posix->can('_cleanup_adopted');
+    for my $observed (
+        q{invalid},
+        { kind => 'failed', error => 0 },
+        { kind => 'failed', error => Errno::EPERM() },
+        { kind => 'drained' }
+      )
+    {
+        no warnings 'redefine';
+        local *Test::Mutation::Pool::Posix::_reap_adopted = sub { return $observed };    ## no critic (Variables::ProtectPrivateVars)
+        my $expected =
+          ref $observed && ( $observed->{kind} eq 'drained' || $observed->{error} )
+          ? $observed
+          : { kind => 'failed', error => Errno::EIO() };
+        is $cleanup->(), $expected, 'only a completed drain or an explicit failure supplies the cleanup result';
+    }
+};
+
+subtest 'cleanup checks the child table again before requesting its next retry' => sub {
+    my $drain   = Test::Mutation::Pool::Posix->can('_reap_adopted');
+    my $cleanup = Test::Mutation::Pool::Posix->can('_cleanup_adopted');
+    for my $run ( $drain, $cleanup ) {
+        my @presence = qw(present present empty);
+        my @pauses;
+        no warnings 'redefine';
+        local *Time::HiRes::sleep                          = sub ($seconds) { push @pauses, $seconds; return 0 };
+        local *Test::Mutation::Pool::Linux::child_presence = sub {                                                  ## no critic (Variables::ProtectPrivateVars)
+            die 'unexpected child observation' unless @presence;
+            return { kind => shift @presence };
+        };
+        local *Test::Mutation::Pool::Linux::child_snapshot = sub { return { kind => 'snapshot', children => [] } };    ## no critic (Variables::ProtectPrivateVars)
+        is $run->(), { kind => 'drained' }, 'the default retry permits a second observation cycle';
+        is \@pauses, [0.005], 'the default pause separates observations of a still-present child';
+    }
+    for my $changed (qw(failed empty expired)) {
+        my $clock    = Local::BoundaryClock->new;
+        my @presence = (
+            { kind => 'present' },
+            $changed eq 'expired' ? { kind => 'present' } : { kind => $changed, error => Errno::EACCES() }
+        );
+        my ( @retry, @pause );
+        no warnings 'redefine';
+        local *Test::Mutation::Pool::Linux::child_presence = sub {                                                     ## no critic (Variables::ProtectPrivateVars)
+            die 'unexpected child observation' unless @presence;
+            return shift @presence;
+        };
+        local *Test::Mutation::Pool::Linux::child_snapshot = sub { return { kind => 'snapshot', children => [] } };    ## no critic (Variables::ProtectPrivateVars)
+        my $got =
+          $drain->( $clock, sub ($delay) { push @pause, $delay }, sub { push @retry, 1; $clock->move(1); return 1 } );
+        my $expected =
+          $changed eq 'empty'
+          ? { kind => 'drained' }
+          : { kind => 'failed', error => $changed eq 'expired' ? Errno::ETIMEDOUT() : Errno::EACCES() };
+        is $got,    $expected, 'cleanup reports the latest child observation or expiration during retry';
+        is \@retry, $changed eq 'expired' ? [1] : [], 'only a present child requires another retry';
+        is \@pause, [],                               'a terminal outcome skips the retry pause';
+    }
+};
+
+subtest 'a cleanup operation returns the decision at its own deadline' => sub {
+    my $read    = Test::Mutation::Pool::Posix->can('_descendant_snapshot');
+    my $reap    = Test::Mutation::Pool::Posix->can('_reap_descendant');
+    my $batch   = Test::Mutation::Pool::Posix->can('_reap_descendant_snapshot');
+    my $cleanup = Test::Mutation::Pool::Posix->can('_cleanup_adopted');
+    my $clock   = Local::BoundaryClock->new;
+    my $timeout = { kind => 'failed', error => Errno::ETIMEDOUT() };
+    no warnings 'redefine';
+    ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Linux::child_snapshot =
+      sub { $clock->move(1); return { kind => 'snapshot', children => [] } };
+    local *Test::Mutation::Pool::Posix::_wait         = sub { $clock->move(1); return ( $pid, 0 ) };
+    local *Test::Mutation::Pool::Posix::_reap_adopted = sub { die 'child observation failed' };
+    ## use critic
+    is $read->( $clock, 1 ),       $timeout, 'a snapshot finishing at the deadline reports expiration';
+    is $reap->( $pid, $clock, 2 ), $timeout, 'an exact wait finishing at the deadline reports expiration';
+    is $batch->( [], $clock, 3 ), { kind => 'continued' },        'an empty snapshot completes its batch';
+    is $cleanup->(), { kind => 'failed', error => Errno::EIO() }, 'an interrupted observation reports an I/O failure';
 };
 
 subtest 'a descendant cleanup errno crosses the supervisor boundary' => sub {

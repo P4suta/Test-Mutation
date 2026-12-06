@@ -1,6 +1,7 @@
 use v5.36;
 use Test2::V0;
 use Errno        ();
+use Fcntl        ();
 use IO::Select   ();
 use POSIX        ();
 use Scalar::Util ();
@@ -10,6 +11,14 @@ use Capability;
 use Test::Mutation::Clock;
 
 my %kernel;
+
+BEGIN {
+    no warnings 'once';
+    *CORE::GLOBAL::fcntl = sub : prototype(*$$) {
+        return $kernel{flags}->(@_) if caller eq 'Test::Mutation::Pool::Posix' && $kernel{flags};
+        return CORE::fcntl( $_[0], $_[1], $_[2] );
+    };
+}
 
 BEGIN {
     no warnings 'once';
@@ -56,6 +65,43 @@ subtest 'channel reads distinguish interruptions, temporary unavailability, erro
     is $receive->( $reader, 1 ), 'B', 'the next byte remains available after a failed read';
     is $receive->( $reader, 1 ), q{}, 'the peer closing yields an empty message';
     is $kernel{read}, [], 'each final outcome consumed exactly one syscall';
+};
+
+subtest 'nonblocking setup retries interrupted operations and retains the original descriptor flags' => sub {
+    pipe my $reader, my $writer or die "create notification pipe: $!";
+    my $setup = Test::Mutation::Pool::Posix->can('_nonblocking');
+    my ( $get_flags, $set_flags, $nonblock, $append ) =
+      ( Fcntl::F_GETFL(), Fcntl::F_SETFL(), Fcntl::O_NONBLOCK(), Fcntl::O_APPEND() );
+    for my $case (
+        [ [ [ $get_flags, 0, undef, Errno::EBADF() ] ],                                      0 ],
+        [ [ [ $get_flags, 0, 0,     0 ], [ $set_flags, $nonblock, undef, Errno::EPERM() ] ], 0 ],
+        [
+            [
+                [ $get_flags, 0,                   undef,   Errno::EINTR() ],
+                [ $get_flags, 0,                   $append, 0 ],
+                [ $set_flags, $append | $nonblock, undef,   Errno::EINTR() ],
+                [ $set_flags, $append | $nonblock, 0,       Errno::EINTR() ]
+            ],
+            1
+        ],
+      )
+    {
+        my ( $steps, $expected ) = @$case;
+        my @calls;
+        my @pending = @$steps;
+        local $kernel{flags} = sub ( $handle, $operation, $argument ) {
+            die 'unexpected descriptor operation' unless @pending;
+            my ( $result, $error ) = ( shift @pending )->@[ 2, 3 ];
+            push @calls, [ $handle, $operation, $argument ];
+            $! = $error;    ## no critic (Variables::RequireLocalizedPunctuationVars)
+            return $result;
+        };
+        my $ok    = $setup->($reader);
+        my $error = int $!;
+        is !!$ok,   !!$expected,     'only setting the required flags completes descriptor setup';
+        is $error,  $steps->[-1][3], 'a failed operation preserves its errno' unless $expected;
+        is \@calls, [ map { [ $reader, $_->[0], $_->[1] ] } @$steps ], 'each retry repeats the interrupted operation';
+    }
 };
 
 subtest 'the child notifier retries interruptions and preserves the interrupted code errno' => sub {
