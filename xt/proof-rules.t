@@ -355,6 +355,12 @@ subtest 'false readiness cannot enter a blocking read' => sub {
       or die 'missing readiness boundary';
     like ProofRules::lean( \%changed ), qr/def readinessRetrySafe : Bool := false/,
       'a blocking readiness read reaches the formal counterexample';
+
+    %changed = %source;
+    $changed{'Pool/Posix'} =~ s/Errno::EAGAIN\(\), Errno::EWOULDBLOCK\(\)/Errno::EAGAIN(), Errno::EIO()/
+      or die 'missing channel retry errors';
+    like ProofRules::lean( \%changed ), qr/def readinessRetrySafe : Bool := false/,
+      'the retry rule rejects both a missing conflict and an unrelated I/O error';
 };
 
 subtest 'a lost child wake cannot block reobservation' => sub {

@@ -1060,13 +1060,15 @@ sub check_command_runtime ( $posix, $drive, $drive_ready, $terminate, $force, $w
 }
 
 sub command_retry_safe ( $posix, $fcntl, $nonblock, $read, $receive, $drive, $drive_ready ) {
-    return compact($posix) =~ /useFcntlqw\(F_GETFL F_SETFL O_NONBLOCK\);/
+    return
+         compact($posix) =~ /useFcntlqw\(F_GETFL F_SETFL O_NONBLOCK\);/
+      && count_fragment( compact($posix), q@my%WOULD_BLOCK=map{$_=>1}(Errno::EAGAIN(),Errno::EWOULDBLOCK());@ ) == 1
       && $fcntl eq
       '{my$result;do{$result=fcntl$handle,$operation,$argument}while!defined$result&&$!==Errno::EINTR();return$result;}'
       && $nonblock eq
       '{my$flags=_fcntl($handle,F_GETFL,0);return0unlessdefined$flags;returndefined_fcntl($handle,F_SETFL,$flags|O_NONBLOCK);}'
       && $read eq
-      q@{my($count,$message);do{$count=sysread$channel,$message,$size}while!defined$count&&$!==Errno::EINTR();return{kind=>'retry'}if!defined$count&&($!==Errno::EAGAIN()||$!==Errno::EWOULDBLOCK());return{kind=>'error',error=>0+$!}unlessdefined$count;return{kind=>'eof'}unless$count;return{kind=>'data',message=>$message};}@
+      q@{my($count,$message);do{$count=sysread$channel,$message,$size}while!defined$count&&$!==Errno::EINTR();if(!defined$count){my$error=int$!;return{kind=>'retry'}ifexists$WOULD_BLOCK{$error};return{kind=>'error',error=>$error};}return{kind=>'eof'}unless$count;return{kind=>'data',message=>$message};}@
       && in_order(
         $receive,
         q@returnif$read->{kind}eq'retry';@,

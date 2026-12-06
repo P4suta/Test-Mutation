@@ -937,12 +937,17 @@ sub _receive_outcome ($read) {
     return $read->{message};
 }
 
+my %WOULD_BLOCK = map { $_ => 1 } ( Errno::EAGAIN(), Errno::EWOULDBLOCK() );
+
 sub _read ( $channel, $size ) {
     my ( $count, $message );
     do { $count = sysread $channel, $message, $size } while !defined $count && $! == Errno::EINTR();
-    return { kind => 'retry' } if !defined $count && ( $! == Errno::EAGAIN() || $! == Errno::EWOULDBLOCK() );
-    return { kind => 'error', error => 0 + $! } unless defined $count;
-    return { kind => 'eof' }                    unless $count;
+    if ( !defined $count ) {
+        my $error = int $!;
+        return { kind => 'retry' } if exists $WOULD_BLOCK{$error};
+        return { kind => 'error', error => $error };
+    }
+    return { kind => 'eof' } unless $count;
     return { kind => 'data', message => $message };
 }
 

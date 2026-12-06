@@ -7,9 +7,50 @@ use Socket       ();
 use lib 't/lib';
 use Capability;
 use Test::Mutation::Clock;
+
+my %kernel;
+
+BEGIN {
+    no warnings 'once';
+    *CORE::GLOBAL::sysread = sub : prototype(*\$$;$) ( $handle, $buffer, $size, @offset ) {
+        my $errors = caller eq 'Test::Mutation::Pool::Posix' ? $kernel{read} : undef;
+        if ($errors) {
+            die "unexpected channel read\n" unless @$errors;
+            my $error = shift @$errors;
+            if ( defined $error ) {
+                $! = $error;    ## no critic (Variables::RequireLocalizedPunctuationVars)
+                return;
+            }
+        }
+        return @offset
+          ? CORE::sysread( $handle, $$buffer, $size, $offset[0] )
+          : CORE::sysread( $handle, $$buffer, $size );
+    };
+}
 use Test::Mutation::Pool::Posix;
 
 Capability::need( 'posix-processes', $^O ne 'MSWin32', 'the POSIX custodian owns an exact session child' );
+
+subtest 'channel reads distinguish interruptions, temporary unavailability, errors, data, and EOF' => sub {
+    socketpair my $reader, my $peer, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0 or die "create channel: $!";
+    syswrite( $peer, 'AB' ) == 2 or die "send channel bytes: $!";
+    close $peer                  or die "close channel peer: $!";
+    my $receive = Test::Mutation::Pool::Posix->can('_receive');
+    my $read    = Test::Mutation::Pool::Posix->can('_read');
+    local $kernel{read} = [ Errno::EINTR(), undef ];
+    is $receive->( $reader, 1 ), 'A', 'an interrupted syscall retries the same read';
+    is $kernel{read},            [],  'the successful read consumes one retry';
+
+    for my $error ( Errno::EAGAIN(), Errno::EWOULDBLOCK() ) {
+        local $kernel{read} = [$error];
+        is $read->( $reader, 1 ), { kind => 'retry' }, 'a nonblocking conflict returns to readiness observation';
+    }
+    local $kernel{read} = [ Errno::EIO(), undef, undef ];
+    is $read->( $reader, 1 ), { kind => 'error', error => Errno::EIO() }, 'a permanent error preserves the errno';
+    is $receive->( $reader, 1 ), 'B', 'the next byte remains available after a failed read';
+    is $receive->( $reader, 1 ), q{}, 'the peer closing yields an empty message';
+    is $kernel{read}, [], 'each final outcome consumed exactly one syscall';
+};
 
 sub live_guard_fixture () {
     socketpair my $driver, my $custodian, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0

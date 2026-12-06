@@ -36,6 +36,22 @@ Capability::need( 'posix-processes', $^O ne 'MSWin32', 'the POSIX terminal proto
 }
 ## use critic
 
+subtest 'a fragmented handshake keeps its deadline and reads only the remaining bytes' => sub {
+    socketpair my $channel, my $peer, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0 or die "create handshake channel: $!";
+    my $clock = Local::StaticWaitClock->new( [], [$channel], [$channel], [$channel] );
+    my @parts = ( 'AB', undef, 'C' );
+    my @sizes;
+    my $receive = sub ( $handle, $size ) {
+        die "unexpected handshake read\n" unless @parts;
+        push @sizes, $size;
+        return shift @parts;
+    };
+    is Test::Mutation::Pool::Posix->can('_message_before')->( $channel, $clock, 1, 3, $receive ), 'ABC',
+      'the message includes both fragments after an empty readiness observation and a retry';
+    is \@sizes, [ 3, 1, 1 ], 'both reads after the first fragment request one remaining byte';
+    is $clock->waits, [ 1, 1, 1, 1 ], 'only readiness permits a read and every wait shares the deadline';
+};
+
 sub fragmented_terminal () {
     socketpair my $driver, my $supervisor, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
       or die "create terminal socket: $!";
