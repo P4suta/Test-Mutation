@@ -67,26 +67,42 @@ sub run_command ( $command, $cwd ) {
     return [ $exit << 8, 0, q{} ];
 }
 
+sub _child_environment ($overrides) {
+    my $characters = \&Test::Mutation::Windows::Path::characters;
+    my @entries;
+    my $inherited = Encode::decode( 'UTF-16LE', _environment_strings() );
+    while ( $inherited =~ /(?:\A|(?<=\0))(=?[^=\0]+)=([^\0]*)\0/g ) {
+        my ( $name, $value ) = ( $1, $2 );
+        push @entries, [ _wide($name), $name, $value ];
+    }
+    for my $key ( sort keys %$overrides ) {
+        my $name  = $characters->($key);
+        my $value = $overrides->{$key};
+        push @entries, [ _wide($name), $name, defined $value ? $characters->($value) : undef ];
+    }
+
+    # Perl's stable sort places a task override after its inherited entry.
+    my ( @variables, $previous );
+    my $search = q{};
+    for my $entry ( reverse sort { _compare_names( $a->[0], $b->[0] ) } @entries ) {
+        my ( $wide, $name, $value ) = @$entry;
+        next if defined $previous && !_compare_names( $wide, $previous );
+        $previous = $wide;
+        next unless defined $value;
+        push @variables, "$name=$value";
+        $search = $value if $name =~ /\APATH\z/iaa;
+    }
+    return ( join( "\0", reverse @variables ), $search );
+}
+
 sub _launch_task ( $self, $task, $relay ) {
     my $characters = \&Test::Mutation::Windows::Path::characters;
-    my %inherited  = %ENV;
-    my %variables;
-    for my $name ( keys %inherited ) {
-        my $value = $inherited{$name};
-        $variables{ uc $characters->($name) } = $characters->($value) if defined $value;
-    }
-    for my $key ( keys $task->{env}->%* ) {
-        my $name = uc $characters->($key);
-        if ( defined $task->{env}{$key} ) { $variables{$name} = $characters->( $task->{env}{$key} ) }
-        else                              { delete $variables{$name} }
-    }
-    my $block   = join "\0", map { "$_=$variables{$_}" } sort keys %variables;
+    my ( $block, $search ) = _child_environment( $task->{env} );
     my $cwd     = $characters->( $task->{cwd} );
     my @command = map { $characters->($_) } $task->{command}->@*;
     my $program = $command[0];
     $program = File::Spec::Win32->rel2abs( $program, $cwd ) if $program =~ m{[/:\\]};
-    my $search = defined $variables{PATH} ? $variables{PATH} : q{};
-    my $path   = join q{;}, map { File::Spec::Win32->rel2abs( $_, $cwd ) } $cwd, split /;/, $search;
+    my $path = join q{;}, map { File::Spec::Win32->rel2abs( $_, $cwd ) } $cwd, split /;/, $search;
     my ( $owner, $witness ) =
       $task->{observation} ? Test::Mutation::Witness::native_handle( $task->{observation}{directory} ) : ( undef, 0 );
     my ( $process, $code ) = _launch(

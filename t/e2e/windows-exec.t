@@ -37,6 +37,30 @@ my $listed = command( q{}, undef, @driver, 'list' );
 my ($id)   = $listed->{output} =~ /^([0-9a-f]{12})/m;
 ok $id, 'the public command listed the fixture mutants' or diag $listed->{errors};
 
+subtest 'exec forwards an inherited Unicode environment name across locales' => sub {
+    my $script = write_file( "$dir/inherited-name.ps1", <<'POWERSHELL' );
+param([string]$Perl, [string]$Project, [string]$Mutant, [switch]$Read)
+$name = 'TM_INHERITED_' + [char]0x65E5
+$sharp = 'TM_INHERITED_' + [char]0x00DF
+if ($Read) {
+    [Console]::Write(([Environment]::GetEnvironmentVariable($name), [Environment]::GetEnvironmentVariable($sharp), $env:TM_INHERITED_SS) -join '|')
+    exit 0
+}
+[Environment]::SetEnvironmentVariable($name, 'from parent')
+[Environment]::SetEnvironmentVariable($sharp, 'sharp')
+$env:TM_INHERITED_SS = 'double'
+$env:LC_ALL = 'English_United States.1252'
+$shell = Join-Path $PSHOME 'powershell.exe'
+& $Perl -Mblib bin/mutation -C $Project exec $Mutant -- $shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $PSCommandPath -Read
+exit $LASTEXITCODE
+POWERSHELL
+    my $shell = "$ENV{SYSTEMROOT}/System32/WindowsPowerShell/v1.0/powershell.exe";
+    my $got   = command( q{}, undef, $shell, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
+        $script, '-Perl', $^X, '-Project', $root, '-Mutant', $id );
+    is $got, { exit => 0, output => 'from parent|sharp|double', errors => q{} },
+      'the child finds all three parent names';
+};
+
 my $child = write_file( "$dir/descendant.pl", <<'PERL' );
 use Time::HiRes ();
 my ($marker, $lease) = @ARGV;

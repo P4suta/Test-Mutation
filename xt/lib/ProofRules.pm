@@ -339,6 +339,7 @@ NATIVE
 #define _WIN32_WINNT 0x0A00
 #endif
 #include <windows.h>
+#include <limits.h>
 #include <wchar.h>
 #include "EXTERN.h"
 #include "perl.h"

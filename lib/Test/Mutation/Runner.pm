@@ -1086,7 +1086,7 @@ sub run_command ( $config, $source, $mutant, $command ) {
             env     => \%ENV,
         )->{env};
         delete $environment->@{qw(HARNESS_ACTIVE HARNESS_VERSION)};
-        local %ENV = ( %ENV, $environment->%* );
+        local @ENV{ keys %$environment } = values %$environment;
         return _run_command_outcome( $run, $command, $where );
     };
 
