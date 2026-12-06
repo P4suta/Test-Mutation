@@ -3,11 +3,24 @@ use Test2::V0;
 use Cwd              ();
 use Digest::SHA      ();
 use Encode           ();
+use Errno            ();
 use Fcntl            qw(LOCK_EX LOCK_NB);
 use File::Copy       ();
 use File::Temp       ();
 use IO::Socket::UNIX ();
 use Socket           ();
+our $directory_close;    ## no critic (Variables::ProhibitPackageVars)
+
+BEGIN {
+    die 'load input discovery after installing the directory close probe' if exists $INC{'Test/Mutation/Store/Key.pm'};
+    no warnings 'once';
+    *CORE::GLOBAL::closedir = sub : prototype(*) {
+        my $closed = CORE::closedir( $_[0] );
+        return $directory_close->($closed) if caller eq 'Test::Mutation::Store::Key' && $directory_close;
+        return $closed;
+    };
+}
+
 use lib 't/lib';
 use Capability;
 use lib 't/e2e/lib';
@@ -446,6 +459,39 @@ subtest 'a socket at a former report path is never opened as a report' => sub {
     ok lives { $view = Test::Mutation::Store::Key::project( $directory, [], [] ) },
       'a measurement can start while the socket is in use';
     is $view->{outputs}, ['.test-mutation-outputs'], 'only the publication record is generated';
+};
+
+subtest 'input discovery validates the same directory before and after listing its contents' => sub {
+    require Test::Mutation::Report::Publication;
+    my $directory = File::Temp::tempdir( CLEANUP => 1 );
+    write_file( "$directory/input", 'input bytes' );
+    my $read = Test::Mutation::Store::Key->can('_directory_files');
+    my @events;
+    my $validate = \&Test::Mutation::Report::Publication::validate_reader;
+    no warnings 'redefine';
+    local *Test::Mutation::Report::Publication::validate_reader = sub (@args) {
+        push @events, 'validate';
+        return $validate->(@args);
+    };
+    local $directory_close = sub ($closed) { push @events, 'close'; return $closed };
+    my ( $names, $observed ) = $read->( $directory, q{}, { candidates => {} }, {} );
+    is \@events,      [qw(validate close validate)], 'the listing is bracketed by reader identity checks';
+    is $names,        ['input'],                     'the read retains the observed directory entries';
+    is $observed, {}, 'an ordinary entry has no published report identity';
+};
+
+subtest 'a failed directory close propagates with and without report locking' => sub {
+    my $directory = File::Temp::tempdir( CLEANUP => 1 );
+    my $read      = Test::Mutation::Store::Key->can('_directory_files');
+    local $directory_close = sub {
+        $! = Errno::EIO();    ## no critic (Variables::RequireLocalizedPunctuationVars)
+        return 0;
+    };
+    for my $reports ( undef, { candidates => {} } ) {
+        is dies { $read->( $directory, q{}, $reports, {} ) },
+          object { call id => 'file-unclosable'; call message => match qr/\Q$directory\E/ },
+          'a failed close retains the original directory and typed error';
+    }
 };
 
 subtest 'a failed directory read retains its lock release failure' => sub {

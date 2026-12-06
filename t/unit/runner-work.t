@@ -1,6 +1,7 @@
 use v5.36;
 use Test2::V0;
 use Config            qw(%Config);
+use Digest::SHA       ();
 use Encode            ();
 use File::Spec::Win32 ();
 use File::Temp        ();
@@ -72,14 +73,25 @@ subtest 'a Windows project keeps its full native name when resolving work paths'
 };
 
 subtest 'a Windows trace package survives native path decoding' => sub {
-    my $characters = "C:/caf\N{LATIN SMALL LETTER E WITH ACUTE}/work";
-    my $native     = Encode::encode( 'cp1252', $characters );
+    my $characters = "C:/\N{KATAKANA LETTER SO}/work";
+    my $native     = Encode::encode( 'cp932', $characters );
+    my $expected   = 'Test::Mutation::Shim::Trace_' . Digest::SHA::sha256_hex( Encode::encode_utf8($characters) );
     no warnings qw(once redefine);    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
     local $^O              = 'MSWin32';
     local $INC{'Win32.pm'} = __FILE__;
-    local *Win32::GetACP   = sub { return 1252 };
-    is Test::Mutation::Witness::trace_package($native), Test::Mutation::Witness::trace_package($characters),
-      'the generated resolver keeps one identity before and after a Windows process boundary';
+    local *Win32::GetACP   = sub { return 932 };
+    is Test::Mutation::Witness::trace_package($native), $expected,
+      'native code page bytes give the resolver the UTF-8 digest of the directory name';
+    is Test::Mutation::Witness::trace_package($characters), $expected,
+      'the character path retains its identity across the Windows process boundary';
+};
+
+subtest 'a POSIX trace package retains native path bytes' => sub {
+    local $^O = 'linux';
+    my $raw      = "/tmp/\xFF/work";
+    my $expected = 'Test::Mutation::Shim::Trace_' . Digest::SHA::sha256_hex($raw);
+    is Test::Mutation::Witness::trace_package($raw), $expected,
+      'a non-UTF-8 byte remains part of the directory identity';
 };
 
 subtest 'generated Windows probes load the same private path module' => sub {
