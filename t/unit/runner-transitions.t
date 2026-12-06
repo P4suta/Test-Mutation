@@ -43,6 +43,16 @@ sub survived () {
 }
 
 ## no critic (Subroutines::ProtectPrivateSubs)
+subtest 'the measurement input records whether named mutants require fresh confirmation' => sub {
+    for my $case ( [ [], '0' ], [ ['0123456789ab'], '1' ], [ [qw(0123456789ab abcdef012345)], '1' ] ) {
+        my ( $ids, $expected ) = @$case;
+        my $config = Test::Mutation::Settings::of_call( { root => '.', mutant => $ids } );
+        my $mode   = Test::Mutation::Runner::_confirms_named_mutants($config);
+        is "$mode", $expected, 'the digest retains its confirmation mode for ' . scalar(@$ids) . ' named mutants';
+    }
+};
+
+## no critic (Subroutines::ProtectPrivateSubs)
 subtest 'confirmation has one finite transition for every verdict phase' => sub {
     my $killed      = killed();
     my $survived    = survived();

@@ -514,6 +514,10 @@ sub _windows_path_inputs () {
     return defined $page ? ( _module_text($PATH_FILE), $page ) : q{};
 }
 
+sub _confirms_named_mutants ($config) {
+    return $config->mutant->@* ? 1 : 0;
+}
+
 sub _measurement_digest ( $run, $selection ) {
     my $config  = $run->{config};
     my $project = $run->{project};
@@ -544,7 +548,7 @@ sub _measurement_digest ( $run, $selection ) {
         _module_text($COMPILER_FILE),
         _windows_path_inputs(),
         _module_text('Test/Mutation/Witness.pm'),
-        $config->mutant->@* ? 1 : 0,
+        _confirms_named_mutants($config),
         $config->coverage,
         $config->equivalence,
         $config->in_place,
@@ -1968,7 +1972,7 @@ sub _after_task ( $run, $baseline, $task, $result ) {
           if !defined $job->{verdict}{status} && $job->{index} < $job->{tests}->@*;
         my $trial      = Test::Mutation::Verdict::conclude( $job->{verdict} );
         my $first      = delete $job->{first};
-        my $transition = _confirmation_transition( !!$run->{config}->mutant->@*, $first, $trial );
+        my $transition = _confirmation_transition( _confirms_named_mutants( $run->{config} ), $first, $trial );
         $job->{verdict} = $transition->{verdict};
         if ( $transition->{kind} eq 'repeat' ) {
             _release( $run, $job );
@@ -2096,7 +2100,7 @@ sub _open_cache ( $run, $baseline, $mutants = undef ) {
     }
     my $ids = $run->{narrowed} && $mutants ? [ map { $_->id } @$mutants ] : undef;
     my $snapshot =
-      $run->{config}->mutant->@*
+      _confirms_named_mutants( $run->{config} )
       ? { records => {}, generation => undef }
       : Test::Mutation::Store::verification_snapshot( $path, $ids );
     return {
@@ -2141,7 +2145,7 @@ sub _may_read_at_compile_time ( $run, $path ) {
 }
 
 sub _reused_entry ( $run, $cache, $mutant, $tests ) {
-    return if $run->{config}->mutant->@*;
+    return if _confirms_named_mutants( $run->{config} );
     my $record = $cache->{records}{ $mutant->id } or return;
     return if $record->{status} eq 'NoCoverage' && $tests->@*;
     my $key = _verdict_key( $cache, $mutant, $tests, $record->{status}, $record->{by} );
