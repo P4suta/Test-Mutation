@@ -101,11 +101,14 @@ my @commands = map { [ split /\t/ ] } split /\n/, Test::Mutation::Source::read_b
 my %matrix   = map { $_ => $workflow->{jobs}{$_}{strategy}{matrix} } qw(driver shim);
 my @cases    = ( map { [ 'driver', $_->{perl}, $_->{require} ] } $matrix{driver}{include}->@* );
 push @cases, map { [ 'shim', $_, 'toolchain' ] } $matrix{shim}{perl}->@*;
+my $dockerfile = Test::Mutation::Source::read_bytes('xt/realworld/Dockerfile');
 is scalar @commands, 2 * @cases, 'each hosted interpreter has a local build and a local run';
 Gate::checked( 'Linux interpreter runs', scalar( grep { $_->[0] eq 'run' } @commands ), at_least => 8 );
 for my $case (@cases) {
     my ( $kind, $version, $require ) = @$case;
-    my $base  = 'perl' . ( $version =~ s/[.]//gr );
+    my $base = 'perl' . ( $version =~ s/[.]//gr );
+    like $dockerfile, qr/^FROM (?:perl:\Q$version\E\@sha256:[0-9a-f]{64}|\Q$base\E[0-9]+) AS \Q$base\E$/m,
+      "the $kind image selects Perl $version";
     my $build = shift @commands || [];
     my $run   = shift @commands || [];
     is $build->[0], 'build', "build the $kind on Perl $version";
