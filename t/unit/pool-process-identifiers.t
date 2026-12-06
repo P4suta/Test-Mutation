@@ -23,8 +23,16 @@ BEGIN {
       if grep { exists $INC{$_} }
       qw(FixtureProcess.pm Test/Mutation/Pool.pm Test/Mutation/Pool/Posix.pm Test/Mutation/Signals.pm Test/Mutation/Workspace/Processes.pm);
     no warnings 'once';
+    *CORE::GLOBAL::socketpair = sub : prototype(**$$$) {
+        if ( caller eq 'Test::Mutation::Pool::Posix' && $kernel{pair_error} ) {
+            $OS_ERROR = $kernel{pair_error};    ## no critic (Variables::RequireLocalizedPunctuationVars)
+            return;
+        }
+        return CORE::socketpair( $_[0], $_[1], $_[2], $_[3], $_[4] );
+    };
     *CORE::GLOBAL::fork = sub {
         die "unexpected fork\n" unless exists $kernel{fork};
+        $OS_ERROR = $kernel{fork_error} if exists $kernel{fork_error};    ## no critic (Variables::RequireLocalizedPunctuationVars)
         return $kernel{fork};
     };
     *CORE::GLOBAL::getpgrp = sub ($pid) {
@@ -445,6 +453,29 @@ subtest 'reserved and out-of-range process identifiers never reach the operating
         @requests = ();
         ok dies { $group->( $pid, 'TERM' ) }, 'an invalid command cannot signal a group';
         is \@requests, [], 'the command identity check precedes operating system access';
+    }
+};
+
+subtest 'custodian setup errors reach the driver before session startup' => sub {
+    posix_channels() or return;
+    for my $case ( [ mask => Errno::EINVAL() ], [ pair => Errno::EMFILE() ], [ fork => Errno::EAGAIN() ] ) {
+        my ( $operation, $error )  = @$case;
+        my ( $process,   $driver ) = controller(42);
+        syswrite( $process->{channel}, 'R' ) == 1 or die "release custodian: $!";
+        no warnings 'redefine';
+        local *POSIX::sigprocmask = sub {
+            return 0 unless $operation eq 'mask';
+            $OS_ERROR = $error;    ## no critic (Variables::RequireLocalizedPunctuationVars)
+            return;
+        };
+        local $kernel{pair_error} = $error if $operation eq 'pair';
+        local $kernel{fork}       = undef  if $operation eq 'fork';
+        local $kernel{fork_error} = $error if $operation eq 'fork';
+        my $status =
+          Test::Mutation::Pool::Posix->can('_custodian')->( $driver, sub { die "unexpected command\n" }, [] );
+        is $status, 127, 'failed setup cannot start a session';
+        is [ unpack 'CCN', channel_bytes( $process->{channel} ) ], [ 0, 0, $error ],
+          "the startup frame preserves the $operation error and reports no custody";
     }
 };
 
