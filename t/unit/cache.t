@@ -434,6 +434,16 @@ subtest 'each saved verdict requires the observations that justify its status' =
     $cache->{records} = Test::Mutation::Store::load( $cache->{path} );
     is [ sort keys $cache->{records}->%* ], [ sort map { $_->id } $hit, $uncovered ],
       'suppression, an unverified detector and a detector outside coverage leave independent verdicts intact';
+    my $snapshot_ids = sub ( $narrowed, $mutants ) {
+        local $run->{narrowed} = $narrowed;
+        my $snapshot = Test::Mutation::Runner::_open_cache( $run, $baseline, $mutants );
+        return [ sort keys $snapshot->{records}->%* ];
+    };
+    my @stored = sort $hit->id, $uncovered->id;
+    is $snapshot_ids->( 0, [$hit] ), \@stored,     'a whole run sees records outside its current inventory';
+    is $snapshot_ids->( 1, [$hit] ), [ $hit->id ], 'a narrowed run reads only the selected cache record';
+    is $snapshot_ids->( 1, [] ),     [],           'an empty selection reads no cache records';
+    is $snapshot_ids->( 1, undef ),  \@stored,     'a caller without an identifier list gets the complete snapshot';
     my $prior_key = $cache->{records}{ $hit->id }{inputs};
     $cache->{records}{ $hit->id }{inputs} = 'older input';
     my $reuse = sub ( $context, $mutant, $tests ) {
