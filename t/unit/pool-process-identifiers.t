@@ -741,7 +741,7 @@ subtest 'the supervisor signals the validated command group before reaping its l
         [ 'T',   52, 1, [ [ signal => 'TERM', -52 ], [ signal => 'KILL', -52 ] ], [ 52, 52 ] ],
         [ 'K',   52, 1, [ [ signal => 'KILL', -52 ] ],                            [52] ],
         [ undef, 52, 1, [ [ signal => 'KILL', -52 ] ],                            [52] ],
-        [ 'T',   91, 1, [ [ signal => 'KILL',  52 ] ],                            [ 52, 52 ] ],
+        [ 'T',   91, 1, [ [ signal => 'KILL', -52 ], [ signal => 'KILL', 52 ] ],  [ 52, 52 ] ],
       )
     {
         my ( $request, $group, $requested, $expected, $groups ) = @$case;
@@ -842,6 +842,30 @@ subtest 'shutting down while output drains respects completed and newly reaped c
     is $exiting->{status},             0,   'the second result arrived during the grace period';
     is \@requests, [ map { [ wait => $_, POSIX::WNOHANG() ] } 51, 53, 52 ],
       'each supervisor is reaped once and reassigned identifiers receive no signals';
+};
+
+subtest 'portable cleanup retains the established group until the command is reaped' => sub {
+    posix_channels() or return;
+    my $signal = Test::Mutation::Pool::Posix->can('_signal_portable');
+    for my $case (
+        [ -1, 'KILL', 0, [ [ signal => 'KILL', -42 ] ] ],
+        [ 91, 'KILL', 0, [ [ signal => 'KILL', -42 ] ] ],
+        [ 42, 'KILL', 1, [ [ signal => 'KILL', -42 ] ] ],
+        [ -1, 'TERM', 0, [] ],
+        [ 91, 'TERM', 0, [] ],
+        [ 42, 'TERM', 1, [ [ signal => 'TERM', -42 ] ] ],
+      )
+    {
+        my ( $group, $request, $expected, $effects ) = @$case;
+        local $kernel{group} = $group;
+        @requests = ();
+        is $signal->( 42, $request ), $expected, 'delivery reaches the command only while it is a group member';
+        is \@requests, [ [ group => 42 ], @$effects ],
+          'cleanup targets the original group even after the command exits';
+    }
+    local $kernel{group}        = 42;
+    local $kernel{signal_error} = Errno::EPERM();
+    is $signal->( 42, 'KILL' ), 0, 'failed delivery cannot confirm a signal to the group leader';
 };
 
 subtest 'reserved and out-of-range process identifiers never reach the operating system' => sub {
