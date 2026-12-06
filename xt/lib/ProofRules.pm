@@ -1338,7 +1338,7 @@ sub process_rules ( $types, $posix, $signals, $linux ) {
     }
 
     my ( $session_check, $group_check, $cleanup_check ) = supervisor_guards($posix);
-    my $cleanup          = $cleanup_check eq '0' ? 'False' : 'force = true';
+    my ( $force, $cleanup ) = $cleanup_check eq '0' ? ( '_', 'False' ) : ( 'force', 'force = true' );
     my %session_protocol = session_protocol_rules($posix);
     my ( $readiness_retry, $bounded_observation ) = check_command_custody($posix);
     controller_targets($posix);
@@ -1356,7 +1356,7 @@ sub process_rules ( $types, $posix, $signals, $linux ) {
         "def dedicatedSession (pid session limit : Int) : Prop := $minimum ≤ pid ∧ pid ≤ limit ∧ session $equality{$session_check} pid",
         "instance (pid session limit : Int) : Decidable (dedicatedSession pid session limit) := "
           . "inferInstanceAs (Decidable ($minimum ≤ pid ∧ pid ≤ limit ∧ session $equality{$session_check} pid))",
-        "def portableGroup (pid group limit : Int) (force : Bool) : Option Int := if $minimum ≤ pid ∧ pid ≤ limit ∧ (group $equality{$group_check} pid ∨ $cleanup) then some (groupTarget pid) else none",
+        "def portableGroup (pid group limit : Int) ($force : Bool) : Option Int := if $minimum ≤ pid ∧ pid ≤ limit ∧ (group $equality{$group_check} pid ∨ $cleanup) then some (groupTarget pid) else none",
         "def directCommand (pending : Option Int) (limit : Int) : Option Int := pending.bind fun pid => if $minimum ≤ pid ∧ pid ≤ limit then some pid else none",
         'def readinessRetrySafe : Bool := ' .         ( $readiness_retry     ? 'true' : 'false' ),
         'def lostWakeObservationBounded : Bool := ' . ( $bounded_observation ? 'true' : 'false' ),
