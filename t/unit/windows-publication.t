@@ -32,9 +32,13 @@ local *Win32API::File::OPEN_EXISTING              = sub () { return 3 };
 local *Win32API::File::FILE_FLAG_BACKUP_SEMANTICS = sub () { return 0x02000000 };
 local *Win32API::File::CreateFileW = sub (@args) { push @opens, \@args;     return $directory };
 local *Win32API::File::CloseHandle = sub ($handle) { push @closes, $handle; return $handle != $close_error };
-local *Test::Mutation::Report::Windows::_directory_id = sub ($handle) { return $handle == 12 ? $id : undef };         ## no critic (Variables::ProtectPrivateVars)
-local *Test::Mutation::Report::Windows::_try_lock     = sub (@args) { push @locks, \@args; return shift @tokens };    ## no critic (Variables::ProtectPrivateVars)
-local *Time::HiRes::sleep                             = sub ($time) { push @waits, $time;  return };
+local *Test::Mutation::Report::Windows::_directory_id = sub ($handle) { return $handle == 12 ? $id : undef };    ## no critic (Variables::ProtectPrivateVars)
+local *Test::Mutation::Report::Windows::_try_lock     = sub (@args) {                                            ## no critic (Variables::ProtectPrivateVars)
+    die "unexpected retry after the last native lock result\n" unless @tokens;
+    push @locks, \@args;
+    return shift @tokens;
+};
+local *Time::HiRes::sleep = sub ($time) { push @waits, $time; return };
 
 subtest 'a directory lock holds the directory and its object until close' => sub {
     @tokens = ( 0, 19 );
@@ -91,13 +95,30 @@ subtest 'directory errors retain the operation and release each acquired handle'
 };
 
 subtest 'path identity uses a separate short-lived directory handle' => sub {
+    my $before = $loads;
     @opens  = ();
     @closes = ();
     is Test::Mutation::Report::Windows::path_identity( 'base', 'shown' ), $id,
       'the path resolves to its native directory identity';
+    is $loads, $before + 1, 'a path lookup prepares the native extension';
     is [ \@opens, \@closes ],
       [ [ [ Encode::encode( 'UTF-16LE', "base\0" ), 0, 3, [], 3, 0x02000000, [] ] ], [12] ],
       'the identity probe closes its own directory handle';
+    for my $case (
+        [ 0,  0,  'directory-unopenable', [] ],
+        [ 13, 0,  'directory-unopenable', [13] ],
+        [ 12, 12, 'file-unclosable',      [12] ],
+      )
+    {
+        my ( $handle, $failed_close, $error, $released ) = @$case;
+        ( $directory, $close_error ) = ( $handle, $failed_close );
+        @closes = ();
+        is dies { Test::Mutation::Report::Windows::path_identity( 'base', 'shown' ) },
+          object { call id => $error; call message => match qr/shown/ },
+          'a failed path lookup identifies the operation';
+        is \@closes, $released, 'the probe closes each acquired handle once';
+    }
+    ( $directory, $close_error ) = ( 12, 0 );
 };
 
 subtest 'a pending interruption releases a waiting directory' => sub {
