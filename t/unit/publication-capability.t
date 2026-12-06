@@ -3,6 +3,7 @@ use Test2::V0;
 use File::Temp ();
 use Fcntl      qw(LOCK_EX);
 use POSIX      ();
+use Storable   ();
 use lib 't/lib';
 use Capability;
 use Test::Mutation::Report::Publication;
@@ -58,6 +59,22 @@ subtest 'a forged lock object cannot authorize publication' => sub {
     is $outcome && $outcome->{outcome}, 'Unchanged', 'forged evidence changes no public path';
     like $outcome && $outcome->{primary}, qr/report lock was not issued/, 'the refusal identifies invalid evidence';
     ok !-e "$directory/mutation.json", 'the forged capability installs no report';
+};
+
+subtest 'a copy of a released lock has no issuing identity' => sub {
+    my $lock = Test::Mutation::Report::Publication::blocking_directory_lock( $directory, LOCK_EX, $directory );
+    Test::Mutation::Report::Publication::release_lock( $lock, $directory );
+    my $copy = Storable::dclone($lock);
+
+    is dies { Test::Mutation::Report::Publication::release_lock( $lock, $directory ) },
+      object { call id => 'report-lock-released' }, 'the issuer recognizes the original released lock';
+    is dies { Test::Mutation::Report::Publication::release_lock( $copy, $directory ) },
+      object { call id => 'report-lock-invalid' }, 'the issuer rejects the copied lock';
+};
+
+subtest 'the lock class opts out of interpreter cloning' => sub {
+    ok Test::Mutation::Report::Publication::Lock->CLONE_SKIP, 'Perl must skip lock objects when cloning an interpreter';
+    isa_ok dies { Test::Mutation::Report::Publication::Lock::CLONE_SKIP( [] ) }, ['Error::TypeTiny'];
 };
 
 subtest 'a capability cannot outlive its underlying handle' => sub {
