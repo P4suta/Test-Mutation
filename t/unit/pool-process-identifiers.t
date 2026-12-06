@@ -141,6 +141,46 @@ subtest 'terminal expiry stays on the control channel' => sub {
       object { call id => 'process-wait-failed' }, 'terminal expiry retains its typed deadline';
     is channel_bytes($peer),                       'A', 'terminal expiry asks the custodian to stop';
     is [ grep { $_->[0] eq 'signal' } @requests ], [],  'the driver never signals the custodian identifier';
+
+    local $kernel{wait} = supervisor_waits( [ 42, Errno::ECHILD(), POSIX::WNOHANG() ] );
+    my $lost = do { local $OS_ERROR = Errno::ECHILD(); "$OS_ERROR" };
+    is dies { Test::Mutation::Pool::Posix->can('_expire_supervisor')->($process) },
+      object { call id => 'process-wait-failed'; call message => match qr/\Q$lost\E/ },
+      'lost reap custody keeps its kernel error during expiration';
+};
+
+subtest 'terminal expiry polls a pending custodian until its deadline' => sub {
+    posix_channels() or return;
+    my ( $process, $peer ) = controller(42);
+    my $clock = ManualClock->new( at => 7 );
+    my @pauses;
+    no warnings 'redefine';
+    local *Test::Mutation::Clock::new = sub { return $clock };
+    local *Time::HiRes::sleep         = sub ($seconds) { push @pauses, $seconds; return $clock->move(1) };
+    local $kernel{wait}               = sub { die "custodian polled after its deadline\n" if @requests > 2; return 0 };
+    @requests = ();
+    my $timeout = do { local $OS_ERROR = Errno::ETIMEDOUT(); "$OS_ERROR" };
+    is dies { Test::Mutation::Pool::Posix->can('_expire_supervisor')->($process) },
+      object { call id => 'process-wait-failed'; call message => match qr/\Q$timeout\E/ },
+      'the deadline reports a pending custodian';
+    is \@requests,           [ ( [ wait => 42, POSIX::WNOHANG() ] ) x 2 ], 'only the specific custodian was polled';
+    is \@pauses,             [0.005],                                      'one pause separates the polls';
+    is channel_bytes($peer), 'A',                                          'expiration sends a single abort request';
+};
+
+subtest 'unexpected data after the terminal reply expires the custodian' => sub {
+    posix_channels() or return;
+    my ( $process, $peer ) = controller(42);
+    syswrite( $peer, 'X' ) == 1 or die "queue data after the terminal reply: $!";
+    my @results = ( 0, 42 );
+    local $kernel{wait} = sub { die "unexpected extra reap\n" unless @results; return shift @results };
+    local $CHILD_ERROR = 0;
+    @requests = ();
+    my $clock = ManualClock->new( limit => 1 );
+    is dies { Test::Mutation::Pool::Posix->can('_reap_supervisor')->( 42, $process->{channel}, $clock, 1 ) },
+      object { call id => 'process-wait-failed' }, 'additional data cannot complete the reap';
+    is \@requests,           [ ( [ wait => 42, POSIX::WNOHANG() ] ) x 2 ], 'expiration collects the exact custodian';
+    is channel_bytes($peer), 'A',                                          'the extra data requires an abort';
 };
 
 subtest 'the custodian stops only its unreaped direct supervisor' => sub {

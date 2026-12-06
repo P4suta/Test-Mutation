@@ -16,8 +16,8 @@ Capability::need( 'posix-processes', $^O ne 'MSWin32', 'the POSIX terminal proto
 
     package Local::StaticWaitClock;
 
-    sub new ($class) {
-        return bless { waits => 0 }, $class;
+    sub new ( $class, @ready ) {
+        return bless { waits => [], ready => \@ready }, $class;
     }
 
     sub now ($self) {
@@ -25,8 +25,9 @@ Capability::need( 'posix-processes', $^O ne 'MSWin32', 'the POSIX terminal proto
     }
 
     sub wait_for ( $self, $select, $seconds ) {
-        $self->{waits}++;
-        return [];
+        die "unexpected wait after the final readiness observation\n" unless $self->{ready}->@*;
+        push $self->{waits}->@*, $seconds;
+        return shift $self->{ready}->@*;
     }
 
     sub waits ($self) {
@@ -247,6 +248,8 @@ subtest 'terminal reads remain bounded by the frame remainder' => sub {
 subtest 'a retryable terminal read preserves the pending frame' => sub {
     my $frame = pack 'CCN', 1, 0, 17;
     my @reads = ( { kind => 'retry' }, { kind => 'data', message => $frame } );
+    socketpair my $channel, my $peer, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0 or die "create terminal socket: $!";
+    my $clock = Local::StaticWaitClock->new( [], [$channel], [$channel] );
 
     no warnings 'redefine';                              ## no critic (TestingAndDebugging::ProhibitNoWarnings)
     local *Test::Mutation::Pool::Posix::_read = sub {    ## no critic (Variables::ProtectPrivateVars)
@@ -254,9 +257,30 @@ subtest 'a retryable terminal read preserves the pending frame' => sub {
         return shift @reads;
     };
 
-    is Test::Mutation::Pool::Posix->can('_terminal_frame')->(undef), $frame,
+    is Test::Mutation::Pool::Posix->can('_terminal_frame')->( $channel, $clock, 1 ), $frame,
       'the complete frame follows the retryable read';
-    is \@reads, [], 'the retry and data transitions were each consumed once';
+    is $clock->waits, [ 1, 1, 1 ], 'the empty wait and the retry both return to readiness observation';
+    is \@reads,       [],          'the retry and data transitions were each consumed once';
+};
+
+subtest 'reaping polls again after empty readiness or a retryable read and waits exactly once after EOF' => sub {
+    socketpair my $channel, my $peer, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0 or die "create reap socket: $!";
+    my $clock = Local::StaticWaitClock->new( [], [$channel], [$channel] );
+    my @reads = ( { kind => 'retry' }, { kind => 'eof' } );
+    my @polls;
+    no warnings 'redefine';
+    local *Test::Mutation::Pool::Posix::_wait = sub ( $pid, $flags ) {    ## no critic (Variables::ProtectPrivateVars)
+        push @polls, [ $pid, $flags ];
+        die "unexpected wait after EOF\n" if @polls > 4;
+        return ( $flags ? 0 : $pid, 0 );
+    };
+    local *Test::Mutation::Pool::Posix::_read = sub (@) {                 ## no critic (Variables::ProtectPrivateVars)
+        die "unexpected read after EOF\n" unless @reads;
+        return shift @reads;
+    };
+    is Test::Mutation::Pool::Posix->can('_reap_supervisor')->( 42, $channel, $clock, 1 ), 1, 'the exact reap completes';
+    is \@polls,       [ ( [ 42, POSIX::WNOHANG() ] ) x 3, [ 42, 0 ] ], 'only EOF permits a blocking wait';
+    is $clock->waits, [ 1, 1, 1 ],                                     'each pending poll observes the channel again';
 };
 
 subtest 'a clean exact reap returns one completed transition' => sub {
@@ -305,22 +329,20 @@ subtest 'EOF is typed after the exact supervisor is reaped' => sub {
 };
 
 subtest 'read-error reaping advances through the injected wait seam' => sub {
-    my $clock = Local::StaticWaitClock->new;
-    my @waits = ( [ 0, 0 ], [ 42, 0 ] );
-    my ( $error, $reaped );
     no warnings 'redefine';
-    local *Test::Mutation::Pool::Posix::_wait = sub ( $pid, $flags ) {    ## no critic (Variables::ProtectPrivateVars)
-        return ( shift @waits )->@*;
-    };
     local *Time::HiRes::sleep = sub ($seconds) { die "read-error reap used real time\n" };
-    $error = dies {
-        $reaped = Test::Mutation::Pool::Posix->can('_reap_supervisor_after_read_error')->( 42, undef, $clock, 1 );
-    };
-
-    is $error,         undef, 'the static clock does not stall exact reap';
-    is $reaped,        1,     'the exact child completes after the wait seam';
-    is $clock->waits,  1,     'one injected wait separates the child observations';
-    is scalar(@waits), 0,     'the finite wait consumes both child observations';
+    for my $case ( [ 1, 0.005 ], [ 0.001, 0.001 ] ) {
+        my ( $until, $pause ) = @$case;
+        my $clock = Local::StaticWaitClock->new( [] );
+        my @waits = ( [ 0, 0 ], [ 42, 0 ] );
+        local *Test::Mutation::Pool::Posix::_wait = sub ( $pid, $flags ) {    ## no critic (Variables::ProtectPrivateVars)
+            return ( shift @waits )->@*;
+        };
+        is Test::Mutation::Pool::Posix->can('_reap_supervisor_after_read_error')->( 42, undef, $clock, $until ), 1,
+          'the exact child completes after the wait seam';
+        is $clock->waits, [$pause], 'the pause is bounded by both the retry interval and the remaining deadline';
+        is \@waits,       [],       'the finite wait consumes both child observations';
+    }
 };
 
 subtest 'a reap failure takes priority over a terminal read failure' => sub {
