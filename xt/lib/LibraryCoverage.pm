@@ -23,7 +23,7 @@ sub bounded_database ($directory) {
         my @collected = sort $run->{collected}->@*;
         my %unique    = map { $_ => 1 } @collected;
         die "coverage run $path repeats a criterion\n" if keys(%unique) != @collected;
-        $criteria //= \@collected;
+        $criteria = \@collected unless defined $criteria;
         die "coverage criteria changed in $path\n" if join( "\0", @$criteria ) ne join( "\0", @collected );
 
         for my $file ( sort keys $run->{digests}->%* ) {
