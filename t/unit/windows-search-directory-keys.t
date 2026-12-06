@@ -56,6 +56,20 @@ isnt $key->( $first_root, 'opaque' ), $key->( $other_root, 'opaque' ),
   'a directory without an available final name keeps its checkout identity';
 
 {
+    local $INC{'Win32.pm'} = __FILE__;
+    no warnings 'once';
+    local *Win32::GetACP = sub { return 932 };
+
+    # The CP932 filename bytes also form a valid UTF-8 filename on the test filesystem.
+    my $name = 'opaque-' . pack( 'H*', 'c2a5' );
+    for my $root (@projects) {
+        mkdir "$root/$name" or die "create native search directory: $!";
+    }
+    isnt $key->( $first_root, $name ), $key->( $other_root, $name ),
+      'an existing CP932 search directory without a final path stays specific to its checkout';
+}
+
+{
     no warnings 'once';
     local *Cwd::getcwd = sub { return 'Q:/work' };
     my ( $dirname, $basename ) = ( File::Basename->can('dirname'), File::Basename->can('basename') );
