@@ -1,17 +1,24 @@
 use v5.36;
 use Test2::V0;
-use Errno      ();
-use Fcntl      ();
-use File::Temp ();
-use IO::File   ();
-use POSIX      ();
+use Errno        ();
+use Fcntl        ();
+use File::Temp   ();
+use IO::File     ();
+use POSIX        ();
+use Scalar::Util ();
 
 our $failed_observation_close;     ## no critic (Variables::ProhibitPackageVars)
 our $failed_observation_unlink;    ## no critic (Variables::ProhibitPackageVars)
 our $failed_observation_write;     ## no critic (Variables::ProhibitPackageVars)
+our $short_observation_write;      ## no critic (Variables::ProhibitPackageVars)
+our $observation_identity;         ## no critic (Variables::ProhibitPackageVars)
 
 BEGIN {
     no warnings 'once';
+    *CORE::GLOBAL::stat = sub : prototype(;$) (@files) {
+        return $observation_identity->@* if defined $observation_identity && caller eq 'Test::Mutation::Witness';
+        return @files ? CORE::stat( $files[0] ) : CORE::stat();
+    };
     *CORE::GLOBAL::close = sub : prototype(;*) (@handles) {
         my $closed = @handles ? CORE::close( $handles[0] ) : CORE::close();
         return $closed unless $failed_observation_close && caller eq 'Test::Mutation::Witness';
@@ -19,6 +26,8 @@ BEGIN {
         return 0;
     };
     *CORE::GLOBAL::syswrite = sub : prototype(*;$@) (@arguments) {
+        return CORE::syswrite( $arguments[0], $arguments[1], $short_observation_write )
+          if defined $short_observation_write && caller eq 'Test::Mutation::Witness';
         unless ( $failed_observation_write && caller eq 'Test::Mutation::Witness' ) {
             return CORE::syswrite( $arguments[0], $arguments[1] ) if @arguments == 2;
             return CORE::syswrite( $arguments[0], $arguments[1], $arguments[2] ) if @arguments == 3;
@@ -89,6 +98,10 @@ mkdir "$work/records" or die "create records: $!";
         return 1;
     };
     $failure = 'none';
+    for my $name (qw(trace_package native_handle release_native_handle)) {
+        my $call = Test::Mutation::Witness->can($name);
+        isa_ok dies { $call->() }, ['Error::TypeTiny'], "$name rejects a missing argument";
+    }
     my ( $list_owner, $value ) = Test::Mutation::Witness::native_handle($task);
     is $value, 42, 'the pool receives the native handle in list context';
     ok defined fileno($list_owner), 'the pool can retain the handle for the duration of process creation';
@@ -111,6 +124,14 @@ mkdir "$work/records" or die "create records: $!";
       'the last owner explicitly invalidates its candidate number';
     undef $list_owner;
     ok !-e $hint, 'the last owner removes the candidate number before it can become stale';
+
+    for my $identity ( [], [ 1, 0, (0) x 11 ] ) {
+        local $observation_identity = $identity;
+        like Raised::error( sub { Test::Mutation::Witness::native_handle($task) } ),
+          [ 'environment', 'test-streams-unset', qr/no stable identity/ ],
+          'a failed stat or a missing inode prevents handle publication';
+        ok !-e $hint, 'an unidentified handle leaves no marker';
+    }
 
     $failure = 'open';
     like Raised::error( sub { Test::Mutation::Witness::native_handle($task) } ),
@@ -144,19 +165,39 @@ mkdir "$work/records" or die "create records: $!";
 
     local $failed_observation_close = 0;
     local $failed_observation_write = 1;
+    my $write_error = POSIX::strerror( Errno::EIO() );
     like Raised::error( sub { Test::Mutation::Witness::native_handle($task) } ),
-      [ 'environment', 'file-unwritable', qr/handle-42/ ], 'a failed identity write rejects the observation';
+      [ 'environment', 'file-unwritable', qr/handle-42.*\Q$write_error\E/ ],
+      'a failed identity write reports the system error';
     ok !-e $hint, 'a failed identity write leaves no candidate number';
 
-    local $failed_observation_write  = 0;
+    local $failed_observation_write = 0;
+    {
+        local $short_observation_write = 1;
+        my $size = length $published_identity;
+        like Raised::error( sub { Test::Mutation::Witness::native_handle($task) } ),
+          [ 'environment', 'file-unwritable', qr/handle-42.*wrote 1 of \Q$size\E bytes/ ],
+          'an incomplete identity write reports the actual and expected lengths';
+        ok !-e $hint, 'a partial identity leaves no marker';
+    }
+
     local $failed_observation_unlink = 1;
     my $unremovable = Test::Mutation::Witness::native_handle($task);
+    my $observed_lease;
+    my $release = Test::Mutation::Witness::MarkerLease->can('release');
+    local *Test::Mutation::Witness::MarkerLease::release = sub ($lease) {
+        $observed_lease = $lease;
+        Scalar::Util::weaken($observed_lease);
+        return $release->($lease);
+    };
     like Raised::error( sub { Test::Mutation::Witness::release_native_handle($unremovable) } ),
       [ 'environment', 'file-unremovable', qr/handle-42/ ], 'a failed explicit release reports its marker';
-    ok -e $hint, 'a failed explicit release retains the candidate for a checked retry';
+    ok -e $hint,                'a failed explicit release retains the candidate for a checked retry';
+    ok defined $observed_lease, 'the open handle retains the failed lease for a checked retry';
     $failed_observation_unlink = 0;
     ok lives { Test::Mutation::Witness::release_native_handle($unremovable) },
       'a later explicit release retries the marker';
+    ok !defined $observed_lease, 'checked release frees the lease while the handle is still open';
     undef $unremovable;
     ok !-e $hint, 'the successful retry removes the candidate number';
 
