@@ -42,7 +42,8 @@ subtest 'a requirement must be a known capability' => sub {
 
 subtest 'a job can require its process and filesystem features' => sub {
     for my $name (
-        qw(windows-native posix-processes perl-threads utf8-code-page directory-symlinks file-symlinks sa-nocldwait))
+        qw(windows-native posix-processes posix-directory-locks perl-threads utf8-code-page directory-symlinks file-symlinks sa-nocldwait)
+      )
     {
         is Capability::decision( $name, 1, $name ), 'run',  "$name runs when available";
         is Capability::decision( $name, 0, $name ), 'fail', "a job requiring $name rejects an absent feature";
