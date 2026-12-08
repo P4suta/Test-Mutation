@@ -622,20 +622,25 @@ subtest 'a receipt install failure restores every report and the receipt' => sub
 subtest 'a receipt that changes after staging keeps the newer entry' => sub {
     my $receipt = "$directory/.test-mutation-outputs";
     my $stage   = Test::Mutation::Report::Publication->can('stage_receipt');
-    for my $case ( [ 'a replaced receipt', 1 ], [ 'a receipt created after an absent one', 0 ] ) {
-        my ( $name, $present ) = @$case;
+    for my $case (
+        [ 'a replaced receipt',                           1, "editor data\n" ],
+        [ 'a receipt created after an absent one',        0, "editor data\n" ],
+        [ 'an empty receipt created after an absent one', 0, q{} ]
+      )
+    {
+        my ( $name, $present, $text ) = @$case;
         my $before = seed();
         unlink $receipt or die "remove receipt: $!" unless $present;
         no warnings 'redefine';
         local *Test::Mutation::Report::Publication::stage_receipt = sub (@arguments) {
             my $staged = $stage->(@arguments);
             unlink $receipt if $present;
-            write_file( $receipt, "editor data\n" );
+            write_file( $receipt, $text );
             return $staged;
         };
 
         like dies { publish() }, qr/changed after/, "$name stops publication";
-        is Test::Mutation::Source::read_bytes($receipt), "editor data\n",        "$name keeps the newer entry";
+        is Test::Mutation::Source::read_bytes($receipt), $text,                  "$name keeps the newer entry";
         is [ stable()->@[ 0, 1 ] ],                      [ $before->@[ 0, 1 ] ], "$name leaves every report unchanged";
     }
 
