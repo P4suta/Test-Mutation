@@ -280,11 +280,27 @@ subtest 'startup EOF reports a complete failure and requires a clean exact reap'
 };
 
 subtest 'the release protocol recognizes its two requests and closed channels' => sub {
-    for my $case ( [ undef, 23 ], [ q{}, 23 ], [ 'R', 23 ], [ 'A', 23 ], [ 'T', 127 ], [ '0', 127 ] ) {
+    for my $case (
+        [ [undef],          23 ],
+        [ [q{}],            23 ],
+        [ ['R'],            23 ],
+        [ ['A'],            23 ],
+        [ [qw(T K S R)],    23 ],
+        [ [ qw(K S), q{} ], 23 ],
+        [ [qw(T 0)],        127 ],
+        [ ['0'],            127 ],
+      )
+    {
+        my ( $requests, $status ) = @$case;
+        my @queued = @$requests;
         no warnings 'redefine';
-        local *Test::Mutation::Pool::Posix::_custodian_receive = sub { return $case->[0] };    ## no critic (Variables::ProtectPrivateVars)
-        is Test::Mutation::Pool::Posix->can('_guard_release')->( undef, 23 ), $case->[1],
-          'only a release, an abort, or an unavailable channel preserves the supplied status';
+        local *Test::Mutation::Pool::Posix::_custodian_receive = sub {    ## no critic (Variables::ProtectPrivateVars)
+            die "the release read past its queued requests\n" unless @queued;
+            return shift @queued;
+        };
+        is Test::Mutation::Pool::Posix->can('_guard_release')->( undef, 23 ), $status,
+          'queued requests wait for a release, an abort, or an unavailable channel';
+        is \@queued, [], 'the release consumes the queued requests';
     }
 };
 
@@ -294,7 +310,7 @@ subtest 'session I/O failure reports the original errno and exact cleanup outcom
         syswrite( $driver, 'R' ) == 1 or die "release failed session: $!";
         my @stops;
         no warnings 'redefine';
-        local *Test::Mutation::Pool::Posix::_stop_session_supervisor = sub ($child) {          ## no critic (Variables::ProtectPrivateVars)
+        local *Test::Mutation::Pool::Posix::_stop_session_supervisor = sub ($child) {    ## no critic (Variables::ProtectPrivateVars)
             push @stops, $child;
             return { kind => $case->[0] };
         };

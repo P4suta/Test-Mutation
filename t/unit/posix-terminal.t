@@ -492,4 +492,21 @@ subtest 'a terminal read error retains its operating-system reason and reaps' =>
     close $driver     or die "close read-error driver: $!";
 };
 
+subtest 'a terminal read error releases a guarded custodian and keeps its reason' => sub {
+    my $driver  = $$;
+    my $process = Test::Mutation::Pool::Posix::start( sub { POSIX::_exit(0) }, [] );
+    my $read    = Test::Mutation::Pool::Posix->can('_read');
+    no warnings 'redefine';
+    local *Test::Mutation::Pool::Posix::_read = sub ( $channel, $size ) {    ## no critic (Variables::ProtectPrivateVars)
+        return $read->( $channel, $size ) if $$ != $driver || $channel != $process->{channel};
+        return { kind => 'error', error => Errno::EIO() };
+    };
+    my $error  = dies { Test::Mutation::Pool::Posix::finish($process) };
+    my $reason = do { local $! = Errno::EIO(); "$!" };
+
+    is $error, object { call id => 'process-wait-failed'; call message => match qr/\Q$reason\E/ },
+      'the custodian leaves on an abort before the terminal deadline';
+    is waitpid( $process->{pid}, POSIX::WNOHANG() ), -1, 'finish reaped the released custodian';
+};
+
 done_testing;

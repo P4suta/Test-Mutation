@@ -42,6 +42,7 @@ signature_for start => (
     returns => $SUPERVISOR,
 );
 
+# The driver closes every handle in $streams before it waits for READY, so a failed start leaves the caller none of them.
 sub start ( $command, $controllers, $streams, $clock ) {
     socketpair my $host, my $worker, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
       or Test::Mutation::Error::raise( 'pipe-unopenable', reason => "$!" );
@@ -132,8 +133,10 @@ sub finish ( $supervisor, $clock ) {
         $received =
           Test::Mutation::Try::attempt( sub { return _terminal_frame( $supervisor->{channel}, $clock, $until ) },
             'interruption' );
-        if ( $supervisor->{guarded} && !exists $received->{error} ) {
-            _send( $supervisor->{channel}, 'R' );
+        if ( $supervisor->{guarded} ) {
+
+            # A frame that the driver could not read leaves no result to release, so the custodian ends on an abort.
+            _send( $supervisor->{channel}, exists $received->{error} ? 'A' : 'R' );
             $clock = Test::Mutation::Clock->new;
             $until = $clock->now + $CUSTODY_HANDOFF_SECONDS;
         }
@@ -380,14 +383,21 @@ sub _guard_startup_frame ( $driver, $session, $pid, $clock ) {
 }
 
 sub _guard_start_request ( $driver, $session, $pid, $clock ) {
+    my $until   = $clock->now + $STARTUP_SECONDS;
     my $request = _message_before( $driver, $clock, $STARTUP_SECONDS, 1, \&_custodian_receive );
     if ( defined $request && $request eq 'S' ) {
         return { kind => 'started' } if _send( $session, 'S' );
         my $stopped = _stop_session_supervisor($pid);
         return { kind => 'done', status => _guard_report_session_failure( $driver, $stopped ) };
     }
+    my $expired = !defined $request && $clock->now >= $until;
     my $stopped = _stop_session_supervisor($pid);
-    return { kind => 'done', status => $stopped->{kind} eq 'reaped' ? 0 : 127 };
+    my $status  = $stopped->{kind} eq 'reaped' ? 0 : 127;
+    return { kind => 'done', status => $status } unless $expired;
+
+    # A driver that started after the deadline learns of the expiry from the frame that it reads next.
+    _reply( $driver, 0, 0, Errno::ETIMEDOUT() );
+    return { kind => 'done', status => _guard_release( $driver, $status ) };
 }
 
 sub _guard_running ( $driver, $session, $pid ) {
@@ -454,8 +464,10 @@ sub _guard_report_session_failure ( $driver, $reaped ) {
     return _guard_release( $driver, 0 );
 }
 
+# A start or stop that the driver sent before it read the final frame waits behind the release.
 sub _guard_release ( $driver, $status ) {
     my $release = _custodian_receive( $driver, 1 );
+    $release = _custodian_receive( $driver, 1 ) while defined $release && $release =~ /\A[SKT]\z/;
     return $status if !defined $release || !length $release || $release eq 'R' || $release eq 'A';
     return 127;
 }
