@@ -42,7 +42,8 @@ signature_for start => (
     returns => $SUPERVISOR,
 );
 
-# The driver closes every handle in $streams before it waits for READY, so a failed start leaves the caller none of them.
+# The driver closes the handles in $streams before it waits for READY.
+# A failure before the fork or in a close leaves the remaining handles with the caller.
 sub start ( $command, $controllers, $streams, $clock ) {
     socketpair my $host, my $worker, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
       or Test::Mutation::Error::raise( 'pipe-unopenable', reason => "$!" );
@@ -1018,7 +1019,8 @@ Test::Mutation::Pool::Posix - supervise a test in a dedicated POSIX session
 
 Starts a supervisor and waits until it owns a dedicated session.
 The supervisor closes every other controller before it reports readiness.
-The driver then closes the optional stream handles and sends C<START>, so the command cannot run before endpoint ownership is partitioned.
+The driver closes the optional stream handles before it waits for readiness and sends C<START> after readiness, so the command cannot run before endpoint ownership is partitioned.
+A failure before the fork or in a close leaves the remaining stream handles with the caller.
 Returns the controller and the supervisor's PID for reaping.
 
 =head2 request
