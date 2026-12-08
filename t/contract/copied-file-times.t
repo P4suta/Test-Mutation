@@ -2,6 +2,7 @@ use v5.36;
 use Test2::V0;
 use Cwd         ();
 use Digest::SHA ();
+use Encode      ();
 use File::Temp  ();
 use Time::HiRes ();
 use lib 't/e2e/lib', 't/lib';
@@ -29,8 +30,19 @@ subtest 'Windows snapshots bind copied bytes to the native change time' => sub {
     my $stamp     = pack 'x16Q<x36', ( $clock + 11_644_473_600 ) * 10_000_000;
     my $available = 1;
     my @applied;
+
+    # A POSIX path holds UTF-8 bytes, which the native conversions would translate through the Windows code page.
+    my ( $characters, $native ) =
+      $^O eq 'MSWin32'
+      ? ( \&Test::Mutation::Windows::Path::characters, \&Test::Mutation::Windows::Path::native )
+      : (
+        sub ($value) { return utf8::is_utf8($value) ? $value : Encode::decode( 'UTF-8', $value ) },
+        sub ($value) { return utf8::is_utf8($value) ? Encode::encode( 'UTF-8', $value ) : $value },
+      );
     local $^O = 'MSWin32';
     no warnings 'redefine';                                                         ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+    local *Test::Mutation::Windows::Path::characters = $characters;
+    local *Test::Mutation::Windows::Path::native     = $native;
     local *Time::HiRes::time                         = sub { return $clock };
     local *Test::Mutation::Windows::FileTime::_times = sub ( $path, $restore ) {    ## no critic (Variables::ProtectPrivateVars)
         if ( defined $restore ) {

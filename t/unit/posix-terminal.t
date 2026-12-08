@@ -245,7 +245,7 @@ sub guard_stalled_session ( $custodian, $announced, $message ) {
     stop_terminal_session( $custodian, $guard, $announced, $supervisor, $message ) unless $session;
     close $supervisor                                   or POSIX::_exit(125);
     waitpid( $session, POSIX::WUNTRACED() ) == $session or POSIX::_exit(125);
-    syswrite( $announced, q{.} ) == 1                   or POSIX::_exit(125);
+    syswrite( $announced, pack 'N', $session ) == 4     or POSIX::_exit(125);
     close $announced                                    or POSIX::_exit(125);
     return Test::Mutation::Pool::Posix->can('_guard_running')->( $custodian, $guard, $session )
       if length($message) == 6;
@@ -266,9 +266,16 @@ sub stalled_terminal ($message) {
     }
     close $custodian                            or die "close stalled custodian: $!";
     close $announced                            or die "close stalled terminal announcement: $!";
-    sysread( $ready, my $announcement, 1 ) == 1 or die "read stalled terminal announcement: $!";
+    sysread( $ready, my $announcement, 4 ) == 4 or die "read stalled terminal announcement: $!";
     close $ready                                or die "close stalled terminal gate: $!";
-    return { pid => $pid, channel => $driver, guarded => 1 };
+    return ( { pid => $pid, channel => $driver, guarded => 1 }, unpack 'N', $announcement );
+}
+
+# The stopped session belongs to the custodian, so the fixture ends the session before its custodian.
+sub end_stalled_terminal ( $process, $session ) {
+    kill 'KILL', $session, $process->{pid};
+    waitpid $process->{pid}, 0;
+    return;
 }
 
 sub terminal_clock () {
@@ -295,11 +302,11 @@ for my $case (
 {
     my ( $name, $message, $waits, $wait_reason ) = @$case;
     subtest $name => sub {
-        my $process = stalled_terminal($message);
-        my $clock   = terminal_clock();
-        my $error   = do {
+        my ( $process, $session ) = stalled_terminal($message);
+        my $clock = terminal_clock();
+        my $error = do {
             local $SIG{ALRM} = sub {
-                kill 'KILL', $process->{pid};
+                end_stalled_terminal( $process, $session );
                 die "terminal deadline escaped its bound\n";
             };
             alarm 2;
@@ -308,10 +315,7 @@ for my $case (
             $caught;
         };
         my $waited = waitpid( $process->{pid}, POSIX::WNOHANG() );
-        if ( !$waited ) {
-            kill 'KILL', $process->{pid};
-            waitpid $process->{pid}, 0;
-        }
+        end_stalled_terminal( $process, $session ) if !$waited;
         close $process->{channel} or die "close stalled terminal driver: $!";
         my $timeout = do { local $! = Errno::ETIMEDOUT(); "$!" };
 
