@@ -351,13 +351,15 @@ sub _supervise ( $pool, $slot, $now ) {
     _ask_to_end( $pool, $slot, $now, $cause ) if defined $cause && !defined $slot->{asked};
     return                                    if !defined $slot->{asked} || $now < $slot->{asked} + $GRACE_SECONDS;
 
-    # A supervisor that never answers the force fails the run through the bounded terminal wait of finish.
-    if ( defined $slot->{killed} ) {
-        _collect( $pool, $slot ) if $now >= $slot->{killed} + $FORCE_SECONDS;
-        return;
+    if ( !defined $slot->{killed} ) {
+        Test::Mutation::Pool::Posix::request( $slot->{process}, 'K' );
+        $slot->{killed} = $now;
     }
-    Test::Mutation::Pool::Posix::request( $slot->{process}, 'K' );
-    $slot->{killed} = $now;
+
+    # A supervisor that never answers the force fails the run through the bounded terminal wait of finish.
+    elsif ( $now >= $slot->{killed} + $FORCE_SECONDS ) {
+        _collect( $pool, $slot );
+    }
     return;
 }
 

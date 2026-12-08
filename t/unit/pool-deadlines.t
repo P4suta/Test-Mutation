@@ -269,7 +269,11 @@ subtest 'a test that ignores the request to end meets force when its grace ends 
 subtest 'a supervisor that never answers the force ends the pool at its own deadline' => sub {
     Capability::has( 'posix-processes', $^O ne 'MSWin32', 'POSIX force reaches the command through its supervisor' )
       or return;
-    my $silent  = gated( 'unanswered-force.t', qq{\$SIG{TERM} = 'IGNORE';\n$NOTED$PLAN}, $OK );
+    my $silent = gated(
+        'unanswered-force.t',
+        qq{\$SIG{TERM} = 'IGNORE';\n$NOTED$PLAN},
+        qq{print "# still running\\n";\nsleep 30;\n}
+    );
     my $request = Test::Mutation::Pool::Posix->can('request');
     my @lost;
     no warnings 'redefine';
@@ -279,15 +283,20 @@ subtest 'a supervisor that never answers the force ends the pool at its own dead
         return push @lost, $cause if $cause eq 'K';
         return $request->( $process, $cause );
     };
+
+    # Output a quarter of a second before the deadline wakes the pool once without ending the test.
     my $clock = ManualClock->new(
         at    => 100,
-        steps => [ ManualClock::after_ready( "$silent.pid", move_by(3) ), move_by(0.5), move_by(5) ]
+        steps => [
+            ManualClock::after_ready( "$silent.pid", move_by(3) ),        move_by(0.5),
+            sub ( $clock, @ ) { $clock->move(4.75); open_gate($silent) }, move_by(0.25)
+        ]
     );
     my $error = dies { pooled( $clock, task($silent) ) };
 
     is $error, object { call id => 'process-wait-failed' }, 'the unanswered force ends the pool with a typed failure';
     is \@lost, ['K'],                                       'the pool forces the test once';
-    is [ $clock->asked->@[ 0 .. 2 ] ], [ 3, 0.5, 5 ],       'the pool waits five seconds for the forced test to end';
+    is [ $clock->asked->@[ 0 .. 3 ] ], [ 3, 0.5, 5, 0.25 ], 'the pool waits five seconds for the forced test to end';
     ok ended($silent), 'the abandoned supervisor stopped its command';
 };
 
