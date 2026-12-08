@@ -46,6 +46,7 @@ Each new report scores its own selection.
 
 Within the project, the report directory stores output digests in C<.test-mutation-outputs> so copied or edited reports count as test inputs.
 With C<--in-place>, write shard reports outside the project using C<--report-dir> so all shards measure the same inputs.
+C<mutation merge> reads each shard report under a shared lock of its directory, so the command needs permission to list and search that directory.
 
 =head1 PROGRESS
 
@@ -107,7 +108,6 @@ Run a command with one mutant active.
 =item C<mutation merge FILE... [options]>
 
 Report one run from the mutation.json of every part of --shard.
-Each FILE needs a parent directory that the command can list and search, because the command reads FILE under a shared lock of that directory.
 
 =item C<mutation mutators [options]>
 
