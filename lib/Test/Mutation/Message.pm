@@ -347,6 +347,11 @@ my @ROWS = (
         'report lock is not exclusive', 'A report transaction needs exclusive ownership of its directory.'
     ],
     [
+        'report-destination-shared', 'environment',
+        '{path} resolves to a destination of more than one report file',
+        'Each report format and the receipt need their own file, so a link that joins two of them stops publication.'
+    ],
+    [
         'report-lock-busy', 'environment',
         'blocking report directory lock remained busy for {path}',
         'A blocking lock request must finish with either ownership or a typed acquisition failure.'

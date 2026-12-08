@@ -1024,6 +1024,11 @@ A report transaction needs its directory lock until publication finishes.
 C<report lock is not exclusive>
 A report transaction needs exclusive ownership of its directory.
 
+=item C<report-destination-shared>
+
+C<{path} resolves to a destination of more than one report file>
+Each report format and the receipt need their own file, so a link that joins two of them stops publication.
+
 =item C<report-lock-busy>
 
 C<blocking report directory lock remained busy for {path}>

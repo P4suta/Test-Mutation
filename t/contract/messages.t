@@ -761,6 +761,9 @@ subtest 'report lock failures preserve transaction state and secondary context' 
       'a committed publication keeps its state';
     like $render->( $unchanged, 'run' )->{text}, qr/preceding generation unchanged/,
       'an unchanged publication keeps its state';
+    like dies { Test::Mutation::Error::raise( 'report-destination-shared', path => 'reports/mutation.json' ) },
+      qr{\Areports/mutation[.]json resolves to a destination of more than one report file},
+      'a joined destination names the report that reaches it';
 };
 
 my %inapplicable = $^O eq 'MSWin32' ? map { $_ => 1 } qw(test-directory-closed test-streams-unset) : ();

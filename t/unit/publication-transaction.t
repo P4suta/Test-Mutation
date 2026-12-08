@@ -619,4 +619,17 @@ subtest 'a receipt install failure restores every report and the receipt' => sub
     is stable(), $before, 'the receipt and every report roll back together';
 };
 
+subtest 'a report linked to the receipt path cannot share its destination' => sub {
+    my $joined = "$root/joined";
+    mkdir $joined or die "create joined report directory: $!";
+    my $linked = eval { symlink '.test-mutation-outputs', "$joined/mutation.json" } ? 1 : 0;
+    return unless Capability::has( 'file-symlinks', $linked, 'the account cannot create a file symbolic link' );
+    my $settings = Test::Mutation::Settings::of_call( { root => $root, report_dir => 'joined' } );
+
+    like dies { Test::Mutation::CLI->can('_file_reports')->( $result, $settings, ['json'] ) },
+      qr/more than one report file/, 'two staged files with one destination stop the publication';
+    is readlink("$joined/mutation.json"), '.test-mutation-outputs', 'the report link keeps its target';
+    ok !-e "$joined/.test-mutation-outputs", 'no report or receipt reaches the shared destination';
+};
+
 done_testing;

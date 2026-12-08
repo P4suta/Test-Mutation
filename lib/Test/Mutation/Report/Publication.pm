@@ -161,7 +161,10 @@ sub validate_reader ( $lock, $directory, $display ) {
 sub _authorize ( $lock, $entries ) {
     my $state = _live_state($lock);
     Test::Mutation::Error::raise('report-lock-shared') unless $state->{exclusive};
+    my %claimed;
     for my $entry (@$entries) {
+        Test::Mutation::Error::raise( 'report-destination-shared', path => $entry->{name} )
+          if $claimed{ $entry->{path} }++;
         my $parent   = Test::Mutation::Tree::parent( $entry->{logical_path} );
         my $identity = _directory_identity( $parent, $entry->{name} );
         Test::Mutation::Error::raise( 'report-lock-mismatch', path => $entry->{name} )
