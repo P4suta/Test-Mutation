@@ -123,6 +123,8 @@ subtest 'a command reaped before its deadline keeps its result while the supervi
     };
     my $reply   = Test::Mutation::Pool::Posix->can('_reply');
     my $request = Test::Mutation::Pool::Posix->can('request');
+    my $send    = Test::Mutation::Pool::Posix->can('_send');
+    my $driver  = $$;
     my @requests;
     no warnings 'redefine';
     local *Test::Mutation::Pool::Posix::_reply = sub ( $channel, $kind, $requested, $status ) {    ## no critic (Variables::ProtectPrivateVars)
@@ -130,17 +132,20 @@ subtest 'a command reaped before its deadline keeps its result while the supervi
         die "the command was not reaped with a clean exit\n" unless $kind == 1 && $requested == 0 && $status == 0;
         syswrite( $supervisor, 'R' ) == 1 or die "announce exit: $!";
         $expect->( $supervisor, 'T' );
-        my $sent = $reply->( $channel, $kind, $requested, $status );
-        Time::HiRes::sleep(1.05);
-        return $sent;
+        return $reply->( $channel, $kind, $requested, $status );
     };
+
+    # The release leaves the driver after the terminal deadline, so the handoff needs its own bound.
+    local *Test::Mutation::Pool::Posix::_send = sub ( $channel, $message ) {    ## no critic (Variables::ProtectPrivateVars)
+        Time::HiRes::sleep(1.05) if $$ == $driver && $message eq 'R';
+        return $send->( $channel, $message );
+    };
+
+    # The stop request reaches the custodian before the session publishes its result.
     local *Test::Mutation::Pool::Posix::request = sub ( $process, $cause ) {
         push @requests, $cause;
-        if ( $cause eq 'T' ) {
-            syswrite( $parent, 'T' ) == 1                       or die "release reply: $!";
-            IO::Select->new( $process->{channel} )->can_read(3) or die "await delayed reply\n";
-        }
         $request->( $process, $cause );
+        syswrite( $parent, 'T' ) == 1 or die "release reply: $!" if $cause eq 'T';
         return;
     };
     my $clock =

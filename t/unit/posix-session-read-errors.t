@@ -57,7 +57,7 @@ sub reap_fixture ($pid) {
         kill 'KILL', $pid;
         waitpid $pid, 0;
     }
-    return waitpid( $pid, POSIX::WNOHANG() );
+    return $waited;
 }
 
 for my $case ( [ startup => 0 ], [ running => 2 ] ) {
