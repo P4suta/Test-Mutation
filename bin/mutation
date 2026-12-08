@@ -46,6 +46,7 @@ Each new report scores its own selection.
 
 Within the project, the report directory stores output digests in C<.test-mutation-outputs> so copied or edited reports count as test inputs.
 With C<--in-place>, write shard reports outside the project using C<--report-dir> so all shards measure the same inputs.
+C<mutation merge> reads each shard report under a shared lock of its directory, so the command needs permission to list and search that directory.
 
 =head1 PROGRESS
 
@@ -1023,6 +1024,16 @@ A report transaction needs its directory lock until publication finishes.
 
 C<report lock is not exclusive>
 A report transaction needs exclusive ownership of its directory.
+
+=item C<report-destination-shared>
+
+C<{path} resolves to a destination of more than one report file>
+Each report format and the receipt need their own file, so a link that joins two of them stops publication.
+
+=item C<report-receipt-changed>
+
+C<{path} changed after the report read it>
+Publication replaces only the receipt entry that it read, so it keeps a newer entry in place.
 
 =item C<report-lock-busy>
 

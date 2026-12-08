@@ -226,6 +226,29 @@ subtest 'closing a controller reaches its supervisor while another slot runs' =>
     is $later_result->{status} & 127, POSIX::SIGKILL(), 'the independent later command remains controllable';
 };
 
+subtest 'closing a running controller stops the command before its supervisor' => sub {
+    pipe my $lease, my $holder or die "create command lease: $!";
+    my $process = Test::Mutation::Pool::Posix::start(
+        sub {
+            close $lease                  or POSIX::_exit(125);
+            syswrite( $holder, 'R' ) == 1 or POSIX::_exit(125);
+            alarm 10;
+            Time::HiRes::sleep(9);
+            POSIX::_exit(0);
+        },
+        [],
+        [$holder]
+    );
+    my $running = IO::Select->new($lease)->can_read(5) ? sysread( $lease, my $mark, 1 ) : undef;
+    die "the command did not start\n" unless $running && $mark eq 'R';
+    close $process->{channel} or die "close running controller: $!";
+    my $released = IO::Select->new($lease)->can_read(5) ? sysread( $lease, my $byte, 1 ) : undef;
+    my $reaped   = reap_within( $process->{pid}, 5 );
+    close $lease or die "close command lease: $!";
+    is $released, 0, 'the command ended and released its lease';
+    ok $reaped, 'the custodian exited after stopping the command';
+};
+
 subtest 'a silent supervisor cannot keep startup pending' => sub {
     my $driver = $$;
     my $setsid = POSIX->can('setsid');
@@ -359,6 +382,36 @@ subtest 'the custodian forwards only an exact START request' => sub {
     }
 };
 
+subtest 'only a START deadline that passed in silence publishes a startup timeout' => sub {
+    my $start_request = Test::Mutation::Pool::Posix->can('_guard_start_request');
+    for my $case (
+        [ undef, 1,    [ [ 0, 0, Errno::ETIMEDOUT() ] ], 'silence until the deadline' ],
+        [ undef, 0.75, [],                               'EOF before the deadline' ],
+        [ 'A',   1,    [],                               'an abort at the deadline' ],
+      )
+    {
+        my ( $request, $observed, $published, $name ) = @$case;
+        my @moments = ( 0, $observed );
+        my ( @replies, @released );
+        no warnings 'redefine';
+        ## no critic (Variables::ProtectPrivateVars)
+        local *Local::ExpiredStartClock::now                         = sub ($self) { return shift @moments };
+        local *Test::Mutation::Pool::Posix::_message_before          = sub { return $request };
+        local *Test::Mutation::Pool::Posix::_stop_session_supervisor = sub { return { kind => 'reaped', status => 9 } };
+        local *Test::Mutation::Pool::Posix::_reply = sub ( $driver, @frame ) { push @replies, \@frame; return 1 };
+        local *Test::Mutation::Pool::Posix::_guard_release = sub ( $driver, $status ) {
+            push @released, $status;
+            return 5;
+        };
+        ## use critic
+
+        is $start_request->( undef, undef, 42, Local::ExpiredStartClock->new ),
+          { kind => 'done', status => @$published ? 5 : 0 }, "$name ends the handoff";
+        is \@replies,  $published,             "$name publishes only an expired handoff";
+        is \@released, @$published ? [0] : [], "$name waits for release only after a published timeout";
+    }
+};
+
 subtest 'a completed startup or failed relay cannot enter the running protocol' => sub {
     my $protocol = Test::Mutation::Pool::Posix->can('_guard_session_protocol');
     my $frame    = pack 'CCN', 3, 0, 0;
@@ -410,6 +463,37 @@ subtest 'a failed START transfer reaches the driver as a terminal result' => sub
         call id      => 'process-wait-failed';
         call message => match qr/\Q$reason\E/;
     }, 'the custodian publishes the failed handoff before it exits';
+};
+
+subtest 'a START that misses its deadline after READY reaches the driver as a startup timeout' => sub {
+    my $driver = $$;
+    my $send   = Test::Mutation::Pool::Posix->can('_send');
+    my $ran    = "$directory/late-start-command";
+    no warnings 'redefine';
+
+    # The START waits for the timeout frame, so the custodian sees it only after its deadline.
+    local *Test::Mutation::Pool::Posix::_send = sub ( $channel, $message ) {    ## no critic (Variables::ProtectPrivateVars)
+        IO::Select->new($channel)->can_read(10) || die "no startup timeout frame\n"
+          if $$ == $driver && $message eq 'S';
+        return $send->( $channel, $message );
+    };
+
+    my $process = Test::Mutation::Pool::Posix::start(
+        sub {
+            open my $mark, '>', $ran or die "mark late command: $!";
+            close $mark or die "close late command marker: $!";
+            POSIX::_exit(0);
+        },
+        []
+    );
+    my $error  = dies { Test::Mutation::Pool::Posix::finish($process) };
+    my $reason = do { local $! = Errno::ETIMEDOUT(); "$!" };
+
+    is $error, object {
+        call id      => 'process-unstartable';
+        call message => match qr/\Q$reason\E/;
+    }, 'the custodian publishes the expired handoff and accepts the late START during release';
+    ok !-e $ran, 'the expired handoff started no command';
 };
 
 subtest 'published READY leaves the session startable until its custodian decides' => sub {

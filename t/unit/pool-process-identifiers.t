@@ -736,15 +736,17 @@ subtest 'the supervisor signals the validated command group before reaping its l
     local *POSIX::setsid = sub { return $PROCESS_ID };
     local *POSIX::_exit  = sub { die "unexpected exit from the simulated supervisor\n" };         ## no critic (Variables::ProtectPrivateVars)
     local *Test::Mutation::Pool::Posix::_start_command = sub { return { kind => 'started' } };    ## no critic (Variables::ProtectPrivateVars)
-    my $serve = Test::Mutation::Pool::Posix->can('_serve');
+    my $serve  = Test::Mutation::Pool::Posix->can('_serve');
+    my $killed = POSIX::SIGKILL();
     for my $case (
-        [ 'T',   52, 1, [ [ signal => 'TERM', -52 ], [ signal => 'KILL', -52 ] ], [ 52, 52 ] ],
-        [ 'K',   52, 1, [ [ signal => 'KILL', -52 ] ],                            [52] ],
-        [ undef, 52, 1, [ [ signal => 'KILL', -52 ] ],                            [52] ],
-        [ 'T',   91, 1, [ [ signal => 'KILL', -52 ], [ signal => 'KILL', 52 ] ],  [ 52, 52 ] ],
+        [ 'T',   52, 7 << 8,  1, [ [ signal => 'TERM', -52 ], [ signal => 'KILL', -52 ] ], [ 52, 52 ] ],
+        [ 'K',   52, 7 << 8,  0, [ [ signal => 'KILL', -52 ] ],                            [52] ],
+        [ 'K',   52, $killed, 1, [ [ signal => 'KILL', -52 ] ],                            [52] ],
+        [ undef, 52, 7 << 8,  0, [ [ signal => 'KILL', -52 ] ],                            [52] ],
+        [ 'T',   91, 7 << 8,  0, [ [ signal => 'KILL', -52 ], [ signal => 'KILL', 52 ] ],  [ 52, 52 ] ],
       )
     {
-        my ( $request, $group, $requested, $expected, $groups ) = @$case;
+        my ( $request, $group, $exit, $requested, $expected, $groups ) = @$case;
         my ( $process, $worker ) = controller($PROCESS_ID);
         syswrite( $process->{channel}, 'S' ) == 1 or die "send START: $!";
         Test::Mutation::Pool::Posix::request( $process, $request ) if defined $request;
@@ -763,7 +765,7 @@ subtest 'the supervisor signals the validated command group before reaping its l
             die "wait after PID reuse\n" if $reaped;
             $reaped = 1;
             record_request( reaped => $pid );
-            $CHILD_ERROR = 7 << 8;    ## no critic (Variables::RequireLocalizedPunctuationVars)
+            $CHILD_ERROR = $exit;    ## no critic (Variables::RequireLocalizedPunctuationVars)
             return $pid;
         };
         $serve->( $worker, sub { die "the simulated fork started a command\n" }, [], 0 );
@@ -783,7 +785,7 @@ subtest 'the supervisor signals the validated command group before reaping its l
         is [ unpack 'CCN', $ready ], [ 3, 0, 0 ], 'READY reports unavailable descendant custody on this path';
         local $kernel{wait} = supervisor_waits( [ $PROCESS_ID, undef, POSIX::WNOHANG() ] );
         @requests = ();
-        is Test::Mutation::Pool::Posix::finish($process), { status => 7 << 8, requested => $requested },
+        is Test::Mutation::Pool::Posix::finish($process), { status => $exit, requested => $requested },
           'the channel retains the result and whether the supervisor acted before reaping';
         is \@requests, [ [ wait => 42, POSIX::WNOHANG() ] ],
           'reaping the supervisor sends no signal to its reassigned PID';

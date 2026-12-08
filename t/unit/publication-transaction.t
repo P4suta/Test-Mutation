@@ -619,4 +619,65 @@ subtest 'a receipt install failure restores every report and the receipt' => sub
     is stable(), $before, 'the receipt and every report roll back together';
 };
 
+subtest 'a receipt that changes after staging keeps the newer entry' => sub {
+    my $receipt = "$directory/.test-mutation-outputs";
+    my $stage   = Test::Mutation::Report::Publication->can('stage_receipt');
+    for my $case (
+        [ 'a replaced receipt',                           1, "editor data\n" ],
+        [ 'a receipt created after an absent one',        0, "editor data\n" ],
+        [ 'an empty receipt created after an absent one', 0, q{} ]
+      )
+    {
+        my ( $name, $present, $text ) = @$case;
+        my $before = seed();
+        unlink $receipt or die "remove receipt: $!" unless $present;
+        no warnings 'redefine';
+        local *Test::Mutation::Report::Publication::stage_receipt = sub (@arguments) {
+            my $staged = $stage->(@arguments);
+            unlink $receipt if $present;
+            write_file( $receipt, $text );
+            return $staged;
+        };
+
+        like dies { publish() }, qr/changed after/, "$name stops publication";
+        is Test::Mutation::Source::read_bytes($receipt), $text,                  "$name keeps the newer entry";
+        is [ stable()->@[ 0, 1 ] ],                      [ $before->@[ 0, 1 ] ], "$name leaves every report unchanged";
+    }
+
+    my $before = seed();
+    unlink $receipt or die "remove receipt: $!";
+    no warnings 'redefine';
+    local *Test::Mutation::Report::Publication::stage_receipt = sub (@arguments) {
+        my $staged = $stage->(@arguments);
+        symlink 'absent', $receipt or return $staged;
+        return $staged;
+    };
+    my $error = dies { publish() };
+    return unless Capability::has( 'file-symlinks', -l $receipt, 'the account cannot create a file symbolic link' );
+    like $error, qr/report lock does not own/, 'authorization refuses a dangling link created after staging';
+    is readlink($receipt), 'absent', 'the newer link keeps its target';
+    is [ map { Test::Mutation::Source::read_bytes($_) } @paths[ 0, 1 ] ], [ $before->@[ 0, 1 ] ],
+      'the dangling link leaves every report unchanged';
+    unlink $receipt or die "remove dangling receipt link: $!";
+};
+
+subtest 'a report linked to the receipt path cannot share its destination' => sub {
+    my $joined = "$root/joined";
+    mkdir $joined or die "create joined report directory: $!";
+    my $settings = Test::Mutation::Settings::of_call( { root => $root, report_dir => 'joined' } );
+    Test::Mutation::CLI->can('_file_reports')->( $result, $settings, ['json'] );
+    my $receipt = Test::Mutation::Source::read_bytes("$joined/.test-mutation-outputs");
+
+    # The link targets the existing receipt, so every platform resolves both entries to one file.
+    unlink "$joined/mutation.json" or die "remove joined report: $!";
+    my $linked = eval { symlink '.test-mutation-outputs', "$joined/mutation.json" } ? 1 : 0;
+    Capability::has( 'file-symlinks', $linked, 'the account cannot create a file symbolic link' ) or return;
+
+    like dies { Test::Mutation::CLI->can('_file_reports')->( $result, $settings, ['json'] ) },
+      qr/more than one report file/, 'two staged files with one destination stop the publication';
+    is readlink("$joined/mutation.json"), '.test-mutation-outputs', 'the report link keeps its target';
+    is Test::Mutation::Source::read_bytes("$joined/.test-mutation-outputs"), $receipt,
+      'the shared destination keeps its receipt';
+};
+
 done_testing;

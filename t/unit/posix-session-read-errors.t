@@ -57,7 +57,7 @@ sub reap_fixture ($pid) {
         kill 'KILL', $pid;
         waitpid $pid, 0;
     }
-    return waitpid( $pid, POSIX::WNOHANG() );
+    return $waited;
 }
 
 for my $case ( [ startup => 0 ], [ running => 2 ] ) {
@@ -212,14 +212,23 @@ subtest 'the running custodian rejects unknown driver requests' => sub {
         socketpair my $guard, my $session, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
           or die "create invalid-request session socket: $!";
         syswrite( $driver, 'X' ) == 1 or die "send invalid driver request: $!";
-        my ( @sent, $stops );
+        my ( @sent, @waits, @order, $stops );
+        my $can_read = IO::Select->can('can_read');
         no warnings 'redefine';
         local *Test::Mutation::Pool::Posix::_send = sub ( $handle, $message ) {    ## no critic (Variables::ProtectPrivateVars)
-            push @sent, $message;
+            push @sent,  $message;
+            push @order, 'send';
             return 0;
+        };
+        local *IO::Select::can_read = sub ( $selector, @timeout ) {
+            return $can_read->($selector) unless @timeout;
+            push @waits, [ [ $selector->handles ], @timeout ];
+            push @order, 'wait';
+            return;
         };
         local *Test::Mutation::Pool::Posix::_stop_session_supervisor = sub {       ## no critic (Variables::ProtectPrivateVars)
             $stops++;
+            push @order, 'stop';
             return $stopped;
         };
 
@@ -228,8 +237,10 @@ subtest 'the running custodian rejects unknown driver requests' => sub {
         is Test::Mutation::Pool::Posix->can('_guard_running')->( $custodian, $guard, 42 ), $expected,
           "$name determines the custodian result";
         alarm 0;
-        is \@sent, [], 'an unknown request never reaches the session';
-        is $stops, 1,  'an unknown request stops the exact session once';
+        is \@sent,  ['K'],                'an unknown request reaches the session only as a stop';
+        is \@waits, [ [ [$guard], 2 ] ],  'the custodian waits a bounded time for the session to stop';
+        is \@order, [qw(send wait stop)], 'the session stops its command before the custodian stops it';
+        is $stops,  1,                    'an unknown request stops the exact session once';
 
         close $session   or die "close invalid-request session: $!";
         close $guard     or die "close invalid-request guard: $!";
@@ -269,11 +280,27 @@ subtest 'startup EOF reports a complete failure and requires a clean exact reap'
 };
 
 subtest 'the release protocol recognizes its two requests and closed channels' => sub {
-    for my $case ( [ undef, 23 ], [ q{}, 23 ], [ 'R', 23 ], [ 'A', 23 ], [ 'T', 127 ], [ '0', 127 ] ) {
+    for my $case (
+        [ [undef],          23 ],
+        [ [q{}],            23 ],
+        [ ['R'],            23 ],
+        [ ['A'],            23 ],
+        [ [qw(T K S R)],    23 ],
+        [ [ qw(K S), q{} ], 23 ],
+        [ [qw(T 0)],        127 ],
+        [ ['0'],            127 ],
+      )
+    {
+        my ( $requests, $status ) = @$case;
+        my @queued = @$requests;
         no warnings 'redefine';
-        local *Test::Mutation::Pool::Posix::_custodian_receive = sub { return $case->[0] };    ## no critic (Variables::ProtectPrivateVars)
-        is Test::Mutation::Pool::Posix->can('_guard_release')->( undef, 23 ), $case->[1],
-          'only a release, an abort, or an unavailable channel preserves the supplied status';
+        local *Test::Mutation::Pool::Posix::_custodian_receive = sub {    ## no critic (Variables::ProtectPrivateVars)
+            die "the release read past its queued requests\n" unless @queued;
+            return shift @queued;
+        };
+        is Test::Mutation::Pool::Posix->can('_guard_release')->( undef, 23 ), $status,
+          'queued requests wait for a release, an abort, or an unavailable channel';
+        is \@queued, [], 'the release consumes the queued requests';
     }
 };
 
@@ -283,7 +310,7 @@ subtest 'session I/O failure reports the original errno and exact cleanup outcom
         syswrite( $driver, 'R' ) == 1 or die "release failed session: $!";
         my @stops;
         no warnings 'redefine';
-        local *Test::Mutation::Pool::Posix::_stop_session_supervisor = sub ($child) {          ## no critic (Variables::ProtectPrivateVars)
+        local *Test::Mutation::Pool::Posix::_stop_session_supervisor = sub ($child) {    ## no critic (Variables::ProtectPrivateVars)
             push @stops, $child;
             return { kind => $case->[0] };
         };
@@ -309,5 +336,37 @@ subtest 'session failure publication must reach the driver' => sub {
       'a failed terminal write fails the custodian';
     is $releases, 0, 'a failed terminal write cannot begin release';
 };
+
+for my $case ( [ startup => pack 'CCN', 3, 0, 0 ], [ running => pack 'CCN', 1, 0, 0 ] ) {
+    my ( $phase, $frame ) = @$case;
+    subtest "a $phase frame that cannot reach the driver still reaps the exact session" => sub {
+        my ( $driver, $custodian, $guard, $pid ) = ended_session_fixture( $frame, 0 );
+        my $identity = Scalar::Util::refaddr($custodian);
+        my $send     = Test::Mutation::Pool::Posix->can('_send');
+        my @relayed;
+        no warnings 'redefine';
+        local *Test::Mutation::Pool::Posix::_send = sub ( $handle, $message ) {    ## no critic (Variables::ProtectPrivateVars)
+            return $send->( $handle, $message ) unless Scalar::Util::refaddr($handle) == $identity;
+            push @relayed, $message;
+            return 0;
+        };
+        local $SIG{ALRM} = sub { die "the failed relay exceeded its cleanup bound\n" };
+        alarm 2;
+        my $outcome =
+          $phase eq 'startup'
+          ? Test::Mutation::Pool::Posix->can('_guard_session_protocol')
+          ->( $custodian, $guard, $pid, Test::Mutation::Clock->new )
+          : Test::Mutation::Pool::Posix->can('_guard_running')->( $custodian, $guard, $pid );
+        alarm 0;
+        my $waited = reap_fixture($pid);
+
+        is \@relayed, [$frame], "the $phase frame was offered to the driver once";
+        is $outcome,  127,      'a frame the driver never received fails the custodian';
+        is $waited,   -1,       'the custodian reaped its exact session before it failed';
+        close $guard     or die "close relay session guard: $!";
+        close $custodian or die "close relay custodian: $!";
+        close $driver    or die "close relay driver: $!";
+    };
+}
 
 done_testing;

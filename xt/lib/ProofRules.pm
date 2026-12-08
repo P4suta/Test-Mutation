@@ -735,7 +735,9 @@ sub check_supervisor_callers ($document) {
         },
         _guard_terminal_release      => { _guard_session_protocol => 1, _guard_running => 1 },
         _stop_after_session_io_error => { _guard_startup_frame => 1, _guard_running => 1, _guard_driver_request => 1 },
+        _abandon_session             => { _guard_session_protocol => 1, _guard_running => 1 },
         _stop_session_supervisor     => {
+            _abandon_session             => 1,
             _custodian_stop_after_error  => 1,
             _guard_session               => 1,
             _guard_start_request         => 1,
@@ -955,7 +957,7 @@ sub session_protocol_rules ($posix) {
             'return$statusifdefined$status;',
             'my$read=_read($session,$REPLY_SIZE-length$frame);',
             '$frame.=$read->{message};',
-            'if(length($frame)>=$REPLY_SIZE){return127unless_send($driver,$frame);',
+            'if(length($frame)>=$REPLY_SIZE){return_abandon_session($pid)unless_send($driver,$frame);',
             'return_guard_terminal_release($driver,$pid);'
           ),
         sessionFailurePublishPrecedesExit =>
@@ -1130,7 +1132,7 @@ sub controller_targets ($posix) {
         $finish,
         'my$pid=PosixChildPid->assert_return($supervisor->{pid});',
         '_terminal_frame($supervisor->{channel},$clock,$until)',
-        q@_send($supervisor->{channel},'R')@,
+        q@_send($supervisor->{channel},exists$received->{error}?'A':'R')@,
         '$reap=exists$received->{error}?\&_reap_supervisor_after_read_error:\&_reap_supervisor;',
         '$reap->($pid,$supervisor->{channel},$clock,$until)',
         'die$reaped->{error}ifexists$reaped->{error};',
@@ -3724,7 +3726,8 @@ sub report_compiler_boundary_lean (
             '$destination=Test::Mutation::Tree::physical($destination)if-l$destination;',
             'unlessdefined$destination&&$destinationeq$entry->{path};'
           )
-          && index( $publication_text, 'return{path=>$path,logical_path=>$path,name=>$path,file=>$file};' ) >= 0,
+          && index( $publication_text,
+            'return{path=>$path,logical_path=>$path,name=>$path,file=>$file,observed=>$observed};' ) >= 0,
         publicationReleaseInvalidatesCapability => in_order(
             $release_lock,         'my$state=_state($lock);',
             '$state->{active}=0;', 'my$handle=delete$state->{handle};',
@@ -3747,6 +3750,12 @@ sub report_compiler_boundary_lean (
             'Test::Mutation::Report::Publication::validate_reader($lock,$directory,$directory);' ) == 2
           && count_fragment( $read_report,
             'Test::Mutation::Report::Publication::validate_reader($lock,$directory,$display);' ) == 2
+          && in_order(
+            $read_report,
+            'Test::Mutation::Report::Publication::validate_reader($lock,$directory,$display);',
+            'my$report=_read_report_file($path,$absolute);',
+            'Test::Mutation::Report::Publication::validate_reader($lock,$directory,$display);'
+          )
           && count_fragment( $directory_files,
             'Test::Mutation::Report::Publication::validate_reader($lock,$directory,$directory)' ) == 2,
         publicationInstallsEveryFormat => in_order(
@@ -3850,7 +3859,8 @@ sub report_compiler_boundary_lean (
             'my$binding=Test::Mutation::Tree::find_root(',
             'my$path=Test::Mutation::Tree::physical($binding);',
             'returnunlessdefined$path;',
-            'nextifgrep{Test::Mutation::Tree::contains($_,$path)}@roots;',
+            'my$covered=grep{Test::Mutation::Tree::contains($_,$path)}@roots;',
+            'nextif$covered&&grep{Test::Mutation::Tree::contains($_,$binding)}@roots;',
             'my$digest=_compiler_input_digest($run,$path);'
         ),
         compilerBindingIdentityRetained => in_order(
@@ -3928,7 +3938,11 @@ sub self_measurement_memory_lean ( $docker_source, $measure_source, $guard_sourc
         reportRequiresMemoryCheck => in_order(
             $docker_compact,                   'memory_checked=$(perlxt/bin/run-with-memory-check"$events"',
             'if["$memory_checked"=checked]&&', 'catmutation-report/mutation.json;'
-        ),
+          )
+          && count_fragment( $docker_compact, 'catmutation-report/mutation.json' ) == 1
+          && scalar(
+            $docker_compact =~ m{if\["\$memory_checked"=checked\]&&[^;]*;thencatmutation-report/mutation\.json;fi;}
+          ),
     );
     return join "\n", 'namespace SelfMeasurementMemoryRules',
       "def processAddressSpaceBytes : Nat := $process_bytes",

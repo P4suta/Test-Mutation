@@ -104,4 +104,48 @@ subtest 'compiler input identity survives an external alias retarget' => sub {
       'retargeting changes the digest without changing the binding identity';
     ## use critic
 };
+
+subtest 'an external binding keeps its identity while its target lies in the project' => sub {
+    my $project  = compiler_binding("$directory/covered-project");
+    my $work     = compiler_binding("$directory/covered-work");
+    my $external = compiler_binding("$directory/shared-settings");
+    write_file( "$directory/inputs", join( "\n", unpack( 'H*', $external ), '.', q{} ) );
+    my $covered_workspace =
+      Test::Mutation::Workspace->new( directory => $work, _lock => File::Temp->new( DIR => $directory ) );
+    no warnings 'redefine';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+    ## no critic (Subroutines::ProtectPrivateSubs Variables::ProtectPrivateVars)
+    local *Test::Mutation::Tree::physical                 = sub ($path) { return "$project/settings" };
+    local *Test::Mutation::Runner::_compiler_input_digest = sub ( $, $path ) { return "digest of $path" };
+
+    is Test::Mutation::Runner::_compiler_inputs( { project => $project, workspace => $covered_workspace },
+        $directory, {} ),
+      { $external => "digest of $project/settings" },
+      'the project tree covers the target but not the binding that a retarget can change';
+    ## use critic
+};
+
+subtest 'a copied binding persists under its project path' => sub {
+    my $project  = compiler_binding("$directory/copied-project");
+    my $work     = compiler_binding("$directory/copied-work");
+    my $external = "$directory/vendor/operand";
+    my @copied   = ( "$work/tree/lib/operand", "$work/slot/2/lib/operand", "$work/tmp/operand" );
+    my $copied_workspace =
+      Test::Mutation::Workspace->new( directory => $work, _lock => File::Temp->new( DIR => $directory ) );
+    no warnings 'redefine';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+    ## no critic (Subroutines::ProtectPrivateSubs Variables::ProtectPrivateVars)
+    local *Test::Mutation::Tree::physical                 = sub ($path) { return $external };
+    local *Test::Mutation::Runner::_compiler_input_digest = sub ( $, $path ) { return "digest of $path" };
+    my $observe = sub ($binding) {
+        write_file( "$directory/inputs", join( "\n", unpack( 'H*', compiler_binding($binding) ), '.', q{} ) );
+        return Test::Mutation::Runner::_compiler_inputs( { project => $project, workspace => $copied_workspace },
+            $directory, {} );
+    };
+
+    is $observe->( $copied[0] ), { compiler_binding("$project/lib/operand") => "digest of $external" },
+      'the reference copy maps back to the project binding';
+    is $observe->( $copied[1] ), { compiler_binding("$project/lib/operand") => "digest of $external" },
+      'a job copy maps back to the same project binding';
+    is $observe->( $copied[2] ), undef, 'a workspace binding outside every copy leaves the inputs unknown';
+    ## use critic
+};
 done_testing;

@@ -3,10 +3,12 @@ use Test2::V0;
 use Errno      ();
 use Fcntl      qw(LOCK_SH);
 use File::Temp ();
-use lib 't/contract/lib', 't/e2e/lib';
+use lib 't/lib', 't/contract/lib', 't/e2e/lib';
+use Capability;
 use Fixture qw(write_file);
 use Samples;
 use Test::Mutation::CLI;
+use Test::Mutation::Source;
 use Test::Mutation::Report::Json;
 use Test::Mutation::Report::Publication;
 
@@ -32,6 +34,32 @@ subtest 'a missing or non-directory parent cannot supply an unlocked merge input
         }, 'the merge preserves the requested path and the filesystem error';
     }
     is $reads, 0, 'the merge never opens a report without its parent lock';
+};
+
+subtest 'a parent that can be searched but not listed fails against the requested input' => sub {
+    Capability::has(
+        'unprivileged',
+        $^O ne 'MSWin32' && $> != 0,
+        'only an unprivileged POSIX account observes directory read permission'
+    ) or return;
+    my $hidden = "$directory/hidden";
+    write_file( "$hidden/part.json", Test::Mutation::Source::read_bytes($path) );
+    chmod oct '300', $hidden or die "restrict listing: $!";
+    my $reads = 0;
+    no warnings 'redefine';
+    local *Test::Mutation::CLI::_read_report_file = sub (@) {    ## no critic (Variables::ProtectPrivateVars)
+        $reads++;
+        return $result;
+    };
+    my $error  = dies { Test::Mutation::CLI->can('_read_report')->( 'hidden/part.json', $directory ) };
+    my $reason = do { local $! = Errno::EACCES(); "$!" };
+    chmod oct '700', $hidden or die "restore listing: $!";
+
+    is $error, object {
+        call id      => 'input-unreadable';
+        call message => "cannot read hidden/part.json: $reason";
+    }, 'the shared lock needs a readable parent, and the failure names the requested input';
+    is $reads, 0, 'the merge never reads a report that its lock cannot order';
 };
 
 my $lock = File::Temp->new();

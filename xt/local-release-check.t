@@ -182,7 +182,7 @@ subtest 'a memory event invalidates a successful self measurement' => sub {
     my $counters = "$scratch/memory.events";
     my $run      = sub ( $before, $after, $status ) {
         write_file( $counters, $before );
-        my $command = 'printf "%s" "$2" > "$1"; printf "checked\\n"; exit "$3"';
+        my $command = 'printf "%s" "$2" > "$1.next" && mv "$1.next" "$1"; printf "checked\\n"; exit "$3"';
         return run_in_project( 'sh', '-c', 'log=$1; shift; "$@" > "$log"',
             'fixture', $log, $^X, $guard, $counters, 'sh', '-c', $command, 'child', $counters, $after, $status );
     };
@@ -200,7 +200,7 @@ subtest 'a memory event invalidates a successful self measurement' => sub {
 
     write_file( $counters, $normal );
     my $completed = "$scratch/memory-command-completed";
-    my $command   = 'printf "%s" "$2" > "$1"; sleep 3; printf done > "$3"';
+    my $command   = 'printf "%s" "$2" > "$1.next" && mv "$1.next" "$1"; sleep 3; printf done > "$3"';
     my $started   = Time::HiRes::time();
     my $aborted   = run_in_project( 'sh', '-c', 'log=$1; shift; "$@" > "$log"',
         'fixture', $log, $^X, $guard, $counters, 'sh', '-c', $command, 'child', $counters,

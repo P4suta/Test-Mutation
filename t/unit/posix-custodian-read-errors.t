@@ -206,7 +206,7 @@ sub guard_read_failure ( $phase, $cleanup_error = 0 ) {
     };
     local *Test::Mutation::Pool::Posix::_guard_startup_frame = sub ( $control, $channel, $child, $clock ) {    ## no critic (Variables::ProtectPrivateVars)
         return $startup->( $control, $channel, $child, $clock ) if $phase eq 'startup';
-        my $result = $phase eq 'release' ? 2 : 1;
+        my $result = $phase eq 'release' ? 2 : 3;
         return { kind => 'frame', frame => pack 'CCN', $result, 0, 0 };
     };
     local *Test::Mutation::Pool::Posix::_guard_start_request = sub ( $control, $channel, $child, $clock ) {    ## no critic (Variables::ProtectPrivateVars)

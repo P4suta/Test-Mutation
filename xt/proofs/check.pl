@@ -769,6 +769,7 @@ for my $case (
         'ownedPublicationDirectoryIsSourceBound', 'publicationReleaseInvalidationIsSourceBound'
     ],
     [ UncheckedReaderDirectoryIdentity   => 'readerDirectoryIdentityIsSourceBound' ],
+    [ MergeReadAfterIdentityChecks       => 'readerDirectoryIdentityIsSourceBound' ],
     [ UncheckedLogicalPublicationBinding => 'logicalPublicationBindingIsSourceBound' ],
     [ PartialReportInstallation          => 'everyFormatInstallationIsSourceBound' ],
     [ ForkedPublicationCapability        => 'capabilityIssuerIsSourceBound' ],
@@ -805,6 +806,7 @@ for my $case (
     [ BlockingMemoryStop                => 'boundedEscalationIsSourceBound' ],
     [ MemoryStopDoesNotReap             => 'terminalReapIsSourceBound' ],
     [ ReportWithoutMemoryCheck          => 'reportGateIsSourceBound' ],
+    [ ReportOutsideMemoryCheck          => 'reportGateIsSourceBound' ],
   )
 {
     my ( $variant, @obligations ) = @$case;

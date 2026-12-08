@@ -2452,12 +2452,26 @@ sub _compiler_inputs ( $run, $tmp, $result ) {
         my @roots   = ( $run->{project}, $run->{workspace}->directory );
         my $path    = Test::Mutation::Tree::physical($binding);
         return unless defined $path;
-        next if grep { Test::Mutation::Tree::contains( $_, $path ) } @roots;
+
+        # The verified trees cover an input only when they hold both its binding and its current target.
+        my $covered = grep { Test::Mutation::Tree::contains( $_, $path ) } @roots;
+        next if $covered && grep { Test::Mutation::Tree::contains( $_, $binding ) } @roots;
+        $binding = _stable_binding( $run, $binding );
+        return unless defined $binding;
         my $digest = _compiler_input_digest( $run, $path );
         return unless defined $digest;
         $inputs{$binding} = $digest;
     }
     return \%inputs;
+}
+
+# A binding in a copy of the project names its project path, which outlives the workspace.
+sub _stable_binding ( $run, $binding ) {
+    my $workspace = $run->{workspace}->directory;
+    return $binding unless Test::Mutation::Tree::contains( $workspace, $binding );
+    my ($inside) = Test::Mutation::Tree::relative( $workspace, $binding ) =~ m{\A(?:tree|slot/[^/]+)/(.+)\z}s;
+    return unless defined $inside;
+    return Test::Mutation::Tree::find_root("$run->{project}/$inside");
 }
 
 sub _remember_compiler_inputs ( $run, $job, $task, $result ) {

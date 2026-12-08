@@ -9,6 +9,7 @@ use Types::Standard qw(ArrayRef Bool Defined Dict Enum HashRef InstanceOf Int Ma
 use Type::Params    qw(signature_for);
 use Test::Mutation::Error;
 use Test::Mutation::Report::Publication::Lock;
+use Test::Mutation::Source;
 use Test::Mutation::Tree;
 use Test::Mutation::Try;
 
@@ -25,7 +26,13 @@ my $CAPABILITY = InstanceOf ['Test::Mutation::Report::Publication::Lock'];
 my $ACQUIRED   = Dict [ outcome => Enum ['Acquired'], lock => $CAPABILITY ];
 my $LOCK =
   $ACQUIRED | Dict [ outcome => Enum ['Busy'] ] | Dict [ outcome => Enum ['Failed'], error => $ERROR ];
-my $STAGED = Dict [ path => Str, logical_path => Str, name => Str, file => InstanceOf ['File::Temp'] ];
+my $STAGED = Dict [
+    path         => Str,
+    logical_path => Str,
+    name         => Str,
+    file         => InstanceOf ['File::Temp'],
+    observed     => Optional [ Maybe [Str] ]
+];
 my $PUBLICATION =
   Dict [ outcome => Enum ['Committed'] ] | Dict [ outcome => Enum ['Committed'], cleanup => Defined ] |
   Dict [ outcome => Enum ['Unchanged'],     primary => Defined ] |
@@ -161,7 +168,11 @@ sub validate_reader ( $lock, $directory, $display ) {
 sub _authorize ( $lock, $entries ) {
     my $state = _live_state($lock);
     Test::Mutation::Error::raise('report-lock-shared') unless $state->{exclusive};
+    my %claimed;
     for my $entry (@$entries) {
+        Test::Mutation::Error::raise( 'report-destination-shared', path => $entry->{name} )
+          if $claimed{ $entry->{path} };
+        $claimed{ $entry->{path} } = $entry;
         my $parent   = Test::Mutation::Tree::parent( $entry->{logical_path} );
         my $identity = _directory_identity( $parent, $entry->{name} );
         Test::Mutation::Error::raise( 'report-lock-mismatch', path => $entry->{name} )
@@ -211,10 +222,22 @@ sub _rollback ( $entries, $backups ) {
     return;
 }
 
+# The entry moved aside holds the bytes that staging read, or the rollback returns a newer entry to its path.
+# Preparation refuses an entry that appeared after staging read none, so every moved receipt has observed bytes.
+sub _confirm_observed ($backup) {
+    Test::Mutation::Error::raise( 'report-receipt-changed', path => $backup->{name} )
+      unless Test::Mutation::Source::read_bytes( $backup->{path} ) eq $backup->{observed};
+    return;
+}
+
 sub _prepare ( $entries, $backups ) {
     for my $entry (@$entries) {
         close $entry->{file}
           or Test::Mutation::Error::raise( 'file-unclosable', path => $entry->{name}, reason => "$!" );
+    }
+    for my $entry ( grep { exists $_->{observed} && !defined $_->{observed} } @$entries ) {
+        Test::Mutation::Error::raise( 'report-receipt-changed', path => $entry->{name} )
+          if -e $entry->{path};
     }
     for my $entry ( grep { -f $_->{path} || -l $_->{path} } @$entries ) {
         my $parent = Test::Mutation::Tree::parent( $entry->{path} );
@@ -224,7 +247,14 @@ sub _prepare ( $entries, $backups ) {
         );
         close $file or Test::Mutation::Error::raise( 'file-unclosable', path => $entry->{name}, reason => "$!" );
         push @$backups,
-          { target => $entry->{path}, path => $file->filename, name => $entry->{name}, file => $file, moved => 0 };
+          {
+            target => $entry->{path},
+            path   => $file->filename,
+            name   => $entry->{name},
+            file   => $file,
+            moved  => 0,
+            exists $entry->{observed} ? ( observed => $entry->{observed} ) : ()
+          };
     }
     for my $backup (@$backups) {
         unlink $backup->{path}
@@ -245,7 +275,8 @@ sub publish ( $lock, $outputs ) {
             logical_path => $output->{logical_path},
             name         => $output->{name},
             file         => $output->{file},
-            stage        => $output->{file}->filename
+            stage        => $output->{file}->filename,
+            exists $output->{observed} ? ( observed => $output->{observed} ) : ()
           };
     }
     my @backups;
@@ -266,6 +297,7 @@ sub publish ( $lock, $outputs ) {
             for my $backup (@backups) {
                 _rename( $backup->{target}, $backup->{path}, $backup->{name} );
                 $backup->{moved} = 1;
+                _confirm_observed($backup) if exists $backup->{observed};
             }
             for my $entry (@entries) {
                 _rename( $entry->{stage}, $entry->{path}, $entry->{name} );
@@ -377,18 +409,22 @@ sub stage_receipt ( $root, $directory, $digests ) {
     my $relative = Test::Mutation::Tree::relative( $project, $place );
     my $path     = "$place/$NAME";
     my $old      = {};
+    my $observed;
     if ( -e $path || -l $path ) {
         my $input = _marker( $path, O_RDONLY ) or return;
         $old = _outputs( $input, $relative );
         close $input or Test::Mutation::Error::raise( 'file-unclosable', path => $path, reason => "$!" );
         return unless exists $old->{$NAME};
+
+        # A valid receipt has exactly the canonical text of its values.
+        $observed = _receipt_text( $relative, $old, {} );
     }
     my $file = File::Temp->new( TEMPLATE => "$place/.mutation-receipt-XXXXXXXXXX", PERMS => oct '600' );
     my $text = _receipt_text( $relative, $old, $digests );
     my $size = syswrite $file, $text;
     Test::Mutation::Error::raise( 'file-unwritable', path => $path, reason => "$!" )
       if !defined $size || $size != length $text;
-    return { path => $path, logical_path => $path, name => $path, file => $file };
+    return { path => $path, logical_path => $path, name => $path, file => $file, observed => $observed };
 }
 
 signature_for record => ( positional => [ Str, Str, $RECORD ], returns => Undef );
