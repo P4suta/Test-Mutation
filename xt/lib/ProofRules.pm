@@ -3726,7 +3726,8 @@ sub report_compiler_boundary_lean (
             '$destination=Test::Mutation::Tree::physical($destination)if-l$destination;',
             'unlessdefined$destination&&$destinationeq$entry->{path};'
           )
-          && index( $publication_text, 'return{path=>$path,logical_path=>$path,name=>$path,file=>$file};' ) >= 0,
+          && index( $publication_text,
+            'return{path=>$path,logical_path=>$path,name=>$path,file=>$file,observed=>$observed};' ) >= 0,
         publicationReleaseInvalidatesCapability => in_order(
             $release_lock,         'my$state=_state($lock);',
             '$state->{active}=0;', 'my$handle=delete$state->{handle};',
