@@ -3940,7 +3940,9 @@ sub self_measurement_memory_lean ( $docker_source, $measure_source, $guard_sourc
             'if["$memory_checked"=checked]&&', 'catmutation-report/mutation.json;'
           )
           && count_fragment( $docker_compact, 'catmutation-report/mutation.json' ) == 1
-          && $docker_compact =~ m{if\["\$memory_checked"=checked\]&&[^;]*;thencatmutation-report/mutation\.json;fi;},
+          && scalar(
+            $docker_compact =~ m{if\["\$memory_checked"=checked\]&&[^;]*;thencatmutation-report/mutation\.json;fi;}
+          ),
     );
     return join "\n", 'namespace SelfMeasurementMemoryRules',
       "def processAddressSpaceBytes : Nat := $process_bytes",
