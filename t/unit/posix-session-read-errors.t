@@ -212,14 +212,23 @@ subtest 'the running custodian rejects unknown driver requests' => sub {
         socketpair my $guard, my $session, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0
           or die "create invalid-request session socket: $!";
         syswrite( $driver, 'X' ) == 1 or die "send invalid driver request: $!";
-        my ( @sent, $stops );
+        my ( @sent, @waits, @order, $stops );
+        my $can_read = IO::Select->can('can_read');
         no warnings 'redefine';
         local *Test::Mutation::Pool::Posix::_send = sub ( $handle, $message ) {    ## no critic (Variables::ProtectPrivateVars)
-            push @sent, $message;
+            push @sent,  $message;
+            push @order, 'send';
             return 0;
         };
-        local *Test::Mutation::Pool::Posix::_stop_session_supervisor = sub {       ## no critic (Variables::ProtectPrivateVars)
+        local *IO::Select::can_read = sub ( $selector, @timeout ) {
+            return $can_read->($selector) unless @timeout;
+            push @waits, [ [ $selector->handles ], @timeout ];
+            push @order, 'wait';
+            return;
+        };
+        local *Test::Mutation::Pool::Posix::_stop_session_supervisor = sub {    ## no critic (Variables::ProtectPrivateVars)
             $stops++;
+            push @order, 'stop';
             return $stopped;
         };
 
@@ -228,8 +237,10 @@ subtest 'the running custodian rejects unknown driver requests' => sub {
         is Test::Mutation::Pool::Posix->can('_guard_running')->( $custodian, $guard, 42 ), $expected,
           "$name determines the custodian result";
         alarm 0;
-        is \@sent, [], 'an unknown request never reaches the session';
-        is $stops, 1,  'an unknown request stops the exact session once';
+        is \@sent,  ['K'],                       'an unknown request reaches the session only as a stop';
+        is \@waits, [ [ [$guard], 2 ] ],         'the custodian waits a bounded time for the session to stop';
+        is \@order, [qw(send wait stop)],        'the session stops its command before the custodian stops it';
+        is $stops,  1,                           'an unknown request stops the exact session once';
 
         close $session   or die "close invalid-request session: $!";
         close $guard     or die "close invalid-request guard: $!";

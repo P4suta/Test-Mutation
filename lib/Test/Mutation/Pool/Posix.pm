@@ -24,6 +24,7 @@ my $CHILD_OBSERVATION_INTERVAL    = 1;
 my $STARTUP_SECONDS               = 1;
 my $TERMINAL_SECONDS              = 1;
 my $CUSTODY_HANDOFF_SECONDS       = 1.5;
+my $SESSION_STOP_SECONDS          = 2;
 my $DESCENDANT_CLEANUP_SECONDS    = 1;
 my $DESCENDANT_RETRY_SECONDS      = 0.005;
 my $SUPERVISOR_REAP_RETRY_SECONDS = 0.005;
@@ -428,6 +429,10 @@ sub _guard_driver_request ( $driver, $session, $pid ) {
         return if $error == Errno::EPIPE() || $error == Errno::ECONNRESET();
         return _stop_after_session_io_error( $driver, $pid, 2, $error );
     }
+
+    # The session stops its command and descendants before the custodian stops the session itself.
+    _send( $session, 'K' );
+    IO::Select->new($session)->can_read($SESSION_STOP_SECONDS);
     my $stopped = _stop_session_supervisor($pid);
     return $stopped->{kind} eq 'reaped' ? 0 : 127;
 }

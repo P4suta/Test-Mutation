@@ -226,6 +226,29 @@ subtest 'closing a controller reaches its supervisor while another slot runs' =>
     is $later_result->{status} & 127, POSIX::SIGKILL(), 'the independent later command remains controllable';
 };
 
+subtest 'closing a running controller stops the command before its supervisor' => sub {
+    pipe my $lease, my $holder or die "create command lease: $!";
+    my $process = Test::Mutation::Pool::Posix::start(
+        sub {
+            close $lease                  or POSIX::_exit(125);
+            syswrite( $holder, 'R' ) == 1 or POSIX::_exit(125);
+            alarm 10;
+            Time::HiRes::sleep(9);
+            POSIX::_exit(0);
+        },
+        [],
+        [$holder]
+    );
+    my $running = IO::Select->new($lease)->can_read(5) ? sysread( $lease, my $mark, 1 ) : undef;
+    die "the command did not start\n" unless $running && $mark eq 'R';
+    close $process->{channel} or die "close running controller: $!";
+    my $released = IO::Select->new($lease)->can_read(5) ? sysread( $lease, my $byte, 1 ) : undef;
+    my $reaped   = reap_within( $process->{pid}, 5 );
+    close $lease or die "close command lease: $!";
+    is $released, 0, 'the command ended and released its lease';
+    ok $reaped, 'the custodian exited after stopping the command';
+};
+
 subtest 'a silent supervisor cannot keep startup pending' => sub {
     my $driver = $$;
     my $setsid = POSIX->can('setsid');
