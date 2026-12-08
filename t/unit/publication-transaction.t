@@ -659,14 +659,20 @@ subtest 'a receipt that changes after staging keeps the newer entry' => sub {
 subtest 'a report linked to the receipt path cannot share its destination' => sub {
     my $joined = "$root/joined";
     mkdir $joined or die "create joined report directory: $!";
-    my $linked = eval { symlink '.test-mutation-outputs', "$joined/mutation.json" } ? 1 : 0;
-    return unless Capability::has( 'file-symlinks', $linked, 'the account cannot create a file symbolic link' );
     my $settings = Test::Mutation::Settings::of_call( { root => $root, report_dir => 'joined' } );
+    Test::Mutation::CLI->can('_file_reports')->( $result, $settings, ['json'] );
+    my $receipt = Test::Mutation::Source::read_bytes("$joined/.test-mutation-outputs");
+
+    # The link targets the existing receipt, so every platform resolves both entries to one file.
+    unlink "$joined/mutation.json" or die "remove joined report: $!";
+    my $linked = eval { symlink '.test-mutation-outputs', "$joined/mutation.json" } ? 1 : 0;
+    Capability::has( 'file-symlinks', $linked, 'the account cannot create a file symbolic link' ) or return;
 
     like dies { Test::Mutation::CLI->can('_file_reports')->( $result, $settings, ['json'] ) },
       qr/more than one report file/, 'two staged files with one destination stop the publication';
     is readlink("$joined/mutation.json"), '.test-mutation-outputs', 'the report link keeps its target';
-    ok !-e "$joined/.test-mutation-outputs", 'no report or receipt reaches the shared destination';
+    is Test::Mutation::Source::read_bytes("$joined/.test-mutation-outputs"), $receipt,
+      'the shared destination keeps its receipt';
 };
 
 done_testing;
