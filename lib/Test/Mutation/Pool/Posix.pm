@@ -298,7 +298,7 @@ sub _guard_session_protocol ( $driver, $session, $pid, $clock ) {
     my $startup = _guard_startup_frame( $driver, $session, $pid, $clock );
     return $startup->{status} if $startup->{kind} eq 'done';
     my $frame = $startup->{frame};
-    return 127 unless _send( $driver, $frame );
+    return _abandon_session($pid) unless _send( $driver, $frame );
     my ( $result, undef, undef ) = unpack 'CCN', $frame;
     if ( $result != $READY ) {
         return _guard_terminal_release( $driver, $pid );
@@ -404,7 +404,7 @@ sub _guard_running ( $driver, $session, $pid ) {
                 if ( $read->{kind} eq 'data' ) {
                     $frame .= $read->{message};
                     if ( length($frame) >= $REPLY_SIZE ) {
-                        return 127 unless _send( $driver, $frame );
+                        return _abandon_session($pid) unless _send( $driver, $frame );
                         return _guard_terminal_release( $driver, $pid );
                     }
                 }
@@ -435,6 +435,12 @@ sub _guard_driver_request ( $driver, $session, $pid ) {
     IO::Select->new($session)->can_read($SESSION_STOP_SECONDS);
     my $stopped = _stop_session_supervisor($pid);
     return $stopped->{kind} eq 'reaped' ? 0 : 127;
+}
+
+# A frame that never reached the driver cannot pass as a result, even after the exact session is reaped.
+sub _abandon_session ($pid) {
+    _stop_session_supervisor($pid);
+    return 127;
 }
 
 sub _guard_unreported_session_exit ( $driver, $pid ) {

@@ -735,7 +735,9 @@ sub check_supervisor_callers ($document) {
         },
         _guard_terminal_release      => { _guard_session_protocol => 1, _guard_running => 1 },
         _stop_after_session_io_error => { _guard_startup_frame => 1, _guard_running => 1, _guard_driver_request => 1 },
+        _abandon_session             => { _guard_startup_frame => 1, _guard_running => 1 },
         _stop_session_supervisor     => {
+            _abandon_session             => 1,
             _custodian_stop_after_error  => 1,
             _guard_session               => 1,
             _guard_start_request         => 1,
@@ -955,7 +957,7 @@ sub session_protocol_rules ($posix) {
             'return$statusifdefined$status;',
             'my$read=_read($session,$REPLY_SIZE-length$frame);',
             '$frame.=$read->{message};',
-            'if(length($frame)>=$REPLY_SIZE){return127unless_send($driver,$frame);',
+            'if(length($frame)>=$REPLY_SIZE){return_abandon_session($pid)unless_send($driver,$frame);',
             'return_guard_terminal_release($driver,$pid);'
           ),
         sessionFailurePublishPrecedesExit =>

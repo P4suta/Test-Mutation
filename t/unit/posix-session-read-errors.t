@@ -321,4 +321,36 @@ subtest 'session failure publication must reach the driver' => sub {
     is $releases, 0, 'a failed terminal write cannot begin release';
 };
 
+for my $case ( [ startup => pack 'CCN', 3, 0, 0 ], [ running => pack 'CCN', 1, 0, 0 ] ) {
+    my ( $phase, $frame ) = @$case;
+    subtest "a $phase frame that cannot reach the driver still reaps the exact session" => sub {
+        my ( $driver, $custodian, $guard, $pid ) = ended_session_fixture( $frame, 0 );
+        my $identity = Scalar::Util::refaddr($custodian);
+        my $send     = Test::Mutation::Pool::Posix->can('_send');
+        my @relayed;
+        no warnings 'redefine';
+        local *Test::Mutation::Pool::Posix::_send = sub ( $handle, $message ) {    ## no critic (Variables::ProtectPrivateVars)
+            return $send->( $handle, $message ) unless Scalar::Util::refaddr($handle) == $identity;
+            push @relayed, $message;
+            return 0;
+        };
+        local $SIG{ALRM} = sub { die "the failed relay exceeded its cleanup bound\n" };
+        alarm 2;
+        my $outcome =
+          $phase eq 'startup'
+          ? Test::Mutation::Pool::Posix->can('_guard_session_protocol')
+          ->( $custodian, $guard, $pid, Test::Mutation::Clock->new )
+          : Test::Mutation::Pool::Posix->can('_guard_running')->( $custodian, $guard, $pid );
+        alarm 0;
+        my $waited = reap_fixture($pid);
+
+        is \@relayed, [$frame], "the $phase frame was offered to the driver once";
+        is $outcome,  127,      'a frame the driver never received fails the custodian';
+        is $waited,   -1,       'the custodian reaped its exact session before it failed';
+        close $guard     or die "close relay session guard: $!";
+        close $custodian or die "close relay custodian: $!";
+        close $driver    or die "close relay driver: $!";
+    };
+}
+
 done_testing;
