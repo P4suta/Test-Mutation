@@ -225,9 +225,19 @@ sub _rollback ( $entries, $backups ) {
 # The entry moved aside holds the bytes that staging read, or the rollback returns a newer entry to its path.
 # Preparation refuses an entry that appeared after staging read none, so every moved receipt has observed bytes.
 sub _confirm_observed ($backup) {
+    my $text = _moved_bytes( $backup, length( $backup->{observed} ) + 1 );
     Test::Mutation::Error::raise( 'report-receipt-changed', path => $backup->{name} )
-      unless Test::Mutation::Source::read_bytes( $backup->{path} ) eq $backup->{observed};
+      unless defined $text && $text eq $backup->{observed};
     return;
+}
+
+# Another process may have put a link or a special file in place, so the read neither follows nor waits on the entry.
+sub _moved_bytes ( $backup, $limit ) {
+    my $input = _marker( $backup->{path}, O_RDONLY );
+    return unless $input && S_ISREG( ( stat $input )[2] );
+    my $size = sysread( $input, my $text, $limit );
+    Test::Mutation::Error::raise( 'file-unreadable', path => $backup->{name}, reason => "$!" ) unless defined $size;
+    return $text;
 }
 
 sub _prepare ( $entries, $backups ) {
