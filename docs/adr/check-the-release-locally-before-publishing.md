@@ -8,8 +8,7 @@ date: 2026-11-28
 ## Context
 
 The [previous release gate](require-complete-self-mutation-results.md) repeated the test suite across eight mutation shards.
-A Perl module can read a file into a package variable while compiling.
-Two shards can produce identical deparsed code and observe different values.
+Compilation can give identical deparsed code different package-variable values across shards.
 
 ## Decision
 
@@ -20,6 +19,7 @@ A missed detection restarts the normal test order.
 Only the current run decides the verdict.
 
 Record a successful local gate in the candidate's [GitHub commit status](https://docs.github.com/en/rest/commits/statuses).
+Verify the exact merge commit or its tree-equivalent release proposal before creating a release tag or draft.
 GitHub Actions checks the status, builds and installs the archive on Linux and macOS, and verifies the archive selected for the Perl Authors Upload Server.
 
 ## Alternatives

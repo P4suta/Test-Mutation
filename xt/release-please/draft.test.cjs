@@ -92,7 +92,7 @@ test("only the merged same-repository preparation App proposal can create a draf
 	assert.deepEqual(await run(svc), expected);
 	assert.equal(svc.created.length, 1);
 	svc.release.draft = false;
-	assert.equal(await run(svc), undefined);
+	assert.deepEqual(await run(svc), expected);
 	assert.equal(svc.created.length, 1);
 });
 test("rejects unrelated commits, releases, tags, versions and candidates before handing off", async () => {
@@ -195,6 +195,8 @@ test("refuses a matching draft created by another account", async () => {
 	const svc = remote();
 	await run(svc);
 	svc.release.author = { id: 5678, type: "Bot" };
+	await assert.rejects(run(svc), /author/);
+	svc.release.draft = false;
 	await assert.rejects(run(svc), /author/);
 	delete svc.release.author;
 	await assert.rejects(run(svc), /author/);

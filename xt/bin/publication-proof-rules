@@ -1,0 +1,107 @@
+#!/usr/bin/env perl
+use v5.36;
+use File::Path qw(make_path);
+use File::Spec ();
+
+my ( $output, $root ) = @ARGV;
+if ( !defined $output || @ARGV > 2 ) {
+    die "usage: $0 OUTPUT [SOURCE_ROOT]\n";
+}
+$root //= q{.};
+
+sub read_file ($path) {
+    open my $handle, '<:raw', $path or die "read $path: $!";
+    local $/ = undef;
+    return readline $handle;
+}
+
+sub source ($path) {
+    return read_file( File::Spec->catfile( $root, split m{/}, $path ) );
+}
+
+sub require_fragment ( $source, $fragment, $name ) {
+    my @found = $source =~ /(\Q$fragment\E)/g;
+    @found == 1 or die "$name must occur exactly once in production source\n";
+    return;
+}
+
+my $draft                = source('xt/release-publish/draft.rs');
+my $pause                = source('xt/release-publish/pause.rs');
+my $workflow             = source('.github/workflows/publish-cpan.yml');
+my $stage_reconciliation = join "\n",
+  'PublicationState::Attempted',
+  '                | PublicationState::PublishedClaimed',
+  '                | PublicationState::PublishedAttempted => "reconcile",';
+my $claim_reconciliation = join "\n",
+  'PublicationState::Attempted',
+  '            | PublicationState::PublishedClaimed',
+  '            | PublicationState::PublishedAttempted => println!("action=reconcile"),',
+  '            PublicationState::Empty => {';
+my $begin_submission = join "\n",
+  'self.check_submission(&release, &digest)?;',
+  '                println!("action=submit");';
+my $begin_reconciliation = join "\n",
+  'PublicationState::Attempted',
+  '            | PublicationState::PublishedClaimed',
+  '            | PublicationState::PublishedAttempted => println!("action=reconcile"),',
+  '            PublicationState::Empty',
+  '            | PublicationState::Staged';
+
+for my $contract (
+    [
+        $draft,
+        "enum PublicationState {\n    Empty,\n    Staged,\n    Claimed,\n    Attempted,\n    Rejected,\n    NotSubmitted,\n    PublishedClaimed,\n    PublishedAttempted,\n}",
+        'typed publication states'
+    ],
+    [
+        $draft, 'PublicationState::Rejected | PublicationState::NotSubmitted => "recover"',
+        'durable retry stage action'
+    ],
+    [ $draft, 'PublicationState::Claimed => "submit",', 'stage claimed submission action' ],
+    [ $draft, $stage_reconciliation,                    'stage attempted and public reconciliation action' ],
+    [ $draft, 'PublicationState::Claimed => println!("action=submit"),', 'claim claimed submission action' ],
+    [ $draft, $claim_reconciliation,                         'claim attempted and public reconciliation action' ],
+    [ $draft, $begin_submission,                             'begin claimed submission action' ],
+    [ $draft, $begin_reconciliation,                         'begin attempted and public reconciliation action' ],
+    [ $draft, 'format!("label={}:rejected", self.sha)',      'durable rejected label' ],
+    [ $draft, 'format!("label={}:not-submitted", self.sha)', 'durable not-submitted label' ],
+    [ $draft, 'let deletion = output("gh", &["api", "--method", "DELETE", &path]);', 'reconciled cleanup' ],
+    [ $pause, 'Self::Rejected(_) => 4',                                              'provider rejection exit code' ],
+    [ $pause, 'Self::Ambiguous(_) => 5',                                             'ambiguous provider exit code' ],
+    [ $pause, 'Self::NotSubmitted(_) => 6',                                          'no-request exit code' ],
+    [
+        $pause,
+        'Err(error) if command == "publish" => Err(Failure::NotSubmitted(error))',
+        'invalid candidate no-request outcome'
+    ],
+    [ $workflow, '1|6) outcome=not-submitted ;;',               'workflow no-request cleanup codes' ],
+    [ $workflow, '4) outcome=rejected ;;',                      'workflow rejection cleanup code' ],
+    [ $workflow, '5) outcome=ambiguous ;;',                     'workflow ambiguous code' ],
+    [ $workflow, 'draft retry-rejected "$outcome"',             'durable retry transition' ],
+    [ $workflow, "if: steps.stage.outputs.action == 'recover'", 'workflow cleanup recovery' ],
+    [ $workflow, "if: steps.begin.outputs.action == 'submit'",  'single submission transition' ],
+    [ $workflow, 'steps.submit.outputs.outcome',                'ambiguous reconciliation transition' ],
+  )
+{
+    require_fragment(@$contract);
+}
+
+make_path($output);
+my $path = File::Spec->catfile( $output, 'PublicationRules.lean' );
+open my $rules, '>:raw', $path or die "write $path: $!";
+print {$rules} <<'LEAN' or die "write $path: $!";
+namespace PublicationRules
+
+def rejectedCode : Nat := 4
+def ambiguousCode : Nat := 5
+def notSubmittedCode : Nat := 6
+def cleanupCodes : List Nat := [1, 4, 6]
+def durableRetryStates : Bool := true
+def claimedResumesSubmission : Bool := true
+def attemptedReconciles : Bool := true
+def ambiguousReconciles : Bool := true
+def publicReleaseReconciles : Bool := true
+
+end PublicationRules
+LEAN
+close $rules or die "close $path: $!";
