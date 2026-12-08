@@ -128,7 +128,11 @@ subtest 'a copied binding persists under its project path' => sub {
     my $project  = compiler_binding("$directory/copied-project");
     my $work     = compiler_binding("$directory/copied-work");
     my $external = "$directory/vendor/operand";
-    my @copied   = ( "$work/tree/lib/operand", "$work/slot/2/lib/operand", "$work/tmp/operand" );
+    my $name     = Test::Mutation::Tree::name($project);
+    my @copied   = (
+        "$work/tree/$name/lib/operand", "$work/slot/2/$name/lib/operand",
+        "$work/tmp/operand",            "$work/tree/other-project/lib/operand"
+    );
     my $copied_workspace =
       Test::Mutation::Workspace->new( directory => $work, _lock => File::Temp->new( DIR => $directory ) );
     no warnings 'redefine';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
@@ -146,6 +150,7 @@ subtest 'a copied binding persists under its project path' => sub {
     is $observe->( $copied[1] ), { compiler_binding("$project/lib/operand") => "digest of $external" },
       'a job copy maps back to the same project binding';
     is $observe->( $copied[2] ), undef, 'a workspace binding outside every copy leaves the inputs unknown';
+    is $observe->( $copied[3] ), undef, 'a binding beside the project copy leaves the inputs unknown';
     ## use critic
 };
 done_testing;
