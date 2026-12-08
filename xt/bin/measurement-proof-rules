@@ -385,6 +385,15 @@ my $unchecked_reader_identity = ProofRules::replace_in_perl_subroutine(
     "            my \$report = _read_report_file( \$path, \$absolute );"
 );
 write_report_compiler_rules( 'UncheckedReaderDirectoryIdentity', cli => $unchecked_reader_identity );
+my $merge_read_after_identity_checks = ProofRules::replace_in_perl_subroutine(
+    $cli_source,
+    '_read_report',
+    "            my \$report = _read_report_file( \$path, \$absolute );\n"
+      . "            Test::Mutation::Report::Publication::validate_reader( \$lock, \$directory, \$display );",
+    "            Test::Mutation::Report::Publication::validate_reader( \$lock, \$directory, \$display );\n"
+      . "            my \$report = _read_report_file( \$path, \$absolute );"
+);
+write_report_compiler_rules( 'MergeReadAfterIdentityChecks', cli => $merge_read_after_identity_checks );
 my $partial_report_installation = ProofRules::replace_in_perl_subroutine(
     $publication_source, 'publish',
     'for my $entry (@entries) {',
@@ -549,6 +558,15 @@ write_memory_rules(
     docker => altered_boundary_source(
         'ReportWithoutMemoryCheck',           $measurement_docker_source,
         q{[ \"$memory_checked\" = checked ]}, q{[ \"$status\" = 0 ]}
+    )
+);
+write_memory_rules(
+    'ReportOutsideMemoryCheck',
+    docker => altered_boundary_source(
+        'ReportOutsideMemoryCheck',
+        $measurement_docker_source,
+        "        cat mutation-report/mutation.json; \\\n    fi; \\\n",
+        "        true; \\\n    fi; \\\n    cat mutation-report/mutation.json; \\\n"
     )
 );
 

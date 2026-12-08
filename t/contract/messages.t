@@ -764,6 +764,9 @@ subtest 'report lock failures preserve transaction state and secondary context' 
     like dies { Test::Mutation::Error::raise( 'report-destination-shared', path => 'reports/mutation.json' ) },
       qr{\Areports/mutation[.]json resolves to a destination of more than one report file},
       'a joined destination names the report that reaches it';
+    like dies { Test::Mutation::Error::raise( 'report-receipt-changed', path => 'reports/.test-mutation-outputs' ) },
+      qr{\Areports/[.]test-mutation-outputs changed after the report read it},
+      'a changed receipt names the entry that publication keeps';
 };
 
 my %inapplicable = $^O eq 'MSWin32' ? map { $_ => 1 } qw(test-directory-closed test-streams-unset) : ();

@@ -2403,7 +2403,7 @@ subtest 'proofs have independent generated inputs' => sub {
           "$name remains separate from the other proof models";
     }
     for my $name (
-        qw(SelfMeasurementMemoryRules UnboundedMeasurementProcess UnboundedMeasurementContainer DeferredMemoryObservation MemoryReadFailureDoesNotStopChild MemoryChangeDoesNotStopChild GroupMemorySignal BlockingMemoryStop MemoryStopDoesNotReap ReportWithoutMemoryCheck)
+        qw(SelfMeasurementMemoryRules UnboundedMeasurementProcess UnboundedMeasurementContainer DeferredMemoryObservation MemoryReadFailureDoesNotStopChild MemoryChangeDoesNotStopChild GroupMemorySignal BlockingMemoryStop MemoryStopDoesNotReap ReportWithoutMemoryCheck ReportOutsideMemoryCheck)
       )
     {
         my $path = "$directory/$name.lean";
@@ -2690,7 +2690,7 @@ subtest 'report and compiler boundaries are source-bound proof obligations' => s
     like $checker, qr/ReportCompilerBoundariesContracts/, 'the checker verifies the boundary theorem axioms';
     for my $variant (
         qw(RegisteredPublicationState StrongPublicationOwner ClonedPublicationLock UncheckedPublicationOwner UncheckedPublicationSeal),
-        qw(ForgeablePublicationLock UncheckedPublicationCapability UncheckedLogicalPublicationBinding UncheckedReaderDirectoryIdentity PartialReportInstallation ForkedPublicationCapability ForkingLockedCriticalSection LostPrimaryPublicationFailure LostRollbackPublicationFailure MisclassifiedCleanupFailure LostPublicationFailureContext LostLockedReaderFailureContext),
+        qw(ForgeablePublicationLock UncheckedPublicationCapability UncheckedLogicalPublicationBinding UncheckedReaderDirectoryIdentity MergeReadAfterIdentityChecks PartialReportInstallation ForkedPublicationCapability ForkingLockedCriticalSection LostPrimaryPublicationFailure LostRollbackPublicationFailure MisclassifiedCleanupFailure LostPublicationFailureContext LostLockedReaderFailureContext),
         qw(UnlockedMergeReportRead MergeReadBeforeDirectoryLock UnreleasedFailedMergeRead UncanonicalCompilerTarget PhysicalCompilerBinding PrematurePathDependencyCache PrivatePathDependencyStopsCollection)
       )
     {
@@ -2740,7 +2740,7 @@ subtest 'self-measurement memory boundaries are source-bound proof obligations' 
     like $checker, qr/SelfMeasurementMemoryRules/,     'the checker compiles the production memory rules';
     like $checker, qr/SelfMeasurementMemoryContracts/, 'the checker verifies the memory theorem axioms';
     for my $variant (
-        qw(UnboundedMeasurementProcess UnboundedMeasurementContainer DeferredMemoryObservation MemoryReadFailureDoesNotStopChild MemoryChangeDoesNotStopChild GroupMemorySignal BlockingMemoryStop MemoryStopDoesNotReap ReportWithoutMemoryCheck)
+        qw(UnboundedMeasurementProcess UnboundedMeasurementContainer DeferredMemoryObservation MemoryReadFailureDoesNotStopChild MemoryChangeDoesNotStopChild GroupMemorySignal BlockingMemoryStop MemoryStopDoesNotReap ReportWithoutMemoryCheck ReportOutsideMemoryCheck)
       )
     {
         like $checker, qr/\Q$variant\E/, "$variant has a checked counterexample";

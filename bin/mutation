@@ -1029,6 +1029,11 @@ A report transaction needs exclusive ownership of its directory.
 C<{path} resolves to a destination of more than one report file>
 Each report format and the receipt need their own file, so a link that joins two of them stops publication.
 
+=item C<report-receipt-changed>
+
+C<{path} changed after the report read it>
+Publication replaces only the receipt entry that it read, so it keeps a newer entry in place.
+
 =item C<report-lock-busy>
 
 C<blocking report directory lock remained busy for {path}>

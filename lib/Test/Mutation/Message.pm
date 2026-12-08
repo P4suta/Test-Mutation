@@ -352,6 +352,11 @@ my @ROWS = (
         'Each report format and the receipt need their own file, so a link that joins two of them stops publication.'
     ],
     [
+        'report-receipt-changed', 'environment',
+        '{path} changed after the report read it',
+        'Publication replaces only the receipt entry that it read, so it keeps a newer entry in place.'
+    ],
+    [
         'report-lock-busy', 'environment',
         'blocking report directory lock remained busy for {path}',
         'A blocking lock request must finish with either ownership or a typed acquisition failure.'
