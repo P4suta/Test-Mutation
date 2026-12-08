@@ -551,7 +551,7 @@ sub _serve_with_custody ( $channel, $command, $streams, $lifecycle ) {
     return unless $lifecycle->{state};
     my $event = $completed->[0] == 1 && $cleanup->{kind} eq 'drained' ? 'cleanup-drained' : 'cleanup-failed';
     my $reply =
-      $completed->[0] == 1 && $completed->[2] == 0 && $cleanup->{kind} eq 'failed'
+      $completed->[0] == 1 && $cleanup->{kind} eq 'failed'
       ? [ 2, $completed->[1], $cleanup->{error} ]
       : $completed;
     return _publish_terminal( $channel, $lifecycle, $event, $reply );
