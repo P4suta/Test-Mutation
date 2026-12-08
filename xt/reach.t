@@ -181,8 +181,11 @@ is [ map { $_->{task} } @runners ], [qw(check-hosted-policy check-discovery-orac
   'the hosted gate separates policy, discovery, and end-to-end checks without repeating local matrices';
 is scalar( grep { $_ eq $tasks->{'discover-fast'}{run} } @hosted ), 1,
   'the hosted policy gate runs the discovery oracle suite exactly once';
-my $author = $tasks->{'test-release-tools'} || {};
-is $author->{tools}, { node => '26.13.1', rust => '1.100.0' }, 'the author tests select their own toolchains';
+my $author   = $tasks->{'test-release-tools'} || {};
+my @proposal = slurp('.github/workflows/release-please.yml') =~ /^ +node-version: '([0-9]+[.][0-9]+[.][0-9]+)'$/mg;
+is scalar @proposal, 1, 'the proposal workflow pins one Node.js release';
+is $author->{tools}, { node => $proposal[0], rust => match(qr/\A[0-9]+[.][0-9]+[.][0-9]+\z/) },
+  'the author tests select the Node.js release of the proposal workflow and an exact Rust release';
 my ($proposals) = grep { /npm ci / } @local;
 like $proposals, qr/npm ci --ignore-scripts --no-audit --no-fund/,
   'the proposal tests use the lockfile without running install hooks';
