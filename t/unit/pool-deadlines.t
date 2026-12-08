@@ -136,7 +136,7 @@ subtest 'a command reaped before its deadline keeps its result while the supervi
     };
 
     # The release leaves the driver after the terminal deadline, so the handoff needs its own bound.
-    local *Test::Mutation::Pool::Posix::_send = sub ( $channel, $message ) {    ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Posix::_send = sub ( $channel, $message ) {                       ## no critic (Variables::ProtectPrivateVars)
         Time::HiRes::sleep(1.05) if $$ == $driver && $message eq 'R';
         return $send->( $channel, $message );
     };
@@ -264,6 +264,31 @@ subtest 'a test that ignores the request to end meets force when its grace ends 
       ManualClock->new( at => 100, steps => [ ManualClock::after_ready( "$stubborn.pid", move_by(3) ), move_by(0.5) ] );
     is pooled( $clock, task($stubborn) )->{$stubborn}, hash { field timed_out => 1; field signal => 9; etc },
       'at the end of the grace the pool kills it';
+};
+
+subtest 'a supervisor that never answers the force ends the pool at its own deadline' => sub {
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'POSIX force reaches the command through its supervisor' )
+      or return;
+    my $silent  = gated( 'unanswered-force.t', qq{\$SIG{TERM} = 'IGNORE';\n$NOTED$PLAN}, $OK );
+    my $request = Test::Mutation::Pool::Posix->can('request');
+    my @lost;
+    no warnings 'redefine';
+
+    # The force never reaches the supervisor, so only the deadline of the pool can end the test.
+    local *Test::Mutation::Pool::Posix::request = sub ( $process, $cause ) {
+        return push @lost, $cause if $cause eq 'K';
+        return $request->( $process, $cause );
+    };
+    my $clock = ManualClock->new(
+        at    => 100,
+        steps => [ ManualClock::after_ready( "$silent.pid", move_by(3) ), move_by(0.5), move_by(5) ]
+    );
+    my $error = dies { pooled( $clock, task($silent) ) };
+
+    is $error, object { call id => 'process-wait-failed' }, 'the unanswered force ends the pool with a typed failure';
+    is \@lost, ['K'],                                       'the pool forces the test once';
+    is [ $clock->asked->@[ 0 .. 2 ] ], [ 3, 0.5, 5 ],       'the pool waits five seconds for the forced test to end';
+    ok ended($silent), 'the abandoned supervisor stopped its command';
 };
 
 subtest 'the pool reads a pipe that a process outside the group holds for a second after the end of the test' => sub {

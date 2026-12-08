@@ -27,6 +27,7 @@ my $KEPT_BYTES       = 262_144;
 my $CHUNK_BYTES      = 65_536;
 my $DRAIN_SECONDS    = 1;
 my $GRACE_SECONDS    = 0.5;
+my $FORCE_SECONDS    = 5;
 my $CHECKPOINT_RETRY = 0.05;
 
 # Perl runs the handler of a signal after the system call that the signal met.
@@ -261,9 +262,9 @@ sub _patience ( $pool, $now ) {
 
 # The moment at which the pool acts on a test that sends no news, and a moment passes once.
 sub _deadline ($slot) {
-    return $slot->{ended} + $DRAIN_SECONDS if defined $slot->{status};
-    return                                 if $slot->{killed};
-    return $slot->{asked} + $GRACE_SECONDS if defined $slot->{asked};
+    return $slot->{ended} + $DRAIN_SECONDS  if defined $slot->{status};
+    return $slot->{killed} + $FORCE_SECONDS if defined $slot->{killed};
+    return $slot->{asked} + $GRACE_SECONDS  if defined $slot->{asked};
     return $slot->{deadline};
 }
 
@@ -348,9 +349,15 @@ sub _supervise ( $pool, $slot, $now ) {
       : $task->{stop_on_failure}      && Test::Mutation::Tap::failed_already( $slot->{tap} ) ? 'stopped'
       :                                                                                        undef;
     _ask_to_end( $pool, $slot, $now, $cause ) if defined $cause && !defined $slot->{asked};
-    return if !defined $slot->{asked} || $slot->{killed} || $now < $slot->{asked} + $GRACE_SECONDS;
+    return                                    if !defined $slot->{asked} || $now < $slot->{asked} + $GRACE_SECONDS;
+
+    # A supervisor that never answers the force fails the run through the bounded terminal wait of finish.
+    if ( defined $slot->{killed} ) {
+        _collect( $pool, $slot ) if $now >= $slot->{killed} + $FORCE_SECONDS;
+        return;
+    }
     Test::Mutation::Pool::Posix::request( $slot->{process}, 'K' );
-    $slot->{killed} = 1;
+    $slot->{killed} = $now;
     return;
 }
 
