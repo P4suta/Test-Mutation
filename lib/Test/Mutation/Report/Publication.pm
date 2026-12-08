@@ -171,7 +171,8 @@ sub _authorize ( $lock, $entries ) {
     my %claimed;
     for my $entry (@$entries) {
         Test::Mutation::Error::raise( 'report-destination-shared', path => $entry->{name} )
-          if $claimed{ $entry->{path} }++;
+          if $claimed{ $entry->{path} };
+        $claimed{ $entry->{path} } = $entry;
         my $parent   = Test::Mutation::Tree::parent( $entry->{logical_path} );
         my $identity = _directory_identity( $parent, $entry->{name} );
         Test::Mutation::Error::raise( 'report-lock-mismatch', path => $entry->{name} )
