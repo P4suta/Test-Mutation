@@ -772,7 +772,9 @@ sub _force ( $child, $linux ) {
     my $requested = _signal_portable( $pid, 'KILL' );
     kill 'KILL', $pid unless $requested;
     my ( $waited, $status ) = _wait( $pid, 0 );
-    return ( $waited, $status, 1 );
+
+    # A command that exited before the signal keeps its own status, so only its death by the signal answers the request.
+    return ( $waited, $status, ( $status & 127 ) == POSIX::SIGKILL() ? 1 : 0 );
 }
 
 sub _signal_portable ( $child, $signal ) {
