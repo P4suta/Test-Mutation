@@ -3858,7 +3858,8 @@ sub report_compiler_boundary_lean (
             'my$binding=Test::Mutation::Tree::find_root(',
             'my$path=Test::Mutation::Tree::physical($binding);',
             'returnunlessdefined$path;',
-            'nextifgrep{Test::Mutation::Tree::contains($_,$path)}@roots;',
+            'my$covered=grep{Test::Mutation::Tree::contains($_,$path)}@roots;',
+            'nextif$covered&&grep{Test::Mutation::Tree::contains($_,$binding)}@roots;',
             'my$digest=_compiler_input_digest($run,$path);'
         ),
         compilerBindingIdentityRetained => in_order(
