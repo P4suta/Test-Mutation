@@ -738,10 +738,18 @@ sub _release_merge_lock ( $lock, $directory ) {
     return Test::Mutation::Report::Publication::release_lock( $lock, $directory );
 }
 
+# The shared lock opens the parent directory, so a merge input needs a parent that it can list as well as search.
+sub _unlistable ($directory) {
+    return if -r $directory;
+    local $! = Errno::EACCES();
+    return "$!";
+}
+
 sub _read_report ( $path, $root ) {
     my $absolute    = Test::Mutation::Tree::absolute( $path, $root );
     my $directory   = Test::Mutation::Tree::parent($absolute);
     my $unavailable = _closed($directory);
+    $unavailable = _unlistable($directory) unless defined $unavailable;
     Test::Mutation::Error::raise( 'input-unreadable', path => $path, reason => $unavailable ) if defined $unavailable;
 
     require Test::Mutation::Report::Publication;

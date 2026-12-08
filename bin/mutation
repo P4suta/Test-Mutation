@@ -107,6 +107,7 @@ Run a command with one mutant active.
 =item C<mutation merge FILE... [options]>
 
 Report one run from the mutation.json of every part of --shard.
+Each FILE needs a parent directory that the command can list and search, because the command reads FILE under a shared lock of that directory.
 
 =item C<mutation mutators [options]>
 
