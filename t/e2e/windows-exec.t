@@ -28,7 +28,9 @@ sub command ( $input, $running, @command ) {
         timeout      => 120,
         on_start     => $running,
     );
-    die "Windows command exceeded its capture limit\n" if $result->{overflowed} || $result->{timed_out};
+    diag $result->{stderr}                                       if $result->{timed_out};
+    die "Windows command exceeded its capture limit: @command\n" if $result->{overflowed};
+    die "Windows command timed out: @command\n"                  if $result->{timed_out};
     return { exit => $result->{exit}, output => $result->{stdout}, errors => $result->{stderr} };
 }
 
