@@ -470,8 +470,11 @@ subtest 'a START that misses its deadline after READY reaches the driver as a st
     my $send   = Test::Mutation::Pool::Posix->can('_send');
     my $ran    = "$directory/late-start-command";
     no warnings 'redefine';
+
+    # The START waits for the timeout frame, so the custodian sees it only after its deadline.
     local *Test::Mutation::Pool::Posix::_send = sub ( $channel, $message ) {    ## no critic (Variables::ProtectPrivateVars)
-        Time::HiRes::sleep(1.5) if $$ == $driver && $message eq 'S';
+        IO::Select->new($channel)->can_read(10) || die "no startup timeout frame\n"
+          if $$ == $driver && $message eq 'S';
         return $send->( $channel, $message );
     };
 

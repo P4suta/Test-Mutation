@@ -497,20 +497,33 @@ subtest 'a terminal read error retains its operating-system reason and reaps' =>
 };
 
 subtest 'a terminal read error releases a guarded custodian and keeps its reason' => sub {
-    my $driver  = $$;
-    my $process = Test::Mutation::Pool::Posix::start( sub { POSIX::_exit(0) }, [] );
-    my $read    = Test::Mutation::Pool::Posix->can('_read');
+    my $driver = $$;
+    my $read   = Test::Mutation::Pool::Posix->can('_read');
+    my $send   = Test::Mutation::Pool::Posix->can('_send');
+    my ( $process, @handoff, $broken );
     no warnings 'redefine';
     local *Test::Mutation::Pool::Posix::_read = sub ( $channel, $size ) {    ## no critic (Variables::ProtectPrivateVars)
-        return $read->( $channel, $size ) if $$ != $driver || $channel != $process->{channel};
+        return $read->( $channel, $size ) if !$broken || $$ != $driver || $channel != $process->{channel};
         return { kind => 'error', error => Errno::EIO() };
     };
+    local *Test::Mutation::Pool::Posix::_send = sub ( $channel, $message ) {    ## no critic (Variables::ProtectPrivateVars)
+        push @handoff, $message if $$ == $driver && $process && $channel == $process->{channel};
+        return $send->( $channel, $message );
+    };
+
+    $process = Test::Mutation::Pool::Posix::start( sub { POSIX::_exit(0) }, [] );
+    is Test::Mutation::Pool::Posix::finish($process), { status => 0, requested => 0 }, 'a readable frame completes';
+    is \@handoff, ['R'], 'the driver releases the custodian after a readable frame';
+
+    ( $broken, $process, @handoff ) = (1);
+    $process = Test::Mutation::Pool::Posix::start( sub { POSIX::_exit(0) }, [] );
     my $error  = dies { Test::Mutation::Pool::Posix::finish($process) };
     my $reason = do { local $! = Errno::EIO(); "$!" };
 
     is $error, object { call id => 'process-wait-failed'; call message => match qr/\Q$reason\E/ },
       'the custodian leaves on an abort before the terminal deadline';
-    is waitpid( $process->{pid}, POSIX::WNOHANG() ), -1, 'finish reaped the released custodian';
+    is \@handoff,                                    ['A'], 'the driver aborts the custodian after an unreadable frame';
+    is waitpid( $process->{pid}, POSIX::WNOHANG() ), -1,    'finish reaped the released custodian';
 };
 
 done_testing;
