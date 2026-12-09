@@ -182,6 +182,19 @@ subtest 'source drift is rejected before proof checking' => sub {
             'draft retry-rejected "$outcome"',
             'draft retry-rejected'
         ],
+        [
+            'extra PAUSE submission',
+            '.github/workflows/publish-cpan.yml',
+            'run: draft begin >> "$GITHUB_OUTPUT"',
+            "run: |\n          draft begin >> \"\$GITHUB_OUTPUT\"\n"
+              . '          pause publish "$CPAN_STAGING_DIR/$CPAN_ARCHIVE_NAME" "$ORIGINAL_SHA256"'
+        ],
+        [
+            'weakened PAUSE submission guard',
+            '.github/workflows/publish-cpan.yml',
+            "if: steps.begin.outputs.action == 'submit'",
+            "if: steps.begin.outputs.action == 'submit' || always()"
+        ],
     );
     for my $case (@case) {
         my $root = source_copy();

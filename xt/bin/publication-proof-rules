@@ -92,6 +92,13 @@ for my $contract (
     require_fragment(@$contract);
 }
 
+# The model's one request is the only PAUSE submission, and only a recorded begin reaches it.
+my @calls       = $workflow =~ /\bpause publish\b/g;
+my @submissions = grep { /\bpause publish\b/ } split /^(?= {6}- )/m, $workflow;
+die "the workflow must call pause publish exactly once\n" if @calls != 1 || @submissions != 1;
+$submissions[0] =~ /^ {8}if: steps[.]begin[.]outputs[.]action == 'submit'$/m
+  or die "only the begin step's submit action may reach pause publish\n";
+
 # Each fact holds because every source fragment that establishes it occurs exactly once.
 my @established = (
     [
