@@ -127,10 +127,15 @@ subtest 'each cause ends a test that would not end' => sub {
     is $run->{work}, { spawns => 3 }, 'each task uses its platform process supervisor';
 };
 
-subtest 'a test that ignores the request to end is killed' => sub {
-    my $deaf = script( 'deaf.t',
+# A test that ignores the request to end writes its ready file once it does.
+sub deaf ($name) {
+    return script( $name,
         qq{\$SIG{TERM} = 'IGNORE';\nopen my \$ready, '>', "\$0.ready" or die \$!;\nprint {\$ready} '1';\nclose \$ready or die \$!;\n$GATE}
     );
+}
+
+subtest 'a test that ignores the request to end is killed' => sub {
+    my $deaf  = deaf('deaf.t');
     my $clock = ManualClock->new(
         steps => [
             ManualClock::after_ready( "$deaf.ready", sub ( $clock, @ ) { $clock->move(3) } ),
@@ -167,6 +172,21 @@ subtest 'a signal ends the pool and the tests that still run' => sub {
     my $clock    = ManualClock->new( steps => [ sub (@) { deliver_signal('TERM'); return 1 } ] );
     my $error    = dies { pooled( $clock, 1, [ task($sleeping) ] ) };
     is $error && $error->can('signal') ? $error->signal : $error, 'TERM', 'under the name of the signal';
+};
+
+subtest 'a signal kills a test that ignores the request to end and reaps its supervisor' => sub {
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'a POSIX supervisor needs its exit reaped' ) or return;
+    my $deaf  = deaf('interrupted-deaf.t');
+    my $clock = ManualClock->new(
+        steps => [
+            ManualClock::after_ready( "$deaf.ready", sub (@) { deliver_signal('TERM'); return 1 } ),
+            sub ( $clock, @ ) { $clock->move(0.5) }
+        ]
+    );
+    my $error = dies { pooled( $clock, 1, [ task($deaf) ] ) };
+    is $error && $error->can('signal') ? $error->signal : $error, 'TERM', 'the signal ends the pool';
+    is $clock->untaken,                                           0,      'the grace for the request to end passed';
+    is waitpid( -1, POSIX::WNOHANG() ), -1, 'the pool reaped the supervisor of the killed test';
 };
 
 done_testing;

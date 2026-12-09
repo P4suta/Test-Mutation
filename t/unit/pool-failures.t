@@ -38,6 +38,10 @@ my $dir = File::Temp::tempdir( CLEANUP => 1 );
 # A broken pool may leave a test script behind, so each script ends on its own after a while.
 my $OWN_END = "alarm 90;\n";
 
+# A pool reports a startup failure before the test starts.
+# A pool that missed one would wait for a test that never starts, so a short time limit ends the wait.
+my $STARTUP_LIMIT = 0.2;
+
 sub script ( $name, $code ) {
     my $path = "$dir/$name";
     open my $handle, '>', $path or die "open $path: $!";
@@ -57,7 +61,7 @@ subtest 'a process that cannot start stops the pool' => sub {
     my $path = script( 'unreached.t', 'exit 3;' );
     for my $place (qw(start _supervise)) {
         local $fork_fails = "Test::Mutation::Pool::Posix::$place";
-        like pool_error( command => [ $^X, $path ] ), qr/\Acannot start a process: \S/,
+        like pool_error( command => [ $^X, $path ], timeout => $STARTUP_LIMIT ), qr/\Acannot start a process: \S/,
           "a failed fork in $place names the reason";
     }
 };
@@ -83,7 +87,7 @@ subtest 'a supervisor stream close failure cannot release the command' => sub {
     my $path   = script( 'unreleased.t', "open my \$ran, '>', '$marker' or die \"mark command: \$!\"; close \$ran;\n" );
     my $error  = do {
         local $close_fails_in = qr/::Pool::Posix::_partition_supervisor\z/;
-        pool_error( command => [ $^X, $path ] );
+        pool_error( command => [ $^X, $path ], timeout => $STARTUP_LIMIT );
     };
 
     is $error, object { call id => 'process-unstartable' }, 'the failed supervisor partition reaches the driver';
