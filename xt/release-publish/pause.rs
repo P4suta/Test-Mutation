@@ -6,20 +6,61 @@ use std::process::{Command, ExitCode, Output, Stdio};
 
 type Result<T> = std::result::Result<T, String>;
 
+enum Failure {
+    Invalid(String),
+    Rejected(String),
+    Ambiguous(String),
+    NotSubmitted(String),
+}
+
+impl Failure {
+    fn code(&self) -> u8 {
+        match self {
+            Self::Invalid(_) => 1,
+            Self::Rejected(_) => 4,
+            Self::Ambiguous(_) => 5,
+            Self::NotSubmitted(_) => 6,
+        }
+    }
+
+    fn message(&self) -> &str {
+        match self {
+            Self::Invalid(message)
+            | Self::Rejected(message)
+            | Self::Ambiguous(message)
+            | Self::NotSubmitted(message) => message,
+        }
+    }
+}
+
 fn tool(executable: &str) -> Command {
     let mut command = Command::new(executable);
     command.env_clear().env("PATH", "/usr/bin:/bin");
     command
 }
 
-fn execute(command: &mut Command, input: &[u8]) -> Result<Output> {
+// A program that never started cannot have sent a request.
+enum Execution {
+    Unstarted(String),
+    Failed(String),
+}
+
+impl From<Execution> for String {
+    fn from(error: Execution) -> Self {
+        match error {
+            Execution::Unstarted(message) | Execution::Failed(message) => message,
+        }
+    }
+}
+
+fn execute(command: &mut Command, input: &[u8]) -> std::result::Result<Output, Execution> {
     let executable = command.get_program().to_string_lossy().into_owned();
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("Cannot start {executable}: {e}"))?;
+        .map_err(|e| Execution::Unstarted(format!("Cannot start {executable}: {e}")))?;
     let mut stdin = child.stdin.take().unwrap();
     let (output, write) = std::thread::scope(|scope| {
         let writer = scope.spawn(move || stdin.write_all(input));
@@ -28,11 +69,12 @@ fn execute(command: &mut Command, input: &[u8]) -> Result<Output> {
             .join()
             .map_err(|_| format!("Cannot write to {executable}: writer panicked"))?;
         Ok::<_, String>((output, write))
-    })?;
+    })
+    .map_err(Execution::Failed)?;
     if !output.status.success() {
-        return Err(format!("{executable} failed ({})", output.status));
+        return Err(Execution::Failed(format!("{executable} failed ({})", output.status)));
     }
-    write.map_err(|e| format!("Cannot write to {executable}: {e}"))?;
+    write.map_err(|e| Execution::Failed(format!("Cannot write to {executable}: {e}")))?;
     Ok(output)
 }
 
@@ -130,22 +172,22 @@ fn curl(protocol: &str, url: &str) -> Command {
     curl
 }
 
-fn exchange(curl: &mut Command, input: &[u8]) -> Result<Response> {
+fn exchange(curl: &mut Command, input: &[u8]) -> std::result::Result<Response, Execution> {
     let mut body = execute(curl, input)?.stdout;
     let end = body
         .iter()
         .rposition(|byte| *byte == b'\n')
-        .ok_or("Missing HTTP status")?;
+        .ok_or_else(|| Execution::Failed("Missing HTTP status".into()))?;
     let status = std::str::from_utf8(&body[end + 1..])
         .ok()
         .and_then(|s| s.parse().ok())
-        .ok_or("Invalid HTTP status")?;
+        .ok_or_else(|| Execution::Failed("Invalid HTTP status".into()))?;
     body.truncate(end);
     Ok(Response { status, body })
 }
 
 fn request(protocol: &str, url: &str) -> Result<Response> {
-    exchange(&mut curl(protocol, url), &[])
+    Ok(exchange(&mut curl(protocol, url), &[])?)
 }
 
 enum Outcome {
@@ -284,9 +326,14 @@ fn permissions(metacpan: &str, protocol: &str) -> Result<String> {
     }
 }
 
-fn submit(pause: &str, metacpan: &str, protocol: &str, archive: &Archive) -> Result<Outcome> {
-    let token = token()?;
-    permissions(metacpan, protocol)?;
+fn submit(
+    pause: &str,
+    metacpan: &str,
+    protocol: &str,
+    archive: &Archive,
+) -> std::result::Result<Outcome, Failure> {
+    let token = token().map_err(Failure::NotSubmitted)?;
+    permissions(metacpan, protocol).map_err(Failure::NotSubmitted)?;
     let mut upload = curl(protocol, pause);
     upload.env("PAUSE_TOKEN", token).args([
         "--variable",
@@ -299,40 +346,50 @@ fn submit(pause: &str, metacpan: &str, protocol: &str, archive: &Archive) -> Res
             archive.filename
         ),
     ]);
-    let reply = exchange(&mut upload, &archive.bytes);
+    submission_reply(exchange(&mut upload, &archive.bytes), &archive.filename)
+}
+
+fn submission_reply(
+    reply: std::result::Result<Response, Execution>,
+    filename: &str,
+) -> std::result::Result<Outcome, Failure> {
     match reply {
         Ok(response) if response.status == 200 && response.has_json(r#". == {"result":"Upload succeeded"}"#) => {
-            Ok(Outcome::Complete(format!("PAUSE accepted {}. Verify the public archive with reconcile.", archive.filename)))
+            Ok(Outcome::Complete(format!("PAUSE accepted {filename}. Verify the public archive with reconcile.")))
         }
         Ok(response) if (response.status == 400 && response.has_json(r#".error == ["Invalid token"] or .error == ["Invalid scope"] or .error == ["Out of allowed IP ranges"] or .error == "Empty file""#))
             || (response.status == 406 && response.has_json(r#".error == "Not accepted""#)) => {
-            Err(format!("PAUSE rejected {} (HTTP {})", archive.filename, response.status))
+            Err(Failure::Rejected(format!("PAUSE rejected {filename} (HTTP {})", response.status)))
         }
-        Ok(response) => Err(format!("PAUSE submission is unconfirmed (HTTP {}). Run reconcile for the same archive.", response.status)),
-        Err(error) => Err(format!("PAUSE submission is unconfirmed ({error}). Run reconcile for the same archive.")),
+        Ok(response) => Err(Failure::Ambiguous(format!("PAUSE submission is unconfirmed (HTTP {}). Run reconcile for the same archive.", response.status))),
+        Err(Execution::Unstarted(error)) => Err(Failure::NotSubmitted(format!("PAUSE received no request ({error})."))),
+        Err(Execution::Failed(error)) => Err(Failure::Ambiguous(format!("PAUSE submission is unconfirmed ({error}). Run reconcile for the same archive."))),
     }
 }
 
 pub(crate) fn run(pause: &str, cpan: &str, metacpan: &str, protocol: &str) -> ExitCode {
     let args: Vec<_> = env::args().skip(1).collect();
-    let outcome = match args.as_slice() {
+    let outcome: std::result::Result<Outcome, Failure> = match args.as_slice() {
         [command] if command == "preflight" => token().and_then(|_| permissions(metacpan, protocol)).map(|permission| {
             Outcome::Complete(format!("{permission}. Token format verified locally; PAUSE authentication remains unverified."))
-        }),
+        }).map_err(Failure::Invalid),
         [command, path, digest] if command == "reconcile" || command == "publish" => {
-            Archive::read(path, digest).and_then(|archive| {
-                match (
-                    command.as_str(),
-                    reconcile(cpan, protocol, &archive)?,
-                ) {
-                    ("publish", Outcome::MissingArchive) => {
+            match Archive::read(path, digest) {
+                Err(error) if command == "publish" => Err(Failure::NotSubmitted(error)),
+                Err(error) => Err(Failure::Invalid(error)),
+                Ok(archive) => match (command.as_str(), reconcile(cpan, protocol, &archive)) {
+                    ("reconcile", Ok(outcome)) => Ok(outcome),
+                    ("reconcile", Err(error)) => Err(Failure::Invalid(error)),
+                    ("publish", Ok(Outcome::MissingArchive)) => {
                         submit(pause, metacpan, protocol, &archive)
                     }
-                    (_, outcome) => Ok(outcome),
+                    ("publish", Ok(outcome)) => Ok(outcome),
+                    ("publish", Err(error)) => Err(Failure::NotSubmitted(error)),
+                    _ => unreachable!(),
                 }
-            })
+            }
         }
-        _ => Err("Usage: pause preflight | pause reconcile ARCHIVE SHA256 | pause publish ARCHIVE SHA256".into()),
+        _ => Err(Failure::Invalid("Usage: pause preflight | pause reconcile ARCHIVE SHA256 | pause publish ARCHIVE SHA256".into())),
     };
     match outcome {
         Ok(Outcome::Complete(message)) => {
@@ -348,9 +405,28 @@ pub(crate) fn run(pause: &str, cpan: &str, metacpan: &str, protocol: &str) -> Ex
             ExitCode::from(3)
         }
         Err(error) => {
-            eprintln!("{error}");
-            ExitCode::FAILURE
+            eprintln!("{}", error.message());
+            ExitCode::from(error.code())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_program_that_cannot_start_is_unstarted() {
+        let result = execute(&mut tool("/nonexistent/curl"), b"");
+        assert!(matches!(result, Err(Execution::Unstarted(_))));
+    }
+
+    #[test]
+    fn only_an_unstarted_upload_proves_no_submission() {
+        let unstarted = submission_reply(Err(Execution::Unstarted("Cannot start curl".into())), "a.tar.gz");
+        assert!(matches!(unstarted, Err(Failure::NotSubmitted(_))));
+        let failed = submission_reply(Err(Execution::Failed("curl failed".into())), "a.tar.gz");
+        assert!(matches!(failed, Err(Failure::Ambiguous(_))));
     }
 }
 

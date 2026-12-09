@@ -39,7 +39,10 @@ subtest 'the publishing credential is limited to the read-only adapter' => sub {
 subtest 'the installation check rejects another repository or a broader token' => sub {
     my @steps = $jobs->{'release-please'}{steps}->@*;
     my ($app) = grep { ( $_->{uses} || q{} ) =~ m{\Aactions/create-github-app-token\@} } @steps;
-    is $app->{with}{'permission-contents'}, 'read',                                         'read access is sufficient';
+    is $app->{with}{'repositories'}, q{${{ github.event.repository.name }}}, 'the token is limited to this repository';
+    is $app->{with}{'permission-contents'},      'write', 'the check requests the release content scope';
+    is $app->{with}{'permission-pull-requests'}, 'write', 'the check requests the proposal scope';
+    is $app->{with}{'permission-issues'},        'write', 'the check requests the release label scope';
     is $app->{with}{'client-id'},   q{${{ steps.doppler.outputs.GITHUB_APP_CLIENT_ID }}},   'the proposal app identity';
     is $app->{with}{'private-key'}, q{${{ steps.doppler.outputs.GITHUB_APP_PRIVATE_KEY }}}, 'the proposal app key';
 

@@ -48,9 +48,9 @@ sub setup () {
     );
 }
 
-sub invoke ($action) {
-    ++$commands{$action};
-    open my $output, q{-|}, $tool, $action or die "run $action: $!";
+sub invoke (@arguments) {
+    ++$commands{ $arguments[0] };
+    open my $output, q{-|}, $tool, @arguments or die "run @arguments: $!";
     local $/ = undef;
     my $text = readline $output;
     my $ok   = close $output;
@@ -90,14 +90,66 @@ subtest 'publication rejects versions that Perl cannot distinguish' => sub {
     ok !-e $ENV{FAKE_REMOTE} . '/api-used', 'the controller rejects the version before calling GitHub';
 };
 
-subtest 'only the first reservation may submit the archive' => sub {
+subtest 'a claim and a submission attempt are separate transitions' => sub {
     local %ENV = setup();
     like invoke('stage'), qr/^action=prepare$/m, 'the verified archive is ready for a reservation';
     is read_file( $ENV{FAKE_REMOTE} . "/$name" ), $bytes, 'the draft receives the tested file';
     like invoke('claim'), qr/^action=submit$/m,    'creating the checksum reserves one upload';
-    like invoke('claim'), qr/^action=reconcile$/m, 'a second claim checks the registry';
-    like invoke('stage'), qr/^action=reconcile$/m, 'a restarted run also checks the registry';
+    like invoke('stage'), qr/^action=submit$/m,    'a cancelled job can resume before any submission attempt';
+    like invoke('begin'), qr/^action=submit$/m,    'the first attempt records its intent before posting';
+    like invoke('begin'), qr/^action=reconcile$/m, 'a second attempt only checks the registry';
+    like invoke('stage'), qr/^action=reconcile$/m, 'a restarted attempted submission checks the registry';
     is read_file( $ENV{FAKE_REMOTE} . "/$name.sha256" ), "$digest  $name\n", 'the receipt names the archive digest';
+    is read_file( $ENV{FAKE_REMOTE} . "/$name.submission" ), "$digest  $name\n",
+      'the submission marker names the attempted bytes';
+};
+
+subtest 'a definite rejection permits one later attempt of the original bytes' => sub {
+    local %ENV = setup();
+    invoke('stage');
+    invoke('claim');
+    invoke('begin');
+    like invoke('stage'), qr/^action=reconcile$/m, 'an unresolved attempt cannot post again';
+    is invoke('retry-rejected'), undef, 'an attempted submission needs a durable provider outcome';
+    ok defined invoke( 'retry-rejected', 'rejected' ), 'a definite provider rejection releases the attempt';
+    like invoke('stage'), qr/^action=submit$/m, 'the durable claim can use corrected credentials';
+    like invoke('begin'), qr/^action=submit$/m, 'the corrected attempt records a fresh marker';
+};
+
+subtest 'a retry outcome survives an asset deletion failure' => sub {
+    local %ENV = setup();
+    my $remote = $ENV{FAKE_REMOTE};
+    invoke('stage');
+    invoke('claim');
+    invoke('begin');
+    write_file( "$remote/$name.submission.delete-fail-before", 1 );
+    is invoke( 'retry-rejected', 'rejected' ),      undef, 'the first cleanup reports the provider failure';
+    is read_file("$remote/$name.submission.label"), "$source:rejected", 'the rejection remains durable';
+    like invoke('stage'), qr/^action=recover$/m, 'a restarted job resumes the safe cleanup';
+    ok defined invoke('retry-rejected'), 'cleanup resumes without repeating the provider request';
+    like invoke('stage'), qr/^action=submit$/m, 'the rejected attempt can be replaced';
+};
+
+subtest 'a lost asset deletion response reconciles as cleaned' => sub {
+    local %ENV = setup();
+    my $remote = $ENV{FAKE_REMOTE};
+    invoke('stage');
+    invoke('claim');
+    invoke('begin');
+    write_file( "$remote/$name.submission.delete-fail-after", 1 );
+    ok defined invoke( 'retry-rejected', 'not-submitted' ), 'cleanup verifies the missing attempt after response loss';
+    like invoke('stage'), qr/^action=submit$/m, 'the proven unsent request can be attempted';
+};
+
+subtest 'a lost outcome update response is reconciled before cleanup' => sub {
+    local %ENV = setup();
+    my $remote = $ENV{FAKE_REMOTE};
+    invoke('stage');
+    invoke('claim');
+    invoke('begin');
+    write_file( "$remote/$name.submission.patch-fail-after", 1 );
+    ok defined invoke( 'retry-rejected', 'rejected' ), 'the durable label resolves the failed update response';
+    like invoke('stage'), qr/^action=submit$/m, 'the reconciled rejection permits one corrected attempt';
 };
 
 subtest 'staging recovers an interrupted archive upload' => sub {
@@ -119,9 +171,23 @@ subtest 'staging recovers an interrupted reservation before one submission' => s
     is invoke('claim'), undef, 'the checksum upload failed';
     like invoke('stage'), qr/^action=prepare$/m,   'a retry can reserve the candidate';
     like invoke('claim'), qr/^action=submit$/m,    'the completed reservation permits one submission';
-    like invoke('claim'), qr/^action=reconcile$/m, 'the next claim only checks the registry';
+    like invoke('claim'), qr/^action=submit$/m,    'the durable claim remains recoverable before an attempt';
+    like invoke('begin'), qr/^action=submit$/m,    'the first attempt consumes the recoverable claim';
+    like invoke('begin'), qr/^action=reconcile$/m, 'the next attempt only checks the registry';
     ok !-e "$remote/$name.deleted", 'the original archive was preserved';
     is read_file("$remote/$name.sha256.deleted"), 11, 'only the incomplete receipt was removed';
+};
+
+subtest 'staging recovers an interrupted submission marker without posting' => sub {
+    local %ENV = setup();
+    my $remote = $ENV{FAKE_REMOTE};
+    invoke('stage');
+    invoke('claim');
+    write_file( "$remote/$name.submission.interrupt", 1 );
+    is invoke('begin'), undef, 'the submission marker upload was interrupted before POST';
+    like invoke('stage'), qr/^action=submit$/m, 'the durable claim remains eligible for its first POST';
+    like invoke('begin'), qr/^action=submit$/m, 'the retry records the submission attempt';
+    is read_file("$remote/$name.submission.deleted"), 12, 'only the incomplete attempt marker was removed';
 };
 
 subtest 'a completed upload wins over an earlier incomplete observation' => sub {
@@ -133,7 +199,7 @@ subtest 'a completed upload wins over an earlier incomplete observation' => sub 
         write_file( "$remote/$file.interrupt", 1 );
         is invoke( $receipt ? 'claim' : 'stage' ), undef, 'the previous request was interrupted';
         write_file( "$remote/$file.complete", $receipt ? "$digest  $name\n" : $bytes );
-        my $expected = $receipt ? 'reconcile' : 'prepare';
+        my $expected = $receipt ? 'submit' : 'prepare';
         like invoke('stage'), qr/^action=\Q$expected\E$/m, 'the completed asset determines the next action';
         ok !-e "$remote/$file.deleted", 'the completed upload keeps its asset ID and bytes';
     }
@@ -157,8 +223,20 @@ subtest 'the asset endpoint can confirm a receipt before the collection catches 
     write_file( "$remote/$name.sha256.interrupt", 1 );
     is invoke('claim'), undef, 'the receipt request was interrupted';
     write_file( "$remote/$name.sha256.complete-at-asset", "$digest  $name\n" );
-    like invoke('stage'), qr/^action=reconcile$/m, 'the accepted receipt bars a second submission';
+    like invoke('stage'), qr/^action=submit$/m, 'the accepted receipt can resume before an attempt';
     ok !-e "$remote/$name.sha256.deleted", 'the completed receipt remains attached';
+};
+
+subtest 'a completed attempt marker cannot authorize a second POST' => sub {
+    local %ENV = setup();
+    my $remote = $ENV{FAKE_REMOTE};
+    invoke('stage');
+    invoke('claim');
+    write_file( "$remote/$name.submission.interrupt", 1 );
+    is invoke('begin'), undef, 'the attempt-marker request lost its acknowledgement';
+    write_file( "$remote/$name.submission.complete-at-asset", "$digest  $name\n" );
+    like invoke('stage'), qr/^action=reconcile$/m, 'the accepted marker permits read-only reconciliation';
+    ok !-e "$remote/$name.submission.deleted", 'the completed attempt marker remains attached';
 };
 
 sub starter ( $file, $label = q{} ) {
@@ -206,6 +284,7 @@ subtest 'a completed receipt protects its archive during recovery' => sub {
     my $remote = $ENV{FAKE_REMOTE};
     invoke('stage');
     invoke('claim');
+    invoke('begin');
     starter( "$remote/$name", $source );
     is invoke('stage'), undef, 'a reservation and an incomplete original have inconsistent states';
     ok !-e "$remote/delete-used", 'both remote assets were retained';
@@ -216,6 +295,7 @@ subtest 'recovery keeps the original verified bytes' => sub {
     local %ENV = setup();
     invoke('stage');
     invoke('claim');
+    invoke('begin');
     write_file( $ENV{CPAN_CANDIDATE_DIR} . "/$name", 'different bytes from the same source' );
     local $ENV{CPAN_ARCHIVE_SHA256} = sha256_hex('different bytes from the same source');
     my $recovered = invoke('stage');
@@ -243,6 +323,40 @@ subtest 'foreign assets and conflicting receipts stop recovery' => sub {
     invoke('claim');
     write_file( $ENV{FAKE_REMOTE} . "/$name.sha256", 'another checksum' );
     is invoke('claim'), undef, 'a conflicting receipt cannot authorize a submission';
+};
+
+subtest 'invalid asset combinations cannot become publication states' => sub {
+    local %ENV = setup();
+    my $remote = $ENV{FAKE_REMOTE};
+    invoke('stage');
+    write_file( "$remote/$name.submission",        "$digest  $name\n" );
+    write_file( "$remote/$name.submission.label",  $source );
+    write_file( "$remote/$name.submission.author", 'github-actions[bot]' );
+    is invoke('stage'), undef, 'an attempt without a checksum claim is invalid';
+
+    local %ENV = setup();
+    $remote = $ENV{FAKE_REMOTE};
+    invoke('stage');
+    write_file( "$remote/draft", 'false' );
+    is invoke('stage'), undef, 'a public release without a checksum claim is invalid';
+};
+
+subtest 'an existing public release is fully reverified without mutation' => sub {
+    local %ENV = setup();
+    invoke('stage');
+    invoke('claim');
+    invoke('begin');
+    my $remote = $ENV{FAKE_REMOTE};
+    write_file( "$remote/draft", 'false' );
+    like invoke('stage'), qr/^action=reconcile$/m, 'the public release enters read-only reconciliation';
+    my $pause = $ENV{TEST_AREA} . "/pause";
+    write_file( $pause, qq{#!/bin/sh\nprintf '%s\\n' "\$*" >> "$remote/reconciliations"\n} );
+    chmod oct '755', $pause or die "mark pause executable: $!";
+    ok defined invoke('finish'), 'the matching public release verifies successfully';
+    like read_file("$remote/reconciliations"), qr/^reconcile .*\Q$name\E \Q$digest\E$/m,
+      'the public release verifies the original archive and digest';
+    ok !-e "$remote/edits",       'verification does not edit a public release';
+    ok !-e "$remote/delete-used", 'verification does not delete a public asset';
 };
 
 subtest 'final publication needs a matching registry archive' => sub {

@@ -69,7 +69,7 @@ if ( $command eq 'api' ) {
     }
     if ( $path =~ m{/releases/17/assets\z} ) {
         my $id = 10;
-        for my $file ( $name, "$name.sha256" ) {
+        for my $file ( $name, "$name.sha256", "$name.submission" ) {
             if ( -f "$root/$file" ) {
                 say asset_row( $file, $id );
                 complete( $file, 'complete' );
@@ -79,15 +79,26 @@ if ( $command eq 'api' ) {
         write_file( 'draft', 'false' ) if unlink "$root/publish-after-list";
         exit 0;
     }
-    if ( $path =~ m{/releases/assets/(10|11)\z} ) {
+    if ( $path =~ m{/releases/assets/(10|11|12)\z} ) {
         my $id   = $1;
-        my $file = $id == 10 ? $name : "$name.sha256";
+        my $file = $id == 10 ? $name : $id == 11 ? "$name.sha256" : "$name.submission";
         exit 1 if !-f "$root/$file";
         complete( $file, 'complete-at-asset' );
-        if ( grep { $_ eq 'DELETE' } @ARGV ) {
+        if ( grep { $_ eq 'PATCH' } @ARGV ) {
+            exit 1 if unlink "$root/$file.patch-fail-before";
+            my ($label) = grep { /\Alabel=/ } @ARGV;
+            defined $label or exit 2;
+            $label =~ s/\Alabel=//;
+            write_file( "$file.label", $label );
+            exit 1                      if unlink "$root/$file.patch-fail-after";
+            say asset_row( $file, $id ) if grep { $_ eq '--jq' } @ARGV;
+        }
+        elsif ( grep { $_ eq 'DELETE' } @ARGV ) {
+            exit 1 if unlink "$root/$file.delete-fail-before";
             write_file( "$file.deleted", $id );
             unlink "$root/$file" or die "delete asset: $!";
             unlink map { "$root/$file.$_" } qw(id name label digest author state);
+            exit 1 if unlink "$root/$file.delete-fail-after";
         }
         elsif ( grep { $_ eq '--jq' } @ARGV ) {
             say asset_row( $file, $id );

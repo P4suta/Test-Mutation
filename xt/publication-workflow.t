@@ -31,6 +31,41 @@ sub select_candidate (%extra) {
     return system( 'bash', '-eu', '-o', 'pipefail', '-c', $steps{candidate}{run} ) == 0;
 }
 
+sub read_text ($path) {
+    return q{} unless -f $path;
+    open my $handle, '<', $path or die "Cannot read $path: $!";
+    local $/ = undef;
+    return <$handle> // q{};
+}
+
+sub submit_with_status ($pause_status) {
+    my $case    = File::Temp::tempdir( CLEANUP => 1 );
+    my %command = (
+        pause => qq{#!/bin/sh\nexit "\$PAUSE_STATUS"\n},
+        draft => qq{#!/bin/sh\nprintf '%s\\n' "\$*" >> "\$DRAFT_CALLS"\n},
+    );
+    for my $name ( sort keys %command ) {
+        open my $handle, '>', "$case/$name" or die "Cannot write $case/$name: $!";
+        print {$handle} $command{$name};
+        close $handle or die "Cannot close $case/$name: $!";
+        chmod 0755, "$case/$name" or die "Cannot make $case/$name executable: $!";
+    }
+    my $output = "$case/output";
+    my $calls  = "$case/calls";
+    local %ENV = (
+        %ENV,
+        PATH              => "$case:$ENV{PATH}",
+        PAUSE_STATUS      => $pause_status,
+        DRAFT_CALLS       => $calls,
+        GITHUB_OUTPUT     => $output,
+        CPAN_STAGING_DIR  => $case,
+        CPAN_ARCHIVE_NAME => 'Test-Mutation-0.001.tar.gz',
+        ORIGINAL_SHA256   => 'a1' x 32,
+    );
+    my $raw = system( 'bash', '-eu', '-o', 'pipefail', '-c', $steps{submit}{run} );
+    return ( $raw >> 8, read_text($output), read_text($calls) );
+}
+
 subtest 'the release call verifies the selected source without a publication credential' => sub {
     is [ sort keys $workflow->{on}->%* ], ['workflow_call'], 'publication requires a release caller';
     is [ sort keys $workflow->{on}{workflow_call}{inputs}->%* ], [qw(release_id source_sha tag version)],
@@ -74,25 +109,53 @@ subtest 'publication rejects a mismatched source or distribution artifact' => su
 
 subtest 'only a newly reserved submission can send the Perl archive' => sub {
     is [ map { $_->{id} } grep { exists $_->{id} } @steps ],
-      [qw(candidate stage credential preflight claim submit reconcile finish)],
-      'verify, stage and preflight the archive before reserving the upload';
-    is $steps{credential}{if}, q{steps.stage.outputs.action == 'prepare'},
-      'an existing reservation skips the upload credential';
+      [qw(candidate stage recover credential preflight claim begin submit reconcile finish)],
+      'verify, reserve and durably mark the archive before submission';
+    is $steps{recover}{if}, q{steps.stage.outputs.action == 'recover'},
+      'a durable provider outcome resumes cleanup before another attempt';
+    like $steps{recover}{run}, qr/draft retry-rejected/, 'recovery removes an outcome marker idempotently';
+    is $steps{credential}{if}, q{steps.stage.outputs.action != 'reconcile'},
+      'a claim without a submission attempt may recover its credential';
     is $steps{preflight}{if}, $steps{credential}{if}, 'a first submission checks the credential';
-    is $steps{claim}{if},     $steps{credential}{if}, 'a first submission reserves the archive after preflight';
-    is $steps{submit}{if}, q{steps.claim.outputs.action == 'submit'},
-      'only the job that created the reservation may submit';
+    is $steps{claim}{if}, q{steps.stage.outputs.action == 'prepare'},
+      'an unclaimed archive is reserved after preflight';
+    is $steps{begin}{if}, $steps{credential}{if}, 'a recoverable claim receives a durable submission marker';
+    like $steps{begin}{run}, qr/draft begin/, 'the controller records an attempted submission';
+    is $steps{submit}{if}, q{steps.begin.outputs.action == 'submit'}, 'only a newly recorded attempt may submit';
+    like $steps{submit}{run}, qr/draft retry-rejected/,
+      'a definite pre-submission failure or rejection releases the attempt';
+    like $steps{submit}{run}, qr/GITHUB_OUTPUT/,
+      'an accepted, pending or ambiguous submission continues to reconciliation';
     is [ map { $_->{id} } grep { exists $_->{env}{PAUSE_TOKEN} } @steps ], [qw(preflight submit)],
       'only preflight and submission receive the upload token';
     is $steps{credential}{with}{ 'inject-env-vars' }, 'false',
       'the secret provider does not export tokens into later steps';
     like $steps{reconcile}{run},  qr/pause reconcile/, 'recovery checks the public bytes';
     like $steps{reconcile}{name}, qr/CPAN Index/,      'recovery waits for the main package index';
+    like $steps{reconcile}{if}, qr/steps[.]stage[.]outputs[.]action == 'reconcile'/,
+      'an existing attempt retries by reading the registry';
+    like $steps{reconcile}{if}, qr/steps[.]submit[.]outputs[.]outcome/,
+      'an uncertain submission outcome cannot issue another POST';
     like $steps{reconcile}{run}, qr/attempt<=90.*?sleep 60/s,
       'the read-only reconciliation allows the index ninety minutes to converge';
     like $steps{finish}{run}, qr/draft finish/,
       'the release controller rechecks the registry before making the release public';
 };
 
-Gate::checked( 'publication steps', scalar keys %steps, at_least => 8 );
+subtest 'submission outcomes follow recoverable transitions' => sub {
+    for my $case ( [ 0 => 'accepted' ], [ 3 => 'pending' ], [ 5 => 'ambiguous' ] ) {
+        my ( $status, $output, $calls ) = submit_with_status( $case->[0] );
+        is $status, 0,                      "submission status $case->[0] continues to reconciliation";
+        is $output, "outcome=$case->[1]\n", "submission status $case->[0] records $case->[1]";
+        is $calls,  q{},                    "submission status $case->[0] keeps the attempt marker";
+    }
+    for my $case ( [ 1 => 'not-submitted' ], [ 4 => 'rejected' ], [ 6 => 'not-submitted' ] ) {
+        my ( $status, $output, $calls ) = submit_with_status( $case->[0] );
+        is $status, $case->[0],                    "submission status $case->[0] fails the publication";
+        is $output, q{},                           "submission status $case->[0] cannot enter reconciliation";
+        is $calls,  "retry-rejected $case->[1]\n", "submission status $case->[0] records $case->[1] before cleanup";
+    }
+};
+
+Gate::checked( 'publication steps', scalar keys %steps, at_least => 10 );
 done_testing;

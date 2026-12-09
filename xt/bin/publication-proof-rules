@@ -1,0 +1,201 @@
+#!/usr/bin/env perl
+use v5.36;
+use File::Path qw(make_path);
+use File::Spec ();
+
+my ( $output, $root ) = @ARGV;
+if ( !defined $output || @ARGV > 2 ) {
+    die "usage: $0 OUTPUT [SOURCE_ROOT]\n";
+}
+$root //= q{.};
+
+sub read_file ($path) {
+    open my $handle, '<:raw', $path or die "read $path: $!";
+    local $/ = undef;
+    return readline $handle;
+}
+
+sub source ($path) {
+    return read_file( File::Spec->catfile( $root, split m{/}, $path ) );
+}
+
+sub require_fragment ( $source, $fragment, $name ) {
+    my @found = $source =~ /(\Q$fragment\E)/g;
+    @found == 1 or die "$name must occur exactly once in production source\n";
+    return;
+}
+
+sub exit_code ( $source, $failure ) {
+    my @codes = $source =~ /^\s*Self::\Q$failure\E\(_\) => (\d+),$/mg;
+    @codes == 1 or die "the $failure exit code must occur exactly once in production source\n";
+    return 0 + $codes[0];
+}
+
+sub cleanup_codes ($workflow) {
+    my @cases = $workflow =~ /^\s*([0-9|]+)\) outcome=(?:not-submitted|rejected) ;;$/mg;
+    @cases or die "the workflow must remove an attempt for some exit code\n";
+    my %codes = map { $_ => 1 } map { split /[|]/ } @cases;
+    return [ sort { $a <=> $b } keys %codes ];
+}
+
+my $draft                = source('xt/release-publish/draft.rs');
+my $pause                = source('xt/release-publish/pause.rs');
+my $workflow             = source('.github/workflows/publish-cpan.yml');
+my %code                 = map { $_ => exit_code( $pause, $_ ) } qw(Rejected Ambiguous NotSubmitted);
+my $stage_reconciliation = join "\n",
+  'PublicationState::Attempted',
+  '                | PublicationState::PublishedClaimed',
+  '                | PublicationState::PublishedAttempted => "reconcile",';
+my $claim_reconciliation = join "\n",
+  'PublicationState::Attempted',
+  '            | PublicationState::PublishedClaimed',
+  '            | PublicationState::PublishedAttempted => println!("action=reconcile"),',
+  '            PublicationState::Empty => {';
+my $begin_attempt = join "\n",
+  'PublicationState::Claimed => {',
+  '                self.upload(&self.staging_dir.join(self.submission()))?;';
+my $begin_submission = join "\n",
+  'self.check_submission(&release, &digest)?;',
+  '                println!("action=submit");';
+my $begin_reconciliation = join "\n",
+  'PublicationState::Attempted',
+  '            | PublicationState::PublishedClaimed',
+  '            | PublicationState::PublishedAttempted => println!("action=reconcile"),',
+  '            PublicationState::Empty',
+  '            | PublicationState::Staged';
+my $retry_outcome = join "\n",
+  'PublicationState::Attempted => outcome',
+  '                .filter(|value| *value != SubmissionOutcome::Attempted)',
+  '                .ok_or("an attempted submission needs a provider outcome")?,';
+my @reconciliation = (
+    [ $draft, $stage_reconciliation, 'stage attempted and public reconciliation action' ],
+    [ $draft, $claim_reconciliation, 'claim attempted and public reconciliation action' ],
+    [ $draft, $begin_reconciliation, 'begin attempted and public reconciliation action' ],
+);
+
+for my $contract (
+    [
+        $draft,
+        "enum PublicationState {\n    Empty,\n    Staged,\n    Claimed,\n    Attempted,\n    Rejected,\n    NotSubmitted,\n    PublishedClaimed,\n    PublishedAttempted,\n}",
+        'typed publication states'
+    ],
+    [
+        $pause,
+        'Err(error) if command == "publish" => Err(Failure::NotSubmitted(error))',
+        'invalid candidate no-request outcome'
+    ],
+    [ $workflow, "$code{Rejected}) outcome=rejected ;;",   'workflow rejection cleanup code' ],
+    [ $workflow, "$code{Ambiguous}) outcome=ambiguous ;;", 'workflow ambiguous code' ],
+    [ $workflow, 'steps.submit.outputs.outcome',           'ambiguous reconciliation transition' ],
+  )
+{
+    require_fragment(@$contract);
+}
+
+# The model's one request is the only PAUSE submission, and only a recorded begin reaches it.
+my @calls       = $workflow =~ /\bpause publish\b/g;
+my @submissions = grep { /\bpause publish\b/ } split /^(?= {6}- )/m, $workflow;
+die "the workflow must call pause publish exactly once\n" if @calls != 1 || @submissions != 1;
+$submissions[0] =~ /^ {8}if: steps[.]begin[.]outputs[.]action == 'submit'$/m
+  or die "only the begin step's submit action may reach pause publish\n";
+
+# Each fact holds because every source fragment that establishes it occurs exactly once.
+my @established = (
+    [
+        durableAttemptBeforePost => [ $draft, $begin_attempt, 'begin durable attempt' ],
+        [ $draft,    $begin_submission,                            'begin claimed submission action' ],
+        [ $workflow, "if: steps.begin.outputs.action == 'submit'", 'single submission transition' ]
+    ],
+    [
+        claimedResumesSubmission =>
+          [ $draft, 'PublicationState::Claimed => "submit",', 'stage claimed submission action' ],
+        [ $draft, 'PublicationState::Claimed => println!("action=submit"),', 'claim claimed submission action' ]
+    ],
+    [ attemptedReconciles     => @reconciliation ],
+    [ publicReleaseReconciles => @reconciliation ],
+    [
+        retryNeedsProviderOutcome => [ $draft, $retry_outcome, 'retry provider outcome' ],
+        [ $workflow, 'draft retry-rejected "$outcome"', 'durable retry transition' ]
+    ],
+    [
+        unstartedRequestIsNotSubmitted => [
+            $pause,
+            '.map_err(|e| Execution::Unstarted(format!("Cannot start {executable}: {e}")))?;',
+            'unstarted program'
+        ],
+        [ $pause,    'Err(Execution::Unstarted(error)) => Err(Failure::NotSubmitted(', 'unstarted request outcome' ],
+        [ $workflow, '1|6) outcome=not-submitted ;;', 'workflow no-request cleanup codes' ]
+    ],
+    [
+        durableRetryStates => [
+            $draft,
+            'PublicationState::Rejected | PublicationState::NotSubmitted => "recover"',
+            'durable retry stage action'
+        ],
+        [ $draft,    'format!("label={}:rejected", self.sha)',      'durable rejected label' ],
+        [ $draft,    'format!("label={}:not-submitted", self.sha)', 'durable not-submitted label' ],
+        [ $draft,    'let deletion = output("gh", &["api", "--method", "DELETE", &path]);', 'reconciled cleanup' ],
+        [ $workflow, "if: steps.stage.outputs.action == 'recover'", 'workflow cleanup recovery' ]
+    ],
+);
+
+my %fact = (
+    rejectedCode     => $code{Rejected},
+    ambiguousCode    => $code{Ambiguous},
+    notSubmittedCode => $code{NotSubmitted},
+    cleanupCodes     => cleanup_codes($workflow),
+);
+for my $entry (@established) {
+    my ( $name, @contracts ) = @$entry;
+    require_fragment(@$_) for @contracts;
+    $fact{$name} = 1;
+}
+
+my @order = (
+    [ rejectedCode                   => 'Nat' ],
+    [ ambiguousCode                  => 'Nat' ],
+    [ notSubmittedCode               => 'Nat' ],
+    [ cleanupCodes                   => 'List Nat' ],
+    [ durableAttemptBeforePost       => 'Bool' ],
+    [ claimedResumesSubmission       => 'Bool' ],
+    [ attemptedReconciles            => 'Bool' ],
+    [ publicReleaseReconciles        => 'Bool' ],
+    [ retryNeedsProviderOutcome      => 'Bool' ],
+    [ unstartedRequestIsNotSubmitted => 'Bool' ],
+    [ durableRetryStates             => 'Bool' ],
+);
+
+sub lean_value ( $type, $value ) {
+    return '[' . join( ', ', @$value ) . ']' if $type eq 'List Nat';
+    return $value ? 'true' : 'false'         if $type eq 'Bool';
+    return $value;
+}
+
+sub write_rules ( $name, %value ) {
+    my $path = File::Spec->catfile( $output, "$name.lean" );
+    open my $rules, '>:raw', $path or die "write $path: $!";
+    print {$rules} "namespace PublicationRules\n\n",
+      ( map { "def $_->[0] : $_->[1] := " . lean_value( $_->[1], $value{ $_->[0] } ) . "\n" } @order ),
+      "\nend PublicationRules\n"
+      or die "write $path: $!";
+    close $rules or die "close $path: $!";
+    return;
+}
+
+make_path($output);
+write_rules( 'PublicationRules', %fact );
+
+# Each counterexample changes one fact, and the proof gate expects the model to reject it.
+my %counterexample = (
+    UnrecordedSubmissionAttempt   => [ durableAttemptBeforePost       => 0 ],
+    AbandonedSubmissionClaim      => [ claimedResumesSubmission       => 0 ],
+    ResubmittedAttempt            => [ attemptedReconciles            => 0 ],
+    ResubmittedPublicRelease      => [ publicReleaseReconciles        => 0 ],
+    RetryWithoutProviderOutcome   => [ retryNeedsProviderOutcome      => 0 ],
+    UnstartedRequestLeftAmbiguous => [ unstartedRequestIsNotSubmitted => 0 ],
+    LostRetryState                => [ durableRetryStates             => 0 ],
+    AmbiguousReplyCleanup => [ cleanupCodes => [ sort { $a <=> $b } $fact{cleanupCodes}->@*, $fact{ambiguousCode} ] ],
+);
+for my $name ( sort keys %counterexample ) {
+    write_rules( $name, %fact, $counterexample{$name}->@* );
+}

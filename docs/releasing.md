@@ -65,15 +65,20 @@ Run the credential check after rotation.
 ## Recover an interrupted submission
 
 Use the original merge workflow run and the archive attached to its GitHub draft.
-The attached `.sha256` file records a reserved submission that may still be pending at PAUSE.
-Rerunning the failed job compares the digest of the public bytes with the original digest and checks the main package index.
+The attached `.sha256` file claims the archive digest, and a `.submission` file records a request that may have reached PAUSE.
+Without a `.submission` file, rerunning the failed job resumes the claim and submits the archive once.
+When the `.submission` label records a definite rejection or an unsent request, rerunning the job removes the file and permits one corrected attempt.
+For any other `.submission` file, rerunning the failed job sends no request.
+It compares the digest of the public bytes with the original digest and checks the main package index.
+A rejection or unsent request whose label write failed stays an unconfirmed submission, and the submit step's log shows the PAUSE result.
 The [publication adapter](../xt/release-publish/README.md) describes the reconciliation exit codes.
 
-While the public archive is missing, sign in as `YASUNOBU`, check the acknowledgement email, and inspect **Repair a Pending Upload**.
+While a retained `.submission` file waits for the public archive, sign in as `YASUNOBU`, check the acknowledgement email, and inspect **Repair a Pending Upload**.
 Wait for an accepted upload to reach the mirror and the CPAN Index, then rerun the failed job.
 If the status is unclear, ask the PAUSE administrators whether PAUSE accepted the exact filename.
 If they confirm PAUSE received no submission, download the archive and its checksum from the draft.
 Verify the checksum in the download directory with `shasum -a 256 -c Test-Mutation-0.001.tar.gz.sha256` for the example version.
 An authorized maintainer can then submit the verified archive once through **Upload a file to CPAN**.
-Run `gh run rerun "$merge_run_id" --failed` to confirm the public digest and finish the GitHub release.
-Keep the tag, draft archive, and checksum intact throughout recovery.
+The workflow learns of a manual upload only from CPAN, so wait until the public archive and the CPAN Index show it.
+Then run `gh run rerun "$merge_run_id" --failed` to confirm the public digest and finish the GitHub release.
+Keep the tag and the draft's archive, checksum, and submission files intact throughout recovery.

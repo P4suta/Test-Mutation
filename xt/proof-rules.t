@@ -2441,7 +2441,7 @@ subtest 'proofs have independent generated inputs' => sub {
       'the proof runner includes the Windows capture contracts';
     like $runner, qr/CacheVerification\.lean/,          'the proof runner includes the cache verification model';
     like $runner, qr/CacheVerificationContracts\.lean/, 'the proof runner includes the cache verification contracts';
-    like $runner, qr/timeout --kill-after=5 300 perl check[.]pl/,
+    like $runner, qr/timeout --kill-after=5 600 perl check[.]pl/,
       'the expanded source-bound counterexample gate remains bounded';
     ok index( $runner, "set -eu\n" ) >= 0, 'the proof runner stops at the first failed command';
 
