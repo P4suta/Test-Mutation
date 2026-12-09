@@ -12,7 +12,7 @@ local $ENV{LEAN_PATH} = $work;
 File::Copy::copy( "$inputs/$_", $_ )
   or die "copy $_: $!"
   for
-  qw(Measurement.lean Contracts.lean CacheVerification.lean CacheVerificationContracts.lean BoundedProcessCapture.lean BoundedProcessCaptureContracts.lean BoundedWindowsProcessCapture.lean BoundedWindowsProcessCaptureContracts.lean);
+  qw(Measurement.lean Contracts.lean CacheVerification.lean CacheVerificationContracts.lean ReportCompilerBoundaries.lean ReportCompilerBoundariesContracts.lean SelfMeasurementMemory.lean SelfMeasurementMemoryContracts.lean BoundedProcessCapture.lean BoundedProcessCaptureContracts.lean BoundedWindowsProcessCapture.lean BoundedWindowsProcessCaptureContracts.lean);
 
 sub run_lean ($module) {
     open my $process, q{-|}, 'lean', '-DwarningAsError=true', '-o', "$module.olean", "$module.lean"
@@ -56,6 +56,20 @@ sub cache_rules ($variant) {
     return;
 }
 
+sub report_compiler_rules ($variant) {
+    File::Copy::copy( "$inputs/$variant.lean", 'ReportCompilerBoundaryRules.lean' )
+      or die "copy $variant: $!";
+    checked('ReportCompilerBoundaryRules');
+    return;
+}
+
+sub memory_rules ($variant) {
+    File::Copy::copy( "$inputs/$variant.lean", 'SelfMeasurementMemoryRules.lean' )
+      or die "copy $variant: $!";
+    checked('SelfMeasurementMemoryRules');
+    return;
+}
+
 my %allowed_axiom = map { $_ => 1 } qw(propext Classical.choice Quot.sound);
 
 sub verify_axioms ( $module, $namespace, @obligations ) {
@@ -75,7 +89,7 @@ sub verify_axioms ( $module, $namespace, @obligations ) {
 rules('Rules');
 checked('Measurement');
 verify_axioms( 'Contracts', 'Measurement',
-    qw(shardPosition sameVerdicts preparedBound twoConfirmations specificProcessTargets falseReadinessRetriesObservation lostWakeRetriesObservationWithinBound passiveProcessTargets ownedGroupTarget unreapedCommandTarget reservedCommandGroup liveCommandFallback confirmedAdoptedChild exhaustedChildWait compactCoverageMembership coverageMergeCommutative coverageMergeAssociative coverageMergeIdempotent compactedRunCountBound)
+    qw(shardPosition sameVerdicts preparedBound twoConfirmations specificProcessTargets falseReadinessRetriesObservation lostWakeRetriesObservationWithinBound readySessionWaitsForCustodianStart queuedStartRemainsObservableAtDeadline sessionEofPublishesTypedFailure closedStopRelaysQueuedReply sessionFailurePrecedesCustodianExit lostSessionReapCannotExitCleanly failedSessionReplyCannotExitCleanly failedStartPublishesTypedFailure passiveProcessTargets exactCustodianTarget dedicatedSessionIdentity ownedGroupTarget portableGroupCleanupBeforeReap unreapedCommandTarget reservedCommandGroup liveCommandFallback confirmedAdoptedChild exhaustedChildWait compactCoverageMembership coverageMergeCommutative coverageMergeAssociative coverageMergeIdempotent compactedRunCountBound)
 );
 capture_rules('BoundedProcessCaptureRules');
 checked('BoundedProcessCapture');
@@ -92,6 +106,16 @@ checked('CacheVerification');
 verify_axioms( 'CacheVerificationContracts', 'CacheVerification',
     qw(stableInventoryGenerationCoveredWithinRounds interruptionReplaysPending interruptedStateIsUnchanged acceptedSnapshotUsesSameGeneration staleSnapshotCannotBegin staleSnapshotCannotPublish completeAgreementClearsPending nextAcceptedSampleUsesSuccessorSequence partialAgreementRetries malformedAgreementRetries partialMismatchInvalidates malformedPartialMismatchInvalidates lateSameGenerationMismatchInvalidates staleGenerationCompletionIsNoOp rollbackIdentity publicationRequiresAcceptedAgreement staleCompletionRetriesWithoutCache generationCoverageIsSourceBound snapshotReadIsSourceBound snapshotBeginIsSourceBound snapshotRetryIsSourceBound serializedTransactionIsSourceBound replayGenerationIsSourceBound tokenIdentityIsSourceBound agreementGuardIsSourceBound mismatchGuardIsSourceBound atomicRejectionIsSourceBound rollbackIsSourceBound interruptionIsSourceBound observationSetIsSourceBound completeSampleIsSourceBound mismatchDominanceIsSourceBound publicationGateIsSourceBound staleRetryIsSourceBound)
 );
+report_compiler_rules('ReportCompilerBoundaryRules');
+checked('ReportCompilerBoundaries');
+verify_axioms( 'ReportCompilerBoundariesContracts', 'ReportCompilerBoundaries',
+    qw(lockOutcomeExhaustive successfulPublicationIff unavailableLockPreservesGeneration unauthorizedLockCannotPublish logicalBindingMismatchCannotPublish completedPublicationIsOneGeneration postCommitCleanupPreservesCommittedGeneration recoveredPrimaryFailureIsUnchanged unrecoveredRollbackIsIndeterminate failureRolesRemainDistinct lockedReaderObservesOneGeneration intermediateRenameCannotBeObserved identityMismatchCannotObserve forkedCapabilityCannotObserve compilerInputPermutation compilerBindingSurvivesRetarget compilerProbePermutation privateDependencyDoesNotStopCollection terminalAdviceExhaustive opaquePublicationCapabilityIsSourceBound issuedPublicationCapabilityIsSourceBound livePublicationCapabilityIsSourceBound exclusivePublicationCapabilityIsSourceBound ownedPublicationDirectoryIsSourceBound logicalPublicationBindingIsSourceBound publicationReleaseInvalidationIsSourceBound capabilityIssuerIsSourceBound readerDirectoryIdentityIsSourceBound everyFormatInstallationIsSourceBound lockedCriticalSectionsAreSourceBound primaryFailureClassificationIsSourceBound rollbackFailureClassificationIsSourceBound cleanupFailureClassificationIsSourceBound publicationFailureContextIsSourceBound primaryFailurePrecedenceIsSourceBound mergeSharedLockIsSourceBound mergeFailureReleaseIsSourceBound lockedReaderFailureContextIsSourceBound compilerTargetCanonicalizationIsSourceBound compilerBindingIdentityIsSourceBound pathDependencyCacheOrderIsSourceBound privatePathDependencySkipIsSourceBound productionBoundariesAreSourceBound)
+);
+memory_rules('SelfMeasurementMemoryRules');
+checked('SelfMeasurementMemory');
+verify_axioms( 'SelfMeasurementMemoryContracts', 'SelfMeasurementMemory',
+    qw(stableCountersContinue changedCountersFailClosed unreadableCountersFailClosed exitedCommandPreservesStatus stopSequenceAlwaysReaps stopSequenceIsBounded perProcessLimitIsSourceBound aggregateLimitIsSourceBound liveCounterPollingIsSourceBound readFailureStopIsSourceBound changedCounterStopIsSourceBound exactChildTargetIsSourceBound boundedEscalationIsSourceBound terminalReapIsSourceBound reportGateIsSourceBound productionMemoryBoundariesAreSourceBound)
+);
 system( 'leanchecker',
     qw(Rules Measurement Contracts BoundedProcessCaptureRules BoundedProcessCapture BoundedProcessCaptureContracts) )
   == 0
@@ -101,6 +125,10 @@ system( 'leanchecker',
   or die "Windows capture kernel replay failed: $?";
 system( 'leanchecker', qw(CacheVerificationRules CacheVerification CacheVerificationContracts) ) == 0
   or die "cache verification kernel replay failed: $?";
+system( 'leanchecker', qw(ReportCompilerBoundaryRules ReportCompilerBoundaries ReportCompilerBoundariesContracts) ) == 0
+  or die "report and compiler boundary kernel replay failed: $?";
+system( 'leanchecker', qw(SelfMeasurementMemoryRules SelfMeasurementMemory SelfMeasurementMemoryContracts) ) == 0
+  or die "self-measurement memory kernel replay failed: $?";
 
 sub declarations ($path) {
     open my $model, '<', $path or die "read $path: $!";
@@ -114,10 +142,18 @@ sub declarations ($path) {
 }
 
 my @counterexample_failures;
+my %compilations;
 
 sub rejects_at ( $variant, $module, $rules, $declaration, $obligations, $allowed = $obligations ) {
-    $rules->($variant);
-    my ( $status, $diagnostic ) = run_lean($module);
+    open my $input, '<:raw', "$inputs/$variant.lean" or die "open $variant: $!";
+    my $source = do { local $/ = undef; readline $input };
+    close $input or die "close $variant: $!";
+    die "empty rule input for $variant" unless defined $source && length $source;
+    if ( !exists $compilations{$module}{$source} ) {
+        $rules->($variant);
+        $compilations{$module}{$source} = [ run_lean($module) ];
+    }
+    my ( $status, $diagnostic ) = $compilations{$module}{$source}->@*;
     my @lines = $diagnostic =~ /^\Q$module\E\.lean:(\d+):\d+: error\b/gm;
     my %found = map { ( $declaration->{$_} || q{} ) => 1 } @lines;
     if ( !ProofCounterexampleGate::valid_rejection( $status, [ keys %found ], $obligations, $allowed ) ) {
@@ -137,10 +173,17 @@ for my $case (
     [ BlockingReadinessRead                 => 'falseReadinessRetriesObservation' ],
     [ UnboundedLostWakeObservation          => 'lostWakeRetriesObservationWithinBound' ],
     [ PrecedingUnboundedLostWakeObservation => 'lostWakeRetriesObservationWithinBound' ],
-    [ CallerPid                             => 'passiveProcessTargets' ],
-    [ CollectedPid                          => 'passiveProcessTargets' ],
-    [ ForeignSession                        => 'ownedGroupTarget' ],
+    [ SessionStartDeadline                  => 'readySessionWaitsForCustodianStart' ],
+    [ DroppedExpiredStartQueueCheck         => 'queuedStartRemainsObservableAtDeadline' ],
+    [ DroppedSessionEofReply                => 'sessionEofPublishesTypedFailure' ],
+    [ LostReplyAfterClosedStop              => 'closedStopRelaysQueuedReply' ],
+    [ DroppedSessionFailureRelease          => 'sessionFailurePrecedesCustodianExit' ],
+    [ CleanExitAfterLostSessionReap         => 'lostSessionReapCannotExitCleanly' ],
+    [ CleanExitAfterFailedSessionReply      => 'failedSessionReplyCannotExitCleanly' ],
+    [ DroppedStartFailureReply              => 'failedStartPublishesTypedFailure' ],
+    [ ForeignSession                        => 'dedicatedSessionIdentity' ],
     [ ForeignGroup                          => 'ownedGroupTarget' ],
+    [ DroppedPortableGroupCleanup           => 'portableGroupCleanupBeforeReap' ],
     [ DifferentChild                        => 'reservedCommandGroup' ],
     [ FailedChildWait                       => 'confirmedAdoptedChild' ],
     [ FailedDrain                           => 'exhaustedChildWait' ],
@@ -704,6 +747,64 @@ for my $case (
 {
     my ( $variant, @obligations ) = @$case;
     rejects_at( $variant, 'CacheVerification', \&cache_rules, $cache_declaration, \@obligations );
+}
+my $report_compiler_declaration = declarations('ReportCompilerBoundaries.lean');
+for my $case (
+    [ ForgeablePublicationLock   => 'opaquePublicationCapabilityIsSourceBound' ],
+    [ RegisteredPublicationState => 'opaquePublicationCapabilityIsSourceBound' ],
+    [ StrongPublicationOwner     => 'opaquePublicationCapabilityIsSourceBound' ],
+    [ ClonedPublicationLock      => 'opaquePublicationCapabilityIsSourceBound' ],
+    [ UncheckedPublicationOwner  => 'issuedPublicationCapabilityIsSourceBound' ],
+    [ UncheckedPublicationSeal   => 'issuedPublicationCapabilityIsSourceBound' ],
+    [
+        UncheckedPublicationCapability => 'issuedPublicationCapabilityIsSourceBound',
+        'livePublicationCapabilityIsSourceBound', 'exclusivePublicationCapabilityIsSourceBound',
+        'ownedPublicationDirectoryIsSourceBound', 'publicationReleaseInvalidationIsSourceBound'
+    ],
+    [ UncheckedReaderDirectoryIdentity   => 'readerDirectoryIdentityIsSourceBound' ],
+    [ MergeReadAfterIdentityChecks       => 'readerDirectoryIdentityIsSourceBound' ],
+    [ UncheckedLogicalPublicationBinding => 'logicalPublicationBindingIsSourceBound' ],
+    [ PartialReportInstallation          => 'everyFormatInstallationIsSourceBound' ],
+    [ ForkedPublicationCapability        => 'capabilityIssuerIsSourceBound' ],
+    [ ForkingLockedCriticalSection       => 'lockedCriticalSectionsAreSourceBound' ],
+    [
+        LostPrimaryPublicationFailure => 'primaryFailureClassificationIsSourceBound',
+        'rollbackFailureClassificationIsSourceBound'
+    ],
+    [ LostRollbackPublicationFailure       => 'rollbackFailureClassificationIsSourceBound' ],
+    [ MisclassifiedCleanupFailure          => 'cleanupFailureClassificationIsSourceBound' ],
+    [ LostPublicationFailureContext        => 'publicationFailureContextIsSourceBound' ],
+    [ LostLockedReaderFailureContext       => 'lockedReaderFailureContextIsSourceBound' ],
+    [ UnlockedMergeReportRead              => 'mergeSharedLockIsSourceBound' ],
+    [ MergeReadBeforeDirectoryLock         => 'mergeSharedLockIsSourceBound' ],
+    [ UnreleasedFailedMergeRead            => 'mergeFailureReleaseIsSourceBound' ],
+    [ UncanonicalCompilerTarget            => 'compilerTargetCanonicalizationIsSourceBound' ],
+    [ PhysicalCompilerBinding              => 'compilerBindingIdentityIsSourceBound' ],
+    [ PrematurePathDependencyCache         => 'pathDependencyCacheOrderIsSourceBound' ],
+    [ PrivatePathDependencyStopsCollection => 'privatePathDependencySkipIsSourceBound' ],
+  )
+{
+    my ( $variant, @obligations ) = @$case;
+    rejects_at( $variant, 'ReportCompilerBoundaries', \&report_compiler_rules,
+        $report_compiler_declaration, \@obligations, [ @obligations, 'productionBoundariesAreSourceBound' ] );
+}
+my $memory_declaration = declarations('SelfMeasurementMemory.lean');
+for my $case (
+    [ UnboundedMeasurementProcess       => 'perProcessLimitIsSourceBound' ],
+    [ UnboundedMeasurementContainer     => 'aggregateLimitIsSourceBound' ],
+    [ DeferredMemoryObservation         => 'liveCounterPollingIsSourceBound' ],
+    [ MemoryReadFailureDoesNotStopChild => 'readFailureStopIsSourceBound' ],
+    [ MemoryChangeDoesNotStopChild      => 'changedCounterStopIsSourceBound' ],
+    [ GroupMemorySignal                 => 'exactChildTargetIsSourceBound' ],
+    [ BlockingMemoryStop                => 'boundedEscalationIsSourceBound' ],
+    [ MemoryStopDoesNotReap             => 'terminalReapIsSourceBound' ],
+    [ ReportWithoutMemoryCheck          => 'reportGateIsSourceBound' ],
+    [ ReportOutsideMemoryCheck          => 'reportGateIsSourceBound' ],
+  )
+{
+    my ( $variant, @obligations ) = @$case;
+    rejects_at( $variant, 'SelfMeasurementMemory', \&memory_rules,
+        $memory_declaration, \@obligations, [ @obligations, 'productionMemoryBoundariesAreSourceBound' ] );
 }
 chdir $inputs or die "leave $work: $!";
 die join( "\n\n", @counterexample_failures ) . "\n" if @counterexample_failures;

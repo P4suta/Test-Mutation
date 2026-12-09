@@ -1,9 +1,39 @@
 package ProofRules;
 use v5.36;
 use utf8;
+use Hash::Util::FieldHash ();
 use PPI;
 use Library;
 use Test::Mutation::Source ();
+
+# Each counterexample changes one source, so the others keep their parsed form across rule builds.
+# The bound counts source characters because parsed forms grow with their source.
+my $CACHED_CHARACTERS = 1_000_000;
+my %parsed_document   = ( entries => {}, characters => 0, tick => 0 );
+my %lexed_native      = ( entries => {}, characters => 0, tick => 0 );
+Hash::Util::FieldHash::fieldhash my %subroutines_in;
+
+sub _cached ( $cache, $source, $build ) {
+    my $entry = $cache->{entries}{$source};
+    if ( !$entry ) {
+        $entry = $cache->{entries}{$source} = [ $build->() ];
+        $cache->{characters} += length $source;
+        while ( $cache->{characters} > $CACHED_CHARACTERS && keys $cache->{entries}->%* > 1 ) {
+            my ($oldest) =
+              sort { $cache->{entries}{$a}[1] <=> $cache->{entries}{$b}[1] }
+              grep { $_ ne $source } keys $cache->{entries}->%*;
+            delete $cache->{entries}{$oldest};
+            $cache->{characters} -= length $oldest;
+        }
+    }
+    $entry->[1] = ++$cache->{tick};
+    return $entry->[0];
+}
+
+# Rule builders only read documents, so equal sources share one parse.
+sub _document ($source) {
+    return _cached( \%parsed_document, $source, sub { PPI::Document->new( \$source ) } );
+}
 
 sub sources () {
     my %required = map { $_ => 1 }
@@ -44,7 +74,7 @@ sub _replace_once_in_range ( $source, $start, $end, $scope, $before, $after ) {
 }
 
 sub replace_in_perl_subroutine ( $source, $name, $before, $after ) {
-    my $document = PPI::Document->new( \$source ) || die 'cannot parse scoped Perl source';
+    my $document = _document($source) || die 'cannot parse scoped Perl source';
     my @matches  = grep { ( $_->name || q{} ) eq $name } @{ $document->find('PPI::Statement::Sub') || [] };
     die "expected exactly one Perl subroutine named $name" unless @matches == 1;
     my $content = $matches[0]->content;
@@ -54,13 +84,14 @@ sub replace_in_perl_subroutine ( $source, $name, $before, $after ) {
     return _replace_once_in_range( $source, $start, $start + length($content), $name, $before, $after );
 }
 
+# The lexer passes its source by reference, so each token costs its own length instead of the remaining source.
 sub _native_literal_at ( $source, $at ) {
-    my $length = length $source;
+    my $length = length $$source;
     my ( $literal_prefix, $quote );
     for my $prefix ( qw(u8 u U L), q{} ) {
         next if $at + length($prefix) >= $length;
-        my $candidate = substr $source, $at, length($prefix);
-        my $suffix    = substr $source, $at + length($prefix), 1;
+        my $candidate = substr $$source, $at, length($prefix);
+        my $suffix    = substr $$source, $at + length($prefix), 1;
         if ( $candidate eq $prefix && ( $suffix eq q{"} || $suffix eq q{'} ) ) {
             ( $literal_prefix, $quote ) = ( $prefix, $suffix );
             last;
@@ -70,7 +101,7 @@ sub _native_literal_at ( $source, $at ) {
 
     my $end = $at + length($literal_prefix) + 1;
     while ( $end < $length ) {
-        my $current = substr $source, $end, 1;
+        my $current = substr $$source, $end, 1;
         die 'unterminated native literal' if $current eq "\n" || $current eq "\r";
         if ( $current eq '\\' ) {
             $end += 2;
@@ -79,34 +110,40 @@ sub _native_literal_at ( $source, $at ) {
         ++$end;
         last if $current eq $quote;
     }
-    die 'unterminated native literal' if $end > $length || substr( $source, $end - 1, 1 ) ne $quote;
-    return ( substr( $source, $at, $end - $at ), $end );
+    die 'unterminated native literal' if $end > $length || substr( $$source, $end - 1, 1 ) ne $quote;
+    return ( substr( $$source, $at, $end - $at ), $end );
 }
 
+my %NATIVE_DIGRAPH     = ( '%:%:' => '##', '<:' => '[', ':>' => ']', '<%' => '{', '%>' => '}', '%:' => '#' );
+my @NATIVE_PUNCTUATORS = (
+    '%:%:', '>>=', '<<=', '...', '->', '++', '--', '<<', '>>', '<=', '>=', '==', '!=', '&&',
+    '||',   '*=',  '/=',  '%=',  '+=', '-=', '&=', '^=', '|=', '##', '<:', ':>', '<%', '%>',
+    '%:',   '[',   ']',   '(',   ')',  '{',  '}',  '.',  '&',  '*',  '+',  '-',  '~',  '!',
+    '/',    '%',   '<',   '>',   '^',  '|',  '?',  ':',  ';',  '=',  ',',  '#'
+);
+
 sub _native_token_at ( $source, $at ) {
-    my $remaining = substr $source, $at;
-    if ( $remaining =~ /\A([A-Za-z_][A-Za-z_0-9]*)/ ) {
+    pos($$source) = $at;
+    if ( $$source =~ /\G([A-Za-z_][A-Za-z_0-9]*)/gc ) {
         return ( $1, 'identifier', length($1) );
     }
-    if ( $remaining =~ /\A((?:\.\d|\d)(?:(?:[eEpP][+-])|[A-Za-z_0-9.])*)/ ) {
+    if ( $$source =~ /\G((?:\.\d|\d)(?:(?:[eEpP][+-])|[A-Za-z_0-9.])*)/gc ) {
         return ( $1, 'number', length($1) );
     }
-    my %digraph = ( '%:%:' => '##', '<:' => '[', ':>' => ']', '<%' => '{', '%>' => '}', '%:' => '#' );
-    for my $punctuator (
-        '%:%:', '>>=', '<<=', '...', '->', '++', '--', '<<', '>>', '<=', '>=', '==', '!=', '&&',
-        '||',   '*=',  '/=',  '%=',  '+=', '-=', '&=', '^=', '|=', '##', '<:', ':>', '<%', '%>',
-        '%:',   '[',   ']',   '(',   ')',  '{',  '}',  '.',  '&',  '*',  '+',  '-',  '~',  '!',
-        '/',    '%',   '<',   '>',   '^',  '|',  '?',  ':',  ';',  '=',  ',',  '#'
-      )
-    {
-        my $token = defined $digraph{$punctuator} ? $digraph{$punctuator} : $punctuator;
+    for my $punctuator (@NATIVE_PUNCTUATORS) {
+        my $token = defined $NATIVE_DIGRAPH{$punctuator} ? $NATIVE_DIGRAPH{$punctuator} : $punctuator;
         return ( $token, 'punctuator', length($punctuator) )
-          if substr( $source, $at, length($punctuator) ) eq $punctuator;
+          if substr( $$source, $at, length($punctuator) ) eq $punctuator;
     }
     return;
 }
 
+# Callers only read the lexed form, so equal sources share one lexing.
 sub _native_lex ($source) {
+    return _cached( \%lexed_native, $source, sub { _lex_native($source) } );
+}
+
+sub _lex_native ($source) {
     die 'unsupported native line splicing' if $source =~ /\\(?:\r\n|\n|\r)/;
     die 'unsupported native trigraph'      if $source =~ /\?\?[=\/'()!<>-]/;
 
@@ -138,7 +175,7 @@ sub _native_lex ($source) {
             next;
         }
 
-        my ( $literal, $literal_end ) = _native_literal_at( $source, $at );
+        my ( $literal, $literal_end ) = _native_literal_at( \$source, $at );
         if ( defined $literal ) {
             $mask .= $literal =~ s/[^\r\n]/ /gr;
             push @tokens, { text => $literal, start => $at, end => $literal_end, kind => 'literal' };
@@ -146,7 +183,7 @@ sub _native_lex ($source) {
             next;
         }
 
-        my ( $token, $kind, $consumed ) = _native_token_at( $source, $at );
+        my ( $token, $kind, $consumed ) = _native_token_at( \$source, $at );
         die "unsupported native token at offset $at" unless defined $token;
         my $start = $at;
         $at += $consumed;
@@ -339,6 +376,7 @@ NATIVE
 #define _WIN32_WINNT 0x0A00
 #endif
 #include <windows.h>
+#include <limits.h>
 #include <wchar.h>
 #include "EXTERN.h"
 #include "perl.h"
@@ -591,7 +629,12 @@ sub _xs_scope_source_if_unique ( $source, $scope ) {
 }
 
 sub subroutine ( $document, $name ) {
-    my ($sub) = grep { ( $_->name || q{} ) eq $name } @{ $document->find('PPI::Statement::Sub') || [] };
+    my $first = $subroutines_in{$document} ||= do {
+        my %named;
+        $named{ $_->name || q{} } ||= $_ for @{ $document->find('PPI::Statement::Sub') || [] };
+        \%named;
+    };
+    my $sub = $first->{$name};
     die "missing implementation of $name" unless $sub;
     return $sub;
 }
@@ -689,8 +732,10 @@ sub check_job_slots ( $document, $guard ) {
       . ');if($cache){push@checkpoints,$publish}else{$publish->(1)}return;};';
     my $follow = 'my$follow=_scheduled_result($run,$baseline,$schedule,$task,$result);'
       . 'if($follow){push$schedule->{ready}->@*,$follow}else{$finish->($task->{payload}{job})}return;';
-    my $stored = '{my$id=$entry->{mutant}->id;returnsub($may_wait){return1if$entries->{$id};'
-      . 'return0if$cache&&!_save_observation($run,$cache,$entry,$may_wait);$entries->{$id}=$entry;delete$unfinished->{$id};';
+    my $stored =
+        '{my$id=$entry->{mutant}->id;returnsub($may_wait){return1ifdefined$entries->{$id};'
+      . 'my$durable=!$cache||_save_observation($run,$cache,$entry,$may_wait);return0if!$durable;'
+      . '$entries->{$id}=$entry;delete$unfinished->{$id};';
     die 'unknown unfinished job lifetime'
       unless uses_match(
         $execute, '%unfinished', undef, '%unfinished,@checkpoints', $arguments, $guard,
@@ -707,21 +752,88 @@ sub check_job_slots ( $document, $guard ) {
 
 sub check_supervisor_callers ($document) {
     my %callers = (
-        _serve                                      => { start         => 1 },
-        _supervise                                  => { _serve        => 1 },
-        _drive                                      => { _supervise    => 1 },
-        _fcntl                                      => { _nonblocking  => 1 },
-        _force                                      => { _supervise    => 1, _drive => 1 },
-        _nonblocking                                => { _supervise    => 1, _drive => 1 },
-        _signal_group                               => { _serve        => 1, _drive => 1 },
-        _observed                                   => { _drive        => 1 },
-        _signal_command                             => { _drive        => 1, _observed => 1, _force => 1 },
-        _reap_adopted                               => { _serve        => 1 },
-        _wait                                       => { _observed     => 1, _force => 1, _reap_adopted => 1 },
-        'Test::Mutation::Pool::Linux::adopt'        => { start         => 1 },
-        'Test::Mutation::Pool::Linux::exited'       => { _observed     => 1, _signal_command => 1 },
-        'Test::Mutation::Pool::Linux::has_children' => { _reap_adopted => 1 },
-        'Test::Mutation::Pool::Linux::children'     => { _reap_adopted => 1 },
+        _custodian                        => { start            => 1 },
+        _abort_startup                    => { start            => 1 },
+        _reap_supervisor                  => { _abort_startup   => 1, finish => 1 },
+        _reap_supervisor_after_read_error => { finish           => 1 },
+        _blocking_reap_supervisor         => { _reap_supervisor => 1 },
+        _expire_supervisor                => { _reap_supervisor => 1, _reap_supervisor_after_read_error => 1 },
+        _completed_supervisor_reap        => {
+            _blocking_reap_supervisor         => 1,
+            _expire_supervisor                => 1,
+            _reap_supervisor                  => 1,
+            _reap_supervisor_after_read_error => 1,
+        },
+        _guard_session                 => { _custodian              => 1 },
+        _guard_session_protocol        => { _guard_session          => 1 },
+        _guard_startup_frame           => { _guard_session_protocol => 1 },
+        _guard_start_request           => { _guard_session_protocol => 1 },
+        _guard_running                 => { _guard_session_protocol => 1 },
+        _guard_driver_request          => { _guard_running          => 1 },
+        _guard_unreported_session_exit => { _guard_running          => 1 },
+        _guard_report_session_failure  => {
+            _guard_start_request           => 1,
+            _guard_unreported_session_exit => 1,
+        },
+        _guard_terminal_release      => { _guard_session_protocol => 1, _guard_running => 1 },
+        _stop_after_session_io_error => { _guard_startup_frame => 1, _guard_running => 1, _guard_driver_request => 1 },
+        _abandon_session             => { _guard_session_protocol => 1, _guard_running => 1 },
+        _stop_session_supervisor     => {
+            _abandon_session             => 1,
+            _custodian_stop_after_error  => 1,
+            _guard_session               => 1,
+            _guard_start_request         => 1,
+            _guard_startup_frame         => 1,
+            _guard_driver_request        => 1,
+            _guard_terminal_release      => 1,
+            _stop_after_session_io_error => 1,
+        },
+        _reap_session_supervisor => {
+            _guard_startup_frame           => 1,
+            _guard_unreported_session_exit => 1,
+            _stop_session_supervisor       => 1,
+        },
+        _serve                    => { _custodian          => 1 },
+        _serve_with_custody       => { _serve              => 1 },
+        _serve_without_custody    => { _serve              => 1 },
+        _supervise                => { _serve_with_custody => 1, _serve_without_custody => 1 },
+        _supervise_command        => { _supervise          => 1 },
+        _start_command            => { _supervise_command  => 1 },
+        _drive                    => { _supervise_command  => 1 },
+        _drive_ready              => { _drive              => 1 },
+        _wake_observation         => { _drive_ready        => 1 },
+        _termination_request      => { _drive_ready        => 1 },
+        _force                    => { _drive_ready        => 1, _supervise_command   => 1 },
+        _observed                 => { _drive              => 1, _termination_request => 1 },
+        _signal_portable          => { _force              => 1, _termination_request => 1, _wake_observation    => 1 },
+        _signal_command           => { _force              => 1, _observed            => 1, _termination_request => 1 },
+        _cleanup_adopted          => { _serve_with_custody       => 1 },
+        _reap_adopted             => { _cleanup_adopted          => 1 },
+        _descendant_presence      => { _reap_adopted             => 1 },
+        _descendant_snapshot      => { _reap_adopted             => 1 },
+        _reap_descendant_snapshot => { _reap_adopted             => 1 },
+        _reap_descendant          => { _reap_descendant_snapshot => 1 },
+        _signal_descendant        => { _reap_descendant          => 1 },
+        _fcntl                    => { _nonblocking              => 1 },
+        _nonblocking              => { _drive                    => 1, _supervise => 1 },
+        _wait                     => {
+            _blocking_reap_supervisor         => 1,
+            _expire_supervisor                => 1,
+            _force                            => 1,
+            _guard_terminal_release           => 1,
+            _observed                         => 1,
+            _reap_descendant                  => 1,
+            _reap_session_supervisor          => 1,
+            _reap_supervisor                  => 1,
+            _reap_supervisor_after_read_error => 1,
+            _start_command                    => 1,
+            _stop_session_supervisor          => 1,
+            _wake_observation                 => 1,
+        },
+        'Test::Mutation::Pool::Linux::adopt'          => { _serve               => 1 },
+        'Test::Mutation::Pool::Linux::exited'         => { _observed            => 1, _signal_command => 1 },
+        'Test::Mutation::Pool::Linux::child_presence' => { _descendant_presence => 1 },
+        'Test::Mutation::Pool::Linux::child_snapshot' => { _descendant_snapshot => 1 },
     );
     for my $word ( grep { $_->isa('PPI::Token::Word') } $document->tokens ) {
         my $name = $word->content =~ s/\ATest::Mutation::Pool::Posix:://r;
@@ -737,121 +849,377 @@ sub check_supervisor_callers ($document) {
 }
 
 sub supervisor_guards ($posix) {
-    my $start = body( $posix, 'start' );
-    my $serve = body( $posix, '_serve' );
-    my $group = body( $posix, '_signal_group' );
+    my $start     = body( $posix, 'start' );
+    my $custodian = body( $posix, '_custodian' );
+    my $serve     = body( $posix, '_serve' );
+    my $portable  = body( $posix, '_signal_portable' );
+    my $guard     = body( $posix, '_guard_session' );
+    my $release   = body( $posix, '_guard_terminal_release' );
+    my $stop      = body( $posix, '_stop_session_supervisor' );
+    my $advance   = body( $posix, '_advance_lifecycle' );
+    my $publish   = body( $posix, '_publish_terminal' );
     my @entry =
-      grep { $_->isa('PPI::Token::Word') && $_->content =~ /\A(?:_serve|Test::Mutation::Pool::Linux::adopt)\z/ }
-      subroutine( $posix, 'start' )->block->tokens;
+      grep { $_->isa('PPI::Token::Word') && $_->content eq '_custodian' } subroutine( $posix, 'start' )->block->tokens;
     die 'unknown supervisor channel'
-      unless @entry == 2 && in_order(
+      unless @entry == 1 && in_order(
         $start,
         'socketpairmy$host,my$worker,Socket::AF_UNIX(),Socket::SOCK_STREAM(),0',
         'my$pid=fork;',
         'if($pid){',
-        'return{pid=>$pid,channel=>$host};}',
-        'close$host',
-        '_serve($worker,$command,$streams,Test::Mutation::Pool::Linux::adopt());'
+        '$pid=PosixChildPid->assert_return($pid);',
+        'return{pid=>$pid,channel=>$host,guarded=>1};',
+        'close$hostorPOSIX::_exit(127);',
+        'formy$controller(@$controllers){',
+        'close$controllerorPOSIX::_exit(127);',
+        'return_custodian($worker,$command,$streams);'
       );
     my ($session_check) =
       $serve =~ /\A\{my\$session=POSIX::setsid\(\);return_reply\([^;]*\)unlessdefined\$session&&\$session(==|!=)\$\$;/;
     die 'unknown dedicated session' unless defined $session_check;
-    my ($group_check) =
-      $group =~
-      /\A\{my\$pid=PosixChildPid->assert_return\(\$\$\);kill\$signal,-\$pidifgetpgrp\(0\)(==|!=)\$pid;return;\}\z/;
+    my ( $group_check, $cleanup_check ) =
+      $portable =~
+      /\A\{my\$pid=PosixChildPid->assert_return\(\$child\);my\$member=getpgrp\(\$pid\)(==|!=)\$pid;return0unless\$member\|\|(\$signaleq'KILL'|0);my\$sent=kill\$signal,-\$pid;return\$member\?\$sent:0;\}\z/;
     die 'unknown supervisor group target' unless defined $group_check;
 
-    my $linux = 'if($linux){my$outcome=Test::Mutation::Try::with_cleanup('
-      . 'sub{return_supervise($channel,$command,$streams,1)},sub{return_reap_adopted()},);return_reply($channel,@$outcome);}';
-    my $portable =
-        'Test::Mutation::Try::with_cleanup(sub{_reply($channel,_supervise($channel,$command,$streams,0)->@*);return1},'
-      . q!sub{return_signal_group('KILL')});return;}!;
-    die 'unknown session cleanup' if index( $serve, '$$;' . $linux . $portable ) < 0;
-    return ( $session_check, $group_check );
-}
-
-sub check_command_custody ($posix) {
-    my $supervise = body( $posix, '_supervise' );
-    my $drive     = body( $posix, '_drive' );
-    my $force     = body( $posix, '_force' );
-    my $fcntl     = body( $posix, '_fcntl' );
-    my $receive   = body( $posix, '_receive' );
-    my $nonblock  = body( $posix, '_nonblocking' );
-    my $wait      = body( $posix, '_wait' );
-    my $pending   = 'while(1){my($waited,$status)=_observed($pid,$linux);';
-    my $block =
-        '{pipemy$wake,my$wokenorreturn[0,0,0+$!];return[0,0,0+$!]unless_nonblocking($woken);'
-      . 'my$previous=POSIX::SigSet->new;'
-      . 'return[0,0,0+$!]unlessdefinedPOSIX::sigprocmask(POSIX::SIG_BLOCK(),POSIX::SigSet->new(POSIX::SIGTERM()),$previous);';
-    my $fork = q!local$SIG{CHLD}=sub{syswrite$woken,q{.};return};local$SIG{TERM}=sub{return};my$child=fork;!
-      . 'return[0,0,0+$!]unlessdefined$child;if(!$child){close$_orPOSIX::_exit(127)for$channel,$wake,$woken;';
-    my $ready =
-        'POSIX::_exit(127)if$linux&&!setpgrp(0,0);'
-      . q!local$SIG{TERM}='DEFAULT';!
-      . 'POSIX::_exit(127)unlessdefinedPOSIX::sigprocmask(POSIX::SIG_SETMASK(),$previous);$command->();POSIX::_exit(127);}';
-    my @masks = grep { $_->isa('PPI::Token::Word') && $_->content eq 'POSIX::sigprocmask' } $posix->tokens;
-    die 'unknown command signal mask' unless @masks == 2 && index( $supervise, $block . $fork . $ready ) == 0;
-    die 'unknown direct command custody'
+    die 'unknown custodian partition'
       unless in_order(
-        $supervise, 'my$pid=PosixChildPid->assert_return($child);',
-        'setpgrp($pid,$pid)if$linux;',
-        '_drive($channel,$wake,$pid,$linux)',
-        'if(exists$attempt->{error}){_force($pid,$linux);'
+        $custodian,
+        q!local$SIG{CHLD}='DEFAULT';!,
+        'POSIX::sigprocmask(POSIX::SIG_BLOCK(),$child_signals,$previous)',
+        'socketpairmy$guard,my$session,Socket::AF_UNIX(),Socket::SOCK_STREAM(),0',
+        'my$child=fork;',
+        'if(!$child){',
+        'close$guardorPOSIX::_exit(127);',
+        'close$driverorPOSIX::_exit(127);',
+        'POSIX::sigprocmask(POSIX::SIG_UNBLOCK(),$child_signals)',
+        '_serve($session,$command,$streams,undef,$lifecycle)',
+        'my$pid=PosixChildPid->assert_return($child);',
+        'close$session',
+        '_partition_supervisor($streams)',
+        'return_guard_session($driver,$guard,$pid,Test::Mutation::Clock->new);'
+      );
+    die 'unknown custodian cleanup'
+      unless in_order(
+        $guard,
+        '_guard_session_protocol($driver,$session,$pid,$clock)',
+        'return$attempt->{value}unlessexists$attempt->{error};',
+        '_stop_session_supervisor($pid)',
+        'return_raise_guard_session_error($attempt->{error},$cleanup);'
       )
       && in_order(
-        $drive,
-        $pending . 'return($waited,$status,$requested)if$waited;for',
-        'my$request=_receive($channel,1);',
-        q!if($requesteq'T'){($waited,$status)=_observed($pid,$linux);return($waited,$status,$requested)if$waited;!,
-        q!if($linux){my$acted=_signal_command($pid,'TERM');$requested||=$acted;}else{_signal_group('TERM');$requested=1;}!,
-        '_force($pid,$linux);'
+        $release,                             'my$events=IO::Select->new($driver);',
+        '_wait($pid,POSIX::WNOHANG())',       'return$status==0?0:127if$released&&defined$status;',
+        'nextunless$events->can_read(0.01);', 'my$request=_custodian_receive($driver,1);',
+        q!if($requesteq'R'){!,                q@if(!length($request)||$requesteq'A'){@,
+        '_stop_session_supervisor($pid)'
       )
-      && $force eq
-      q!{my$pid=PosixChildPid->assert_return($child);if($linux){my$requested=_signal_command($pid,'KILL');my($waited,$status)=_wait($pid,0);return($waited,$status,$requested);}!
-      . q!my($waited,$status)=_wait($pid,POSIX::WNOHANG());return($waited,$status,0)if$waited;kill'KILL',$pid;($waited,$status)=_wait($pid,0);return($waited,$status,1);}!
+      && in_order(
+        $stop,
+        'my$pid=PosixChildPid->assert_return($child);',
+        '_wait($pid,POSIX::WNOHANG())',
+        q@return{kind=>'reaped',status=>$status}if$waited==$pid;@,
+        q@return{kind=>'failed',error=>$status}if$waited<0;@,
+        q@return{kind=>'failed',error=>Errno::ECHILD()}if$waited;@,
+        q!kill'KILL',$pid;!,
+        'return_reap_session_supervisor($pid);'
+      )
+      && count_fragment( $guard, '_stop_session_supervisor($pid)' ) == 1;
+    my $with_custody    = body( $posix, '_serve_with_custody' );
+    my $without_custody = body( $posix, '_serve_without_custody' );
+    die 'unknown terminal lifecycle'
+      unless in_order(
+        $advance,
+        'Test::Mutation::Pool::Posix::Lifecycle::transition($state,{type=>$event,%fact})',
+        'returnunless$transition->{kind}eq',
+        '$transition->{action}eq$action;',
+        '$lifecycle->{state}=$transition->{state};',
+        'return1;'
+      )
+      && in_order(
+        $publish,                   q@_advance_lifecycle($lifecycle,$event,'send-terminal')@,
+        '_reply($channel,@$reply)', q@_advance_lifecycle($lifecycle,'reply-sent','exit')@
+      )
+      && in_order(
+        $with_custody,
+        '_supervise($channel,$command,$streams,1)',
+        '_command_finished($lifecycle,$outcome)',
+        '_cleanup_adopted(',
+        q@$cleanup->{kind}eq'drained'@,
+        '_publish_terminal($channel,$lifecycle,$event,$reply)'
+      )
+      && index( $with_custody, '{my$outcome;my$cleanup;my$completed=Test::Mutation::Try::with_cleanup(' ) == 0
+      && in_order(
+        $without_custody,
+        '_supervise($channel,$command,$streams,0)',
+        '_command_finished($lifecycle,$outcome)',
+        q@_publish_terminal($channel,$lifecycle,'cleanup-unavailable',$outcome)@
+      );
+    return ( $session_check, $group_check, $cleanup_check );
+}
+
+sub session_protocol_rules ($posix) {
+    my $serve      = body( $posix, '_serve' );
+    my $before     = body( $posix, '_message_before' );
+    my $start      = body( $posix, '_guard_start_request' );
+    my $running    = body( $posix, '_guard_running' );
+    my $request    = body( $posix, '_guard_driver_request' );
+    my $unreported = body( $posix, '_guard_unreported_session_exit' );
+    my $report     = body( $posix, '_guard_report_session_failure' );
+    return (
+        custodianOwnsStartDeadline => index( $serve, 'my$start=_receive($channel,1);' ) >= 0
+          && index( $serve, '_message_before' ) < 0
+          && in_order(
+            $start,
+            '_message_before($driver,$clock,$STARTUP_SECONDS,1,\&_custodian_receive)',
+            q@if(defined$request&&$requesteq'S'){@,
+            q@return{kind=>'started'}if_send($session,'S');@
+          ),
+        expiredStartChecksQueue => in_order(
+            $before,                'my$remaining=$until-$clock->now;',
+            'if($remaining<=0){',   '$ready=[$select->can_read(0)];',
+            'returnunless@$ready;', 'my$part=$receive->($channel,$size-length$message);'
+          )
+          && count_fragment( $before, '$select->can_read(0)' ) == 1,
+        sessionEofHasTypedFailure => in_order(
+            $running,
+            '_stop_after_session_io_error($driver,$pid,2,$read->{error})',
+            '_guard_unreported_session_exit($driver,$pid)'
+          )
+          && $unreported eq
+          '{my$reaped=_reap_session_supervisor($pid);return_guard_report_session_failure($driver,$reaped);}',
+        closedStopDrainsReply => in_order(
+            $request,
+            q@if($requesteq'T'||$requesteq'K'){@,
+            'returnif_send($session,$request);my$error=0+$!;',
+            'returnif$error==Errno::EPIPE()||$error==Errno::ECONNRESET();'
+          )
+          && in_order(
+            $running,
+            'my$status=_guard_driver_request($driver,$session,$pid);',
+            'return$statusifdefined$status;',
+            'my$read=_read($session,$REPLY_SIZE-length$frame);',
+            '$frame.=$read->{message};',
+            'if(length($frame)>=$REPLY_SIZE){return_abandon_session($pid)unless_send($driver,$frame);',
+            'return_guard_terminal_release($driver,$pid);'
+          ),
+        sessionFailurePublishPrecedesExit =>
+          in_order( $report, '_reply($driver,2,0,Errno::EIO())', 'return_guard_release($driver,0);' ),
+        sessionFailureRejectsLostReap => count_fragment( $report, q@return127unless$reaped->{kind}eq'reaped';@ ) == 1,
+        sessionFailureRejectsFailedReply =>
+          count_fragment( $report, 'return127unless_reply($driver,2,0,Errno::EIO());' ) == 1,
+        failedStartHasTypedFailure => in_order(
+            $start,
+            q@return{kind=>'started'}if_send($session,'S');@,
+            'my$stopped=_stop_session_supervisor($pid);',
+            q@return{kind=>'done',status=>_guard_report_session_failure($driver,$stopped)};@
+        ),
+    );
+}
+
+sub check_command_signal_setup ( $posix, $supervise, $command_child ) {
+    my @masks = grep { $_->isa('PPI::Token::Word') && $_->content eq 'POSIX::sigprocmask' } $posix->tokens;
+    die 'unknown command signal mask'
+      unless @masks == 4
+      && in_order(
+        $supervise,
+        'pipemy$wake,my$woken',
+        'pipemy$start,my$release',
+        '_nonblocking($woken)',
+        'POSIX::sigprocmask(POSIX::SIG_BLOCK(),POSIX::SigSet->new(POSIX::SIGTERM()),$previous)',
+        'POSIX::sigaction(POSIX::SIGCHLD(),_child_action($woken),$previous_child)',
+        'my$child=fork;',
+        '_run_command_child($channel,$wake,$woken,$start,$release,$previous,$command)',
+        '_supervise_command($child,$channel,$wake,$start,$release,$streams,$linux)',
+        'POSIX::sigaction(POSIX::SIGCHLD(),$previous_child)'
+      )
+      && in_order(
+        $command_child,                '_receive($start,1)', 'defined$permission&&$permissioneq',
+        q@local$SIG{TERM}='DEFAULT';@, 'POSIX::sigprocmask(POSIX::SIG_SETMASK(),$previous)',
+        '$command->();',               'POSIX::_exit(127);'
+      )
+      && body( $posix, '_child_action' ) eq
+      '{my$action=POSIX::SigAction->new(_child_notifier($woken),POSIX::SigSet->new,POSIX::SA_NOCLDSTOP());'
+      . '$action->safe(1);return$action;}';
+    return;
+}
+
+sub check_command_startup ( $supervise_command, $start_command, $establish_group ) {
+    die 'unknown direct command custody'
+      unless in_order(
+        $supervise_command,
+        'my$pid=PosixChildPid->assert_return($child);',
+        '_start_command($pid,$start,$release,$streams)',
+        '_drive($channel,$wake,$pid,$linux)',
+        'if(exists$attempt->{error}){',
+        '_force($pid,$linux)'
+      )
+      && in_order(
+        $start_command,                    '_establish_command_group($pid)',
+        '_partition_supervisor($streams)', '_send($release',
+        'close$release',                   q@kill'KILL',-$pidif$grouped;@,
+        q@kill'KILL',$pid;@,               '_wait($pid,0)',
+        '$waited!=$pid'
+      )
+      && $establish_group eq
+      '{my$changed=setpgrp($pid,$pid);my$error=0+$!;my$group=getpgrp($pid);return1if$group==$pid;'
+      . '$!=$changed?Errno::EPERM():$error||Errno::EPERM();return0;}';
+    return;
+}
+
+sub check_command_runtime ( $posix, $drive, $drive_ready, $terminate, $force, $wait ) {
+    die 'unknown direct command runtime custody'
+      unless in_order(
+        $drive,
+        'formy$handle($channel,$wake){',
+        'my$events=IO::Select->new($wake,$channel);',
+        'my($waited,$status)=$linux?_observed($pid):(0,0);',
+        '$events->can_read', '_drive_ready($ready,$channel,$wake,$pid,$linux)'
+      )
+      && in_order(
+        $drive_ready,           '_wake_observation($wake,$pid,$linux)',
+        '_receive($channel,1)', '_termination_request($pid,$linux)',
+        '_force($pid,$linux)'
+      )
+      && in_order(
+        $terminate, 'if($linux){', '_observed($pid)',
+        q@_signal_command($pid,'TERM')@,
+        q@_signal_portable($pid,'TERM')@
+      )
+      && in_order(
+        $force,
+        'my$pid=PosixChildPid->assert_return($child);',
+        q@_signal_command($pid,'KILL')@,
+        '_wait($pid,0)',
+        q@_signal_portable($pid,'KILL')@,
+        q@kill'KILL',$pidunless$requested;@,
+        '_wait($pid,0)'
+      )
+      && body( $posix, '_wake_observation' ) eq
+      q@{my$noticed=_receive($wake,64);return{terminal=>0,requested=>0}if$linux||!defined$noticed||!length$noticed;_signal_portable($pid,'KILL');my($waited,$status)=_wait($pid,POSIX::WNOHANG());return{terminal=>$waited?1:0,waited=>$waited,status=>$status,requested=>0};}@
       && body( $posix, '_observed' ) eq
-      q!{return_wait($pid,POSIX::WNOHANG())unless$linux;return(0,0)unlessTest::Mutation::Pool::Linux::exited($pid);_signal_command($pid,'KILL');return_wait($pid,0);}!
+      q@{returnunlessTest::Mutation::Pool::Linux::exited($pid);_signal_command($pid,'KILL');return_wait($pid,0);}@
       && $wait eq
       '{my$waited;do{$waited=waitpid($pid,$flags)}while$waited<0&&$!==Errno::EINTR();return($waited,$waited<0?0+$!:$?);}';
-    my $retry_safe = compact($posix) =~ /useFcntlqw\(F_GETFL F_SETFL O_NONBLOCK\);/
+    return;
+}
+
+sub command_retry_safe ( $posix, $fcntl, $nonblock, $read, $receive, $drive, $drive_ready ) {
+    return
+         compact($posix) =~ /useFcntlqw\(F_GETFL F_SETFL O_NONBLOCK\);/
+      && count_fragment( compact($posix), q@my%WOULD_BLOCK=map{$_=>1}(Errno::EAGAIN(),Errno::EWOULDBLOCK());@ ) == 1
       && $fcntl eq
       '{my$result;do{$result=fcntl$handle,$operation,$argument}while!defined$result&&$!==Errno::EINTR();return$result;}'
       && $nonblock eq
       '{my$flags=_fcntl($handle,F_GETFL,0);return0unlessdefined$flags;returndefined_fcntl($handle,F_SETFL,$flags|O_NONBLOCK);}'
-      && $receive eq
-      '{my($count,$message);do{$count=sysread$channel,$message,$size}while!defined$count&&$!==Errno::EINTR();returnif!defined$count&&($!==Errno::EAGAIN()||$!==Errno::EWOULDBLOCK());return$count?$message:q{};}'
-      && in_order( $drive, 'formy$handle($channel,$wake){',    '_nonblocking($handle)', 'my$events=IO::Select->new' )
-      && in_order( $drive, 'my$request=_receive($channel,1);', 'nextunlessdefined$request;', q!if($requesteq'T'){! );
+      && $read eq
+      q@{my($count,$message);do{$count=sysread$channel,$message,$size}while!defined$count&&$!==Errno::EINTR();if(!defined$count){my$error=int$!;return{kind=>'retry'}ifexists$WOULD_BLOCK{$error};return{kind=>'error',error=>$error};}return{kind=>'eof'}unless$count;return{kind=>'data',message=>$message};}@
+      && in_order(
+        $receive,
+        q@returnif$read->{kind}eq'retry';@,
+        q@returnq{}if$read->{kind}eq'eof';@,
+        q@if($read->{kind}eq'error'){@,
+        q@return$read->{message};@
+      )
+      && in_order( $drive, 'formy$handle($channel,$wake){', '_nonblocking($handle)', 'my$events=IO::Select->new' )
+      && in_order(
+        $drive_ready,
+        'my$request=_receive($channel,1);',
+        'return{terminal=>0,requested=>0}unlessdefined$request;'
+      );
+}
+
+sub command_observation_bounded ( $posix, $drive ) {
     my @observation_intervals = compact($posix) =~ /my\$CHILD_OBSERVATION_INTERVAL=([0-9]+);/g;
-    my $bounded_observation =
+    return
          @observation_intervals == 1
       && $observation_intervals[0] > 0
       && count_fragment( $drive, '$events->can_read' ) == 1
       && count_fragment( $drive, '$events->can_read($CHILD_OBSERVATION_INTERVAL)' ) == 1
       && in_order(
         $drive,
-        $pending . 'return($waited,$status,$requested)if$waited;',
+        'my($waited,$status)=$linux?_observed($pid):(0,0);',
+        'return($waited,$status,$requested)if$waited;',
         '$events->can_read($CHILD_OBSERVATION_INTERVAL)'
       );
-    return ( $retry_safe, $bounded_observation );
+}
+
+sub check_command_custody ($posix) {
+    my $supervise         = body( $posix, '_supervise' );
+    my $command_child     = body( $posix, '_run_command_child' );
+    my $supervise_command = body( $posix, '_supervise_command' );
+    my $start_command     = body( $posix, '_start_command' );
+    my $establish_group   = body( $posix, '_establish_command_group' );
+    my $drive             = body( $posix, '_drive' );
+    my $drive_ready       = body( $posix, '_drive_ready' );
+    my $terminate         = body( $posix, '_termination_request' );
+    my $force             = body( $posix, '_force' );
+    my $fcntl             = body( $posix, '_fcntl' );
+    my $read              = body( $posix, '_read' );
+    my $receive           = body( $posix, '_receive_outcome' );
+    my $nonblock          = body( $posix, '_nonblocking' );
+    my $wait              = body( $posix, '_wait' );
+    check_command_signal_setup( $posix, $supervise, $command_child );
+    check_command_startup( $supervise_command, $start_command, $establish_group );
+    check_command_runtime( $posix, $drive, $drive_ready, $terminate, $force, $wait );
+    return ( command_retry_safe( $posix, $fcntl, $nonblock, $read, $receive, $drive, $drive_ready ),
+        command_observation_bounded( $posix, $drive ) );
 }
 
 sub controller_targets ($posix) {
     my $request = body( $posix, 'request' );
     my $finish  = body( $posix, 'finish' );
-    my $checked = 'my$pid=PosixChildPid->assert_return($supervisor->{pid});my$waited;do{$waited=waitpid($pid,0)}';
-    die 'unknown supervisor wait target' if index( $finish, $checked ) < 0;
-    my $from_caller =
-        $request eq '{_send($supervisor->{channel},$request);return;}' ? 'none'
-      : $request eq q!{kill'TERM',$supervisor->{pid};return;}!         ? 'some _pid'
-      :                                                                  die 'unknown controller signal target';
-    my $after_wait = index( $finish, q{kill'KILL',$pid;if(length($reply)!=$REPLY_SIZE)} ) >= 0 ? 'some _pid' : 'none';
-    my $signals_expected = 5 + ( $from_caller ne 'none' ) + ( $after_wait ne 'none' );
-    my @operations       = sort map { $_->content } process_calls($posix);
+    die 'unknown controller signal target'
+      unless $request eq '{_send($supervisor->{channel},$request);return;}'
+      && in_order(
+        $finish,
+        'my$pid=PosixChildPid->assert_return($supervisor->{pid});',
+        '_terminal_frame($supervisor->{channel},$clock,$until)',
+        q@_send($supervisor->{channel},exists$received->{error}?'A':'R')@,
+        '$reap=exists$received->{error}?\&_reap_supervisor_after_read_error:\&_reap_supervisor;',
+        '$reap->($pid,$supervisor->{channel},$clock,$until)',
+        'die$reaped->{error}ifexists$reaped->{error};',
+        'die$received->{error}ifexists$received->{error};'
+      );
+    my $read_error_reap = body( $posix, '_reap_supervisor_after_read_error' );
+    die 'unknown failed-read supervisor reap'
+      unless in_order(
+        $read_error_reap,                                    'my$wait=IO::Select->new;',
+        '_wait($pid,POSIX::WNOHANG())',                      'my$remaining=$until-$clock->now;',
+        '_expire_supervisor({pid=>$pid,channel=>$channel})', 'my$pause=$remaining<$SUPERVISOR_REAP_RETRY_SECONDS',
+        '$clock->wait_for($wait,$pause)'
+      );
+    my %expected = (
+        _force                   => 'kill',
+        _signal_command          => 'kill kill',
+        _signal_descendant       => 'kill',
+        _signal_portable         => 'kill',
+        _start_command           => 'kill kill',
+        _stop_session_supervisor => 'kill',
+        _wait                    => 'waitpid',
+    );
+    my %actual;
+    for my $call ( process_calls($posix) ) {
+        my $scope = $call->parent;
+        $scope = $scope->parent while $scope && !( $scope->isa('PPI::Statement::Sub') && $scope->name );
+        die 'unverified supervisor process call at module load' unless $scope;
+        my $operation = $call->content =~ s/\A&?(?:(?:CORE(?:::GLOBAL)?|POSIX)::)?//r;
+        push $actual{ $scope->name }->@*, $operation;
+    }
     die 'unverified supervisor process call'
-      unless join( q{ }, @operations ) eq join( q{ }, ('kill') x $signals_expected, ('waitpid') x 2 );
+      if join( "\n", sort keys %actual ) ne join( "\n", sort keys %expected )
+      || grep { join( q{ }, $actual{$_}->@* ) ne $expected{$_} } keys %expected;
+    my %forks;
+    for my $fork ( grep { $_->isa('PPI::Token::Word') && $_->content eq 'fork' } $posix->tokens ) {
+        my $scope = $fork->parent;
+        $scope = $scope->parent while $scope && !( $scope->isa('PPI::Statement::Sub') && $scope->name );
+        die 'unverified supervisor fork at module load' unless $scope;
+        ++$forks{ $scope->name };
+    }
+    die 'unverified supervisor fork'
+      if join( "\n", sort keys %forks ) ne join( "\n", qw(_custodian _supervise start) )
+      || grep { $forks{$_} != 1 } keys %forks;
 
-    return ( $from_caller, $after_wait );
+    return ( 'none', 'none' );
 }
 
 sub check_signal_recipient ($signals) {
@@ -867,9 +1235,9 @@ sub check_signal_recipient ($signals) {
 }
 
 sub check_cleanup_owner ($try) {
-    my $capture = q!my$owner=$$;my$attempt=attempt($code,'interruption');!;
+    my $capture = q!my$owner=$$;my$attempt=_outcome($code,'interruption');!;
     my $cleanup = q!Test::Mutation::Signals::deferred(sub{return[$cleanup->()]})if$$==$owner;!;
-    my $result  = q!die$attempt->{error}ifexists$attempt->{error};return$attempt->{value};!;
+    my $result  = q!die$attempt->{error}ifexists$attempt->{error};returnDefined->assert_return($attempt->{value});!;
     die 'unknown supervisor cleanup owner'
       unless body( $try, 'with_cleanup' ) eq '{' . $capture . $cleanup . $result . '}';
     return;
@@ -906,10 +1274,21 @@ sub linux_wait_rules ($linux) {
       unless in_order(
         $candidates,
         q!my$status=_read_proc('/proc/self/status');!,
-        'returnunlessdefined$status&&$status=~/^NStgid:[ \t]+\Q$$\E[ \t]*$/m;',
-        'my$raw=_read_proc("/proc/self/task/$$/children");returnunlessdefined$raw;',
-        'PosixChildPid->check($pid);returnif$pid==$$;',
+        'returnunlessdefined$status;',
+        'if($status!~/^NStgid:[ \t]+\Q$$\E[ \t]*$/m){$!=Errno::EIO();return;}',
+        'my$raw=_read_proc("/proc/self/task/$$/children");',
+        'returnunlessdefined$raw;',
+        'my@pids=split',
+        'formy$pid(@pids){',
+        '!PosixChildPid->check($pid)',
+        '$pid==$$){$!=Errno::EIO();return;}',
         'return\@pids;'
+      );
+    die 'unknown child snapshot outcome'
+      unless in_order(
+        body( $linux, 'child_snapshot' ),
+        '_calls()',            q@local$!=0;@, '_children()', q@return{kind=>'snapshot',children=>$local}@,
+        q@ref$localeq'ARRAY'@, q@return{kind=>'failed',error=>0+$!||Errno::EIO()}@
       );
     die 'unknown Linux wait error'
       unless body( $linux, '_wait_error' ) eq
@@ -917,9 +1296,9 @@ sub linux_wait_rules ($linux) {
     my $exited = body( $linux, 'exited' );
     my ($identity) = $exited =~
       /\A\{my\(\$reported,\$error\)=_waitid\(1,\$pid\);return_wait_error\(\$error\)if\$error;return0unless\$reported;return1if\$reported(==|!=)\$pid;returnTest::Mutation::Error::raise\(/;
-    my $children = body( $linux, 'has_children' );
-    my ($empty) = $children =~
-      /\A\{my\(undef,\$error\)=_waitid\(0,0\);return1unless\$error;return0if\$error(==|!=)Errno::ECHILD\(\);return_wait_error\(\$error\);\}\z/;
+    my $presence = body( $linux, 'child_presence' );
+    my ($empty) = $presence =~
+      /\A\{my\(undef,\$error\)=_waitid\(0,0\);return\{kind=>'present'\}unless\$error;return\{kind=>'empty'\}if\$error(==|!=)Errno::ECHILD\(\);return\{kind=>'failed',error=>\$error\};\}\z/;
     die 'unknown Linux wait identity or child state' unless defined $identity && defined $empty;
     return ( $identity, $empty );
 }
@@ -931,26 +1310,60 @@ sub linux_target_rules ( $linux, $posix ) {
       q!{my$pid=PosixChildPid->assert_return($child);my$ended=Test::Mutation::Pool::Linux::exited($pid);return0if$ended&&$signaleq'TERM';!
       . 'kill$signal,-$pid;kill$signal,$pidif!$ended&&getpgrp($pid)!=$pid;return$ended?0:1;}';
     die 'unknown Linux command group signal target' unless $command eq $target;
-    my $drain = body( $posix, '_reap_adopted' );
-    my ($wait_condition) = $drain =~ /kill'KILL',\$pidif(!\$waited|\$waited<=0);\}/;
+    my $drain            = body( $posix, '_reap_adopted' );
+    my $presence         = body( $posix, '_descendant_presence' );
+    my $snapshot         = body( $posix, '_descendant_snapshot' );
+    my $reap             = body( $posix, '_reap_descendant' );
+    my $signal           = body( $posix, '_signal_descendant' );
+    my $completion       = body( $posix, '_cleanup_adopted' );
+    my ($wait_condition) = $reap =~ /return_signal_descendant\(\$pid,\$clock,\$until\)(unless\$waited|if\$waited);/;
     die 'unknown adopted child signal target'
-      unless defined $wait_condition && in_order(
+      unless defined $wait_condition
+      && in_order(
         $drain,
         q!{local$SIG{CHLD}='DEFAULT';!,
-        'while(Test::Mutation::Pool::Linux::has_children()){formy$child(Test::Mutation::Pool::Linux::children()->@*){'
-          . 'my$pid=PosixChildPid->assert_return($child);my($waited)=_wait($pid,POSIX::WNOHANG());'
-          . "kill'KILL',\$pidif$wait_condition;}lastunlessTest::Mutation::Pool::Linux::has_children();",
-        q!returnTest::Mutation::Error::raise('process-wait-failed',!,
-        'Time::HiRes::sleep(0.005);}return;}'
-      );
-    my @returns = map { compact($_) } statements( $posix, '_reap_adopted', 'return' );
-    my @breaks  = map { compact($_) } statements( $posix, '_reap_adopted', 'last' );
+        'my$until=$clock->now+$DESCENDANT_CLEANUP_SECONDS;',
+        '_descendant_presence($clock,$until)',
+        '_descendant_snapshot($clock,$until)',
+        '_reap_descendant_snapshot($snapshot->{children},$clock,$until)',
+        '_descendant_presence($clock,$until)',
+        '_descendant_deadline_reached($clock,$until)',
+        '$pause->($DESCENDANT_RETRY_SECONDS)',
+        '_descendant_deadline_reached($clock,$until)'
+      )
+      && in_order(
+        $presence,
+        '_descendant_deadline_reached($clock,$until)',
+        'Test::Mutation::Pool::Linux::child_presence()',
+        '_descendant_deadline_reached($clock,$until)',
+        q@$presence->{kind}eq'failed'@,
+        q@$presence->{kind}eq'empty'@
+      )
+      && in_order(
+        $snapshot,
+        '_descendant_deadline_reached($clock,$until)',
+        'Test::Mutation::Pool::Linux::child_snapshot()',
+        '_descendant_deadline_reached($clock,$until)'
+      )
+      && in_order(
+        $reap,                                          '_descendant_deadline_reached($clock,$until)',
+        'my$pid=PosixChildPid->assert_return($child);', '_wait($pid,POSIX::WNOHANG())',
+        '_descendant_deadline_reached($clock,$until)',  '$waited==$pid',
+        '_signal_descendant($pid,$clock,$until)',       '$waited<0',
+        'Errno::ECHILD()'
+      )
+      && $signal eq
+      q@{my$signaled=kill'KILL',$pid;my$signal_error=0+$!;return_descendant_deadline_error()if_descendant_deadline_reached($clock,$until);@
+      . q@return{kind=>'failed',error=>$signal_error}if!$signaled&&$signal_error!=Errno::ESRCH();return{kind=>'continued'};}@;
     die 'unknown Linux cleanup completion'
-      unless @returns == 2
-      && $returns[-1] eq 'return;'
-      && @breaks == 1
-      && $breaks[0] eq 'lastunlessTest::Mutation::Pool::Linux::has_children();';
-    my %comparison = ( '==' => '=', '!=' => '≠', '!$waited' => '=', '$waited<=0' => '≤' );
+      unless in_order(
+        $completion,
+        '_reap_adopted(Test::Mutation::Clock->new',
+        q@ref$cleanupeq'HASH'&&$cleanup->{kind}eq'drained'@,
+        q@ref$cleanupeq'HASH'&&$cleanup->{kind}eq'failed'&&$cleanup->{error}@,
+        q@return{kind=>'failed',error=>Errno::EIO()}@
+      );
+    my %comparison = ( '==' => '=', '!=' => '≠', 'unless$waited' => '=', 'if$waited' => '≠' );
     return (
         "def linuxGroup (pid limit reported : Int) (ok term : Bool) : Option Int := if child pid limit ∧ ok = true ∧ (reported = 0 ∨ reported $comparison{$identity} pid ∧ term = false) then some (groupTarget pid) else none",
         'def linuxDirect (pid limit reported group : Int) (ok : Bool) : Option Int := if child pid limit ∧ ok = true ∧ reported = 0 ∧ group ≠ pid then some pid else none',
@@ -968,9 +1381,11 @@ sub process_rules ( $types, $posix, $signals, $linux ) {
           unless compact($source) =~ /useTest::Mutation::Typesqw\(PosixChildPid\);/;
     }
 
-    my ( $session_check,   $group_check )         = supervisor_guards($posix);
+    my ( $session_check, $group_check, $cleanup_check ) = supervisor_guards($posix);
+    my ( $force, $cleanup ) = $cleanup_check eq '0' ? ( '_', 'False' ) : ( 'force', 'force = true' );
+    my %session_protocol = session_protocol_rules($posix);
     my ( $readiness_retry, $bounded_observation ) = check_command_custody($posix);
-    my ( $from_caller,     $after_wait )          = controller_targets($posix);
+    controller_targets($posix);
     check_signal_recipient($signals);
     my %equality = ( '==' => '=', '!=' => '≠' );
     return (
@@ -978,13 +1393,18 @@ sub process_rules ( $types, $posix, $signals, $linux ) {
         "instance (pid limit : Int) : Decidable (child pid limit) := inferInstanceAs (Decidable ($minimum ≤ pid ∧ pid ≤ limit))",
         'def waitTarget (pid : Int) : Int := pid',
         'def groupTarget (pid : Int) : Int := -pid',
-        "def callerTarget (_pid : Int) : Option Int := $from_caller",
-        "def collectedTarget (_pid : Int) : Option Int := $after_wait",
+        'def driverTarget (_pid : Int) : Option Int := none',
+        'def collectedTarget (_pid : Int) : Option Int := none',
         'def leaseTarget (_pid : Int) : Option Int := none',
-        "def ownGroup (pid session group limit : Int) : Option Int := if $minimum ≤ pid ∧ pid ≤ limit ∧ session $equality{$session_check} pid ∧ group $equality{$group_check} pid then some (groupTarget pid) else none",
+        "def custodianTarget (forked pid waited limit : Int) : Option Int := if $minimum ≤ pid ∧ pid ≤ limit ∧ forked = pid ∧ waited = 0 then some pid else none",
+        "def dedicatedSession (pid session limit : Int) : Prop := $minimum ≤ pid ∧ pid ≤ limit ∧ session $equality{$session_check} pid",
+        "instance (pid session limit : Int) : Decidable (dedicatedSession pid session limit) := "
+          . "inferInstanceAs (Decidable ($minimum ≤ pid ∧ pid ≤ limit ∧ session $equality{$session_check} pid))",
+        "def portableGroup (pid group limit : Int) ($force : Bool) : Option Int := if $minimum ≤ pid ∧ pid ≤ limit ∧ (group $equality{$group_check} pid ∨ $cleanup) then some (groupTarget pid) else none",
         "def directCommand (pending : Option Int) (limit : Int) : Option Int := pending.bind fun pid => if $minimum ≤ pid ∧ pid ≤ limit then some pid else none",
         'def readinessRetrySafe : Bool := ' .         ( $readiness_retry     ? 'true' : 'false' ),
         'def lostWakeObservationBounded : Bool := ' . ( $bounded_observation ? 'true' : 'false' ),
+        ( map { _boolean_rule( $_, $session_protocol{$_} ) } sort keys %session_protocol ),
         linux_target_rules( $linux, $posix ),
     );
 }
@@ -1917,8 +2337,8 @@ sub capture_process_rules ( $capture, $tree ) {
 }
 
 sub capture_lean ( $source, $tree_source ) {
-    my $capture = PPI::Document->new( \$source )      || die 'cannot parse bounded process capture';
-    my $tree    = PPI::Document->new( \$tree_source ) || die 'cannot parse bounded Linux process tree';
+    my $capture = _document($source)      || die 'cannot parse bounded process capture';
+    my $tree    = _document($tree_source) || die 'cannot parse bounded Linux process tree';
     die 'unknown bounded process capture package'
       unless index( compact($capture), 'packageBoundedProcessCapture;' ) == 0;
     return join "\n", 'namespace BoundedProcessCapture', capture_budget_rules($capture),
@@ -3016,11 +3436,11 @@ sub windows_native_rules ( $job_source, $xs_source, $report_source, $xs_baseline
 }
 
 sub windows_observation_rules ( $witness_source, $lease_source, $windows_source, $pool_source, $shim_source ) {
-    my $witness             = PPI::Document->new( \$witness_source ) || die 'cannot parse Windows observation witness';
-    my $lease               = PPI::Document->new( \$lease_source )   || die 'cannot parse Windows marker lease';
-    my $windows             = PPI::Document->new( \$windows_source ) || die 'cannot parse Windows pool adapter';
-    my $pool                = PPI::Document->new( \$pool_source )    || die 'cannot parse process pool';
-    my $shim                = PPI::Document->new( \$shim_source )    || die 'cannot parse measurement shim';
+    my $witness             = _document($witness_source) || die 'cannot parse Windows observation witness';
+    my $lease               = _document($lease_source)   || die 'cannot parse Windows marker lease';
+    my $windows             = _document($windows_source) || die 'cannot parse Windows pool adapter';
+    my $pool                = _document($pool_source)    || die 'cannot parse process pool';
+    my $shim                = _document($shim_source)    || die 'cannot parse measurement shim';
     my $build               = body( $lease,   'BUILD' );
     my $release             = body( $lease,   'release' );
     my $release_impl        = body( $lease,   '_release' );
@@ -3087,11 +3507,9 @@ sub windows_observation_rules ( $witness_source, $lease_source, $windows_source,
             '}',     'return[$process,$code];'
         ),
         observationReleasePrecedesOwnerDrop => in_order(
-            $release_observation,
-            'my$address=Scalar::Util::refaddr($process);',
-            'my$owner=$self->{observations}{$address};',
-            'Test::Mutation::Witness::release_native_handle($owner)if$owner;',
-            'delete$self->{observations}{$address};',
+            $release_observation,                                      'my$address=Scalar::Util::refaddr($process);',
+            'my$owner=$self->{observations}{$address};',               'if($owner){',
+            'Test::Mutation::Witness::release_native_handle($owner);', 'delete$self->{observations}{$address};',
             'return;'
         ),
         poolCleanupReleasesBeforeStateChange => in_order(
@@ -3135,7 +3553,7 @@ sub windows_capture_lean (
 {
     die 'incomplete Windows XS source baselines'
       unless defined $xs_baseline_source && defined $report_baseline_source;
-    my $capture = PPI::Document->new( \$capture_source ) || die 'cannot parse bounded Windows process capture';
+    my $capture = _document($capture_source) || die 'cannot parse bounded Windows process capture';
     die 'unknown bounded Windows process capture package'
       unless index( compact($capture), 'packageBoundedWindowsProcessCapture;' ) == 0;
     my @observation;
@@ -3155,8 +3573,8 @@ sub _boolean_rule ( $name, $holds ) {
 }
 
 sub cache_verification_lean ( $store_source, $runner_source ) {
-    my $store       = PPI::Document->new( \$store_source )  || die 'cannot parse cache store';
-    my $runner      = PPI::Document->new( \$runner_source ) || die 'cannot parse cache runner';
+    my $store       = _document($store_source)  || die 'cannot parse cache store';
+    my $runner      = _document($runner_source) || die 'cannot parse cache runner';
     my $rotate      = body( $store,  '_rotating_sample' );
     my $generation  = body( $store,  '_cache_generation' );
     my $snapshot    = body( $store,  'verification_snapshot' );
@@ -3225,9 +3643,11 @@ sub cache_verification_lean ( $store_source, $runner_source ) {
             'my$outcome=_verification_outcome($sample,$observations,$entries);'
         ),
         observationSetValidated => in_order(
-            $outcome,                              'my%expected=map{$_=>1}@$sample;',
-            'my$valid=keys(%expected)==@$sample;', 'if(!$expected{$id}||!$entries->{$id}){$valid=0;next;}',
-            '$valid=0if$seen{$id}++;',             'delete$remaining{$id};',
+            $outcome,
+            'my%expected=map{$_=>1}@$sample;',
+            'my$valid=keys(%expected)==@$sample;',
+            'if(!$expected{$id}||!$entries->{$id}){$valid=0;next;}',
+            'if(exists$seen{$id}){$valid=0}else{$seen{$id}=1;delete$remaining{$id};}',
             'complete=>$valid&&!keys%remaining'
         ),
         completeSampleRequired     => index( $outcome, 'complete=>$valid&&!keys%remaining' ) >= 0,
@@ -3266,8 +3686,315 @@ sub cache_verification_lean ( $store_source, $runner_source ) {
       'end CacheVerificationRules', q{};
 }
 
+## no critic (Subroutines::ProhibitExcessComplexity)
+sub report_compiler_boundary_lean (
+    $publication_source, $lock_source,   $failure_source, $cli_source,
+    $compiler_source,    $runner_source, $store_key_source
+  )
+{
+    my $publication          = _document($publication_source) || die 'cannot parse report publication';
+    my $lock                 = _document($lock_source)        || die 'cannot parse publication lock';
+    my $transaction          = _document($failure_source)     || die 'cannot parse publication failure';
+    my $cli                  = _document($cli_source)         || die 'cannot parse command line interface';
+    my $compiler             = _document($compiler_source)    || die 'cannot parse compiler input observer';
+    my $runner               = _document($runner_source)      || die 'cannot parse runner';
+    my $store_key            = _document($store_key_source)   || die 'cannot parse store key';
+    my $publication_text     = compact($publication);
+    my $lock_text            = compact($lock);
+    my $transaction_text     = compact($transaction);
+    my $directory_lock       = body( $publication, 'directory_lock' );
+    my $publish              = body( $publication, 'publish' );
+    my $release_lock         = body( $publication, 'release_lock' );
+    my $state                = body( $publication, '_state' );
+    my $live_state           = body( $publication, '_live_state' );
+    my $validate_reader      = body( $publication, 'validate_reader' );
+    my $authorize            = body( $publication, '_authorize' );
+    my $file_reports         = body( $cli,         '_file_reports' );
+    my $stage_report         = body( $cli,         '_stage_report' );
+    my $failure              = body( $cli,         '_publication_failure' );
+    my $render_failure       = body( $cli,         '_failure' );
+    my $locked_failure       = body( $transaction, 'from_locked_operation' );
+    my $locked_operation     = body( $cli,         '_locked_operation_failure' );
+    my $previous_report      = body( $cli,         '_previous_report' );
+    my $read_report          = body( $cli,         '_read_report' );
+    my $directory_files      = body( $store_key,   '_directory_files' );
+    my $load_path            = body( $compiler,    '_load_windows_path' );
+    my $modules              = body( $compiler,    '_modules' );
+    my $compiler_inputs      = body( $runner,      '_compiler_inputs' );
+    my $backup_removal       = q{Test::Mutation::Error::raise('file-unremovable',path=>$backup->{path},reason=>"$!")};
+    my $backup_removal_count = () = $publication_text =~ /\Q$backup_removal\E/g;
+    my $locked_critical_sections_do_not_fork = !grep { index( $_, 'fork' ) >= 0 || index( $_, 'Pool::' ) >= 0 }
+      ( $file_reports, $previous_report, $read_report, $directory_files );
+    my %rule = (
+        opaquePublicationCapability => in_order( $publication_text, 'my$CAPABILITY_SEAL={};',
+                'my$issue_lock=sub($handle,$identity,$exclusive){my$state;'
+              . q{my$lock=bless\$state,'Test::Mutation::Report::Publication::Lock';}
+              . '$state={active=>1,exclusive=>$exclusive,handle=>$handle,identity=>$identity,issuer=>$$,'
+              . 'owner=>$lock,seal=>$CAPABILITY_SEAL};Scalar::Util::weaken($state->{owner});return$lock;};' )
+          && index(
+            $directory_lock,
+            q!return{outcome=>'Acquired',!
+              . 'lock=>$issue_lock->($attempt->{value}{handle},$attempt->{value}{identity},$mode&LOCK_EX?1:0)};'
+          ) >= 0
+          && index( $lock_text, 'subCLONE_SKIP($self){return1}' ) >= 0
+          && index( $lock_text, 'subnew' ) < 0
+          && index( $lock_text, '->{' ) < 0,
+        issuedPublicationCapability => index(
+            $state,
+            q!{my$state=Scalar::Util::reftype($lock)eq'REF'?$$lock:undef;!
+              . q{Test::Mutation::Error::raise('report-lock-invalid')unlessref$stateeq'HASH'}
+              . '&&ref$state->{owner}&&Scalar::Util::refaddr($state->{owner})==Scalar::Util::refaddr($lock)'
+              . '&&ref$state->{seal}&&Scalar::Util::refaddr($state->{seal})==Scalar::Util::refaddr($CAPABILITY_SEAL);'
+          ) >= 0
+          && index( $live_state,      'my$state=_state($lock);' ) >= 0
+          && index( $authorize,       'my$state=_live_state($lock);' ) >= 0
+          && index( $validate_reader, 'my$state=_live_state($lock);' ) >= 0
+          && index( $release_lock,    'my$state=_state($lock);' ) >= 0,
+        livePublicationCapability => index( $live_state, 'unless$state->{active}&&_handle_live($state->{handle});' ) >=
+          0,
+        exclusivePublicationCapability =>
+          index( $authorize, q{Test::Mutation::Error::raise('report-lock-shared')unless$state->{exclusive};} ) >= 0,
+        ownedPublicationDirectory        => index( $authorize, 'unless$identityeq$state->{identity};' ) >= 0,
+        logicalPublicationBindingChecked => in_order(
+            $stage_report,                                           'my$logical_path=$path;',
+            '$path=Test::Mutation::Tree::physical($path)if-l$path;', 'logical_path=>$logical_path,'
+          )
+          && index( $file_reports, 'logical_path=>$report->{logical_path},' ) >= 0
+          && index( $publish,      'logical_path=>$output->{logical_path},' ) >= 0
+          && in_order(
+            $authorize,
+            'my$parent=Test::Mutation::Tree::parent($entry->{logical_path});',
+            'my$destination=$entry->{logical_path};',
+            '$destination=Test::Mutation::Tree::physical($destination)if-l$destination;',
+            'unlessdefined$destination&&$destinationeq$entry->{path};'
+          )
+          && index( $publication_text,
+            'return{path=>$path,logical_path=>$path,name=>$path,file=>$file,observed=>$observed};' ) >= 0,
+        publicationReleaseInvalidatesCapability => in_order(
+            $release_lock,         'my$state=_state($lock);',
+            '$state->{active}=0;', 'my$handle=delete$state->{handle};',
+            'my$released=close$handle;'
+        ),
+        capabilityIssuerChecked => index( $publication_text, 'issuer=>$$' ) >= 0
+          && index( $state, q{Test::Mutation::Error::raise('report-lock-foreign-process')unless$state->{issuer}==$$;} )
+          >= 0
+          && index( $authorize,       'my$state=_live_state($lock);' ) >= 0
+          && index( $validate_reader, 'my$state=_live_state($lock);' ) >= 0
+          && index( $release_lock,    'my$state=_state($lock);' ) >= 0,
+        readerDirectoryIdentityChecked => in_order(
+            $validate_reader,
+            'my$state=_live_state($lock);',
+            'my$identity=_directory_identity($directory,$display);',
+            q{Test::Mutation::Error::raise('report-lock-mismatch',path=>$display)},
+            'unless$identityeq$state->{identity};'
+          )
+          && count_fragment( $previous_report,
+            'Test::Mutation::Report::Publication::validate_reader($lock,$directory,$directory);' ) == 2
+          && count_fragment( $read_report,
+            'Test::Mutation::Report::Publication::validate_reader($lock,$directory,$display);' ) == 2
+          && in_order(
+            $read_report,
+            'Test::Mutation::Report::Publication::validate_reader($lock,$directory,$display);',
+            'my$report=_read_report_file($path,$absolute);',
+            'Test::Mutation::Report::Publication::validate_reader($lock,$directory,$display);'
+          )
+          && count_fragment( $directory_files,
+            'Test::Mutation::Report::Publication::validate_reader($lock,$directory,$directory)' ) == 2,
+        publicationInstallsEveryFormat => in_order(
+            $publish,                                                  'formy$output(@$outputs){',
+            'push@entries,',                                           'formy$entry(@entries){',
+            '_rename($entry->{stage},$entry->{path},$entry->{name});', '$entry->{installed}=1;'
+        ),
+        lockedCriticalSectionsDoNotFork => $locked_critical_sections_do_not_fork,
+        primaryFailureClassified => index( $publish, "return{outcome=>'Unchanged',primary=>\$prepared->{error}};" ) >=
+          0 && index( $publish, "return{outcome=>'Unchanged',primary=>\$attempt->{error}};" ) >= 0,
+        rollbackFailureClassified => in_order( $publish, 'ifexists$rollback->{error};',
+            "return{outcome=>'Unchanged',primary=>\$attempt->{error}};" )
+          && index( $publish,
+            "return{outcome=>'Indeterminate',primary=>\$attempt->{error},rollback=>\$rollback->{error}}" ) >= 0,
+        cleanupFailureClassified => index( $publish, "return{outcome=>'Committed',cleanup=>\$cleanup->{error}};" ) >= 0
+          && $backup_removal_count == 2,
+        publicationFailureContextPreserved => index( $transaction_text, 'hasoutcome=>' ) >= 0
+          && index( $transaction_text, 'hasprimary=>' ) >= 0
+          && index( $transaction_text, 'hasrollback=>' ) >= 0
+          && index( $transaction_text, 'hasrelease=>' ) >= 0
+          && in_order(
+            $failure,
+            'my$primary=exists$published->{primary}?$published->{primary}:$published->{cleanup};',
+            'my$release=$released->{error};',
+            'returnif!defined$primary&&!defined$release;',
+            'if(!defined$primary){',
+            'outcome=>$published->{outcome},',
+            'primary=>$release',
+            'Test::Mutation::Report::Publication::Failure->new(',
+            'outcome=>$published->{outcome},',
+            'primary=>$primary,',
+            'rollback=>$published->{rollback},',
+            'release=>$release'
+          )
+          && in_order(
+            $render_failure,
+            'my$failure=_failure($error->primary,$command);',
+            q!Committed=>sub{returnTest::Mutation::Message::text_of('report-publication-committed')}!,
+            q!Indeterminate=>sub{returnTest::Mutation::Message::text_of('report-publication-indeterminate');}!,
+            q!Unchanged=>sub{returnTest::Mutation::Message::text_of('report-publication-unchanged')}!,
+            'my@context=($state{$error->outcome}->());',
+            '$error->rollback',
+            '$error->release',
+            '$failure->{text}.=joinq{},map{Test::Mutation::Message::line($_)}@context;'
+          ),
+        primaryFailurePrecedesReleaseFailure => in_order(
+            $file_reports,
+            'my$transaction=Test::Mutation::Try::attempt(',
+            '$output{$format}=_stage_report(',
+            'Test::Mutation::Report::Publication::stage_receipt(',
+            '$public_started=1;',
+            'returnTest::Mutation::Report::Publication::publish($lock,\@staged);',
+            'my$published=',
+            "outcome=>\$public_started?'Indeterminate':'Unchanged',primary=>\$transaction->{error}",
+            'my$released=Test::Mutation::Try::attempt(sub{return_release_report_lock($lock,$directory)});',
+            'my$failure=_publication_failure($published,$released);',
+            'die$failureifdefined$failure;'
+          )
+          && in_order(
+            $render_failure,    'my$failure=_failure($error->primary,$command);',
+            '$error->rollback', '$error->release'
+          ),
+        mergeReaderUsesSharedLock => count_fragment( $read_report, '_read_report_file(' ) == 1 && in_order(
+            $read_report,
+            'Test::Mutation::Report::Publication::blocking_directory_lock($directory,LOCK_SH,$display)',
+            'my$read=Test::Mutation::Try::attempt(',
+            'my$report=_read_report_file($path,$absolute);'
+        ),
+        mergeReaderReleasesAfterFailure => in_order(
+            $read_report,
+            'my$read=Test::Mutation::Try::attempt(',
+            'my$report=_read_report_file($path,$absolute);',
+            'my$released=Test::Mutation::Try::attempt(sub{return_release_merge_lock($lock,$display)});',
+            'my$failure=_locked_operation_failure($read->{error},$released->{error});',
+            'die$failureifdefined$failure;'
+        ),
+        lockedReadersPreserveFailures => in_order(
+            $locked_failure,
+            'return$releaseif!defined$primary;',
+            'return$primaryif!defined$release;',
+            "return\$class->new(outcome=>'Unchanged',primary=>\$primary,release=>\$release);"
+          )
+          && index( $locked_operation,
+            'Test::Mutation::Report::Publication::Failure->from_locked_operation($primary,$release)' ) >= 0
+          && in_order(
+            $previous_report,
+            'my$read=Test::Mutation::Try::attempt(',
+            'Test::Mutation::Report::Publication::release_lock($lock,$directory)',
+            'my$failure=_locked_operation_failure($read->{error},$released->{error});',
+            'die$failureifdefined$failure;'
+          )
+          && in_order(
+            $directory_files,
+            'my$read=Test::Mutation::Try::attempt(',
+            'Test::Mutation::Report::Publication::release_lock($lock,$directory)',
+            'Test::Mutation::Report::Publication::Failure->from_locked_operation(',
+            'die$failureifdefined$failure;'
+          ),
+        compilerTargetCanonicalized => in_order(
+            $compiler_inputs,
+            'my$binding=Test::Mutation::Tree::find_root(',
+            'my$path=Test::Mutation::Tree::physical($binding);',
+            'returnunlessdefined$path;',
+            'my$covered=grep{Test::Mutation::Tree::contains($_,$path)}@roots;',
+            'nextif$covered&&grep{Test::Mutation::Tree::contains($_,$binding)}@roots;',
+            'my$digest=_compiler_input_digest($run,$path);'
+        ),
+        compilerBindingIdentityRetained => in_order(
+            $compiler_inputs,                                'my$binding=Test::Mutation::Tree::find_root(',
+            'my$digest=_compiler_input_digest($run,$path);', '$inputs{$binding}=$digest;'
+        ),
+        pathDependencyCachedAfterRequire => in_order(
+            $load_path,
+            "my\$dependency=defined\$WINDOWS_PATH_FILE?\$WINDOWS_PATH_FILE:'Test/Mutation/Windows/LexicalPath.pm';",
+            'require$dependency;', '$path_dependency=$dependency;'
+        ),
+        privatePathDependencySkipped => in_order(
+            $modules, 'nextifdefined$path_dependency&&$nameeq$path_dependency;', 'my$file=_absolute($loaded);'
+        ),
+    );
+    return join "\n", 'namespace ReportCompilerBoundaryRules',
+      ( map { _boolean_rule( $_, $rule{$_} ) } sort keys %rule ),
+      'end ReportCompilerBoundaryRules', q{};
+}
+## use critic
+
+sub self_measurement_memory_lean ( $docker_source, $measure_source, $guard_source ) {
+    my ( $soft_limit, $hard_limit ) =
+      $docker_source =~ /prlimit --as=([0-9]+):([0-9]+) -- perl xt\/bin\/confirm-self-measurement/;
+    my $process_bytes = defined $soft_limit ? 0 + $soft_limit : 0;
+    my ( $container_amount, $container_unit ) =
+      $measure_source =~ /0:\)\s+task=measure\s+cpus=[0-9]+\s+memory=([0-9]+)([gGmM])\b/;
+    my %factor = ( g => 1024**3, m => 1024**2 );
+    my $container_bytes =
+      defined $container_amount
+      ? $container_amount * $factor{ lc $container_unit }
+      : 0;
+
+    my $guard           = _document($guard_source) || die 'cannot parse the self-measurement memory guard';
+    my $all             = compact($guard);
+    my $count           = body( $guard, 'memory_counts' );
+    my $reap            = body( $guard, 'reap' );
+    my $stop            = body( $guard, 'stop_and_reap' );
+    my $docker_compact  = $docker_source  =~ s/[\\\s]+//gr;
+    my $measure_compact = $measure_source =~ s/[\\\s]+//gr;
+
+    my %rule = (
+        perProcessAddressSpaceBound => defined $soft_limit
+          && defined $hard_limit
+          && $soft_limit eq $hard_limit
+          && $process_bytes > 0,
+        aggregateMemoryBound => $container_bytes > $process_bytes && in_order(
+            $measure_compact,                          '0:)task=measure',
+            "memory=$container_amount$container_unit", 'set--dockerrun',
+            '--memory="${memory}"--memory-swap="${memory}"'
+        ),
+        liveCountersObserved => in_order(
+            $all,                             'my$before=memory_counts();',
+            'my$pid=fork;',                   'while(1){',
+            'my$waited=waitpid$pid,WNOHANG;', 'my$current=memory_counts();',
+            'sleep0.25;',                     'my$after=memory_counts();'
+          )
+          && index( $count, 'qw(oom oom_kill)' ) >= 0,
+        readFailureStopsAndReaps =>
+          index( $all, 'if(!defined$current){$read_failure=1;$wait=stop_and_reap($pid);last;}' ) >= 0,
+        changedCountersStopAndReap =>
+          index( $all, 'if($currentne$before){$memory_failure=1;$wait=stop_and_reap($pid);last;}' ) >= 0,
+        exactChildStopTarget => count_fragment( $stop, q{kill'TERM',$pid} ) == 1
+          && count_fragment( $stop, q{kill'KILL',$pid} ) == 1
+          && index( $stop, 'kill\'TERM\',-$pid' ) < 0
+          && index( $stop, 'kill\'KILL\',-$pid' ) < 0,
+        boundedStopEscalation => in_order(
+            $stop, q{kill'TERM',},
+            'clock_gettime(CLOCK_MONOTONIC)+1',
+            'while(clock_gettime(CLOCK_MONOTONIC)<$deadline)',
+            'waitpid$pid,WNOHANG', 'sleep0.05', q{kill'KILL',$pid}
+        ),
+        terminalReapRequired => index( $stop, 'returnreap($pid);' ) >= 0
+          && in_order( $reap, 'waitpid$pid,0', 'return$?if$waited==$pid' ),
+        reportRequiresMemoryCheck => in_order(
+            $docker_compact,                   'memory_checked=$(perlxt/bin/run-with-memory-check"$events"',
+            'if["$memory_checked"=checked]&&', 'catmutation-report/mutation.json;'
+          )
+          && count_fragment( $docker_compact, 'catmutation-report/mutation.json' ) == 1
+          && scalar(
+            $docker_compact =~ m{if\["\$memory_checked"=checked\]&&[^;]*;thencatmutation-report/mutation\.json;fi;}
+          ),
+    );
+    return join "\n", 'namespace SelfMeasurementMemoryRules',
+      "def processAddressSpaceBytes : Nat := $process_bytes",
+      "def containerMemoryBytes : Nat := $container_bytes",
+      ( map { _boolean_rule( $_, $rule{$_} ) } sort keys %rule ),
+      'end SelfMeasurementMemoryRules', q{};
+}
+
 sub lean ($source) {
-    my %doc = map { $_ => PPI::Document->new( \$source->{$_} ) || die "cannot parse $_" } keys %$source;
+    my %doc = map { $_ => _document( $source->{$_} ) || die "cannot parse $_" } keys %$source;
     check_cleanup_owner( $doc{Try} );
     for my $name ( keys %doc ) {
         next if $name eq 'Pool/Posix' || $name eq 'Pool/Linux';

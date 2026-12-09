@@ -84,6 +84,16 @@ subtest 'failed reads and partial writes cannot certify report files' => sub {
 subtest 'acquisition either returns a complete workspace or removes the partial result' => sub {
     like dies { Test::Mutation::Workspace::acquire( [] ) }, qr/type constraint "Str" [(]in \$_\[0\][)]/,
       'the project path is validated at the acquisition boundary';
+    my $missing = "$project/absent/nested";
+    like dies { Test::Mutation::Workspace::acquire($missing) }, qr/cannot read \Q$missing\E: no such directory/,
+      'a vanished project is reported before a workspace can be created';
+    {
+        no warnings 'redefine';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+        local *Test::Mutation::Workspace::Processes::marker = sub { return };
+        like dies { Test::Mutation::Workspace::acquire($project) }, qr/cannot read .*\/processes:/,
+          'a lease without an identity cannot publish an owner marker';
+        is workspaces(), [], 'failure to identify the lease removes the partial workspace';
+    }
     {
         no warnings qw(once redefine);    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
         my $attempts = 0;
@@ -130,6 +140,10 @@ subtest 'a candidate is reclaimed only while the opened marker still names the s
     my $marker = do { local $/ = undef; readline $record };
     close $record or die "close workspace marker: $!";
     unlink $path  or die "remove workspace marker: $!";
+    my $open = Test::Mutation::Workspace->can('_owner_handle');
+    is $open->( $path, 0 ),           undef, 'opening a vanished owner marker yields no handle';
+    is warnings { $reclaim->($dir) }, [],    'a missing marker ends reclamation before any filehandle inspection';
+    ok -d $dir, 'a directory without an owner marker is retained';
     put( "$parent/marker", $marker );
     symlink "$parent/marker", $path or die $!;
     {
@@ -176,6 +190,17 @@ subtest 'a candidate is reclaimed only while the opened marker still names the s
 
 subtest 'an explicit release reports whether the lock and cleanup completed' => sub {
     my $saved = Test::Mutation::Workspace::acquire($project);
+    isa_ok dies { $saved->finish_lease('extra') }, ['Error::TypeTiny'], 'lease verification rejects extra arguments';
+    isa_ok dies { $saved->release_status() },      ['Error::TypeTiny'], 'release requires the retention choice';
+    {
+        pipe my $reader, my $writer or die "create unseekable owner stream: $!";
+        my $unseekable = Test::Mutation::Workspace->new( directory => $saved->directory, _lock => $reader );
+        is $unseekable->release_status(0), 'lease-unverified', 'a nonseekable owner cannot authorize cleanup';
+    }
+    {
+        local $read_fault = 1;
+        is $saved->release_status(0), 'lease-unverified', 'a failed marker read keeps the workspace for a retry';
+    }
     like dies {
         Test::Mutation::Workspace->new( directory => $saved->directory, _lock => $saved->_lock, typo => 1 )
     }, qr/typo/, 'unknown workspace attributes are rejected';

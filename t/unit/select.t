@@ -26,6 +26,20 @@ sub selection (@operands) {
     return Test::Mutation::Select::paths( $root, \@operands, \@files );
 }
 
+subtest 'a source operand must resolve before its name can match the inventory' => sub {
+    my $operand  = 'lib/A.pm:2';
+    my $file     = Test::Mutation::Tree::absolute( 'lib/A.pm', $root );
+    my $physical = Test::Mutation::Tree->can('physical');
+    no warnings 'redefine';
+    local *Test::Mutation::Tree::physical = sub ($path) {
+        return if $path eq $file;
+        return $physical->($path);
+    };
+    is Raised::error( sub { selection($operand) } ),
+      [ 'usage', 'path-selector-invalid', "invalid path selection $operand: the path does not exist" ],
+      'an existing source with an unavailable physical path reports the original operand';
+};
+
 subtest 'directory and file links select source paths under their physical project' => sub {
     my $directory = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
     my $project   = "$directory/project";
@@ -126,6 +140,7 @@ subtest 'the selection carries matching files, mutants and the bytes that produc
     my $prefix = substr $add->id, 0, 8;
     my $part   = $resolve->( source => ['lib/**/*.pm'], mutant => [ $prefix, $add->id ], shard => '2/2' );
     is $part->narrowed, 1, 'a chosen prefix narrows a measurement';
+    is $part->selection, { mutants => [ $prefix, $add->id ] }, 'the report retains each requested identifier in order';
     is $part->matches,
       {
         source => { 'lib/**/*.pm' => ['lib/Example.pm'] },
@@ -148,6 +163,29 @@ subtest 'the selection carries matching files, mutants and the bytes that produc
     my $explicit = Test::Mutation::Settings::of_call( { root => $clean, source => $defaults->source } );
     is Raised::error( sub { Test::Mutation::Select::resolve( config => $explicit ) } )->[1], 'glob-unmatched',
       'writing the default pattern explicitly requires a match';
+    {
+        my @lookups;
+        no warnings 'redefine';
+        local *Test::Mutation::Git::changed = sub ( $directory, $revision ) {
+            push @lookups, [ $directory, $revision ];
+            return {};
+        };
+        for my $since ( undef, '0' ) {
+            my $config =
+              Test::Mutation::Settings::of_call( { root => $project, defined $since ? ( since => $since ) : () } );
+            my $prepared =
+              Test::Mutation::Select::resolve( config => $config, changed => { 'lib/Example.pm' => [ [ 2, 2 ] ] } );
+            is $prepared->inventory, $whole->inventory, 'prepared changed lines select the mutants on that line';
+            is Test::Mutation::Select::resolve( config => $config, changed => {} )->mutants, [],
+              'a prepared empty diff selects no mutants';
+            my $discovered = Test::Mutation::Select::resolve( config => $config );
+            is $discovered->mutants, defined $since ? [] : $whole->mutants,
+              'a revision without prepared lines uses the Git diff';
+            is $discovered->selection, defined $since ? { since => $since } : {},
+              'the report identifies the requested revision';
+        }
+        is \@lookups, [ [ $project, '0' ] ], 'only the revision without prepared lines requires Git';
+    }
     my $as_output = sub ( $format, $directory, $summary = undef ) {
         my $config = Test::Mutation::Settings::of_call(
             {
@@ -165,6 +203,16 @@ subtest 'the selection carries matching files, mutants and the bytes that produc
       'the summary must have an existing writable parent';
     is $as_output->( 'json', 'future/nested' )->inventory, $whole->inventory, 'a future report directory is valid';
     ok !-e "$project/future", 'validation creates no directory';
+    {
+        my $probes = 0;
+        no warnings 'redefine';
+        local *Test::Mutation::Pool::capture = sub { ++$probes; return { exit => 1 } };
+        my $missing = './absent-perl';
+        is Raised::error( sub { $resolve->( perl => $missing ) } ),
+          [ 'usage', 'interpreter-invalid', qq{cannot use "$missing" as the Perl interpreter} ],
+          'selection rejects a missing interpreter by its requested name';
+        is $probes, 0, 'selection never attempts to execute a missing interpreter';
+    }
     {
         local $ENV{PATH} = 'tools';
         my $suffix  = $Config{osname} eq 'MSWin32' ? '.exe' : q{};
@@ -207,6 +255,43 @@ subtest 'the selection carries matching files, mutants and the bytes that produc
       'a same-length change between analysis and copy stops the run';
     ok !grep( { $_ eq 'baseline' } @phases ), 'no test starts on different bytes';
     is $phases[-1], 'release', 'the failed copy releases its workspace';
+};
+
+subtest 'an interruption after parsing stops the file before mutant generation' => sub {
+    require Test::Mutation::Syntax::PPI;
+    require Test::Mutation::Mutant::Generator;
+    my $config   = Test::Mutation::Settings::of_call( { root => $root, source => ['lib/A.pm'], cache => 0 } );
+    my $parse    = Test::Mutation::Syntax::PPI->can('analyze');
+    my $generate = Test::Mutation::Mutant::Generator->can('generate');
+    my @stages;
+    no warnings 'redefine';
+    local *Test::Mutation::Syntax::PPI::analyze = sub ($source) {
+        my $analysis = $parse->($source);
+        push @stages, 'parsed';
+        $SIG{INT}->('INT');
+        return $analysis;
+    };
+    local *Test::Mutation::Mutant::Generator::generate = sub (@arguments) {
+        push @stages, 'generated';
+        return $generate->(@arguments);
+    };
+    isa_ok dies {
+        Test::Mutation::Signals::watch( sub { Test::Mutation::Select::resolve( config => $config ) } )
+    }, ['Test::Mutation::Interrupted'], 'selection reports the pending interruption';
+    is \@stages, ['parsed'], 'generation has not started when selection stops';
+};
+
+subtest 'the analysis identifies both parsers when only one version is loaded' => sub {
+    require PPI;
+    require PPIx::Regexp;
+    my ( $ppi, $regexp ) = ( PPI->VERSION, PPIx::Regexp->VERSION );
+    my $versions = Test::Mutation::Select->can('_parser_versions');
+    local @INC = grep { !ref } @INC;
+    for my $case ( [ undef, undef ], [ '9.001', undef ], [ undef, '9.002' ], [ '9.001', '9.002' ] ) {
+        local ( $PPI::VERSION, $PPIx::Regexp::VERSION ) = @$case;
+        is [ $versions->() ], [ $case->[0] // $ppi, $case->[1] // $regexp ],
+          'the ordered version pair preserves loaded values and fills missing values from disk';
+    }
 };
 
 subtest 'the Windows executable suffix is resolved in search path order' => sub {

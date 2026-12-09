@@ -44,12 +44,14 @@ run = "sh xt/bin/run-in-private-container prove -l t/shim"
 
 [tasks.e2e]
 description = "Run the end-to-end tests"
-run = "sh xt/bin/run-in-private-container prove -l t/e2e"
+# Each end-to-end test runs its own campaign workers, so two files fill the three processors of the container, as in the driver jobs.
+run = "sh xt/bin/run-in-private-container prove -l -j2 t/e2e"
 
 [tasks.gate]
 description = "Run the structural gates over the library"
 depends = ["test", "test-shim", "discover-fast"]
-run = "sh xt/bin/run-in-private-container prove -l xt"
+# Each author test keeps about one processor busy, so three files fill the three processors of the container.
+run = "sh xt/bin/run-in-private-container prove -l -j3 xt"
 
 [tasks.discover-fast]
 description = "Compare runs of the engine with independent oracles, each axis value once"
@@ -221,7 +223,7 @@ run = "sh xt/bin/run-in-private-container prove -l xt/discovery"
 [tasks.check-hosted-policy]
 description = "Run hosted policy checks without repeating the runtime or architecture matrices"
 depends = ["capture-isolation", "audit", "secrets", "test-release-tools"]
-run = "sh xt/bin/run-in-private-container prove -l xt"
+run = "sh xt/bin/run-in-private-container prove -l -j3 xt"
 
 [tasks.check-components]
 description = "Run component tests, discovery, structural checks, and audits"

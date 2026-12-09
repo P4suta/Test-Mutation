@@ -6,30 +6,33 @@ date: 2026-11-23
 
 ## Context
 
-[The recheck](recheck-the-tests-when-the-mutants-change-the-project.md) leaves stray files, and a mutant behind a broken test gets no verdict.
-On one published library, 67 of 881 mutants lost their verdict.
+[Rechecks](recheck-the-tests-when-the-mutants-change-the-project.md) can leave stray files, and broken tests can hide verdicts.
+A library lost 67 of 881 verdicts.
 
 ## Decision
 
-The run copies the project into the temporary directory, without `.git`, the work directory, and the reports, and links `local`.
-The unmodified run happens in that copy.
+Private project copies exclude `.git`, work, cache, report, and verified published-output paths, while linking `local`.
+Copy policy follows execution topology, not the `--in-place` measurement setting.
+`mutation exec` always uses a private copy.
+The unmodified run uses it.
 Each job then works in its own copy of the result.
 After every mutant, the run compares that copy with its recorded state and restores a changed one.
 `--in-place` keeps the recheck.
 
 ## Alternatives
 
-One shared copy protects the project, but a change inside it misleads later mutants.
-The status quo leaves files behind and loses verdicts.
+One shared copy protects the project but lets changes mislead later mutants.
+Direct execution leaves files behind and loses verdicts.
 
 ## Consequences
 
-A run costs one copy per job and one comparison per mutant.
-An absolute path, a symbolic link, and `local` still lead outside the copy.
-Tests that need the repository data fail in the copy, and the message names `--in-place`.
+Runs pay for one copy per job and one comparison per mutant.
+Absolute paths, symbolic links, and `local` can still lead outside.
+Tests needing repository data fail in copy mode and receive `--in-place` guidance.
 
 ## Confirmation
 
 `t/unit/job-copy.t` checks private bytes and modes.
+`t/unit/original-state.t` checks that private copies expose ordinary inputs and hide tool state.
 `t/e2e/unmodified-pass.t` verifies restored test state.
 Reconsider when copying costs more than testing.

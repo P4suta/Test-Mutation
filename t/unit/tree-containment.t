@@ -7,6 +7,10 @@ use Test::Mutation::Tree;
 isa_ok dies { Test::Mutation::Tree::physical( [] ) }, ['Error::TypeTiny'], 'a physical path requires a filesystem name';
 isa_ok dies { Test::Mutation::Tree::relative( '/project', [] ) }, ['Error::TypeTiny'],
   'a relative path requires a filesystem name for the source';
+for my $name (qw(absolute parent name contains find_root find_entries)) {
+    my $operation = Test::Mutation::Tree->can($name);
+    isa_ok dies { $operation->() }, ['Error::TypeTiny'], "$name requires its path arguments";
+}
 
 for my $case (
     [ 'File::Spec::Unix',  '/project',        '/project',            1 ],
@@ -47,6 +51,8 @@ subtest 'the Windows relative path splits characters at real directory boundarie
     };
     my $relative = Test::Mutation::Tree::absolute('D:project');
     is $relative, "D:\\sources\\$name\\project", 'a drive-relative project uses the current directory of its own drive';
+    is Test::Mutation::Tree::absolute( 'D:project', q{} ), $relative,
+      'an empty base still resolves the path on its own drive';
     @drives = ();
     is Test::Mutation::Tree::absolute( 'D:project', 'Q:/chosen' ), 'Q:\\chosen\\project',
       'an explicit base retains the native path resolution rules';

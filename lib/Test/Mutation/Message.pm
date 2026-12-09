@@ -326,6 +326,71 @@ my @ROWS = (
         'cannot close {path}: {reason}', 'A file reports an error when it closes, so its content may be incomplete.'
     ],
     [
+        'report-lock-mismatch',            'environment',
+        'report lock does not own {path}', 'A report transaction can replace files only in its locked directory.'
+    ],
+    [
+        'report-lock-invalid',        'environment',
+        'report lock was not issued', 'A report transaction accepts only a capability issued for a directory lock.'
+    ],
+    [
+        'report-lock-foreign-process', 'environment',
+        'report lock belongs to a different process',
+        'A directory lock capability can be used only by the process that acquired it.'
+    ],
+    [
+        'report-lock-released',          'environment',
+        'report lock is no longer held', 'A report transaction needs its directory lock until publication finishes.'
+    ],
+    [
+        'report-lock-shared',           'environment',
+        'report lock is not exclusive', 'A report transaction needs exclusive ownership of its directory.'
+    ],
+    [
+        'report-destination-shared', 'environment',
+        '{path} resolves to a destination of more than one report file',
+        'Each report format and the receipt need their own file, so a link that joins two of them stops publication.'
+    ],
+    [
+        'report-receipt-changed', 'environment',
+        '{path} changed after the report read it',
+        'Publication replaces only the receipt entry that it read, so it keeps a newer entry in place.'
+    ],
+    [
+        'report-lock-busy', 'environment',
+        'blocking report directory lock remained busy for {path}',
+        'A blocking lock request must finish with either ownership or a typed acquisition failure.'
+    ],
+    [
+        'report-publication-committed',
+        'environment',
+        'report publication committed the new generation',
+        'The report files are current, but cleanup or lock release failed.'
+    ],
+    [
+        'report-publication-indeterminate',
+        'environment',
+        'report publication left the public generation indeterminate',
+        'Publication and rollback both failed, so the visible files may belong to different generations.'
+    ],
+    [
+        'report-publication-unchanged',
+        'environment',
+        'report publication left the preceding generation unchanged',
+        'Publication failed and restored every preceding report file.'
+    ],
+    [
+        'report-publication-rollback-failed',
+        'environment',
+        'rollback also failed: {failure}',
+        'The rollback failure follows the primary publication failure without replacing it.'
+    ],
+    [
+        'report-lock-release-failed', 'environment',
+        'report lock release also failed: {failure}',
+        'The lock-release failure follows the primary publication failure without replacing it.'
+    ],
+    [
         'file-unrenamable',               'environment',
         'cannot rename {path}: {reason}', 'A file that the tool wrote cannot take its final name.'
     ],
@@ -489,6 +554,11 @@ my @ROWS = (
     [
         'internal-error',         'internal',
         'internal error: {text}', 'An error that the tool did not foresee ended the command.'
+    ],
+    [
+        'cache-inputs-unverified', 'internal',
+        'copied project inputs were not verified',
+        'An isolated cache key was requested before the copied project inputs were verified.'
     ],
     [
         'message-slots', 'internal',

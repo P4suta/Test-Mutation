@@ -206,6 +206,12 @@ subtest 'an interrupted verification repeats its exact pending sample' => sub {
     ok !Test::Mutation::Store::finish_verification( $path, $first ), 'a stale completion cannot clear the replacement';
     is begin_verification( $path, \@changed ), $next, 'the replacement remains pending after stale completion';
 
+    for my $field (qw(sequence token)) {
+        my $mixed = { %$next, $field => $first->{$field} };
+        ok !Test::Mutation::Store::finish_verification( $path, $mixed ),
+          "completion requires the pending $field even when the other fields match";
+    }
+
     ok Test::Mutation::Store::finish_verification( $path,  $next ), 'the current sample completes once';
     ok !Test::Mutation::Store::finish_verification( $path, $next ), 'completion is idempotent';
     my $later = begin_verification( $path, \@changed );
@@ -230,6 +236,10 @@ subtest 'verification outcomes apply only to their observed cache generation' =>
     my $stale   = begin_verification( $changed_path, ['aaaaaaaaaaaa'] );
     my $updated = { aaaaaaaaaaaa => { %$record, inputs => 'updated' } };
     Test::Mutation::Store::save( $changed_path, $updated );
+    my $snapshot = Test::Mutation::Store::verification_snapshot( $changed_path, ['aaaaaaaaaaaa'] );
+    my $mixed    = { %$stale, generation => $snapshot->{generation} };
+    ok !Test::Mutation::Store::finish_verification( $changed_path, $mixed ),
+      'the current cache generation cannot complete a sample pending for earlier content';
     my $current = begin_verification( $changed_path, ['aaaaaaaaaaaa'] );
     isnt $current->{generation}, $stale->{generation}, 'a cache update changes its content generation';
     ok !Test::Mutation::Store::finish_verification( $changed_path, $stale, 0 ),
@@ -291,7 +301,11 @@ subtest 'rejecting a sample invalidates verdicts and pending state atomically' =
 };
 
 subtest 'completed samples cover a stable inventory within one rotation' => sub {
-    my $path   = "$dir/verification-rotation/measurement.sqlite";
+    my $path  = "$dir/verification-rotation/measurement.sqlite";
+    my $empty = begin_verification( $path, [] );
+    is $empty->{ids},                   [],     'verification of an empty inventory returns an empty sample';
+    is begin_verification( $path, [] ), $empty, 'a retry recovers the same pending empty sample';
+    ok Test::Mutation::Store::finish_verification( $path, $empty ), 'the empty verification can complete';
     my @ids    = map { sprintf '%012x', $_ } 1 .. 151;
     my $cycles = 38;
     for ( 1 .. 7 ) {
@@ -394,14 +408,27 @@ subtest 'each saved verdict requires the observations that justify its status' =
     my $cache = Test::Mutation::Runner::_open_cache( $run, $baseline );
     is [ sort keys $cache->{facts}->%* ], [qw(t/add.t t/sign.t)],
       'an unusable observation before the passing tests does not hide their input digests';
+    my @through_detector = qw(t/add.t t/sign.t);
+    my $key              = sub ( $status, $detector, @tests ) {
+        return Test::Mutation::Runner::_verdict_key( $cache, $hit, \@tests, $status, $detector );
+    };
+    my $detected = $key->( 'Killed', 't/sign.t', @through_detector );
+    like $detected, qr/\A[0-9a-f]{64}\z/, 'a later detector has a reusable verdict key';
+    is $key->( 'Killed', 't/sign.t', @through_detector, 't/later.t' ), $detected,
+      'a test after the first failure contributes no inputs to the cached verdict';
+    is $key->( 'Killed', 't/sign.t', 't/earlier.t', @through_detector ), undef,
+      'a test before the first failure must have known inputs';
+    isnt $key->( 'Survived', undef, @through_detector ), $detected,
+      'a passing suite and a failure on its last test have different verdict keys';
     my @entries;
 
     for my $case (
-        [ $excluded,  'Ignored',    'suppressed', undef,             [] ],
-        [ $unknown,   'Killed',     undef,        't/00-volatile.t', ['t/00-volatile.t'] ],
-        [ $unrelated, 'Killed',     undef,        't/sign.t',        ['t/add.t'] ],
-        [ $hit,       'Killed',     undef,        't/add.t',         ['t/add.t'] ],
-        [ $uncovered, 'NoCoverage', 'not-loaded', undef,             [] ],
+        [ $excluded,   'Ignored',    'suppressed', undef,             [] ],
+        [ $unknown,    'Killed',     undef,        't/00-volatile.t', ['t/00-volatile.t'] ],
+        [ $unrelated,  'Killed',     undef,        't/sign.t',        ['t/add.t'] ],
+        [ $unrecorded, 'Killed',     undef,        't/add.t',         ['t/add.t'] ],
+        [ $hit,        'Killed',     undef,        't/add.t',         ['t/add.t'] ],
+        [ $uncovered,  'NoCoverage', 'not-loaded', undef,             [] ],
       )
     {
         my ( $mutant, $status, $reason, $by, $tests ) = @$case;
@@ -417,11 +444,27 @@ subtest 'each saved verdict requires the observations that justify its status' =
             detail     => undef,
           };
     }
-    $run->{compiler_of_mutant} = { map { ( $_->id, {} ) } $hit, $uncovered };
-    Test::Mutation::Runner::_save_observation( $run, $cache, $_ ) for @entries;
+    my @external = map { write_text( "cached-compiler-$_.txt", "$_\n" ) } qw(first second);
+    my %compiler = map { $_ => Test::Mutation::Store::Key::file($_) } @external;
+    my $code     = Test::Mutation::Store::Key::digest('deparsed mutant');
+    $run->{compiler_of_mutant}                  = { $hit->id => \%compiler, $uncovered->id => {} };
+    $run->{code_of_mutant}                      = { $hit->id => $code };
+    $run->{unbound_compiler}{ $unrecorded->id } = 1;
+    my @settled = map { Test::Mutation::Runner::_save_observation( $run, $cache, $_ ) } @entries;
+    is \@settled, [ (1) x @entries ], 'stored verdicts and ineligible verdicts both acknowledge the checkpoint';
     $cache->{records} = Test::Mutation::Store::load( $cache->{path} );
     is [ sort keys $cache->{records}->%* ], [ sort map { $_->id } $hit, $uncovered ],
-      'suppression, an unverified detector and a detector outside coverage leave independent verdicts intact';
+      'only verdicts with verified inputs and eligible detectors enter the cache';
+    my $snapshot_ids = sub ( $narrowed, $mutants ) {
+        local $run->{narrowed} = $narrowed;
+        my $snapshot = Test::Mutation::Runner::_open_cache( $run, $baseline, $mutants );
+        return [ sort keys $snapshot->{records}->%* ];
+    };
+    my @stored = sort $hit->id, $uncovered->id;
+    is $snapshot_ids->( 0, [$hit] ), \@stored,     'a whole run sees records outside its current inventory';
+    is $snapshot_ids->( 1, [$hit] ), [ $hit->id ], 'a narrowed run reads only the selected cache record';
+    is $snapshot_ids->( 1, [] ),     [],           'an empty selection reads no cache records';
+    is $snapshot_ids->( 1, undef ),  \@stored,     'a caller without an identifier list gets the complete snapshot';
     my $prior_key = $cache->{records}{ $hit->id }{inputs};
     $cache->{records}{ $hit->id }{inputs} = 'older input';
     my $reuse = sub ( $context, $mutant, $tests ) {
@@ -433,7 +476,19 @@ subtest 'each saved verdict requires the observations that justify its status' =
     is $reuse->( $cache, $hit, ['t/add.t'] ), undef,
       'a legacy detection with unverified module imports needs new tests';
     $cache->{records}{ $hit->id }{compiler_inputs} = $proof;
-    is $reuse->( $cache, $hit, ['t/add.t'] )->{by}, 't/add.t', 'the verified detecting test is retained';
+    my %existing = ( $project => Test::Mutation::Store::Key::digest('previous compiler input') );
+    $run->{compiler_inputs} = {%existing};
+    $run->{code_of_mutant}  = {};
+
+    for my $path (@external) {
+        local $cache->{records}{ $hit->id }{compiler_inputs} = { %compiler, $path => 'changed' };
+        is $reuse->( $cache, $hit, ['t/add.t'] ), undef, 'a changed compiler input invalidates the verdict';
+        is $run->{compiler_inputs}, \%existing, 'a rejected verdict contributes no compiler inputs to the report';
+    }
+    is $reuse->( $cache, $hit, ['t/add.t'] )->{by},       't/add.t', 'the verified detecting test is retained';
+    is $run->{compiler_inputs}, { %existing, %compiler }, 'a reused verdict retains every verified compiler input';
+    is $run->{code_of_mutant}{ $hit->id }, $code, 'the cached comparison restores the deparsed code identity';
+    is $run->{reused},                     1,     'only the accepted verdict counts as reused';
     my $binding = Test::Mutation::Mutant->new( $hit->%*, introduced_call => [ 'Calc::adjust', $hit->start ] );
     is $reuse->( $cache, $binding, ['t/add.t'] ), undef,
       'a candidate that probes a different function needs fresh tests';
@@ -448,12 +503,15 @@ subtest 'each saved verdict requires the observations that justify its status' =
       'an uncovered result still depends on the original project and interpreter';
     my $saved = $reuse->( $cache, $uncovered, [] );
     $saved->{mutant} = Test::Mutation::Mutant->new( $uncovered->%*, comparable => 0 );
+    ok !exists $saved->{observations}, 'an older verdict can omit its observation history';
+    $saved->{observations} = [];
     Test::Mutation::Runner::_save_observation( $run, $cache, $saved );
     $cache->{records} = Test::Mutation::Store::load( $cache->{path} );
     my @values       = map { Test::Mutation::Mutant->new( $uncovered->%*, comparable => $_ ) } ( q{}, undef );
     my @observations = map { $reuse->( $cache, $_, [] ) } @values;
     is [ map { $_ && $_->{status} } @observations ],
       [qw(NoCoverage NoCoverage)], 'empty and undefined false values reuse a verdict recorded with numeric zero';
+    is $observations[0]{observations}, [], 'an explicitly empty observation history survives a cache round trip';
     my @warnings;
     local $SIG{__WARN__} = sub { push @warnings, @_; return };
     is $reuse->( $cache, $unrecorded, [] ), undef, 'an unknown mutant needs a fresh measurement';
@@ -549,6 +607,7 @@ PERL
         [ 'agreement',                           {}, 0, 0, 1, 0 ],
         [ 'a stale agreement',                   {}, 0, 0, 0, 0 ],
         [ 'an incomplete sample',                {}, 0, 0, 1, 1 ],
+        [ 'an unknown observation',              {}, 0, 0, 1, 0, 'unknown' ],
         [ 'duplicate observations',              {}, 0, 0, 1, 0, 'duplicate' ],
         [ 'an incomplete mismatch',              { reason => 'same-code-as-mutant' }, 0, 1, 1, 2 ],
         [ 'a mismatch beside a duplicate',       { reason => 'same-code-as-mutant' }, 0, 1, 1, 0, 'duplicate' ],
@@ -715,6 +774,8 @@ PERL
             return $refreshed;
         };
         local *Test::Mutation::Runner::_begin_in_place = sub ( $context, $base ) {
+            ok !exists $context->{free},     'the refreshed baseline starts without the retired copy pool';
+            ok !exists $context->{controls}, 'the refreshed baseline starts without retired control proofs';
             push @in_place_preparations, $base;
             return;
         };
@@ -750,10 +811,10 @@ PERL
         is \@baseline_plans, [ { tests => {}, missing => ['t/detect.t'] } ],
           'a stale completion remeasures every reused original';
         is $run->{rechecked_baseline}, $refreshed, 'the retry retains the refreshed baseline for later reporting';
-        ok !-d $stale_copy,     'the retry removes copies made from the pre-refresh tree';
-        ok !-d $stale_control,  'the retry removes a retained control root made from the pre-refresh tree';
-        ok !-d $stale_pristine, 'the retry removes the pre-refresh source shared by control proofs';
-        is $run->{free}, {}, 'the retry leaves no pre-refresh copy available for a fresh job';
+        ok !-d $stale_copy,      'the retry removes copies made from the pre-refresh tree';
+        ok !-d $stale_control,   'the retry removes a retained control root made from the pre-refresh tree';
+        ok !-d $stale_pristine,  'the retry removes the pre-refresh source shared by control proofs';
+        ok !exists $run->{free}, 'the retry leaves no pre-refresh copy pool available for a fresh job';
         is \@control_states, [ [] ], 'the fresh queue starts without a proof from the pre-refresh baseline';
         is \@control_proofs, [ [ $refreshed, 't/detect.t' ] ], 'a failed fresh test rebuilds its control proof';
         is $run->{controls}, { 't/detect.t' => { same => 1 } }, 'only the proof rebuilt after refresh remains';

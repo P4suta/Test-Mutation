@@ -72,6 +72,10 @@ my @DECLINED = (
         map { "word $_" } qw(chown fork gethostbyname getpgrp ioctl sysread)
     ],
     [
+        'changing process-group ownership has no counterpart with the same custody contract, and result checks measure its effect'
+          => 'word setpgrp'
+    ],
+    [
         'a function of a value has no counterpart that takes the same operands, and the mutants of its operands measure it'
           => map { "word $_" }
           qw(each fc glob gmtime localtime log lstat ord prototype quotemeta rand readdir readlink sqrt stat tell telldir)

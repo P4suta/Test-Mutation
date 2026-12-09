@@ -23,6 +23,7 @@ use Test::Mutation::Source;
 use Test::Mutation::Store;
 use Test::Mutation::Store::Key;
 use Test::Mutation::Syntax::PPI;
+use Test::Mutation::Tree;
 use Test::Mutation::Workspace;
 
 my $root = File::Temp::tempdir( CLEANUP => 1 );
@@ -373,6 +374,7 @@ subtest 'a verdict depends on a complete original test and its external include 
     }
     my $missing = "$parent/unavailable/lib";
     my $target  = "$project/lib/Value.pm";
+    my $resolve = Test::Mutation::Tree->can('physical');
     my $run     = {
         root       => $project,
         project    => $project,
@@ -399,15 +401,25 @@ subtest 'a verdict depends on a complete original test and its external include 
         $record->{includes} = [ $project, "$project/lib", $private, $include, $missing ];
         my $result  = { passed      => 1, early => 0, stopped => 0, duration => 1, %$changes };
         my $outcome = { 't/value.t' => { result => $result, record => $record } };
-        my ($tests) = Test::Mutation::Runner::_baseline_records( $run, ['t/value.t'], ['lib/Value.pm'], $outcome );    ## no critic (Subroutines::ProtectPrivateSubs)
-        my $fact    = $tests->{'t/value.t'};
+        my @resolved;
+        my $tests;
+        {
+            no warnings 'redefine';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+            local *Test::Mutation::Tree::physical = sub ($path) {
+                push @resolved, $path;
+                return $resolve->($path);
+            };
+            ($tests) = Test::Mutation::Runner::_baseline_records( $run, ['t/value.t'], ['lib/Value.pm'], $outcome );   ## no critic (Subroutines::ProtectPrivateSubs)
+        }
+        my $fact = $tests->{'t/value.t'};
         $passing = $tests if $eligible;
         is !!$fact->{reusable}, !!$eligible,            "$label determines whether a verdict can reuse the test";
         is $fact->{includes},   [ $outside, $missing ], 'external libraries retain their canonical or unavailable path';
+        is \@resolved,          $record->{includes},    'only observed include paths need physical resolution';
     }
     my $fingerprint = sub ($command) {
         local $run->{build} = $command;
-        return Test::Mutation::Runner::_fingerprint( $run, { tests => $passing } );                                    ## no critic (Subroutines::ProtectPrivateSubs)
+        return Test::Mutation::Runner::_fingerprint( $run, { tests => $passing } );    ## no critic (Subroutines::ProtectPrivateSubs)
     };
     my $before_edit = $fingerprint->( [] );
     write_file( "$outside/Extra.pm", "package Extra;\nsub value { 2 }\n1;\n" );

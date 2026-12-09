@@ -437,7 +437,7 @@ subtest 'changes to control flow and operands respect Perl precedence' => sub {
       [ [ 'CORE::reverse', q{} ], [ 'CORE::sort', 'CORE::reverse CORE::sort' ] ],
       'qualified builtins keep their namespace even when the project defines another reverse';
     my $filter = 'sub f { my @a = grep { my $x = $_; $x } @x; my @b = grep($_ > 2, @x); '
-      . 'my @c = grep /abc/, @x; my $f = first { $_ } @x; $obj->grep(@x); }';
+      . 'my @c = grep /abc/, @x; my $f = first { $_ } @x; my @mapped = map { $_ + 1 } @x; $obj->grep(@x); }';
     is changes( $filter, 'filter-negation' ),
       [
         [ '{ my $x = $_; $x }', '{ !do { my $x = $_; $x } }' ],
@@ -445,7 +445,7 @@ subtest 'changes to control flow and operands respect Perl precedence' => sub {
         [ '/abc/',              '!(/abc/)' ],
         [ '{ $_ }',             '{ !do { $_ } }' ],
       ],
-      'grep and first negate their predicates while keeping their input lists';
+      'filter negation changes grep and first predicates and preserves the transformation in map';
 };
 
 sub flip_flop_cases () {

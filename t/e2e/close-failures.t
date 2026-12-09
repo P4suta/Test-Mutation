@@ -96,37 +96,57 @@ my @reports = ( 'part1/mutation.json', 'part2/mutation.json' );
     like $diagnostic, qr/cannot write .*mutation[.]json/, 'the refusal names the destination';
 }
 
-my ( $status, $errors ) = failing_in( qr/::CLI::_read_report\z/, sub { command( 'merge', @reports ) } );
+my ( $status, $errors ) = failing_in( qr/::CLI::_read_report_file\z/, sub { command( 'merge', @reports ) } );
 is [ $status, $errors =~ s/: [^:\n]+\n\z//r ], [ 5, 'mutation: cannot close part1/mutation.json' ],
   'a report that does not close is an error of the environment';
 
 {
     mkdir "$root/scoped"                                                          or die $!;
     File::Copy::copy( "$root/part1/mutation.json", "$root/scoped/mutation.json" ) or die $!;
-    my ( $exit, $diagnostic ) = failing_in( qr/::CLI::_previous_report\z/,
+    my $cli_close = qr/\ATest::Mutation::CLI::/;
+    my ( $read_status, $read_error, $read_output ) =
+      failing_in( $cli_close, sub { command( 'show', $mutant->id, '--no-cache', '--report-dir', 'scoped' ) } );
+    is [ $read_status, $read_output ], [ 5, q{} ], 'show withholds a result if the prior report fails to close';
+    like $read_error, qr{\Amutation: cannot close [^\n]*scoped/mutation[.]json: [^\n]+\n\z},
+      'show identifies the prior report whose close failed';
+
+    my ( $exit, $diagnostic ) = failing_in( $cli_close,
         sub { command( 'run', '--mutant', $mutant->id, '--format', 'json', '--report-dir', 'scoped', '--jobs', 1 ) } );
     is $exit, 0, 'a narrow measurement can replace an earlier report without reading it';
     unlike $diagnostic, qr/cannot close/, 'publication only opens the output';
 
     mkdir "$root/nonfile"               or die $!;
     mkdir "$root/nonfile/mutation.html" or die $!;
-    my ($published) = failing_in( qr/::CLI::_previous_report\z/,
+    my ($published) = failing_in( $cli_close,
         sub { command( 'run', '--mutant', $mutant->id, '--format', 'json', '--report-dir', 'nonfile', '--jobs', 1 ) } );
     is $published, 0, 'a directory named like a report is skipped without opening it';
 
 }
 
 ( $status, $errors ) =
-  failing_in( qr/::CLI::_publish_report\z/,
+  failing_in( qr/::Publication::_prepare\z/,
     sub { command( 'merge', @reports, '--format', 'json', '--report-dir', 'whole' ) } );
-is [ $status, $errors =~ s/: [^:\n]+\n\z//r ], [ 5, 'mutation: cannot close whole/mutation.json' ],
-  'a report file that does not close after the write fails the command';
+is $status, 5, 'a report file that does not close after the write fails the command';
+like $errors,
+  qr{\Amutation: cannot close whole/mutation[.]json: [^\n]+\nmutation: report publication left the preceding generation unchanged\n\z},
+  'the close failure remains the headline above the unchanged outcome';
 
 {
-    my ( $exit, $diagnostic, $output ) = failing_in( qr/::CLI::_file_reports\z/,
-        sub { command( 'merge', @reports, '--format', 'json', '--report-dir', 'whole' ) } );
-    is [ $exit, $diagnostic =~ s/: [^:\n]+\n\z//r, $output ], [ 5, 'mutation: cannot close whole', q{} ],
-      'the command reports a failed release of the report lock before announcing the files';
+    my $release = \&Test::Mutation::Report::Publication::release_lock;
+    no warnings 'redefine';
+    local *Test::Mutation::Report::Publication::release_lock = sub ( $lock, $display ) {
+        Test::Mutation::Error::raise( 'file-unclosable', path => $display, reason => 'injected failure' )
+          if $display eq 'whole';
+        return $release->( $lock, $display );
+    };
+    my ( $exit, $diagnostic, $output ) = command( 'merge', @reports, '--format', 'json', '--report-dir', 'whole' );
+    is [ $exit, $diagnostic, $output ],
+      [
+        5,
+        "mutation: cannot close whole: injected failure\nmutation: report publication committed the new generation\n",
+        q{}
+      ],
+      'the command reports a failed release and the committed state before announcing the files';
 }
 
 {

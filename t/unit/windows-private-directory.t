@@ -1,9 +1,10 @@
 use v5.36;
 use utf8;
 use Test2::V0;
-use Encode   ();
-use Symbol   ();
-use XSLoader ();
+use Encode     ();
+use File::Temp ();
+use Symbol     ();
+use XSLoader   ();
 use Test::Mutation::Tree;
 use Test::Mutation::Windows::Path;
 
@@ -11,6 +12,16 @@ my $adapter = 'Test::Mutation::Windows::Path';
 my $create  = $adapter->can('make_private');
 ok $create, 'the Windows adapter can create a private directory' or bail_out('missing private directory creation');
 isa_ok dies { $create->('parent') }, ['Error::TypeTiny'], 'both the parent and the new path are required';
+subtest 'temporary directory selection skips a writable ordinary file' => sub {
+    my $directory = File::Temp->newdir;
+    my $ordinary  = File::Temp->new( DIR => "$directory" );
+    local @ENV{qw(TMPDIR TEMP TMP)} = ( $ordinary->filename, "$directory", "$directory" );
+    local $^O = 'MSWin32';
+    isa_ok dies { Test::Mutation::Tree::configured_temporary_root('extra') }, ['Error::TypeTiny'],
+      'temporary directory selection takes no path argument';
+    is Test::Mutation::Tree::configured_temporary_root(), Test::Mutation::Tree::absolute("$directory"),
+      'the first writable directory in the environment supplies the temporary root';
+};
 {
     my @loaded;
     no warnings qw(once redefine);

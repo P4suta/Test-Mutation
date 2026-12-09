@@ -35,9 +35,32 @@ my @native = grep {
     Test::Mutation::Source::read_bytes($_) =~ /Capability::(?:need|has)\(\s*(?:'windows-native'|"windows-native")/
 } Library::tests('t')->@*;
 Gate::checked( 'native Windows tests', scalar @native, at_least => 1 );
-for my $test ( @native,
-    qw(t/unit/bounded-windows-process-policy.t t/unit/bounded-command-capture.t t/shim/harness.t t/shim/load-state.t) )
-{
+my @maintained = qw(
+  t/unit/bounded-windows-process-policy.t
+  t/unit/bounded-command-capture.t
+  t/unit/windows-events.t
+  t/unit/build.t
+  t/unit/native-path.t
+  t/unit/command-outcome.t
+  t/unit/runner-transitions.t
+  t/unit/publication-capability.t
+  t/unit/publication-transaction.t
+  t/unit/publication-diagnostics.t
+  t/unit/publication-lock-outcomes.t
+  t/unit/previous-report-lock.t
+  t/unit/merge-report-lock.t
+  t/unit/windows-publication.t
+  t/unit/compiler-input-roots.t
+  t/shim/compiler-absolute-paths.t
+  t/shim/compiler-inputs.t
+  t/shim/harness.t
+  t/shim/load-state.t
+);
+
+for my $test (@maintained) {
+    ok -f $test, "the maintained Windows test exists: $test";
+}
+for my $test ( @native, @maintained ) {
     like $smoke, qr/\Q$test\E/, "the Windows smoke includes $test";
 }
 my $tasks = TOML::Tiny::from_toml( Test::Mutation::Source::read_bytes('mise.toml') )->{tasks};
@@ -78,11 +101,14 @@ my @commands = map { [ split /\t/ ] } split /\n/, Test::Mutation::Source::read_b
 my %matrix   = map { $_ => $workflow->{jobs}{$_}{strategy}{matrix} } qw(driver shim);
 my @cases    = ( map { [ 'driver', $_->{perl}, $_->{require} ] } $matrix{driver}{include}->@* );
 push @cases, map { [ 'shim', $_, 'toolchain' ] } $matrix{shim}{perl}->@*;
+my $dockerfile = Test::Mutation::Source::read_bytes('xt/realworld/Dockerfile');
 is scalar @commands, 2 * @cases, 'each hosted interpreter has a local build and a local run';
 Gate::checked( 'Linux interpreter runs', scalar( grep { $_->[0] eq 'run' } @commands ), at_least => 8 );
 for my $case (@cases) {
     my ( $kind, $version, $require ) = @$case;
-    my $base  = 'perl' . ( $version =~ s/[.]//gr );
+    my $base = 'perl' . ( $version =~ s/[.]//gr );
+    like $dockerfile, qr/^FROM (?:perl:\Q$version\E\@sha256:[0-9a-f]{64}|\Q$base\E[0-9]+) AS \Q$base\E$/m,
+      "the $kind image selects Perl $version";
     my $build = shift @commands || [];
     my $run   = shift @commands || [];
     is $build->[0], 'build', "build the $kind on Perl $version";

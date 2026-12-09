@@ -1,7 +1,84 @@
 use v5.36;
 use Test2::V0;
+use Errno      ();
+use File::Temp ();
 use lib 'xt/lib';
+
+our $close_error;    ## no critic (Variables::ProhibitPackageVars)
+
+BEGIN {
+    no warnings 'once';
+    *CORE::GLOBAL::closedir = sub : prototype(*) ($directory) {
+        my $closed = CORE::closedir($directory);
+        return $closed unless $close_error && caller eq 'LibraryCoverage';
+        $! = Errno::EIO();    ## no critic (Variables::RequireLocalizedPunctuationVars)
+        return 0;
+    };
+}
 use LibraryCoverage;
+
+subtest 'raw coverage runs must identify the same source and criteria before aggregation' => sub {
+    my $directory = File::Temp->newdir;
+    my $runs      = "$directory/runs";
+    my $file      = 'lib/One.pm';
+    my $first_run =
+      { collected => [qw(statement branch)], count => { $file => { statement => [1] } }, digests => { $file => '0' } };
+    my $next_run =
+      { collected => [qw(branch statement)], count => { $file => { statement => [2] } }, digests => { $file => '0' } };
+    my %raw = ( "$runs/one" => { one => $first_run }, "$runs/two" => { two => $next_run } );
+    my ( @merged, $after_merge );
+    no warnings qw(once redefine);
+    local $INC{'Devel/Cover/DB.pm'} = __FILE__;
+    local *Devel::Cover::DB::new = sub ( $class, %fields ) {
+        return bless( exists $fields{db} ? { runs => $raw{ $fields{db} } } : \%fields, $class );
+    };
+    local *Devel::Cover::DB::merge = sub ( $database, $normalized ) {
+        push @merged, $normalized->{runs};
+        $database->{runs} = $normalized->{runs};
+        $after_merge->($database) if $after_merge;
+        return;
+    };
+    my $collect = sub { return LibraryCoverage::bounded_database("$directory") };
+    like dies { $collect->() }, qr/read coverage runs:/, 'an unreadable run directory cannot produce totals';
+    mkdir $runs or die "create coverage runs: $!";
+    like dies { $collect->() }, qr/no coverage runs found/, 'an empty directory cannot produce totals';
+    for my $path ( sort keys %raw ) {
+        open my $handle, '>', $path or die "create $path: $!";
+        close $handle or die "close $path: $!";
+    }
+    {
+        local $close_error = 1;
+        like dies { $collect->() }, qr/close coverage runs:/, 'a failed directory close rejects the listing';
+    }
+    my $result = $collect->();
+    isa_ok $result, ['Devel::Cover::DB'], 'the caller receives the completed database';
+    is \@merged, [ map { { bounded => { %$_, collected => [qw(branch statement)] } } } $first_run, $next_run ],
+      'each run reaches the same accumulator with its own counts, digests and sorted criteria';
+    {
+        local $raw{"$runs/two"} = { one => $first_run, two => $next_run };
+        like dies { $collect->() }, qr/must contain one witness/, 'one file cannot supply two coverage runs';
+    }
+    for my $case (
+        [ collected => {},                       qr/no collected criteria/ ],
+        [ count     => [],                       qr/no counts/ ],
+        [ digests   => [],                       qr/no source digests/ ],
+        [ collected => [qw(branch branch)],      qr/repeats a criterion/ ],
+        [ collected => ['statement'],            qr/criteria changed/ ],
+        [ digests   => { $file => undef },       qr/no digest for lib\/One[.]pm/ ],
+        [ digests   => { $file => q{} },         qr/no digest for lib\/One[.]pm/ ],
+        [ digests   => { $file => 'different' }, qr/source changed for lib\/One[.]pm/ ],
+      )
+    {
+        my ( $field, $value, $error ) = @$case;
+        local $next_run->{$field} = $value;
+        like dies { $collect->() }, $error, "invalid $field data prevents aggregation";
+    }
+    $after_merge = sub ($database) { $database->{changed_files}{$file} = 1 };
+    like dies { $collect->() }, qr/source changed while merging/,
+      'source changes reported by the merger reject the run';
+    $after_merge = sub ($database) { $database->{runs}{extra} = {} };
+    like dies { $collect->() }, qr/aggregation exceeded one witness/, 'the merged result must have exactly one witness';
+};
 
 my $floors = { statement => [ 7,  9 ],  branch => [ 2, 3 ] };
 my $counts = { statement => [ 14, 18 ], branch => [ 4, 6 ] };

@@ -2,6 +2,7 @@
 #define _WIN32_WINNT 0x0A00
 #endif
 #include <windows.h>
+#include <limits.h>
 #include <wchar.h>
 #include "EXTERN.h"
 #include "perl.h"
@@ -137,6 +138,13 @@ tm_cleanup_warning(const char *operation, DWORD error)
 }
 
 static void
+tm_free_environment(pTHX_ void *block)
+{
+    if (!FreeEnvironmentStringsW((WCHAR *)block))
+        tm_cleanup_warning("FreeEnvironmentStringsW", GetLastError());
+}
+
+static void
 tm_file_id(HANDLE file, const BY_HANDLE_FILE_INFORMATION *info, FILE_ID_INFO *id)
 {
     if (!GetFileInformationByHandleEx(file, FileIdInfo, id, sizeof(*id))) {
@@ -186,6 +194,44 @@ tm_process_object(tm_process *process, SV *port)
 MODULE = Test::Mutation  PACKAGE = Test::Mutation::Pool::Windows
 
 PROTOTYPES: DISABLE
+
+int
+_compare_names(left, right)
+    SV *left
+    SV *right
+    PREINIT:
+        STRLEN a_size, b_size;
+        const WCHAR *a, *b;
+        int order;
+    CODE:
+        a = (const WCHAR *)SvPVbyte(left, a_size);
+        b = (const WCHAR *)SvPVbyte(right, b_size);
+        if (a_size > INT_MAX || b_size > INT_MAX)
+            tm_error("CompareStringOrdinal", ERROR_INVALID_PARAMETER);
+        order = CompareStringOrdinal(a, (int)(a_size / sizeof(*a)), b, (int)(b_size / sizeof(*b)), TRUE);
+        if (!order)
+            tm_error("CompareStringOrdinal", GetLastError());
+        RETVAL = order - CSTR_EQUAL;
+    OUTPUT:
+        RETVAL
+
+SV *
+_environment_strings()
+    PREINIT:
+        WCHAR *block, *end;
+    CODE:
+        block = GetEnvironmentStringsW();
+        if (!block)
+            tm_error("GetEnvironmentStringsW", GetLastError());
+        ENTER;
+        SAVEDESTRUCTOR_X(tm_free_environment, block);
+        end = block;
+        while (*end)
+            end += wcslen(end) + 1;
+        RETVAL = newSVpvn((const char *)block, (STRLEN)(end - block) * sizeof(*block));
+        LEAVE;
+    OUTPUT:
+        RETVAL
 
 SV *
 _new_port()

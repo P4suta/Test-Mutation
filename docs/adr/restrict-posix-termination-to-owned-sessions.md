@@ -1,41 +1,39 @@
 ---
 status: proposed
-date: 2026-11-29
+date: 2026-12-05
 ---
-# Restrict POSIX termination to owned sessions
+# Use a private custodian for POSIX supervision
 
 ## Context
 
-A reaped PID can identify another process.
-A file listing can include an unlocked lease.
+Signal-handler inheritance, PID reuse, and missing results threaten ownership.
+Cleanup requires finite linear bounds.
 
 ## Decision
 
-Start each POSIX task under a supervisor that leads a dedicated session.
-The supervisor receives requests through a private socket and signals its own group.
-Read reported descriptors without blocking and retry child observation after `EAGAIN`.
-Keep signal wake writes nonblocking.
-Bound every readiness wait and reobserve the direct child after the bound.
-Keep each workspace until the original lease accepts an exclusive lock.
-Fail the measurement when cleanup can't verify the lease.
-[Superseded descendant lookup](own-every-temporary-file-in-one-workspace-outside-the-project.md)
+Use a driver-custodian-supervisor-command chain.
+The driver sends no process signal.
+Before forking, the custodian blocks the child-exit signal, owns one direct child, and remains until driver reap.
+The custodian alone owns the startup protocol deadline after readiness.
+The supervisor waits for the start record or channel closure without a timeout.
+After exact stop or reap, publish a typed failure before release and exit.
+A clean custodian exit never substitutes for a terminal result.
+Frames share one monotonic handoff deadline.
+Accept late termination requests before aborting an expired handoff.
+Bound Linux operations and preserve typed `errno`.
 
 ## Alternatives
 
-`waitid` with `WNOWAIT` leaves the child waitable, so another thread can still reap it before the signal.
-[POSIX wait](https://man7.org/linux/man-pages/man3/waitid.3p.html)
-
-Process handles also require evidence of task membership.
+Driver signals risk PID reuse.
+Cooperation can't bound an unresponsive supervisor.
 
 ## Consequences
 
-Each POSIX task starts one extra process.
-An escaped descendant can keep its workspace lease.
+Tasks add process overhead, and external reaping fails closed with `ECHILD`.
 
 ## Confirmation
 
-Check exit, timeout, cancellation, reaping, and an escaped lease holder.
-Model signal targets and supervisor lifetime in Lean.
-Inject false readiness for both descriptors and reject a blocking-read Lean counterexample.
-Reject an unbounded lost-wake wait in the Lean counterexample campaign.
-Revisit when supported systems provide stable task handles.
+Confirm with [driver read](../../t/unit/posix-custodian-read-errors.t), [session read](../../t/unit/posix-session-read-errors.t), [terminal](../../t/unit/posix-terminal.t), and [cleanup](../../t/unit/linux-child-cleanup.t).
+Bind proofs to startup ownership, typed failure publication, exact reap, and release order.
+Counterexamples cover PID reuse, duplicate deadlines, dropped results, exceptions, and lost `errno`.
+Revisit when process handles can replace PID authority.
