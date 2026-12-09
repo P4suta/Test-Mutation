@@ -3,11 +3,24 @@ use Test2::V0;
 use Cwd              ();
 use Digest::SHA      ();
 use Encode           ();
+use Errno            ();
 use Fcntl            qw(LOCK_EX LOCK_NB);
 use File::Copy       ();
 use File::Temp       ();
 use IO::Socket::UNIX ();
 use Socket           ();
+our $directory_close;    ## no critic (Variables::ProhibitPackageVars)
+
+BEGIN {
+    die 'load input discovery after installing the directory close probe' if exists $INC{'Test/Mutation/Store/Key.pm'};
+    no warnings 'once';
+    *CORE::GLOBAL::closedir = sub : prototype(*) {
+        my $closed = CORE::closedir( $_[0] );
+        return $directory_close->($closed) if caller eq 'Test::Mutation::Store::Key' && $directory_close;
+        return $closed;
+    };
+}
+
 use lib 't/lib';
 use Capability;
 use lib 't/e2e/lib';
@@ -64,12 +77,13 @@ subtest 'a concurrent publication presents one version of the record and report'
         no warnings 'redefine';
         local *Test::Mutation::Store::Key::file = sub ($observed) {
             if ( $observed eq $path && !$attempted++ ) {
-                if ( my $writer =
-                    Test::Mutation::Report::Publication::directory_lock( $directory, LOCK_EX | LOCK_NB, $directory ) )
-                {
+                my $attempt =
+                  Test::Mutation::Report::Publication::directory_lock( $directory, LOCK_EX | LOCK_NB, $directory );
+                die $attempt->{error} if $attempt->{outcome} eq 'Failed';
+                if ( $attempt->{outcome} eq 'Acquired' ) {
                     $publish->('replacement');
                     $updated = 1;
-                    close $writer or die "close report directory: $!";
+                    Test::Mutation::Report::Publication::release_lock( $attempt->{lock}, $directory );
                 }
             }
             return $file->($observed);
@@ -169,6 +183,54 @@ subtest 'a report in a Unicode directory has the same record for characters and 
         is Test::Mutation::Report::Publication::outputs( $directory, $relative )->{'mutation.json'}, $digest,
           'the published report matches its relative name';
     }
+};
+
+subtest 'a Windows receipt identifies the same report from code-page bytes and characters' => sub {
+    require Test::Mutation::Report::Windows;
+    require Test::Mutation::Windows::Path;
+    my $relative = chr(0x5831) . chr(0x544a);
+    my $native   = Encode::encode( 'cp932', $relative );
+    my $digest   = Digest::SHA::sha256_hex('report');
+    my $seal     = Digest::SHA::sha256_hex( join "\0", Encode::encode( 'UTF-8', $relative ), $digest, '-' );
+    my $path     = write_file( "$root/windows-record", join "\n", $seal, $digest, '-', q{} );
+    local $^O = 'MSWin32';
+    local $INC{'Win32.pm'} = __FILE__;
+    no warnings qw(once redefine);
+    local *Win32::GetACP = sub { return 932 };
+    local *Test::Mutation::Report::Windows::marker =
+      sub { open my $file, '<:raw', $path or die "open receipt: $!"; return $file };
+
+    for my $name ( $native, $relative ) {
+        is Test::Mutation::Report::Publication::outputs( 'reports', $name )->{'mutation.json'}, $digest,
+          'the Windows reader verifies the digest using the UTF-8 directory name';
+    }
+};
+
+subtest 'an unresolved project or destination creates no publication receipt' => sub {
+    my $missing = "$root/unavailable/child";
+    my $inside  = "$root/existing-directory";
+    mkdir $inside or die "create report directory: $!";
+    for my $locations ( [ $missing, $inside ], [ $root, $missing ] ) {
+        my $values = { 'mutation.json' => 'b' x 64 };
+        is Test::Mutation::Report::Publication::stage_receipt( @$locations, $values ), undef,
+          'the unresolved path supplies no staged receipt';
+        is Test::Mutation::Report::Publication::record( @$locations, $values ), undef,
+          'the publisher accepts the unresolved path without writing a receipt';
+    }
+    ok !-e "$inside/.test-mutation-outputs", 'the unresolved project leaves the existing destination untouched';
+};
+
+subtest 'a dangling receipt link remains a project input during staging' => sub {
+    Capability::has_file_symlinks() or return;
+    my $directory = "$root/dangling-receipt";
+    mkdir $directory or die "create report directory: $!";
+    my $path = "$directory/.test-mutation-outputs";
+    symlink 'absent', $path or die "link receipt: $!";
+    my $receipt;
+    is warnings { $receipt = Test::Mutation::Report::Publication::stage_receipt( $root, $directory, {} ) }, [],
+      'an unopened link reaches no receipt reader';
+    is $receipt,        undef,    'publication cannot replace an unrelated directory entry';
+    is readlink($path), 'absent', 'the original link keeps its target';
 };
 
 subtest 'publishing preserves a user file with the metadata name and leaves external directories alone' => sub {
@@ -397,6 +459,69 @@ subtest 'a socket at a former report path is never opened as a report' => sub {
     ok lives { $view = Test::Mutation::Store::Key::project( $directory, [], [] ) },
       'a measurement can start while the socket is in use';
     is $view->{outputs}, ['.test-mutation-outputs'], 'only the publication record is generated';
+};
+
+subtest 'input discovery validates the same directory before and after listing its contents' => sub {
+    require Test::Mutation::Report::Publication;
+    my $directory = File::Temp::tempdir( CLEANUP => 1 );
+    write_file( "$directory/input", 'input bytes' );
+    my $read = Test::Mutation::Store::Key->can('_directory_files');
+    my @events;
+    my $validate = \&Test::Mutation::Report::Publication::validate_reader;
+    no warnings 'redefine';
+    local *Test::Mutation::Report::Publication::validate_reader = sub (@args) {
+        push @events, 'validate';
+        return $validate->(@args);
+    };
+    local $directory_close = sub ($closed) { push @events, 'close'; return $closed };
+    my ( $names, $observed ) = $read->( $directory, q{}, { candidates => {} }, {} );
+    is \@events,      [qw(validate close validate)], 'the listing is bracketed by reader identity checks';
+    is $names,        ['input'],                     'the read retains the observed directory entries';
+    is $observed, {}, 'an ordinary entry has no published report identity';
+};
+
+subtest 'a failed directory close propagates with and without report locking' => sub {
+    my $directory = File::Temp::tempdir( CLEANUP => 1 );
+    my $read      = Test::Mutation::Store::Key->can('_directory_files');
+    local $directory_close = sub {
+        $! = Errno::EIO();    ## no critic (Variables::RequireLocalizedPunctuationVars)
+        return 0;
+    };
+    for my $reports ( undef, { candidates => {} } ) {
+        is dies { $read->( $directory, q{}, $reports, {} ) },
+          object { call id => 'file-unclosable'; call message => match qr/\Q$directory\E/ },
+          'a failed close retains the original directory and typed error';
+    }
+};
+
+subtest 'a failed directory read retains its lock release failure' => sub {
+    require Test::Mutation::Report::Publication;
+    my $directory = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    write_file( "$directory/mutation.json", 'report bytes' );
+    my $primary = dies {
+        Test::Mutation::Error::raise( 'file-unreadable', path => 'mutation.json', reason => 'injected primary' );
+    };
+    my $release = dies {
+        Test::Mutation::Error::raise( 'file-unclosable', path => $directory, reason => 'injected release' );
+    };
+    my $released = 0;
+    my $held     = q{};
+    no warnings 'redefine';
+    ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Report::Publication::blocking_directory_lock = sub (@) { return \$held };
+    local *Test::Mutation::Report::Publication::validate_reader         = sub (@) { return 1 };
+    local *Test::Mutation::Report::Publication::outputs                 = sub (@) { die $primary };
+    local *Test::Mutation::Report::Publication::release_lock            = sub (@) { ++$released; die $release };
+    ## use critic
+    my $failure = dies {
+        Test::Mutation::Store::Key->can('_directory_files')
+          ->( $directory, q{}, { candidates => { 'mutation.json' => 1 }, outputs_only => 0 }, {} );
+    };
+    isa_ok $failure, ['Test::Mutation::Report::Publication::Failure'];
+    is $failure->outcome, 'Unchanged', 'a failed input read changes no report generation';
+    is $failure->primary, $primary,    'the input read failure remains primary';
+    is $failure->release, $release,    'the release failure remains secondary context';
+    is $released,         1,           'the report directory lock receives one release attempt';
 };
 
 done_testing;

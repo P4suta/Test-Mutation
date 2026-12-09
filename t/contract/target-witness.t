@@ -76,6 +76,17 @@ subtest 'witnesses encode Unicode paths and preserve byte paths without transcod
         );
         like $traced, qr/\Q$hex\E/, 'the tracer can refer to the same pathname';
     }
+    {
+        local $^O = 'MSWin32';
+        local $INC{'Win32.pm'} = __FILE__;
+        no warnings qw(once redefine);
+        local *Win32::GetACP = sub { return 932 };
+        my $windows_path = chr 0x30bd;
+        utf8::upgrade($windows_path);
+        my $windows_marked = Test::Mutation::Witness::insert( '1;', 0, 2, 7, $windows_path, 9 );
+        like $windows_marked,   qr/835c/,   'a Windows witness embeds the native CP932 pathname bytes';
+        unlike $windows_marked, qr/e382bd/, 'the Windows witness does not substitute UTF-8 bytes';
+    }
     like dies { Test::Mutation::Witness::insert( '1;', 0, 0, 0, '/tmp', 3 ) }, qr/PositiveInt|parameter/,
       'the witness needs a positive generation';
     like dies { Test::Mutation::Witness::trace( text => '1;' ) }, qr/parameter|argument/i,

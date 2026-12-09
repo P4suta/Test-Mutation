@@ -81,6 +81,9 @@ subtest 'the plan names the command, the directory, the settings, and the operan
       [qw(list show exec merge mutators run)], 'the first word names the command';
     is plan_of( [ '--jobs', 3 ] ), hash { field command => 'run'; field operands => []; etc },
       'run is the default command';
+    my $path_run = plan_of( [ 'run', 'lib/Calc.pm' ] );
+    is [ map { defined $path_run->{$_} ? 1 : 0 } qw(paths selection) ], [ 1, 0 ],
+      'a run records path operands at its one selection boundary';
     is [ plan_of( ['mutators'] )->@{qw(config processors)} ], [ undef, undef ],
       'mutators reads no settings and counts no processor';
     is plan_of( ['list'] )->{processors}, { count => 4, source => 'online' }, 'a plan with settings holds the count';

@@ -130,6 +130,7 @@ subtest 'a set that is not one complete run is a usage error' => sub {
         'part 2 of 2 is missing'                                            => ['part1/mutation.json'],
         'part1/mutation.json and part1/mutation.json both hold part 1 of 2' => [ ('part1/mutation.json') x 2 ],
         'cannot read absent.json: No such file or directory'                => ['absent.json'],
+        'cannot read missing/part.json: No such file or directory'          => ['missing/part.json'],
         'lib/Calc.pm: the text is no JSON document'                         => ['lib/Calc.pm'],
         'merge needs the report of every part'                              => [],
     );

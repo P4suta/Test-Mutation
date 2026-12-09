@@ -152,7 +152,13 @@ subtest 'a shard verifies the prepared inputs before running a test' => sub {
 
 subtest 'cache entries describe the input bytes actually run in the copy' => sub {
     specification(0);
-    my %settings     = ( root => $root, cache => 1, test => ['t/add.t'], jobs => 1 );
+    my %settings = (
+        root      => $root,
+        cache     => 1,
+        cache_dir => Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) ),
+        test      => ['t/add.t'],
+        jobs      => 1
+    );
     my $first_result = Test::Mutation::run(
         %settings,
         on_event => sub ( $name, $data ) {

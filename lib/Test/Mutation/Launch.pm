@@ -23,7 +23,7 @@ sub defaults ($root) {
     my $native    = Test::Mutation::Build::native($root);
     my $libraries = $native->{sources}->@* || $native->{objects}->@* ? [qw(blib/lib blib/arch)] : ['lib'];
     return { lib => $libraries, switch => [] } if !-e $file;
-    local %ENV = %ENV;
+    local *ENV = {%ENV};
     require App::Prove;
     my $saved  = Getopt::Long::Configure();
     my $parsed = Test::Mutation::Try::attempt(
@@ -72,7 +72,7 @@ signature_for test_command => (
 
 sub test_command ($arg) {
     state $harness_version = do {
-        local %ENV = %ENV;
+        local *ENV = {%ENV};
         require TAP::Harness;
         require TAP::Parser::SourceHandler::Perl;
         TAP::Harness->VERSION;

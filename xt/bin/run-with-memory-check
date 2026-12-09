@@ -1,32 +1,113 @@
-#!/bin/sh
-set -eu
+#!perl
+use v5.36;
+use Errno       qw(EINTR);
+use POSIX       qw(WEXITSTATUS WIFEXITED WIFSIGNALED WNOHANG WTERMSIG _exit);
+use Time::HiRes qw(CLOCK_MONOTONIC clock_gettime sleep);
 
-events=${1}
-shift
+my $events = shift @ARGV;
+die "Expected a memory event file and a command.\n" if !defined $events || !@ARGV;
 
-memory_counts() {
-	awk '
-		$1 == "oom" || $1 == "oom_kill" {
-			if (NF != 2 || $2 !~ /^[0-9]+$/ || ($1 in counts)) invalid = 1
-			counts[$1] = $2
-		}
-		END {
-			if (invalid || !("oom_kill" in counts)) exit 1
-			print counts["oom"], counts["oom_kill"]
-		}
-	' "${events}" || {
-		printf '%s\n' 'Cannot read the container memory event counters.' >&2
-		return 1
-	}
+sub memory_counts () {
+    my @lines;
+    {
+        open my $input, '<', $events or return;
+        @lines = <$input>;
+        close $input or return;
+    }
+    my %counts;
+    my $invalid = 0;
+    for my $line (@lines) {
+        next if $line !~ /\A(?:oom|oom_kill)\b/;
+        my ( $name, $count ) = $line =~ /\A(oom|oom_kill) ([0-9]+)\n?\z/;
+        if ( !defined $name || exists $counts{$name} ) {
+            $invalid = 1;
+            next;
+        }
+        $counts{$name} = $count;
+    }
+    return if $invalid || !exists $counts{oom_kill};
+    return join q{:}, map { defined $counts{$_} ? $counts{$_} : q{-} } qw(oom oom_kill);
 }
 
-before=$(memory_counts)
-status=0
-"$@" >&2 || status=$?
-after=$(memory_counts)
-if [ "${before}" != "${after}" ]; then
-	printf '%s\n' 'The container ran out of memory during measurement.' >&2
-	exit 1
-fi
-printf '%s\n' checked
-exit "${status}"
+sub reap ($pid) {
+    while (1) {
+        my $waited = waitpid $pid, 0;
+        return $? if $waited == $pid;
+        next      if $waited == -1 && $! == EINTR;
+        die "Cannot reap the measured command.\n";
+    }
+    return;
+}
+
+sub stop_and_reap ($pid) {
+    kill 'TERM', $pid;
+    my $deadline = clock_gettime(CLOCK_MONOTONIC) + 1;
+    while ( clock_gettime(CLOCK_MONOTONIC) < $deadline ) {
+        my $waited = waitpid $pid, WNOHANG;
+        return $?                                    if $waited == $pid;
+        next                                         if $waited == -1 && $! == EINTR;
+        die "Cannot observe the measured command.\n" if $waited == -1;
+        sleep 0.05;
+    }
+    kill 'KILL', $pid;
+    return reap($pid);
+}
+
+sub public_status ($wait) {
+    return WEXITSTATUS($wait)    if WIFEXITED($wait);
+    return 128 + WTERMSIG($wait) if WIFSIGNALED($wait);
+    return 1;
+}
+
+my $before = memory_counts();
+if ( !defined $before ) {
+    warn "Cannot read the container memory event counters.\n";
+    exit 1;
+}
+
+my $pid = fork;
+die "Cannot start the measured command.\n" if !defined $pid;
+if ( $pid == 0 ) {
+    open STDOUT, '>&', STDERR or _exit(127);
+    if ( !exec @ARGV ) {
+        _exit(127);
+    }
+}
+
+my ( $wait, $memory_failure, $read_failure );
+while (1) {
+    my $waited = waitpid $pid, WNOHANG;
+    if ( $waited == $pid ) {
+        $wait = $?;
+        last;
+    }
+    next                                         if $waited == -1 && $! == EINTR;
+    die "Cannot observe the measured command.\n" if $waited == -1;
+
+    my $current = memory_counts();
+    if ( !defined $current ) {
+        $read_failure = 1;
+        $wait         = stop_and_reap($pid);
+        last;
+    }
+    if ( $current ne $before ) {
+        $memory_failure = 1;
+        $wait           = stop_and_reap($pid);
+        last;
+    }
+    sleep 0.25;
+}
+
+my $after = memory_counts();
+$read_failure   = 1 if !defined $after;
+$memory_failure = 1 if defined $after && $after ne $before;
+if ($read_failure) {
+    warn "Cannot read the container memory event counters.\n";
+    exit 1;
+}
+if ($memory_failure) {
+    warn "The container ran out of memory during measurement.\n";
+    exit 1;
+}
+say 'checked';
+exit public_status($wait);

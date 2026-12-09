@@ -7,33 +7,35 @@ date: 2026-11-26
 
 ## Context
 
-A test can read data files, environment variables, and modules outside the distribution.
-A new module earlier in Perl's include path can shadow a module that the previous test loaded.
+Tests can read data, environment values, and modules outside the distribution.
+An earlier include path can also shadow a previously loaded module.
 
 ## Decision
 
-Fingerprint the interpreter, observers, include directories, launch settings, environment, and project support files.
+Fingerprint the interpreter, observers, include paths, launch settings, environment, and project support files.
+After an isolated copy, accept only its verified support-file digest.
 Key each test by its source and compiled targets.
 A `Killed` verdict depends on its detecting test.
 A surviving mutant depends on every covering test.
 Measure a sample on each reuse and discard the store if a verdict differs.
-Keep only digests of environment values.
+Store environment digests, not values.
 
 ## Alternatives
 
-Recording only loaded modules misses a new file earlier in the search path.
-Hashing all target contents into one run key invalidates independent tests.
+Recording loaded modules misses new files earlier in the search path.
+One target-content key invalidates independent tests together.
 
 ## Consequences
 
-The first run reads the external libraries to establish their contents.
-A later selection can reuse the first run's verdicts.
+The first run reads external libraries.
+Later selections can reuse matching verdicts.
 
 ## Confirmation
 
-The differential tests change one input at a time and compare the result with an uncached run.
-The sampling test changes a stored verdict and checks the fresh result and exit status.
-Revisit the fingerprint when fresh verdicts differ because of an unrecorded input.
+Differential tests change one input and compare against an uncached run.
+A copy-boundary test changes an auxiliary checkout input after copying and rejects reuse under its key.
+Sampling changes a stored verdict and checks the fresh result.
+Expand fingerprints when fresh verdicts expose missing inputs.
 
 ## Related decisions
 

@@ -2,7 +2,7 @@ package Test::Mutation::Pool::Linux;
 use v5.36;
 use Config          qw(%Config);
 use Errno           ();
-use Types::Standard qw(ArrayRef Bool);
+use Types::Standard qw(ArrayRef Bool Dict Enum Int);
 use Type::Params    qw(signature_for);
 use Test::Mutation::Error;
 use Test::Mutation::Types qw(PosixChildPid);
@@ -13,6 +13,10 @@ my %CALLS               = ( x86_64 => [ 157, 247 ], aarch64 => [ 167, 95 ] );
 my $SET_CHILD_SUBREAPER = 36;
 my $GET_CHILD_SUBREAPER = 37;
 my $POLL_EXIT           = 0x01000000 | 4 | 1;                                   # WNOWAIT, WEXITED and WNOHANG.
+my $CHILD_PRESENCE =
+  Dict [ kind => Enum [qw(present empty)] ] | Dict [ kind => Enum ['failed'], error => Int ];
+my $CHILD_SNAPSHOT = Dict [ kind => Enum ['snapshot'], children => ArrayRef [PosixChildPid] ] |
+  Dict [ kind => Enum ['failed'], error => Int ];
 
 sub _calls () {
     return unless $^O eq 'linux' && $Config{ptrsize} == 8 && $Config{longsize} == 8 && $Config{intsize} == 4;
@@ -36,13 +40,19 @@ sub _read_proc ($path) {
 
 sub _children () {
     my $status = _read_proc('/proc/self/status');
-    return unless defined $status && $status =~ /^NStgid:[ \t]+\Q$$\E[ \t]*$/m;
+    return unless defined $status;
+    if ( $status !~ /^NStgid:[ \t]+\Q$$\E[ \t]*$/m ) {
+        $! = Errno::EIO();    ## no critic (Variables::RequireLocalizedPunctuationVars)
+        return;
+    }
     my $raw = _read_proc("/proc/self/task/$$/children");
     return unless defined $raw;
     my @pids = split ' ', $raw;
     for my $pid (@pids) {
-        return unless $pid =~ /\A[1-9][0-9]*\z/ && PosixChildPid->check($pid);
-        return if $pid == $$;
+        if ( $pid !~ /\A[1-9][0-9]*\z/ || !PosixChildPid->check($pid) || $pid == $$ ) {
+            $! = Errno::EIO();    ## no critic (Variables::RequireLocalizedPunctuationVars)
+            return;
+        }
     }
     return \@pids;
 }
@@ -94,18 +104,37 @@ sub exited ($pid) {
 signature_for has_children => ( positional => [], returns => Bool );
 
 sub has_children () {
+    my $presence = child_presence();
+    return 1 if $presence->{kind} eq 'present';
+    return 0 if $presence->{kind} eq 'empty';
+    return _wait_error( $presence->{error} );
+}
+
+signature_for child_presence => ( positional => [], returns => $CHILD_PRESENCE );
+
+sub child_presence () {
     my ( undef, $error ) = _waitid( 0, 0 );
-    return 1 unless $error;
-    return 0 if $error == Errno::ECHILD();
-    return _wait_error($error);
+    return { kind => 'present' } unless $error;
+    return { kind => 'empty' } if $error == Errno::ECHILD();
+    return { kind => 'failed', error => $error };
 }
 
 signature_for children => ( positional => [], returns => ArrayRef [PosixChildPid] );
 
 sub children () {
-    my $local = _calls() ? _children() : undef;
-    return $local
-      // Test::Mutation::Error::raise( 'process-wait-failed', reason => 'cannot read local child process identifiers' );
+    my $snapshot = child_snapshot();
+    return $snapshot->{children} if $snapshot->{kind} eq 'snapshot';
+    return _wait_error( $snapshot->{error} );
+}
+
+signature_for child_snapshot => ( positional => [], returns => $CHILD_SNAPSHOT );
+
+sub child_snapshot () {
+    return { kind => 'failed', error => Errno::ENOSYS() } unless _calls();
+    local $! = 0;
+    my $local = _children();
+    return { kind => 'snapshot', children => $local } if ref $local eq 'ARRAY';
+    return { kind => 'failed',   error    => 0 + $! || Errno::EIO() };
 }
 
 1;
@@ -134,9 +163,17 @@ Raises a process wait error if the PID does not identify a child of the supervis
 Returns true while the kernel reports a child of the supervisor, including an exited child awaiting collection.
 Returns false when the kernel reports C<ECHILD>.
 
+=head2 child_presence
+
+Returns a typed observation that distinguishes a present child, an empty supervisor and a failed kernel query.
+
 =head2 children
 
 Returns an array reference of direct child PIDs visible in the supervisor's PID namespace.
 A concurrent exit can omit a live child from the list.
+
+=head2 child_snapshot
+
+Returns one typed snapshot of the visible direct child PIDs or the error that prevented a complete snapshot.
 
 =cut

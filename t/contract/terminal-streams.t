@@ -88,7 +88,7 @@ subtest 'the measurement observer requests per-mutant progress and receives each
     my $sample  = Samples::result( statuses => ['Killed'] );
     my ($entry) = $sample->entries->@*;
     my $id      = $entry->{mutant}->id;
-    my ( @requests, @events, @exits );
+    my ( @requests, @events, @exits, @progress );
     no warnings 'redefine';
     local *Test::Mutation::Runner::run = sub ( $config, $listener, $options ) {
         push @requests, $options->{report_mutant_starts} ? 1 : 0;
@@ -110,10 +110,12 @@ subtest 'the measurement observer requests per-mutant progress and receives each
         push @exits, $command->( 'run', '--root', $dir, '--format', 'terminal' );
         close STDERR or die "close diagnostic: $!";
         close STDOUT or die "close report: $!";
+        push @progress, $capture->stderr;
     }
     is \@exits,    [ 0, 0 ], 'the observer preserves the command exit status';
     is \@requests, [ 1, 0 ], 'only the observer requests start events';
     is \@events,   [ [ 'mutant_started', $id ], [ 'mutant', $id ] ], 'the observer sees start and verdict in order';
+    like $_, qr/^\[1\/0\] 1 killed$/m, 'the observer preserves the ordinary progress report' for @progress;
 };
 
 subtest 'every measured mutant starts before its verdict reaches the observer' => sub {

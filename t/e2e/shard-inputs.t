@@ -356,6 +356,8 @@ PERL
     my $before = shard( 'idle-first', 1 );
     ok !( grep { defined $_->{compiled_digest} } $before->{result}->entries->@* ),
       'the unresolved imported read keeps the mutant fingerprints out of comparisons';
+    unlike join( "\n", $before->{result}->warnings->@* ), qr/no stable text/,
+      'an indirect read in an imported module preserves the distinction from unstable compiler output';
     like dies { Test::Mutation::Merge::merge( [ $before, shard( 'idle-second', 2 ) ] ) },
       qr/measurement inputs are missing/, 'an indirect imported read needs a verified input even for equal constants';
     write_file( "$area/imported-limit", "13\n" );

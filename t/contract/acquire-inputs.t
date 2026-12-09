@@ -36,7 +36,7 @@ sub _waitpid : prototype($$) ( $pid, $flags ) {
     return CORE::waitpid( $pid, $flags ) unless $faults && caller eq 'Test::Mutation::Pool::Posix';
     $pid = PosixChildPid->assert_return($pid);
     die "Git waited after reaping its child\n" if ++$faults->{waits} > 200;
-    my $target = $$ == $faults->{driver} ? 'supervisor' : 'command';
+    my $target = $$ == $faults->{driver} ? 'supervisor' : getpgrp() == $$ ? 'command' : 'session';
     if ( my $error = shift $faults->{"${target}_errors"}->@* ) {
         _record_wait( $target, 'fault' );
         if ( $error != Errno::ECHILD() ) {
@@ -280,8 +280,15 @@ PROGRAM
     local $ENV{PATH} = join $Config{path_sep}, "$project/tools", File::Spec->path;
     my $run = sub (%fault) {
         my $events = File::Temp->new( DIR => $project );
-        local $faults =
-          { driver => $$, events => $events, read_errors => [], command_errors => [], supervisor_errors => [], %fault };
+        local $faults = {
+            driver            => $$,
+            events            => $events,
+            read_errors       => [],
+            command_errors    => [],
+            session_errors    => [],
+            supervisor_errors => [],
+            %fault
+        };
         local $SIG{ALRM} = sub { die "Git did not finish its fixture commands\n" };
         my $owner = \&Test::Mutation::Pool::_owner;    ## no critic (Variables::ProtectPrivateVars)
         no warnings 'redefine';
@@ -302,8 +309,9 @@ PROGRAM
         chomp @events;
 
         if ($observed) {
-            is [ sort grep { / reaped\z/ } @events ], [ ('command reaped') x 3, ('supervisor reaped') x 3 ],
-              'each Git command and its supervisor were reaped';
+            is [ sort grep { / reaped\z/ } @events ],
+              [ ('command reaped') x 3, ('session reaped') x 3, ('supervisor reaped') x 3 ],
+              'each Git process in the custody chain was reaped';
         }
         for my $target (qw(command supervisor)) {
             ok scalar grep( { $_ eq "$target fault" } @events ), "the wait fault reached the $target"
@@ -316,7 +324,6 @@ PROGRAM
         { read_errors       => [ Errno::EINTR() ] },
         { command_errors    => [ Errno::EINTR() ] },
         { supervisor_errors => [ Errno::EINTR() ] },
-        { supervisor_errors => [ Errno::ECHILD() ] },
         { stale_errno       => 1 }
       )
     {
@@ -328,6 +335,12 @@ PROGRAM
         my $prefix = 'lib/' . ( 'nested/' x 60 );
         ok exists $observed->{"${prefix}file-1"} && exists $observed->{"${prefix}file-200"},
           'both ends of the listing survived';
+    }
+    my $lost_supervisor = $run->( supervisor_errors => [ Errno::ECHILD() ] );
+    is ref $lost_supervisor, 'Test::Mutation::Error', 'an unavailable supervisor status cannot confirm exact custody';
+    if ( ref $lost_supervisor eq 'Test::Mutation::Error' ) {
+        is $lost_supervisor->id, 'git-failed', 'Git preserves the failed supervision boundary';
+        like $lost_supervisor->message, qr/cannot wait for a process/, 'the diagnostic identifies the lost custody';
     }
     my $lost = $run->( command_errors => [ Errno::ECHILD() ] );
     is ref $lost, 'Test::Mutation::Error', 'an unavailable child status cannot indicate successful Git output';

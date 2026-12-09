@@ -1,8 +1,9 @@
 use v5.36;
 use Test2::V0;
-use File::Temp ();
-use File::Spec ();
-use Cwd        ();
+use Digest::SHA ();
+use File::Temp  ();
+use File::Spec  ();
+use Cwd         ();
 use lib 't/e2e/lib', 't/lib';
 use Fixture qw(write_file);
 use Raised;
@@ -10,6 +11,7 @@ use Capability;
 use POSIX ();
 use Test::Mutation::Message;
 use Test::Mutation::Record;
+use Test::Mutation::Report::Publication;
 use Test::Mutation::Runner;
 use Test::Mutation::Select;
 use Test::Mutation::Settings;
@@ -321,6 +323,25 @@ subtest 'a changed checkout cannot run a selection generated from earlier bytes'
     }
 };
 
+subtest 'an isolated cache accepts only a verified copy digest' => sub {
+    my $project = File::Temp::tempdir( CLEANUP => 1 );
+    write_file( "$project/input", "measured\n" );
+    my $config      = Test::Mutation::Settings::of_call( { root => $project, cache => 1 } );
+    my $before_copy = {
+        config         => $config,
+        project        => $project,
+        copy_inputs    => {},
+        report_outputs => [],
+        test_paths     => []
+    };
+    my $planned = Test::Mutation::Runner::_cache_project( $before_copy, [] );
+    is $before_copy->{copy_inputs}{cache_project}, $planned,
+      'cache planning records the mutable checkout digest before copying';
+    my $after_copy = { $before_copy->%*, copy_inputs => {}, copies => "$project/slot" };
+    is dies { Test::Mutation::Runner::_cache_project( $after_copy, [] ) }, "copied project inputs were not verified\n",
+      'a cache key cannot fall back to the mutable checkout after copying';
+};
+
 subtest 'a failed in-place baseline cannot switch to a disk-only observation' => sub {
     my $project   = Fixture::copy_of('calc');
     my $workspace = Test::Mutation::Workspace::acquire($project);
@@ -609,18 +630,35 @@ use Cwd ();
 use Calc;
 open my $out, '>:raw', $ARGV[0] or die "open: $!";
 print {$out} join "\n", Cwd::getcwd(), Calc::add(6, 4), $ENV{HARNESS_ACTIVE} // 'absent',
-  $ENV{HARNESS_VERSION} // 'absent', $ENV{TEST_MUTATION_GENERATION} // 0;
+  $ENV{HARNESS_VERSION} // 'absent', $ENV{TEST_MUTATION_GENERATION} // 0,
+  map { -e $_ ? 'present' : 'absent' }
+  qw(.git/sentinel private-cache/sentinel current-report/sentinel history/mutation.json ordinary/sentinel);
 close $out or die "close: $!";
 exit 17;
 PERL
     my $original = Test::Mutation::Source::read_bytes("$root/lib/Calc.pm");
+    write_file( "$root/.git/sentinel",           "private metadata\n" );
+    write_file( "$root/private-cache/sentinel",  "cached state\n" );
+    write_file( "$root/current-report/sentinel", "current report\n" );
+    write_file( "$root/ordinary/sentinel",       "project input\n" );
+    my $published = "published report\n";
+    write_file( "$root/history/mutation.json", $published );
+    Test::Mutation::Report::Publication::record( $root, "$root/history",
+        { 'mutation.json' => Digest::SHA::sha256_hex($published) } );
     local $ENV{HARNESS_ACTIVE}  = undef;
     local $ENV{HARNESS_VERSION} = undef;
     delete @ENV{qw(HARNESS_ACTIVE HARNESS_VERSION)};
     my $generation = $ENV{TEST_MUTATION_GENERATION} || 0;
 
     for my $in_place ( 0, 1 ) {
-        my $config   = Test::Mutation::Settings::of_call( { root => $root, in_place => $in_place } );
+        my $config = Test::Mutation::Settings::of_call(
+            {
+                root       => $root,
+                in_place   => $in_place,
+                cache_dir  => 'private-cache',
+                report_dir => 'current-report'
+            }
+        );
         my $selected = Test::Mutation::Select::resolve( config => $config );
         my ($mutant) = grep { $_->description eq 'replaced + with -' } $selected->mutants->@*;
         my $source   = $selected->sources->{ $mutant->path };
@@ -630,8 +668,8 @@ PERL
         is Cwd::getcwd(), $caller, 'the library returns in the calling directory';
         is $status,       17,      'the exit status of the user command is preserved';
         my ( $directory, @values ) = split /\n/, Test::Mutation::Source::read_bytes($output);
-        is \@values, [ 2, 'absent', 'absent', $generation ],
-          'the command inherits the caller environment and loads the requested mutant';
+        is \@values, [ 2, 'absent', 'absent', $generation, ( ('absent') x 4 ), 'present' ],
+          'the command inherits the environment, loads the mutant, and exposes only project inputs';
         isnt $directory, Cwd::abs_path($root), 'the command runs outside the source checkout';
         ok !-d $directory, 'the private project copy is removed after the command exits';
         is Test::Mutation::Source::read_bytes("$root/lib/Calc.pm"), $original,

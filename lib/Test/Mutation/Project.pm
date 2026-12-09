@@ -37,8 +37,8 @@ signature_for files => (
     returns    => ArrayRef [Str],
 );
 
-sub files ( $root, $include, $exclude ) {
-    $root = Test::Mutation::Tree::find_root($root);
+sub files ( $requested_root, $include, $exclude ) {
+    my $root     = Test::Mutation::Tree::find_root($requested_root);
     my @excluded = map { pattern_regex($_) } $exclude->@*;
     my %found;
     for my $pattern ( $include->@* ) {

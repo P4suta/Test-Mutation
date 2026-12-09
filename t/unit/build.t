@@ -27,6 +27,41 @@ sub mtime ($path) {
     return $modified / 10_000_000;
 }
 
+sub windows_snapshot ($ticks) {
+    return ( "\0" x 8 ) . reverse( pack 'Q>', $ticks ) . ( "\0" x 44 );
+}
+
+subtest 'Windows product freshness is total over availability and time order' => sub {
+    my $current = Test::Mutation::Build->can('_windows_product_is_current');
+    my $older   = windows_snapshot(10);
+    my $newer   = windows_snapshot(20);
+    for my $case (
+        [ 'missing product', undef,  $older, 0 ],
+        [ 'missing input',   $older, undef,  0 ],
+        [ 'older product',   $older, $newer, 0 ],
+        [ 'equal product',   $older, $older, 1 ],
+        [ 'newer product',   $newer, $older, 1 ],
+      )
+    {
+        my ( $label, $product, $input, $expected ) = @$case;
+        is $current->( $product, $input ), $expected, "$label has one freshness result";
+    }
+};
+
+subtest 'the active Perl platform selects the filesystem clock' => sub {
+    my $root    = directory();
+    my $product = write_file( "$root/product", 'built' );
+    my $source  = write_file( "$root/source",  'input' );
+    stamp( $product, 2000 );
+    stamp( $source,  1000 );
+    my %windows = ( $product => windows_snapshot(10), $source => windows_snapshot(20) );
+    no warnings 'redefine';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+    local *Test::Mutation::Windows::FileTime::snapshot = sub ($path) { return $windows{$path} };
+    local $^O                                          = 'MSWin32';
+    is Test::Mutation::Build->can('_is_current')->( $product, $source ), 0,
+      'the Windows clock overrides the contradictory POSIX timestamps';
+};
+
 subtest 'a platform-specific XS input requires a build only on its platform' => sub {
     my $root = directory();
     write_file( "$root/Makefile.PL", '1;' );
@@ -43,6 +78,13 @@ subtest 'a platform-specific XS input requires a build only on its platform' => 
         stamp( "$root/$named",  1000 );
         stamp( "$root/$source", 2000 );
         stamp( "$root/$other",  3000 );
+        my %windows = (
+            "$root/$named"  => windows_snapshot(1000),
+            "$root/$source" => windows_snapshot(2000),
+            "$root/$other"  => windows_snapshot(3000),
+        );
+        no warnings 'redefine';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+        local *Test::Mutation::Windows::FileTime::snapshot = sub ($path) { return $windows{$path} };
         my $error = Raised::error(
             sub {
                 Test::Mutation::Build::prepare(

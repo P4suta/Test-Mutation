@@ -39,13 +39,33 @@ subtest 'the lease survives exec and blocks an exclusive cleanup lock' => sub {
     symlink $lease, "$root/link" or die $!;
     like dies { Test::Mutation::Workspace::Processes::inherit("$root/link") }, qr/cannot read/,
       'a link cannot grant a lease';
-    ok !Test::Mutation::Workspace::Processes::finish("$root/link"), 'cleanup never follows a link to a live lease';
-    ok !Test::Mutation::Workspace::Processes::finish($root),        'a directory cannot act as a lease';
+    {
+        my $target_lease = Test::Mutation::Workspace::Processes::inherit($lease);
+        my $clock_reads  = 0;
+        no warnings 'redefine';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+        local *Time::HiRes::time = sub { return ++$clock_reads };
+        ok !Test::Mutation::Workspace::Processes::finish("$root/link"), 'a link to a live lease prevents cleanup';
+        is $clock_reads, 0, 'cleanup rejects the link before waiting on its target';
+    }
+    my $fifo = "$root/pipe";
+    POSIX::mkfifo( $fifo, 0600 ) or die "create lease FIFO: $!";
+    {
+        my $finished;
+        local $SIG{ALRM} = sub { die "lease verification blocked opening a FIFO\n" };
+        alarm 1;
+        my $error = dies { $finished = Test::Mutation::Workspace::Processes::finish($fifo) };
+        alarm 0;
+        is $error, undef, 'opening a candidate lease cannot wait for a FIFO writer';
+        ok !$finished, 'a FIFO cannot identify a lease';
+    }
+    ok !Test::Mutation::Workspace::Processes::finish($root), 'a directory cannot act as a lease';
     ok !Test::Mutation::Workspace::Processes::finish("$root/gone"),
       'a missing lease cannot prove that cleanup finished';
 };
 
 subtest 'the marker records the device and inode of the opened POSIX lease' => sub {
+    isa_ok dies { Test::Mutation::Workspace::Processes::marker( [] ) }, ['Error::TypeTiny'],
+      'a marker requires an open filehandle';
     open my $file, '<', $lease or die "open lease: $!";
     my ( $device, $inode ) = ( stat $file )[ 0, 1 ];
     my $header = "Test::Mutation workspace\n";
@@ -113,7 +133,12 @@ subtest 'a rename during the lock wait leaves the workspace unconfirmed' => sub 
 
 subtest 'cleanup waits for the lock and observes its deadline' => sub {
     no warnings 'redefine';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
-    ok Test::Mutation::Workspace::Processes::finish($lease), 'a free lease can be acquired immediately';
+    {
+        my $clock_reads = 0;
+        local *Time::HiRes::time = sub { return ++$clock_reads };
+        ok Test::Mutation::Workspace::Processes::finish($lease), 'a free lease can be acquired immediately';
+        is $clock_reads, 0, 'the first exclusive lock succeeds before the retry timer starts';
+    }
     for my $release ( 0, 1 ) {
         my $held = Test::Mutation::Workspace::Processes::inherit($lease);
         my ( $clock, @sleeps ) = (0);

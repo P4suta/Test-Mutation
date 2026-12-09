@@ -219,10 +219,11 @@ open my $child_script, '>', "$dir/record-child.pl" or die $!;
 print {$child_script} <<'PERL';
 %ENV=();
 my $name = $ARGV[0];
-open my $f, '>', "$name.tmp" or die $!;
-print {$f} $$;
+open my $f, '>', $name or die $!;
+print {$f} $$ or die $!;
 close $f or die $!;
-rename "$name.tmp", $name or die $!;
+open my $ready, '>', "$name.ready" or die $!;
+close $ready or die $!;
 sleep 60;
 PERL
 close $child_script or die $!;
@@ -243,7 +244,7 @@ PERL
 sub observe_descendant ($file) {
     my $wall  = Test::Mutation::Clock->new;
     my $until = $wall->now + 15;
-    while ( !-s $file ) {
+    while ( !-e "$file.ready" ) {
         die "the descendant did not publish its PID in $file\n" if $wall->now >= $until;
         Time::HiRes::sleep(0.01);
     }
@@ -286,7 +287,7 @@ subtest 'the job reaps a grandchild after normal exit and timeout' => sub {
 
 subtest 'a failing completion callback releases the other job' => sub {
     my $marker      = "$dir/other.pid";
-    my $until_ready = q{use Time::HiRes (); Time::HiRes::sleep(0.01) until -s $ARGV[0]; print "1..1\nok 1\n"};
+    my $until_ready = q{use Time::HiRes (); Time::HiRes::sleep(0.01) until -e "$ARGV[0].ready"; print "1..1\nok 1\n"};
     my $wait;
     like dies {
         run_tasks(

@@ -48,7 +48,7 @@ ENTRYPOINT ["sh", "-ec", "\
     status=0; \
     events=/sys/fs/cgroup/memory.events; \
     if [ ! -r \"$events\" ]; then events=/sys/fs/cgroup/memory/memory.oom_control; fi; \
-    memory_checked=$(sh xt/bin/run-with-memory-check \"$events\" perl xt/bin/confirm-self-measurement \"$@\") || status=$?; \
+    memory_checked=$(perl xt/bin/run-with-memory-check \"$events\" prlimit --as=1073741824:1073741824 -- perl xt/bin/confirm-self-measurement \"$@\") || status=$?; \
     if [ \"$memory_checked\" = checked ] && [ -f mutation-report/mutation.json ] && [ ! -L mutation-report/mutation.json ]; then \
         cat mutation-report/mutation.json; \
     fi; \
@@ -67,11 +67,11 @@ COPY --from=perl5144 /usr/local/lib/perl5/5.14.4/Test/Builder.pm /usr/local/lib/
 COPY --from=perl5144 /usr/local/lib/perl5/5.14.4/Test/Builder/ /usr/local/lib/perl5/5.10.1/Test/Builder/
 FROM perl5144 AS perl514
 FROM perl5184 AS perl518
-FROM perl:5.43@sha256:5eb8465a1d5c482276411251668cff86156dc87d01578d9590f04e4e45a71496 AS perl526
-FROM perl:5.43@sha256:5eb8465a1d5c482276411251668cff86156dc87d01578d9590f04e4e45a71496 AS perl536
-FROM perl:5.43@sha256:5eb8465a1d5c482276411251668cff86156dc87d01578d9590f04e4e45a71496 AS perl538
-FROM perl:5.43@sha256:5eb8465a1d5c482276411251668cff86156dc87d01578d9590f04e4e45a71496 AS perl540
-FROM perl:5.43@sha256:5eb8465a1d5c482276411251668cff86156dc87d01578d9590f04e4e45a71496 AS perl542
+FROM perl:5.26@sha256:782dcd48bab11e07a017af09c1a6f54d34dbe1e262d82936f43f0e5d21055c38 AS perl526
+FROM perl:5.36@sha256:4a7dcd778e99d7766a245107a5ebbd2d55ac8355560deea633f1ee52768440ac AS perl536
+FROM perl:5.38@sha256:587c0c65838dca2fa760e0a0ab169f7260894f208e68f38535ca644f397470c7 AS perl538
+FROM perl:5.40@sha256:ea7860c23ff1ac6cc4bdae5a9d14ac9fe8bfb508b350d98f0bc7eef7d01f6344 AS perl540
+FROM perl:5.42@sha256:3d8f09cbada980a83e2ccc46e7fd0069fd3b73595f642330ad64bed8fbca0b7e AS perl542
 FROM tool AS shim
 USER 0:0
 COPY --from=perl510 /usr/local/lib/perl5/5.10.1/ /usr/local/lib/perl5/5.10.1/
@@ -90,6 +90,9 @@ WORKDIR /repo
 CMD ["sh", "-ec", "mkdir -p /work/tmp /work/home; for version in 5.10.1 5.14.4 5.18.4; do perl -I/opt/mutation/lib/perl5 xt/bin/measure-shim \"${version%.*}\" \"/usr/local/bin/perl$version\"; done"]
 
 FROM ${CHECK_PERL} AS check-shim
+ARG CHECK_PERL
+RUN perl -e 'my ($major, $minor) = split /[.]/, sprintf "%vd", $^V; \
+    die "expected $ENV{CHECK_PERL}, found $^V\n" unless $ENV{CHECK_PERL} eq "perl$major$minor"'
 ENV HOME=/work/home TMPDIR=/work/tmp
 USER 1000:1000
 ENTRYPOINT ["sh", "-ec", "mkdir -p /work/home /work/tmp && git clone --quiet /candidate.bundle /work/project && cd /work/project && exec \"$@\"", "sh"]

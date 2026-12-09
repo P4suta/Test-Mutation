@@ -11,6 +11,7 @@ use Test::Mutation::Report::Json;
 use Test::Mutation::Report::Results;
 use Test::Mutation::Result;
 use Test::Mutation::Status;
+use Test::Mutation::Verdict;
 
 sub inventory ($count) {
     my @ids = map { sprintf '%012d', $_ } 1 .. $count;
@@ -188,6 +189,27 @@ subtest 'the ordered test observations decide the final verdicts' => sub {
       'the loaded target and the passing test determine survival';
     is [ $whole->entries->[1]->@{qw(status reason tests_run)} ], [ 'NoVerdict', 'unstable-test', 2 ],
       'a contradictory repeat keeps its own reason';
+};
+
+subtest 'replaying a saved inventory preserves the evidence outside its test attempts' => sub {
+    isa_ok dies { Test::Mutation::Verdict::conclude_inventory( {} ) }, ['Error::TypeTiny'],
+      'the inventory must be an ordered list of entries';
+    my $pass = { test => 't/a.t', result => 'pass', served => 1, load_failed => 0, bypassed => 0, syntax => undef };
+    for my $case (
+        [ 'Pending',    'interrupted',         0, [ [$pass] ], 'Pending',    'interrupted' ],
+        [ 'Ignored',    'suppressed',          0, [ [$pass] ], 'Ignored',    'suppressed' ],
+        [ 'Ignored',    'same-code-as-mutant', 0, [],          'NoCoverage', 'unreached' ],
+        [ 'Ignored',    'same-code-as-mutant', 1, [],          'Ignored',    'same-code-as-mutant' ],
+        [ 'NoCoverage', 'not-loaded',          0, [],          'NoCoverage', 'not-loaded' ],
+        [ 'Survived',   undef,                 2, [],          'Survived',   undef ],
+      )
+    {
+        my ( $status, $reason, $count, $attempts, $expected, $why ) = @$case;
+        my $row      = { %{ entry( 1, $status ) }, reason => $reason, tests_run => $count, observations => $attempts };
+        my $replayed = Test::Mutation::Verdict::conclude_inventory( [$row] )->[0];
+        is [ $replayed->@{qw(status reason tests_run)} ], [ $expected, $why, $count ],
+          "$status with $count recorded tests replays as $expected";
+    }
 };
 
 subtest 'a compiled duplicate names the first undetected mutant in its own file' => sub {

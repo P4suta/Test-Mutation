@@ -4,7 +4,7 @@ use Cwd          ();
 use Errno        ();
 use File::Spec   ();
 use File::Temp   ();
-use Fcntl        qw(LOCK_EX SEEK_END S_ISREG);
+use Fcntl        qw(LOCK_EX LOCK_SH SEEK_END S_ISREG);
 use List::Util   ();
 use Scalar::Util ();
 use Time::HiRes  ();
@@ -41,8 +41,9 @@ use Test::Mutation::Try;
 
 our $VERSION = '0.001';
 
-my $TYPED        = InstanceOf ['Test::Mutation::Error'];
-my $INTERRUPTION = InstanceOf ['Test::Mutation::Interrupted'];
+my $TYPED               = InstanceOf ['Test::Mutation::Error'];
+my $INTERRUPTION        = InstanceOf ['Test::Mutation::Interrupted'];
+my $PUBLICATION_FAILURE = InstanceOf ['Test::Mutation::Report::Publication::Failure'];
 
 # The command that mutation exec runs owns every other status, so exec reports its own failures with the statuses of env.
 # A command that exists nowhere or that the system refuses to run has a status of its own, and every other failure has 125.
@@ -192,6 +193,27 @@ sub _operands ( $row, $parsed ) {
 
 # What an exception calls for: the exit status and the line for standard error.
 sub _failure ( $error, $command ) {
+    if ( $PUBLICATION_FAILURE->check($error) ) {
+        my $failure = _failure( $error->primary, $command );
+        my %state   = (
+            Committed     => sub { return Test::Mutation::Message::text_of('report-publication-committed') },
+            Indeterminate => sub {
+                return Test::Mutation::Message::text_of('report-publication-indeterminate');
+            },
+            Unchanged => sub { return Test::Mutation::Message::text_of('report-publication-unchanged') }
+        );
+        my @context = ( $state{ $error->outcome }->() );
+        push @context,
+          Test::Mutation::Message::text_of( 'report-publication-rollback-failed',
+            failure => _secondary_failure( $error->rollback, $command ) )
+          if defined $error->rollback;
+        push @context,
+          Test::Mutation::Message::text_of( 'report-lock-release-failed',
+            failure => _secondary_failure( $error->release, $command ) )
+          if defined $error->release;
+        $failure->{text} .= join q{}, map { Test::Mutation::Message::line($_) } @context;
+        return $failure;
+    }
     return { status => $error->exit_status, text => Test::Mutation::Message::line( $error->message ) }
       if $INTERRUPTION->check($error);
     my ( $kind, $text, $id ) =
@@ -200,6 +222,12 @@ sub _failure ( $error, $command ) {
       : ( 'internal', Test::Mutation::Message::text_of( 'internal-error', text => _first_line($error) ), q{} );
     my $outcome = $command eq 'exec' ? $OF_EXEC_COMMAND{$id} || $IN_EXEC{$kind} || $kind : $kind;
     return { status => Test::Mutation::Exit::of($outcome), text => Test::Mutation::Message::line($text) };
+}
+
+sub _secondary_failure ( $error, $command ) {
+    my $text   = _failure( $error, $command )->{text};
+    my ($line) = split /\n/, $text;
+    return $line =~ s/\Amutation: //r;
 }
 
 signature_for plan => ( named => [ argv => ArrayRef [Str], world => $WORLD ], returns => $INVOCATION );
@@ -337,10 +365,9 @@ sub _run ( $invocation, $world ) {
     my $config   = $invocation->{config};
     my $listener = _progress( $invocation, $world );
     my $options  = { reports => 1, summary => $world->{env}{GITHUB_STEP_SUMMARY} };
-    $options->{paths}                = $invocation->{paths}                      if exists $invocation->{paths};
-    $options                         = { selection => $invocation->{selection} } if $invocation->{selection};
-    $options->{detector_hints}       = $world->{detector_hints}                  if exists $world->{detector_hints};
-    $options->{report_mutant_starts} = 1 if exists $world->{measurement_observer};
+    $options->{paths}                = $invocation->{paths}     if exists $invocation->{paths};
+    $options->{detector_hints}       = $world->{detector_hints} if exists $world->{detector_hints};
+    $options->{report_mutant_starts} = 1                        if exists $world->{measurement_observer};
     my $result = Test::Mutation::Runner::run( $config, $listener, $options );
     _report( $result, $config, $world, $listener );
     return _concluded( $result, $config->min_score, $world );
@@ -408,62 +435,129 @@ sub _report ( $result, $config, $world, $listener = sub { return } ) {
     return;
 }
 
+sub _release_report_lock ( $lock, $directory ) {
+    return Test::Mutation::Report::Publication::release_lock( $lock, $directory );
+}
+
+sub _publication_failure ( $published, $released ) {
+    my $primary = exists $published->{primary} ? $published->{primary} : $published->{cleanup};
+    my $release = $released->{error};
+    return if !defined $primary && !defined $release;
+    require Test::Mutation::Report::Publication::Failure;
+    if ( !defined $primary ) {
+        return Test::Mutation::Report::Publication::Failure->new(
+            outcome => $published->{outcome},
+            primary => $release
+        );
+    }
+    return Test::Mutation::Report::Publication::Failure->new(
+        outcome  => $published->{outcome},
+        primary  => $primary,
+        rollback => $published->{rollback},
+        release  => $release
+    );
+}
+
+sub _locked_operation_failure ( $primary, $release ) {
+    require Test::Mutation::Report::Publication::Failure;
+    return Test::Mutation::Report::Publication::Failure->from_locked_operation( $primary, $release );
+}
+
 sub _file_reports ( $result, $config, $formats ) {
     require Test::Mutation::Report::Publication;
     my $directory = $config->report_dir;
     my $target    = Test::Mutation::Tree::absolute( $directory, $config->root );
     Test::Mutation::Tree::make($target);
-    my $lock = Test::Mutation::Report::Publication::directory_lock( $target, LOCK_EX, $directory );
+    my $lock = Test::Mutation::Report::Publication::blocking_directory_lock( $target, LOCK_EX, $directory );
     my %output;
-    for my $format (@$formats) {
-        my $name = $FILE_REPORT{$format};
-        $output{$format} = _stage_report( "$target/$name", "$directory/$name" );
-    }
-    my @thresholds = ( high => $config->threshold_high, low => $config->threshold_low );
-    if ( $output{html} ) {
-        require Test::Mutation::Report::Html;
-        Test::Mutation::Report::Html::stream(
-            $result, @thresholds,
-            write => $output{html}{write},
-            $output{json} ? ( write_json => $output{json}{write} ) : ()
-        );
-    }
-    else {
-        require Test::Mutation::Report::Json;
-        Test::Mutation::Report::Json::stream( $result, @thresholds, write => $output{json}{write} );
-    }
-    _publish_report( $output{$_} ) for @$formats;
-    my %digests = map { $FILE_REPORT{$_} => $output{$_}{digest}->hexdigest } @$formats;
-    Test::Mutation::Report::Publication::record( $config->root, $target, \%digests );
-    close $lock or Test::Mutation::Error::raise( 'file-unclosable', path => $directory, reason => "$!" );
+    my $public_started = 0;
+    my $transaction    = Test::Mutation::Try::attempt(
+        sub {
+            for my $format (@$formats) {
+                my $name = $FILE_REPORT{$format};
+                $output{$format} = _stage_report( "$target/$name", "$directory/$name" );
+            }
+            my @thresholds = ( high => $config->threshold_high, low => $config->threshold_low );
+            if ( $output{html} ) {
+                require Test::Mutation::Report::Html;
+                Test::Mutation::Report::Html::stream(
+                    $result, @thresholds,
+                    write => $output{html}{write},
+                    $output{json} ? ( write_json => $output{json}{write} ) : ()
+                );
+            }
+            else {
+                require Test::Mutation::Report::Json;
+                Test::Mutation::Report::Json::stream( $result, @thresholds, write => $output{json}{write} );
+            }
+            my @staged;
+            for my $format (@$formats) {
+                my $report = $output{$format};
+                push @staged,
+                  {
+                    path         => $report->{path},
+                    logical_path => $report->{logical_path},
+                    name         => $report->{name},
+                    file         => $report->{file}
+                  };
+            }
+            my %digests = map { $FILE_REPORT{$_} => $output{$_}{digest}->hexdigest } @$formats;
+            my $receipt = Test::Mutation::Report::Publication::stage_receipt( $config->root, $target, \%digests );
+            push @staged, $receipt if $receipt;
+            $public_started = 1;
+            return Test::Mutation::Report::Publication::publish( $lock, \@staged );
+        }
+    );
+    my $published =
+      exists $transaction->{value}
+      ? $transaction->{value}
+      : { outcome => $public_started ? 'Indeterminate' : 'Unchanged', primary => $transaction->{error} };
+    my $released = Test::Mutation::Try::attempt( sub { return _release_report_lock( $lock, $directory ) } );
+    my $failure  = _publication_failure( $published, $released );
+    die $failure if defined $failure;    ## no critic (ErrorHandling::RequireCarping)
     return map { $output{$_}{name} } @$formats;
 }
 
 sub _previous_report ( $directory, $select ) {
-    my @reports;
-    for my $format (qw(json html)) {
-        my $path = "$directory/$FILE_REPORT{$format}";
-        my ( $mode, $modified ) = ( Time::HiRes::stat($path) )[ 2, 9 ];
-        push @reports, { path => $path, modified => $modified } if defined $mode && S_ISREG($mode);
-    }
-    for my $report ( sort { $b->{modified} <=> $a->{modified} } @reports ) {
-        my $path = $report->{path};
-        open my $file, '<:encoding(UTF-8)', $path
-          or Test::Mutation::Error::raise( 'file-unreadable', path => $path, reason => "$!" );
-        my $text = do { local $/ = undef; readline $file };
-        close $file or Test::Mutation::Error::raise( 'file-unclosable', path => $path, reason => "$!" );
-        next unless length $text;
-        if ( $path =~ /[.]html\z/ ) {
-            ($text) = $text =~ m{\Q<script id="report" type="application/json">\E (.+?) </script>}sx;
-            next unless defined $text;
+    return unless -d $directory;
+    require Test::Mutation::Report::Publication;
+    my $lock = Test::Mutation::Report::Publication::blocking_directory_lock( $directory, LOCK_SH, $directory );
+    my $read = Test::Mutation::Try::attempt(
+        sub {
+            Test::Mutation::Report::Publication::validate_reader( $lock, $directory, $directory );
+            my $selected;
+            my @reports;
+            for my $format (qw(json html)) {
+                my $path = "$directory/$FILE_REPORT{$format}";
+                my ( $mode, $modified ) = ( Time::HiRes::stat($path) )[ 2, 9 ];
+                push @reports, { path => $path, modified => $modified } if defined $mode && S_ISREG($mode);
+            }
+            for my $report ( sort { $b->{modified} <=> $a->{modified} } @reports ) {
+                my $path = $report->{path};
+                open my $file, '<:encoding(UTF-8)', $path
+                  or Test::Mutation::Error::raise( 'file-unreadable', path => $path, reason => "$!" );
+                my $text = do { local $/ = undef; readline $file };
+                close $file or Test::Mutation::Error::raise( 'file-unclosable', path => $path, reason => "$!" );
+                next unless length $text;
+                if ( $path =~ /[.]html\z/ ) {
+                    ($text) = $text =~ m{\Q<script id="report" type="application/json">\E (.+?) </script>}sx;
+                    next unless defined $text;
+                }
+                require Test::Mutation::Report::Json;
+                my $parsed = Test::Mutation::Try::attempt( sub { Test::Mutation::Report::Json::parse($text) } );
+                next unless exists $parsed->{value};
+                $selected = $select->( $parsed->{value} );
+                last if defined $selected;
+            }
+            Test::Mutation::Report::Publication::validate_reader( $lock, $directory, $directory );
+            return { selected => $selected };
         }
-        require Test::Mutation::Report::Json;
-        my $parsed = Test::Mutation::Try::attempt( sub { Test::Mutation::Report::Json::parse($text) } );
-        next unless exists $parsed->{value};
-        my $selected = $select->( $parsed->{value} );
-        return $selected if defined $selected;
-    }
-    return;
+    );
+    my $released = Test::Mutation::Try::attempt(
+        sub { return Test::Mutation::Report::Publication::release_lock( $lock, $directory ) } );
+    my $failure = _locked_operation_failure( $read->{error}, $released->{error} );
+    die $failure if defined $failure;    ## no critic (ErrorHandling::RequireCarping)
+    return $read->{value}{selected};
 }
 
 sub _summary_separator ( $file, $used, $readable ) {
@@ -505,36 +599,29 @@ sub _report_to_github ( $result, $world, $config ) {
 sub _stage_report ( $path, $name ) {
     require Digest::SHA;
     require Encode;
-    $path = Cwd::abs_path($path) if -l $path;
+    my $logical_path = $path;
+    $path = Test::Mutation::Tree::physical($path) if -l $path;
     my $parent    = Test::Mutation::Tree::parent($path);
     my $temporary = File::Temp->new( TEMPLATE => "$parent/.mutation-report-XXXXXXXXXX", PERMS => oct '666' );
     if ( -f $path ) {
         chmod( ( stat $path )[2] & oct('777'), $temporary->filename )
           or Test::Mutation::Error::raise( 'file-unwritable', path => $name, reason => "$!" );
     }
-    binmode $temporary, ':raw'
-      or Test::Mutation::Error::raise( 'file-unwritable', path => $name, reason => "$!" );
     my $digest = Digest::SHA->new(256);
     return {
-        path   => $path,
-        name   => $name,
-        file   => $temporary,
-        digest => $digest,
-        write  => sub ($chunk) {
+        path         => $path,
+        logical_path => $logical_path,
+        name         => $name,
+        file         => $temporary,
+        digest       => $digest,
+        write        => sub ($chunk) {
             my $bytes = Encode::encode( 'UTF-8', $chunk );
+            my $size  = syswrite $temporary, $bytes;
+            Test::Mutation::Error::raise( 'file-unwritable', path => $name, reason => "$!" )
+              if !defined $size || $size != length $bytes;
             $digest->add($bytes);
-            print {$temporary} $bytes
-              or Test::Mutation::Error::raise( 'file-unwritable', path => $name, reason => "$!" );
         }
     };
-}
-
-sub _publish_report ($output) {
-    my $file = $output->{file};
-    close $file or Test::Mutation::Error::raise( 'file-unclosable', path => $output->{name}, reason => "$!" );
-    rename $file->filename, $output->{path}
-      or Test::Mutation::Error::raise( 'file-unrenamable', path => $output->{name}, reason => "$!" );
-    return;
 }
 
 sub _ended ( $world, $status, $text ) {
@@ -634,9 +721,9 @@ sub _exec ( $invocation, $world ) {
     return Test::Mutation::Runner::run_command( $config, $analysis->{sources}{ $mutant->path }, $mutant, \@command );
 }
 
-sub _read_report ( $path, $root ) {
+sub _read_report_file ( $path, $absolute ) {
     require Test::Mutation::Report::Json;
-    open my $handle, '<:encoding(UTF-8)', Test::Mutation::Tree::absolute( $path, $root )
+    open my $handle, '<:encoding(UTF-8)', $absolute
       or Test::Mutation::Error::raise( 'input-unreadable', path => $path, reason => "$!" );
     local $/ = undef;
     my $text = readline $handle;
@@ -645,6 +732,41 @@ sub _read_report ( $path, $root ) {
       Test::Mutation::Try::attempt( sub { Test::Mutation::Report::Json::parse( defined $text ? $text : q{} ) } );
     return $parsed->{value} if exists $parsed->{value};
     return Test::Mutation::Error::raise( 'input-malformed', path => $path, reason => _first_line( $parsed->{error} ) );
+}
+
+sub _release_merge_lock ( $lock, $directory ) {
+    return Test::Mutation::Report::Publication::release_lock( $lock, $directory );
+}
+
+# The shared lock opens the parent directory, so a merge input needs a parent that it can list as well as search.
+sub _unlistable ($directory) {
+    return if -r $directory;
+    local $! = Errno::EACCES();
+    return "$!";
+}
+
+sub _read_report ( $path, $root ) {
+    my $absolute    = Test::Mutation::Tree::absolute( $path, $root );
+    my $directory   = Test::Mutation::Tree::parent($absolute);
+    my $unavailable = _closed($directory);
+    $unavailable = _unlistable($directory) unless defined $unavailable;
+    Test::Mutation::Error::raise( 'input-unreadable', path => $path, reason => $unavailable ) if defined $unavailable;
+
+    require Test::Mutation::Report::Publication;
+    my $display = Test::Mutation::Tree::parent($path);
+    my $lock    = Test::Mutation::Report::Publication::blocking_directory_lock( $directory, LOCK_SH, $display );
+    my $read    = Test::Mutation::Try::attempt(
+        sub {
+            Test::Mutation::Report::Publication::validate_reader( $lock, $directory, $display );
+            my $report = _read_report_file( $path, $absolute );
+            Test::Mutation::Report::Publication::validate_reader( $lock, $directory, $display );
+            return $report;
+        }
+    );
+    my $released = Test::Mutation::Try::attempt( sub { return _release_merge_lock( $lock, $display ) } );
+    my $failure  = _locked_operation_failure( $read->{error}, $released->{error} );
+    die $failure if defined $failure;    ## no critic (ErrorHandling::RequireCarping)
+    return $read->{value};
 }
 
 sub _merge ( $invocation, $world ) {

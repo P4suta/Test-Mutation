@@ -201,8 +201,8 @@ subtest 'an unfinished job keeps its admission slot until publication' => sub {
             'publishing a job before its follow-up runs'
         ],
         [
-            'return 0 if $cache && !_save_observation',
-            'delete $unfinished->{$id}; return 0 if $cache && !_save_observation',
+            'my $durable = !$cache || _save_observation',
+            'delete $unfinished->{$id}; my $durable = !$cache || _save_observation',
             'releasing a slot before its checkpoint can be saved'
         ],
       )
@@ -247,8 +247,9 @@ subtest 'the source check follows the supervisor and its direct child' => sub {
     $changed{Types} =~ s/IntRange \[ 2,/IntRange [ 1,/ or die 'missing child identifier range';
     like ProofRules::lean( \%changed ), qr/1 ≤ pid ∧ pid ≤ limit/, 'a wider identifier range reaches Lean';
     for my $case (
-        [ 'getpgrp(0) == $pid', 'getpgrp(0) != $pid', qr/group ≠ pid/ ],
-        [ '$session == $$',     '$session != $$',     qr/session ≠ pid/ ],
+        [ 'getpgrp($pid) == $pid',         'getpgrp($pid) != $pid', qr/group ≠ pid/ ],
+        [ q{$member || $signal eq 'KILL'}, q{$member || 0},         qr/group = pid ∨ False/ ],
+        [ '$session == $$',                '$session != $$',        qr/session ≠ pid/ ],
       )
     {
         my ( $from, $to, $model ) = @$case;
@@ -257,15 +258,20 @@ subtest 'the source check follows the supervisor and its direct child' => sub {
         like ProofRules::lean( \%variant ), $model, 'the operating-system identity check supplies the proof input';
     }
     for my $case (
-        [ q{PosixChildPid->assert_return($$)},     q{PosixChildPid->assert_return(getppid)} ],
-        [ q{kill $signal, -$pid},                  q{kill $signal, $pid} ],
-        [ q{PosixChildPid->assert_return($child)}, q{PosixChildPid->assert_return($$)} ],
-        [ q{if $waited;},                          q{if $waited < 0;} ],
+        [ '_signal_portable',         q{kill $signal, -$pid},                   q{kill $signal, $pid} ],
+        [ '_wake_observation',        q{_signal_portable( $pid, 'KILL' );},     q{} ],
+        [ '_custodian',               q{PosixChildPid->assert_return($child)},  q{PosixChildPid->assert_return($$)} ],
+        [ '_stop_session_supervisor', q{if $waited;},                           q{if $waited < 0;} ],
+        [ '_guard_terminal_release',  q{$events->can_read(0.01)},               q{$events->can_read()} ],
+        [ '_advance_lifecycle', q{$lifecycle->{state} = $transition->{state};}, q{$lifecycle->{state} = $state;} ],
+        [ 'start',              q@if ($pid) {@,                                 q@if (!$pid) {@ ],
       )
     {
-        my ( $from, $to ) = @$case;
-        my %variant = %source;
-        $variant{'Pool/Posix'} =~ s/\Q$from\E/$to/ or die "missing supervisor operation: $from";
+        my ( $subroutine, $from, $to ) = @$case;
+        my %variant = (
+            %source,
+            'Pool/Posix' => ProofRules::replace_in_perl_subroutine( $source{'Pool/Posix'}, $subroutine, $from, $to )
+        );
         ok dies { ProofRules::lean( \%variant ) },
           'changing the origin or lifetime of a signal target rejects the source';
     }
@@ -279,15 +285,98 @@ subtest 'the source check follows the supervisor and its direct child' => sub {
       'an inherited handler must signal the checked recipient';
 };
 
+subtest 'the READY session protocol has one deadline and a total terminal result' => sub {
+    for my $rule (
+        qw(custodianOwnsStartDeadline expiredStartChecksQueue sessionEofHasTypedFailure closedStopDrainsReply sessionFailurePublishPrecedesExit sessionFailureRejectsLostReap sessionFailureRejectsFailedReply failedStartHasTypedFailure)
+      )
+    {
+        like $rules, qr/def \Q$rule\E : Bool := true/, "$rule is bound to the production protocol";
+    }
+
+    my @counterexample = (
+        [
+            'SessionStartDeadline', '_serve',
+            'my $start = _receive( $channel, 1 );',
+            'my $start = _message_before( $channel, Test::Mutation::Clock->new, $STARTUP_SECONDS, 1, \&_receive );',
+            'custodianOwnsStartDeadline'
+        ],
+        [
+            'DroppedExpiredStartQueueCheck',      '_message_before',
+            '$ready = [ $select->can_read(0) ];', '$ready = [];',
+            'expiredStartChecksQueue'
+        ],
+        [
+            'DroppedSessionEofReply',                                  '_guard_running',
+            'return _guard_unreported_session_exit( $driver, $pid );', 'return 0;',
+            'sessionEofHasTypedFailure'
+        ],
+        [
+            'LostReplyAfterClosedStop',
+            '_guard_driver_request',
+            'return if $error == Errno::EPIPE() || $error == Errno::ECONNRESET();',
+            'return 0 if $error == Errno::EPIPE() || $error == Errno::ECONNRESET();',
+            'closedStopDrainsReply'
+        ],
+        [
+            'DroppedSessionFailureRelease',         '_guard_report_session_failure',
+            'return _guard_release( $driver, 0 );', 'return 0;',
+            'sessionFailurePublishPrecedesExit'
+        ],
+        [
+            'CleanExitAfterLostSessionReap',                   '_guard_report_session_failure',
+            q{return 127 unless $reaped->{kind} eq 'reaped';}, q{return unless $reaped->{kind} eq 'reaped';},
+            'sessionFailureRejectsLostReap'
+        ],
+        [
+            'CleanExitAfterFailedSessionReply',
+            '_guard_report_session_failure',
+            q{return 127 unless _reply( $driver, 2, 0, Errno::EIO() );},
+            q{return unless _reply( $driver, 2, 0, Errno::EIO() );},
+            'sessionFailureRejectsFailedReply'
+        ],
+        [
+            'DroppedStartFailureReply',
+            '_guard_start_request',
+            q{return { kind => 'done', status => _guard_report_session_failure( $driver, $stopped ) };},
+            q{return { kind => 'done', status => $stopped->{kind} eq 'reaped' ? 0 : 127 };},
+            'failedStartHasTypedFailure'
+        ],
+    );
+    for my $case (@counterexample) {
+        my ( $name, $subroutine, $from, $to, $rule ) = @$case;
+        my %variant = (
+            %source,
+            'Pool/Posix' => ProofRules::replace_in_perl_subroutine( $source{'Pool/Posix'}, $subroutine, $from, $to )
+        );
+        like ProofRules::lean( \%variant ), qr/def \Q$rule\E : Bool := false/,
+          "$name reaches its source-bound formal rule";
+    }
+};
+
 subtest 'false readiness cannot enter a blocking read' => sub {
     my %changed = %source;
     $changed{'Pool/Posix'} =~ s/_nonblocking\(\$handle\)/defined fileno(\$handle)/
       or die 'missing readiness boundary';
     like ProofRules::lean( \%changed ), qr/def readinessRetrySafe : Bool := false/,
       'a blocking readiness read reaches the formal counterexample';
+
+    %changed = %source;
+    $changed{'Pool/Posix'} =~ s/Errno::EAGAIN\(\), Errno::EWOULDBLOCK\(\)/Errno::EAGAIN(), Errno::EIO()/
+      or die 'missing channel retry errors';
+    like ProofRules::lean( \%changed ), qr/def readinessRetrySafe : Bool := false/,
+      'the retry rule rejects both a missing conflict and an unrelated I/O error';
 };
 
 subtest 'a lost child wake cannot block reobservation' => sub {
+    my %early = %source;
+    $early{'Pool/Posix'} = ProofRules::replace_in_perl_subroutine(
+        $early{'Pool/Posix'}, '_observed',
+        'return unless Test::Mutation::Pool::Linux::exited($pid);',
+        'return if Test::Mutation::Pool::Linux::exited($pid);'
+    );
+    like dies { ProofRules::lean( \%early ) }, qr/direct command runtime custody/,
+      'observing a live command cannot enter terminal cleanup';
+
     my %changed = %source;
     $changed{'Pool/Posix'} =~ s/\$events->can_read\(\$CHILD_OBSERVATION_INTERVAL\)/\$events->can_read/
       or die 'missing bounded child observation wait';
@@ -323,10 +412,13 @@ PERL
     chomp $block;
     my $restore = 'POSIX::_exit(127) unless defined POSIX::sigprocmask( POSIX::SIG_SETMASK(), $previous );';
     for my $case (
-        [ $block,   'my $child = fork;',                                'after',  'blocking after the fork' ],
-        [ $restore, 'POSIX::_exit(127) if $linux && !setpgrp( 0, 0 );', 'before', 'unblocking before group setup' ],
-        [ $restore, q!local $SIG{TERM} = 'DEFAULT';!,                   'before', 'unblocking before the disposition' ],
-        [ $restore, '$command->();', 'after', 'unblocking after the command starts' ],
+        [ $block, 'my $child = fork;', 'after', 'blocking after the fork' ],
+        [
+            $restore, q{POSIX::_exit(127) unless defined $permission && $permission eq 'S';},
+            'before', 'unblocking before start permission'
+        ],
+        [ $restore, q!local $SIG{TERM} = 'DEFAULT';!, 'before', 'unblocking before the disposition' ],
+        [ $restore, '$command->();',                  'after',  'unblocking after the command starts' ],
       )
     {
         my ( $moved, $anchor, $where, $label ) = @$case;
@@ -366,12 +458,17 @@ subtest 'new process operations in the driver must have a source-bound rule' => 
 subtest 'Linux child identity and final wait state supply the proof input' => sub {
     ok exists $source{'Pool/Linux'}, 'the syscall adapter is included';
     for my $case (
-        [ 'Pool/Posix', q{kill 'KILL', $pid if !$waited}, q{kill 'KILL', $pid if $waited <= 0}, qr/waited ≤ 0/ ],
-        [ 'Pool/Linux', 'return 1 if $reported == $pid',  'return 1 if $reported != $pid',      qr/reported ≠ pid/ ],
+        [
+            'Pool/Posix',
+            q{return _signal_descendant( $pid, $clock, $until ) unless $waited},
+            q{return _signal_descendant( $pid, $clock, $until ) if $waited},
+            qr/waited ≠ 0/
+        ],
+        [ 'Pool/Linux', 'return 1 if $reported == $pid', 'return 1 if $reported != $pid', qr/reported ≠ pid/ ],
         [
             'Pool/Linux',
-            'return 0 if $error == Errno::ECHILD()',
-            'return 0 if $error != Errno::ECHILD()',
+            q{return { kind => 'empty' } if $error == Errno::ECHILD()},
+            q{return { kind => 'empty' } if $error != Errno::ECHILD()},
             qr/error ≠ noChild/
         ],
       )
@@ -382,23 +479,19 @@ subtest 'Linux child identity and final wait state supply the proof input' => su
         like ProofRules::lean( \%changed ), $rule, 'changing the observed kernel fact changes the formal rule';
     }
     for my $case (
-        [ 'Pool/Linux', '0x01000000 | 4 | 1',                '4 | 1' ],
-        [ 'Pool/Linux', '_waitid( 1, $pid )',                '_waitid( 0, 0 )' ],
-        [ 'Pool/Linux', 'my $calls = _calls();',             'return 1; my $calls = _calls();' ],
-        [ 'Pool/Linux', 'my $info = "\0" x 128;',            'return (0, 0); my $info = "\0" x 128;' ],
-        [ 'Pool/Posix', q{kill 'KILL', $pid if !$waited},    q{$pid = $other; kill 'KILL', $pid if !$waited} ],
+        [ 'Pool/Linux', '0x01000000 | 4 | 1',                    '4 | 1' ],
+        [ 'Pool/Linux', '_waitid( 1, $pid )',                    '_waitid( 0, 0 )' ],
+        [ 'Pool/Linux', 'my $calls = _calls();',                 'return 1; my $calls = _calls();' ],
+        [ 'Pool/Linux', 'my $info = "\0" x 128;',                'return (0, 0); my $info = "\0" x 128;' ],
+        [ 'Pool/Linux', '$! = Errno::EIO();',                    '$! ||= Errno::EIO();' ],
+        [ 'Pool/Posix', q{my $signaled     = kill 'KILL', $pid}, q{$pid = $other; my $signaled = kill 'KILL', $pid} ],
         [ 'Pool/Posix', q{_signal_command( $pid, 'KILL' );}, q{_wait( $pid, 0 ); _signal_command( $pid, 'KILL' );} ],
-        [ 'Pool/Posix', 'my $pid = fork;',                   'Test::Mutation::Pool::Linux::adopt(); my $pid = fork;' ],
-        [ 'Pool/Posix', 'local $SIG{CHLD} = sub { syswrite $woken, q{.}; return };', q{local $SIG{CHLD} = 'IGNORE';} ],
+        [ 'Pool/Posix', 'my $child = fork;',     'Test::Mutation::Pool::Linux::adopt(); my $child = fork;' ],
+        [ 'Pool/Posix', 'POSIX::SA_NOCLDSTOP()', '0' ],
         [
             'Pool/Posix',
-            'while ( Test::Mutation::Pool::Linux::has_children() )',
-            'while ( Test::Mutation::Pool::Linux::children()->@* )'
-        ],
-        [
-            'Pool/Posix',
-            'my $outcome = Test::Mutation::Try::with_cleanup(',
-            'return _reply( $channel, 1, 0, 0 ); my $outcome = Test::Mutation::Try::with_cleanup('
+            'my $completed = Test::Mutation::Try::with_cleanup(',
+            'return _reply( $channel, 1, 0, 0 ); my $completed = Test::Mutation::Try::with_cleanup('
         ],
       )
     {
@@ -411,12 +504,15 @@ subtest 'Linux child identity and final wait state supply the proof input' => su
 
 subtest 'the host cannot enter the signal path through a private helper' => sub {
     for my $operation (
-        q{_signal_group('TERM')},                       q{_force($supervisor->{pid})},
-        q{_signal_command($supervisor->{pid}, 'TERM')}, q{_reap_adopted()}
+        q{_stop_session_supervisor($supervisor->{pid})},
+        q{_force($supervisor->{pid}, 0)},
+        q{_signal_command($supervisor->{pid}, 'TERM')},
+        q{_signal_portable($supervisor->{pid}, 'TERM')},
+        q{_reap_adopted()}
       )
     {
         my %changed = %source;
-        $changed{'Pool/Posix'} =~ s/my \$reply = q\{\};/$operation; my \$reply = q{};/
+        $changed{'Pool/Posix'} =~ s/my \( \$received, \$reaped \);/my ( \$received, \$reaped ); $operation;/
           or die 'missing controller receive';
         like dies { ProofRules::lean( \%changed ) }, qr/supervisor call path/,
           'a private termination helper requires the dedicated supervisor';
@@ -439,8 +535,8 @@ subtest 'validated identifiers reach their operating-system call unchanged' => s
 subtest 'a command cannot unwind into its supervisor cleanup' => sub {
     my $original = Test::Mutation::Source::read_bytes('lib/Test/Mutation/Try.pm');
     for my $case (
-        [ 'if $$ == $owner',                    'if $$ != $owner' ],
-        [ q{attempt( $code, 'interruption' );}, q{attempt( $code, 'interruption' ); $owner = $$;} ],
+        [ 'if $$ == $owner',                     'if $$ != $owner' ],
+        [ q{_outcome( $code, 'interruption' );}, q{_outcome( $code, 'interruption' ); $owner = $$;} ],
       )
     {
         my ( $before, $after ) = @$case;
@@ -2125,8 +2221,8 @@ subtest 'Windows observation leases bind source lifetime and handle identity' =>
         ],
         [
             DroppedObservationOwnerBeforeRelease => 'Pool/Windows',
-            "    Test::Mutation::Witness::release_native_handle(\$owner) if \$owner;\n    delete \$self->{observations}{\$address};",
-            "    delete \$self->{observations}{\$address};\n    Test::Mutation::Witness::release_native_handle(\$owner) if \$owner;",
+            "        Test::Mutation::Witness::release_native_handle(\$owner);\n        delete \$self->{observations}{\$address};",
+            "        delete \$self->{observations}{\$address};\n        Test::Mutation::Witness::release_native_handle(\$owner);",
             'observationReleasePrecedesOwnerDrop'
         ],
         [
@@ -2248,8 +2344,12 @@ subtest 'cache verification supplies source-bound proof rules' => sub {
             interruptionPrecedesCompletion => 'Runner',
             'return $observations if $run->{interrupted};', 'return $observations if 0;'
         ],
-        [ observationSetValidated => 'Runner', '$valid = 0 if $seen{$id}++;', '$seen{$id}++;' ],
-        [ completeSampleRequired  => 'Runner', '$valid && !keys %remaining',  '$valid || !keys %remaining' ],
+        [
+            observationSetValidated => 'Runner',
+            'if ( exists $seen{$id} ) { $valid = 0 }',
+            'if ( exists $seen{$id} ) { next }'
+        ],
+        [ completeSampleRequired => 'Runner', '$valid && !keys %remaining', '$valid || !keys %remaining' ],
         [
             mismatchDominatesMalformed => 'Runner',
             'if ( defined $changed_id ) {', 'if ( defined $changed_id && $outcome->{complete} ) {'
@@ -2303,6 +2403,16 @@ subtest 'proofs have independent generated inputs' => sub {
           "$name remains separate from the other proof models";
     }
     for my $name (
+        qw(SelfMeasurementMemoryRules UnboundedMeasurementProcess UnboundedMeasurementContainer DeferredMemoryObservation MemoryReadFailureDoesNotStopChild MemoryChangeDoesNotStopChild GroupMemorySignal BlockingMemoryStop MemoryStopDoesNotReap ReportWithoutMemoryCheck ReportOutsideMemoryCheck)
+      )
+    {
+        my $path = "$directory/$name.lean";
+        ok -f $path, "$name is generated";
+        next if !-f $path;
+        like Test::Mutation::Source::read_bytes($path), qr/namespace SelfMeasurementMemoryRules/,
+          "$name remains separate from the other proof models";
+    }
+    for my $name (
         qw(BoundedProcessCaptureRules AliasedCaptureObserverSnapshot UnboundedDescendantReapIteration UnboundedDescendantEintrRetry UnboundedDescendantProcRead UnboundedDescendantPidValidation UnboundedDescendantSignalIteration UncountedDescendantCleanupSignal DroppedDescendantCleanupSignalReport ResetCleanupCountAfterReap ResetCleanupCountAfterParse ResetCleanupCountBeforeResult EncodedUnverifiedCleanupAsZero ParsedUnknownCleanupAsZero AcceptedUnknownWithVerifiedCustody AcceptedNumericWithoutVerifiedCustody AcceptedOversizedCleanupRecord DroppedDescendantCleanupAccumulator SingleAttemptDescendantCleanup CleanupFailureExitsGuardian BlockingGuardianReleaseRetry PrecedingBlockingGuardianReleaseRetry UnclosedGuardianStatusBeforeRelease BlockingTerminalGuardianRetry SkippedTerminalDescendantCleanup TerminalExitBeforeDescendantDrain SingleAttemptTerminalGuardian TerminalCleanupBreaksBeforeDrain PrematureGroupStopBeforeRelease PrematureActiveRemoval OverRetainedCaptureRead GrowingCaptureBudget MissedCaptureOverflow RepeatedCaptureSignal UnrearmedCaptureSignal MisplacedCaptureSignalRearm PositiveCaptureGroup UnconfirmedCaptureGroup ReapedCaptureGroup ObservedExitAsActiveCapture LateCaptureRegistration StartupConfirmedChild StartupUnconfirmedGroup UnreapedStartupFailure PrematureSupervisorObservation MissingWorkerStatusStop MissingWorkerStatusChannel PrematureSupervisorReap UnwaitedWorkerStatus ReleasedSupervisorToken ReleaseFlagInitiallyTrue WallClockCaptureDeadline UnboundedCaptureCleanup UnboundedOwnershipHandshake BlockingCaptureReap IndependentStartupReapDeadline IndependentFinishReapDeadline IndependentActiveReapDeadline RegeneratedCapturePhaseDeadline ClosedControlAfterWorkerWait ParentDirectWorkerSignal LatchedFailedStartupStop EarlyEintrReapRetry UnboundedStartupObservation ReleasedWorkerBeforeOwnership MissingCaptureSubreaper BypassedDescendantCleanup StatusBeforeDescendantDrain GroupTargetedDescendantCleanup IncompleteDescendantDrain BlockingDescendantDrain WallClockDescendantDrain UnconfirmedCaptureSubreaper BoundedWindowsProcessCaptureRules OverRetainedWindowsRead GrowingWindowsBudget WallClockWindowsDeadline MissedWindowsOverflowEnd MissedWindowsDeadlineEnd MissedWindowsRootExitEnd UnboundedWindowsStreamCleanup RootOnlyWindowsJobStop MissingExtendedStartupInfo EarlyReturnBeforeWindowsRemainingDeadline EarlyReturnBeforeWindowsJobStop EarlyReturnBeforeWindowsCallbackUnregister EarlyReturnBeforeWindowsStreamQuiesce EarlyReturnBeforeWindowsNativeRelease EarlyReturnBeforeWindowsProcessSpawn ChangedWindowsNativeReturnType ChangedWindowsNativeStorageClass PrefixedWindowsNativeDeclaration AliasedWindowsNewPort PodHiddenWindowsProcessModule EarlyWindowsCleanupWarningExit AdditionalWindowsXsInclude CommandGeneratedWindowsXsInclude RelocatedWindowsXsDirectives EmbeddedWindowsXsTypemap InitExitBeforeNewPortDeferredRetry InitExitBeforeLaunchDeferredRetry InitExitBeforePortDeferredRetry EarlyXsExitBeforeWindowsEndJob EarlyXsExitBeforeWindowsRelease EarlyXsExitBeforeWindowsDestructor ShortCircuitedWindowsJobAttribute DecoyExtendedWindowsStartupFlag RetrylessWindowsJobStop MissingWindowsCompletionEvent UnboundedWindowsCallbackWait BlockingWindowsOverlappedObservation UnboundedWindowsEventWait PerStreamWindowsReleaseDeadline FreedFailedWindowsUnregister FreedFailedWindowsStreamQuiesce MissingWindowsCaptureSuccessRelease MissingWindowsCaptureFailureRelease ReplacedWindowsCapturePrimaryFailure ClosedPendingWindowsUnregisterEvent ClosedEarlyWindowsUnregisterEvent UnreportedWindowsNativeRelease IgnoredWindowsStopReleaseFailure IgnoredWindowsUnregisterReleaseFailure IgnoredWindowsStreamReleaseFailure ClearedWindowsPointerBeforeRelease UnconditionallyClearedWindowsPointer DroppedDeferredWindowsOwner DroppedDeferredWindowsRetry DroppedDeferredWindowsRetryHead MergedDeferredWindowsRetryElse UncountedDeferredWindowsBatch SplitDeferredWindowsBatchIncrement UnreachableDeferredWindowsBatchCount ZeroDeferredWindowsBatchLimit DigraphDeferredWindowsBatchLimit CWhitespaceDeferredWindowsBatchLimit ParenthesizedZeroDeferredWindowsBatchLimit SuffixedZeroDeferredWindowsBatchLimit CommentPrefixedDeferredWindowsOwnerGuard DigraphExtendedDeferredWindowsOwnerScope XsOverridesDeferredWindowsBatchLimit XsRedefinesDeferredWindowsLock XsRedefinesDeferredWindowsRetry MissingDeferredWindowsRetryBoundary DuplicateDeferredWindowsOwner ResetDeferredWindowsOwner DroppedDeferredWindowsQueueHead ClobberedWindowsCleanupWarningException InterruptedWindowsCaptureFailure MissingNewPortDeferredRetry MissingLaunchDeferredRetry MissingPortDestroyDeferredRetry UnreachableNewPortDeferredRetry UnreachableLaunchDeferredRetry UnreachablePortDestroyDeferredRetry DroppedWindowsProcessPortOwner BreakawayWindowsJob)
       )
     {
@@ -2331,16 +2441,21 @@ subtest 'proofs have independent generated inputs' => sub {
       'the proof runner includes the Windows capture contracts';
     like $runner, qr/CacheVerification\.lean/,          'the proof runner includes the cache verification model';
     like $runner, qr/CacheVerificationContracts\.lean/, 'the proof runner includes the cache verification contracts';
+    like $runner, qr/timeout --kill-after=5 300 perl check[.]pl/,
+      'the expanded source-bound counterexample gate remains bounded';
+    ok index( $runner, "set -eu\n" ) >= 0, 'the proof runner stops at the first failed command';
 
-    my $checker          = Test::Mutation::Source::read_bytes('xt/proofs/check.pl');
+    my $checker = Test::Mutation::Source::read_bytes('xt/proofs/check.pl');
+    ok index( $checker, 'die "$module failed ($status)\n$output" if $status;' ) >= 0,
+      'a failed baseline Lean module reaches the caller without waiting for counterexamples';
     my $checker_document = PPI::Document->new( \$checker ) or die 'cannot parse the proof checker';
     my %dispatch_count;
     for my $constructor ( @{ $checker_document->find('PPI::Structure::Constructor') || [] } ) {
         my $row = join q{}, map { $_->content } grep { $_->significant } $constructor->tokens;
         ++$dispatch_count{$1} if $row =~ /\A\[([A-Z]\w*)=>/;
     }
-    my %baseline =
-      map { $_ => 1 } qw(Rules BoundedProcessCaptureRules BoundedWindowsProcessCaptureRules CacheVerificationRules);
+    my %baseline = map { $_ => 1 }
+      qw(Rules BoundedProcessCaptureRules BoundedWindowsProcessCaptureRules CacheVerificationRules ReportCompilerBoundaryRules SelfMeasurementMemoryRules);
     for my $path ( sort glob "$directory/*.lean" ) {
         my ($variant) = $path =~ m{/([^/]+)[.]lean\z};
         next if !defined $variant || $baseline{$variant};
@@ -2522,6 +2637,114 @@ subtest 'proofs have independent generated inputs' => sub {
     like $cache_model, qr/theorem rollbackIdentity/, 'the cache proof restores pre-transaction state after rollback';
     like $cache_model, qr/theorem publicationRequiresAcceptedAgreement/,
       'the cache proof permits publication only after accepted agreement';
+};
+
+subtest 'report and compiler boundaries are source-bound proof obligations' => sub {
+    my $builder = ProofRules->can('report_compiler_boundary_lean');
+    ok $builder, 'the proof rules expose the report and compiler boundary model';
+    if ($builder) {
+        my $boundary_rules = $builder->(
+            Test::Mutation::Source::read_bytes('lib/Test/Mutation/Report/Publication.pm'),
+            Test::Mutation::Source::read_bytes('lib/Test/Mutation/Report/Publication/Lock.pm'),
+            Test::Mutation::Source::read_bytes('lib/Test/Mutation/Report/Publication/Failure.pm'),
+            Test::Mutation::Source::read_bytes('lib/Test/Mutation/CLI.pm'),
+            Test::Mutation::Source::read_bytes('lib/Test/Mutation/CompilerInputs.pm'),
+            $source{Runner},
+            Test::Mutation::Source::read_bytes('lib/Test/Mutation/Store/Key.pm')
+        );
+        for my $rule (
+            qw(opaquePublicationCapability issuedPublicationCapability livePublicationCapability exclusivePublicationCapability ownedPublicationDirectory logicalPublicationBindingChecked publicationReleaseInvalidatesCapability capabilityIssuerChecked readerDirectoryIdentityChecked publicationInstallsEveryFormat lockedCriticalSectionsDoNotFork primaryFailureClassified rollbackFailureClassified cleanupFailureClassified publicationFailureContextPreserved primaryFailurePrecedesReleaseFailure mergeReaderUsesSharedLock mergeReaderReleasesAfterFailure lockedReadersPreserveFailures compilerTargetCanonicalized compilerBindingIdentityRetained pathDependencyCachedAfterRequire privatePathDependencySkipped)
+          )
+        {
+            like $boundary_rules, qr/def \Q$rule\E : Bool := true/, "$rule is bound to the production source";
+        }
+    }
+
+    my $model = Test::Mutation::Source::read_bytes('xt/proofs/ReportCompilerBoundaries.lean');
+    like $model, qr/inductive PrimaryFault/,           'primary faults have an independent model';
+    like $model, qr/inductive RollbackFault/,          'rollback faults have an independent model';
+    like $model, qr/inductive PostCommitCleanupFault/, 'post-commit cleanup faults have an independent model';
+    like $model, qr/structure PublicationLock/,        'publication authority has an independent capability model';
+    like $model, qr/theorem unauthorizedLockCannotPublish/,
+      'the capability model rejects unissued, shared, dead, and foreign lock evidence';
+    like $model, qr/inductive PublicationPhase/,  'the publication model exposes each format installation phase';
+    like $model, qr/def lockedReaderObservation/, 'the reader model observes a directory generation under its lock';
+    like $model, qr/theorem lockedReaderObservesOneGeneration/,
+      'an authorized locked reader cannot observe mixed report generations';
+    like $model, qr/theorem identityMismatchCannotObserve/,
+      'a replaced directory cannot satisfy a locked reader observation';
+    like $model, qr/theorem forkedCapabilityCannotObserve/, 'a forked process cannot use inherited reader authority';
+    like $model, qr/theorem logicalPublicationBindingIsSourceBound/,
+      'the publication model binds each logical report path to its staged destination';
+    like $model, qr/theorem compilerBindingSurvivesRetarget/,
+      'the compiler model preserves dependency identity when a logical binding changes target';
+    like $model, qr/theorem productionBoundariesAreSourceBound/,
+      'the report and compiler model consumes production source predicates';
+
+    my $runner = Test::Mutation::Source::read_bytes('xt/bin/check-measurement-proofs');
+    like $runner, qr/ReportCompilerBoundaries[.]lean/,          'the proof runner includes the boundary model';
+    like $runner, qr/ReportCompilerBoundariesContracts[.]lean/, 'the proof runner includes its contract examples';
+
+    my $checker = Test::Mutation::Source::read_bytes('xt/proofs/check.pl');
+    like $checker, qr/ReportCompilerBoundaryRules/,       'the checker compiles the production boundary rules';
+    like $checker, qr/ReportCompilerBoundariesContracts/, 'the checker verifies the boundary theorem axioms';
+    for my $variant (
+        qw(RegisteredPublicationState StrongPublicationOwner ClonedPublicationLock UncheckedPublicationOwner UncheckedPublicationSeal),
+        qw(ForgeablePublicationLock UncheckedPublicationCapability UncheckedLogicalPublicationBinding UncheckedReaderDirectoryIdentity MergeReadAfterIdentityChecks PartialReportInstallation ForkedPublicationCapability ForkingLockedCriticalSection LostPrimaryPublicationFailure LostRollbackPublicationFailure MisclassifiedCleanupFailure LostPublicationFailureContext LostLockedReaderFailureContext),
+        qw(UnlockedMergeReportRead MergeReadBeforeDirectoryLock UnreleasedFailedMergeRead UncanonicalCompilerTarget PhysicalCompilerBinding PrematurePathDependencyCache PrivatePathDependencyStopsCollection)
+      )
+    {
+        like $checker, qr/\Q$variant\E/, "$variant has a checked counterexample";
+    }
+};
+
+subtest 'self-measurement memory boundaries are source-bound proof obligations' => sub {
+    my $builder = ProofRules->can('self_measurement_memory_lean');
+    ok $builder, 'the proof rules expose the self-measurement memory boundary model';
+    if ($builder) {
+        my $memory_rules = $builder->(
+            Test::Mutation::Source::read_bytes('xt/realworld/Dockerfile'),
+            Test::Mutation::Source::read_bytes('xt/bin/measure-self-in-container'),
+            Test::Mutation::Source::read_bytes('xt/bin/run-with-memory-check')
+        );
+        for my $rule (
+            qw(perProcessAddressSpaceBound aggregateMemoryBound liveCountersObserved readFailureStopsAndReaps changedCountersStopAndReap exactChildStopTarget boundedStopEscalation terminalReapRequired reportRequiresMemoryCheck)
+          )
+        {
+            like $memory_rules, qr/def \Q$rule\E : Bool := true/, "$rule is bound to the production source";
+        }
+        like $memory_rules, qr/def processAddressSpaceBytes : Nat := 1073741824/,
+          'the proof input preserves the per-process address-space limit';
+        like $memory_rules, qr/def containerMemoryBytes : Nat := 4294967296/,
+          'the proof input preserves the aggregate container memory limit';
+    }
+
+    my $model = 'xt/proofs/SelfMeasurementMemory.lean';
+    ok -f $model, 'the self-measurement memory model exists';
+    if ( -f $model ) {
+        my $text = Test::Mutation::Source::read_bytes($model);
+        like $text, qr/inductive CounterObservation/,      'memory counter outcomes have an exhaustive model';
+        like $text, qr/theorem changedCountersFailClosed/, 'a changed counter formally stops a running measurement';
+        like $text, qr/theorem unreadableCountersFailClosed/,
+          'an unreadable counter formally stops a running measurement';
+        like $text, qr/theorem stopSequenceAlwaysReaps/, 'bounded escalation formally ends with exact reaping';
+        like $text, qr/theorem productionMemoryBoundariesAreSourceBound/,
+          'the memory model consumes production source predicates';
+    }
+
+    my $runner = Test::Mutation::Source::read_bytes('xt/bin/check-measurement-proofs');
+    like $runner, qr/SelfMeasurementMemory[.]lean/,          'the proof runner includes the memory model';
+    like $runner, qr/SelfMeasurementMemoryContracts[.]lean/, 'the proof runner includes the memory contracts';
+
+    my $checker = Test::Mutation::Source::read_bytes('xt/proofs/check.pl');
+    like $checker, qr/SelfMeasurementMemoryRules/,     'the checker compiles the production memory rules';
+    like $checker, qr/SelfMeasurementMemoryContracts/, 'the checker verifies the memory theorem axioms';
+    for my $variant (
+        qw(UnboundedMeasurementProcess UnboundedMeasurementContainer DeferredMemoryObservation MemoryReadFailureDoesNotStopChild MemoryChangeDoesNotStopChild GroupMemorySignal BlockingMemoryStop MemoryStopDoesNotReap ReportWithoutMemoryCheck ReportOutsideMemoryCheck)
+      )
+    {
+        like $checker, qr/\Q$variant\E/, "$variant has a checked counterexample";
+    }
 };
 
 Gate::checked( 'production modules linked to the proof', scalar keys %source, at_least => 7 );

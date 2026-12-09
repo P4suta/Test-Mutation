@@ -186,7 +186,7 @@ sub _observed_verdict ($entry) {
         push @states, conclude($state);
     }
     my $result = @states == 2 ? confirm(@states) : $states[0];
-    $result //= conclude( start() );
+    $result = conclude( start() ) unless defined $result;
     return { $entry->%*, $result->%{qw(status reason detail by)}, tests_run => $result->{tests} };
 }
 

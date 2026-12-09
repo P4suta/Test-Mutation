@@ -168,8 +168,8 @@ sub resolve ($arg) {
     my %matches;
     my $files   = _files( $config, $root, 'source', \%matches );
     my $tests   = _files( $config, $root, 'test',   \%matches );
-    my $changed = $arg->changed
-      // ( defined $config->since ? Test::Mutation::Git::changed( $root, $config->since ) : undef );
+    my $changed = $arg->changed;
+    $changed = Test::Mutation::Git::changed( $root, $config->since ) if !defined $changed && defined $config->since;
     my $paths    = $arg->operands->@* ? _paths( $root, $arg->operands, $files ) : $arg->paths;
     my $prefixes = $arg->identifiers || $config->mutant;
     my @pending;
