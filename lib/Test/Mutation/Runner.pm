@@ -2469,7 +2469,8 @@ sub _compiler_inputs ( $run, $tmp, $result ) {
 sub _stable_binding ( $run, $binding ) {
     my $workspace = $run->{workspace}->directory;
     return $binding unless Test::Mutation::Tree::contains( $workspace, $binding );
-    my ($inside) = Test::Mutation::Tree::relative( $workspace, $binding ) =~ m{\A(?:tree|slot/[^/]+)/(.+)\z}s;
+    my $name = Test::Mutation::Tree::name( $run->{project} );
+    my ($inside) = Test::Mutation::Tree::relative( $workspace, $binding ) =~ m{\A(?:tree|slot/[^/]+)/\Q$name\E/(.+)\z}s;
     return unless defined $inside;
     return Test::Mutation::Tree::find_root("$run->{project}/$inside");
 }

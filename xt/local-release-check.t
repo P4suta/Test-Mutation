@@ -216,9 +216,9 @@ subtest 'the local release tasks run a cold measurement in a bounded container' 
     my $inside = 'sh xt/bin/run-in-private-container ';
     is $tasks->{test}{run}, $inside . 'prove -lr t/unit t/assumptions t/contract t/discovery',
       'component tests use the private campaign launcher';
-    is $tasks->{'test-shim'}{run}, $inside . 'prove -l t/shim', 'shim tests use the private campaign launcher';
-    is $tasks->{e2e}{run},         $inside . 'prove -l t/e2e',  'end-to-end tests use the private campaign launcher';
-    is $tasks->{gate}{run},        $inside . 'prove -l xt',     'author tests use the private campaign launcher';
+    is $tasks->{'test-shim'}{run}, $inside . 'prove -l t/shim',    'shim tests use the private campaign launcher';
+    is $tasks->{e2e}{run},         $inside . 'prove -l -j2 t/e2e', 'end-to-end tests use the private campaign launcher';
+    is $tasks->{gate}{run},        $inside . 'prove -l -j3 xt',    'author tests use the private campaign launcher';
     is [ sort( ( $tasks->{gate}{depends} || [] )->@* ) ], [qw(discover-fast test test-shim)],
       'the author tests wait for the campaigns that their distribution checks repeat or compete with';
     is $tasks->{'discover-fast'}{depends}, ['test'], 'fast discovery waits for its overlapping component tests';
@@ -237,7 +237,7 @@ subtest 'the local release tasks run a cold measurement in a bounded container' 
       'one maintained task builds every campaign package architecture';
     ok scalar grep( { $_ eq 'campaign-architectures' } $tasks->{'check-components'}{depends}->@* ),
       'the local pull-request gate checks both campaign architectures';
-    is $tasks->{'check-hosted-policy'}{run}, $inside . 'prove -l xt',
+    is $tasks->{'check-hosted-policy'}{run}, $inside . 'prove -l -j3 xt',
       'the hosted fast gate runs the author policy in isolation';
     is $tasks->{'check-discovery-oracles'}{run}, $tasks->{'discover-fast'}{run},
       'the hosted gate uses the same discovery oracle command without the local component dependency';

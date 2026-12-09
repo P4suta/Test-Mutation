@@ -5,6 +5,7 @@ use lib 't/e2e/lib';
 use Fixture qw(write_file);
 use Test::Mutation::Select;
 use Test::Mutation::Settings;
+use Test::Mutation::Tree ();
 
 my $project = File::Temp::tempdir( CLEANUP => 1 );
 my @paths;
@@ -15,6 +16,7 @@ for my $number ( 0 .. 64 ) {
     write_file( "$project/$path", "package $package;\n" . 'sub sum { return $_[0] + $_[1] }' . "\n1;\n" );
 }
 my $config = Test::Mutation::Settings::of_call( { root => $project } );
+is $config->root, Test::Mutation::Tree::absolute($project), 'the catalog reads the project that the call names';
 
 subtest 'every source in a full batch and its remainder enters the catalog once' => sub {
     my $selection = Test::Mutation::Select::resolve( config => $config );

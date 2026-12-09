@@ -17,11 +17,17 @@ Capability::need( 'posix-processes', $^O ne 'MSWin32', 'the POSIX terminal proto
     package Local::StaticWaitClock;
 
     sub new ( $class, @ready ) {
-        return bless { waits => [], ready => \@ready }, $class;
+        return bless { now => 0, waits => [], ready => \@ready }, $class;
+    }
+
+    # A clock that stands at a deadline lets a case take the expiry branch without real time.
+    sub at ( $self, $now ) {
+        $self->{now} = $now;
+        return $self;
     }
 
     sub now ($self) {
-        return 0;
+        return $self->{now};
     }
 
     sub wait_for ( $self, $select, $seconds ) {
@@ -439,6 +445,30 @@ subtest 'read-error reaping advances through the injected wait seam' => sub {
         is $clock->waits, [$pause], 'the pause is bounded by both the retry interval and the remaining deadline';
         is \@waits,       [],       'the finite wait consumes both child observations';
     }
+};
+
+subtest 'read-error reaping aborts the supervisor at its deadline' => sub {
+    socketpair my $channel, my $peer, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0 or die "create expiry socket: $!";
+    $peer->blocking(0);
+    no warnings 'redefine';
+    local *Time::HiRes::sleep = sub ($seconds) { die "read-error expiry used real time\n" };
+    my $clock = Local::StaticWaitClock->new->at(5);
+    my @waits = ( [ 0, 0 ], [ 42, 0 ] );
+    local *Test::Mutation::Pool::Posix::_wait = sub ( $pid, $flags ) {    ## no critic (Variables::ProtectPrivateVars)
+        return ( shift @waits )->@*;
+    };
+    my $error =
+      dies { Test::Mutation::Pool::Posix->can('_reap_supervisor_after_read_error')->( 42, $channel, $clock, 5 ) };
+    my $timeout = do { local $! = Errno::ETIMEDOUT(); "$!" };
+    my $read    = sysread $peer, my $request, 2;
+
+    is $error, object { call id => 'process-wait-failed'; call message => match qr/\Q$timeout\E/ },
+      'the reached deadline reports its operating-system reason';
+    is [ $read, $request ], [ 1, 'A' ], 'the driver asks the supervisor to abort once';
+    is $clock->waits,       [],         'a reached deadline allows no further pause';
+    is \@waits,             [],         'the abort reaps the exact supervisor';
+    close $peer    or die "close expiry peer: $!";
+    close $channel or die "close expiry channel: $!";
 };
 
 subtest 'a reap failure takes priority over a terminal read failure' => sub {

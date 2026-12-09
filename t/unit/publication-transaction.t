@@ -3,7 +3,9 @@ use Test2::V0;
 use Digest::SHA ();
 use Errno       ();
 use File::Temp  ();
-use Fcntl       qw(LOCK_EX LOCK_SH);
+use Config;
+use Fcntl qw(LOCK_EX LOCK_SH O_NONBLOCK O_RDWR);
+use POSIX ();
 use Test::Mutation::Windows::Path;
 
 ## no critic (Variables::ProhibitPackageVars)
@@ -659,6 +661,77 @@ subtest 'a receipt that changes after staging keeps the newer entry' => sub {
     is [ map { Test::Mutation::Source::read_bytes($_) } @paths[ 0, 1 ] ], [ $before->@[ 0, 1 ] ],
       'the dangling link leaves every report unchanged';
     unlink $receipt or die "remove dangling receipt link: $!";
+};
+
+subtest 'a receipt replaced after preparation is neither followed nor awaited' => sub {
+    my $receipt = "$directory/.test-mutation-outputs";
+    my $copy    = "$directory/receipt-copy";
+    my $prepare = Test::Mutation::Report::Publication->can('_prepare');
+    my $pipe;
+    my @cases = (
+        [
+            'a longer receipt',
+            1,
+            sub ($observed) { write_file( $receipt, "${observed}more\n" ) },
+            sub ($observed) { Test::Mutation::Source::read_bytes($receipt) eq "${observed}more\n" }
+        ],
+        [
+            'a link to a copy of the receipt',
+            Capability::has_file_symlinks(),
+            sub ($observed) {
+                write_file( $copy, $observed );
+                symlink 'receipt-copy', $receipt or die "link the receipt: $!";
+            },
+            sub ($observed) { readlink($receipt) eq 'receipt-copy' }
+        ],
+        [
+            'a named pipe that holds the receipt bytes',
+            $Config{d_mkfifo},
+            sub ($observed) {
+                POSIX::mkfifo( $receipt, oct '600' ) or die "create the receipt pipe: $!";
+                sysopen $pipe, $receipt, O_RDWR | O_NONBLOCK or die "open the receipt pipe: $!";
+                syswrite $pipe, $observed or die "fill the receipt pipe: $!";
+            },
+            sub ($observed) { -p $receipt }
+        ],
+    );
+    for my $case (@cases) {
+        my ( $name, $supported, $replace, $kept ) = @$case;
+        next unless $supported;
+        my $before = seed();
+        no warnings 'redefine';
+        local *Test::Mutation::Report::Publication::_prepare = sub (@arguments) {    ## no critic (Variables::ProtectPrivateVars)
+            $prepare->(@arguments);
+            unlink $receipt or die "remove receipt: $!";
+            $replace->( $before->[2] );
+            return;
+        };
+        local $SIG{ALRM} = sub { die "the receipt check waited\n" };
+        alarm 10;
+        my $error = dies { publish() };
+        alarm 0;
+        like $error, qr/changed after/, "$name stops publication";
+        ok $kept->( $before->[2] ), "$name returns to the receipt path";
+        is [ map { Test::Mutation::Source::read_bytes($_) } @paths[ 0, 1 ] ], [ $before->@[ 0, 1 ] ],
+          "$name leaves every report unchanged";
+        unlink $receipt or die "remove the replaced receipt: $!";
+        unlink $copy if -e $copy;
+        close $pipe  if $pipe;
+        undef $pipe;
+    }
+
+    my $before = seed();
+    no warnings 'redefine';
+    local $receipt_read_error                            = undef;
+    local *Test::Mutation::Report::Publication::_prepare = sub (@arguments) {    ## no critic (Variables::ProtectPrivateVars)
+        $prepare->(@arguments);
+        $receipt_read_error = Errno::EIO();
+        return;
+    };
+    like dies { publish() }, qr/cannot read .*[.]test-mutation-outputs/,
+      'a failed read of the moved receipt stops publication';
+    $receipt_read_error = undef;
+    is stable(), $before, 'the failed read restores the receipt and every report';
 };
 
 subtest 'a report linked to the receipt path cannot share its destination' => sub {
