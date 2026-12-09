@@ -37,12 +37,15 @@ use Test::Mutation::Pool::Linux;
 
 local $PROCESS_ID = 3141;
 
-sub with_linux ( $configuration, $files, $code ) {
+sub with_linux ( $configuration, $files, $code, $read_errno = 0 ) {
     local $^O = 'linux';
     no warnings qw(once redefine);
     local *Test::Mutation::Pool::Linux::Config =
       { %Config, ptrsize => 8, longsize => 8, archname => 'x86_64-linux', %$configuration };
-    local *Test::Mutation::Pool::Linux::_read_proc = sub ($path) { return $files->{$path} };    ## no critic (Variables::ProtectPrivateVars)
+    local *Test::Mutation::Pool::Linux::_read_proc = sub ($path) {    ## no critic (Variables::ProtectPrivateVars)
+        $OS_ERROR = $read_errno;                                      ## no critic (Variables::RequireLocalizedPunctuationVars)
+        return $files->{$path};
+    };
     return $code->();
 }
 
@@ -51,7 +54,7 @@ sub proc_files ($children) {
 }
 
 sub failure ($error) {
-    $OS_ERROR = $error;                                                                         ## no critic (Variables::RequireLocalizedPunctuationVars)
+    $OS_ERROR = $error;    ## no critic (Variables::RequireLocalizedPunctuationVars)
     return -1;
 }
 
@@ -61,8 +64,8 @@ subtest 'adoption requires a known ABI, an observable child table and verified k
         my @calls;
         local $kernel{call} = sub {
             push @calls, [ @_[ 0, 1 ] ];
-            return failure( Errno::ECHILD() ) if $_[0] == $waitid && $_[1] == 0;
-            return 0 if $_[0] == $prctl && $_[1] == 36 && $_[2] == 1;
+            return failure( Errno::ECHILD() ) if @calls == 1     && $_[0] == $waitid && $_[1] == 0;
+            return 0                          if $_[0] == $prctl && $_[1] == 36      && $_[2] == 1;
             if ( $_[0] == $prctl && $_[1] == 37 ) {
                 $_[2] = pack 'i', 1;
                 return 0;
@@ -102,6 +105,33 @@ subtest 'child enumeration accepts only a complete list in the supervisor namesp
         my $error = dies { with_linux( {}, $files, \&Test::Mutation::Pool::Linux::children ) };
         isa_ok $error, 'Test::Mutation::Error';
         is $error->id, 'process-wait-failed', 'a missing or foreign namespace supplies no child';
+    }
+    {
+        no warnings 'redefine';
+        local *Test::Mutation::Pool::Linux::_children = sub { return 0 };    ## no critic (Variables::ProtectPrivateVars)
+        my $error = dies { with_linux( {}, proc_files(q{}), \&Test::Mutation::Pool::Linux::children ) };
+        is $error, object { call id => 'process-wait-failed' },
+          'a malformed snapshot reaches the domain error boundary';
+    }
+};
+
+subtest 'child snapshots preserve read errors and reject malformed procfs data with EIO' => sub {
+    my $status   = '/proc/self/status';
+    my $children = "/proc/self/task/$$/children";
+    for my $case (
+        [ $status,   undef,          Errno::EACCES(), Errno::EACCES() ],
+        [ $children, undef,          Errno::ENOENT(), Errno::ENOENT() ],
+        [ $status,   undef,          0,               Errno::EIO() ],
+        [ $children, undef,          0,               Errno::EIO() ],
+        [ $status,   "NStgid:\t8\n", Errno::EINTR(),  Errno::EIO() ],
+        [ $children, '42 unknown',   Errno::EINTR(),  Errno::EIO() ],
+      )
+    {
+        my ( $path, $contents, $read_errno, $expected ) = @$case;
+        my $files = proc_files('42');
+        $files->{$path} = $contents;
+        is with_linux( {}, $files, \&Test::Mutation::Pool::Linux::child_snapshot, $read_errno ),
+          { kind => 'failed', error => $expected }, "snapshot failure for $path with errno $read_errno";
     }
 };
 
@@ -159,10 +189,14 @@ subtest 'nonconsuming waits distinguish running, exited and absent children' => 
 };
 
 subtest 'observation refuses invalid identifiers and unsupported ABIs before a kernel call' => sub {
+    for my $name (qw(adopt has_children child_presence children child_snapshot)) {
+        my $query = Test::Mutation::Pool::Linux->can($name);
+        isa_ok dies { $query->(42) }, ['Error::TypeTiny::WrongNumberOfParameters'], "$name takes no PID";
+    }
     for my $pid ( -1, 0, 1, 4.3, 2_147_483_648 ) {
-        ok dies {
+        isa_ok dies {
             with_linux( {}, proc_files(q{}), sub { Test::Mutation::Pool::Linux::exited($pid) } )
-        }, 'a reserved or out-of-range PID has no specific wait';
+        }, ['Error::TypeTiny::Assertion'], 'a reserved or out-of-range PID has no specific wait';
     }
     for my $query ( sub { Test::Mutation::Pool::Linux::exited(42) }, \&Test::Mutation::Pool::Linux::has_children ) {
         my $error = dies { with_linux( { archname => 's390x-linux' }, proc_files(q{}), $query ) };
@@ -184,6 +218,7 @@ subtest 'adoption falls back only after undoing an unconfirmed change' => sub {
         my @calls;
         local $kernel{call} = sub {
             my ( $number, $operation, $value ) = @_;
+            die "kernel request after $fault\n" if @calls >= @$expected;
             if ( $number == 247 ) {
                 push @calls, 'wait';
                 return $fault eq 'wait denied' ? failure( Errno::EPERM() ) : 0;

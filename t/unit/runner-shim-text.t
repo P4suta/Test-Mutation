@@ -2,6 +2,7 @@ use v5.36;
 use Test2::V0;
 use File::Path ();
 use File::Temp ();
+use Test::Mutation::NativePath;
 use Test::Mutation::Runner;
 use Test::Mutation::Source;
 use Test::Mutation::Syntax::PPI;
@@ -71,6 +72,19 @@ subtest 'the Windows driver supplies a code page to an older target' => sub {
         my $native    = pack( 'H*', '835c' );
         is $normalize->("C:\\lib\\$native.pm"), "C:/lib/$native.pm", 'the older target uses the supplied code page';
     }
+};
+
+subtest 'the generated shim receives the driver through the native path boundary' => sub {
+    my @paths;
+    no warnings 'redefine';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+    local *Test::Mutation::NativePath::bytes = sub ($path) {
+        push @paths, $path;
+        return pack 'H*', '835c';
+    };
+    my $text = Test::Mutation::Runner::shim_text(733);
+    like $text, qr/^my \$IDENTITY_PERL = pack 'H[*]', '835c';$/m,
+      'the generated identity contains the native driver bytes';
+    is \@paths, [$^X], 'the boundary receives the driver path once';
 };
 
 subtest 'a traced distribution shim supplies the next generation' => sub {

@@ -15,6 +15,15 @@
       "enabled": false
     },
     {
+      "description": "Compatibility images track the digest of each tested Perl series.",
+      "matchManagers": ["dockerfile"],
+      "matchFileNames": ["xt/realworld/Dockerfile"],
+      "matchPackageNames": ["perl"],
+      "matchCurrentValue": "/^5\\.[0-9]+$/",
+      "matchUpdateTypes": ["major", "minor"],
+      "enabled": false
+    },
+    {
       "description": "Use the Debian repositories of the proof image.",
       "matchManagers": ["dockerfile"],
       "matchFileNames": ["xt/proofs/Dockerfile"],

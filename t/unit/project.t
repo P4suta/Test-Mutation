@@ -76,6 +76,25 @@ subtest 'files' => sub {
     }
 };
 
+subtest 'file discovery uses one resolved root for the whole walk' => sub {
+    my $root = File::Temp::tempdir( CLEANUP => 1 );
+    File::Path::make_path("$root/lib");
+    open my $handle, '>', "$root/lib/Resolved.pm" or die "open Resolved.pm: $!";
+    close $handle or die "close Resolved.pm: $!";
+    my $requested = "$root/missing-request";
+    my @resolved;
+
+    no warnings qw(redefine);    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+    local *Test::Mutation::Tree::find_root = sub ($path) {
+        push @resolved, $path;
+        return $root;
+    };
+
+    is Test::Mutation::Project::files( $requested, ['lib/*.pm'], [] ), ['lib/Resolved.pm'],
+      'the resolved root supplies existence checks, traversal, and relative names';
+    is \@resolved, [$requested], 'the requested root is resolved once';
+};
+
 subtest 'the default script set follows the selected interpreter' => sub {
     my $root    = File::Temp::tempdir( CLEANUP => 1 );
     my @scripts = (

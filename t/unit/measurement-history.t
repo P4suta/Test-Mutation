@@ -238,6 +238,25 @@ subtest 'read-only history stays available and fresh observations are private' =
     is Test::Mutation::Store::History::undetected($config), $remaining, 'the checkout still holds the earlier scope';
 };
 
+subtest 'a vanished checkout leaves the shared history alone' => sub {
+    my $parent = File::Temp::tempdir( CLEANUP => 1 );
+    my $tree   = "$parent/checkouts";
+    mkdir $tree           or die "create $tree: $!";
+    mkdir "$tree/project" or die "create project: $!";
+    my $lost = Test::Mutation::Settings::of_call( { root => "$tree/project", cache_dir => "$parent/cache" } );
+    rename $tree, "$parent/moved" or die "move $tree: $!";
+    my $path = Test::Mutation::Store::path( $lost, 0 );
+    Test::Mutation::Store::History::record( $lost, $whole, 1 );
+    ok !-e $path, 'publishing without a physical checkout never creates a shared database';
+
+    my $shared = Test::Mutation::Store::database($path);
+    $shared->do('PRAGMA user_version = 314');
+    is Test::Mutation::Store::History::entries( $lost, { $file => $source }, [$first] ), undef,
+      'looking up an observation without a checkout does not open the unrelated schema';
+    is Test::Mutation::Store::History::undetected($lost), undef,
+      'looking up gaps without a checkout also skips the unrelated schema';
+};
+
 subtest 'history uses the physical checkout for reads and writes' => sub {
     my $home   = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
     my $parent = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );

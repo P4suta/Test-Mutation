@@ -63,13 +63,19 @@ for my $case ( [ "Q:\\checks\\$component\\lib", "Q:/checks/$component/lib" ], [ 
     require Cwd;
     require Test::Mutation::Windows::LexicalPath;
     no warnings qw(once redefine);
+    my @drives;
     local *Cwd::getcwd  = sub { return 'C:/current' };
-    local *Cwd::getdcwd = sub { return };
+    local *Cwd::getdcwd = sub { push @drives, uc $_[0]; return };
     my $encoding = sub { return 'cp932' };
     is Test::Mutation::Windows::LexicalPath::absolute( 'D:relative', $encoding ), undef,
       'unavailable drive context cannot attribute a read to the current drive';
     is Test::Mutation::Windows::LexicalPath::absolute( 'c:relative', $encoding ), 'C:/current/relative',
       'the current directory still resolves a relative name on the same drive';
+    is Test::Mutation::Windows::LexicalPath::absolute( '/lib/entry', $encoding ), 'C:/lib/entry',
+      'a rooted input takes its drive from the current directory';
+    is Test::Mutation::Windows::LexicalPath::absolute( 'Q:/lib/./nested//entry', $encoding ), 'Q:/lib/nested/entry',
+      'a fully qualified input has one canonical spelling for redundant separators and dots';
+    is_deeply \@drives, [ 'D:', 'C:' ], 'only drive-relative inputs request a per-drive directory';
 }
 {
     require Test::Mutation::Windows::LexicalPath;
@@ -78,6 +84,17 @@ for my $case ( [ "Q:\\checks\\$component\\lib", "Q:/checks/$component/lib" ], [ 
     my $error      = 'exception in the target program';
     my $characters = \&Test::Mutation::Windows::LexicalPath::characters;
     my $bytes      = \&Test::Mutation::Windows::LexicalPath::bytes;
+    my $ascii      = 'Q:/lib/entry';
+    utf8::upgrade($ascii);
+    my $native = $bytes->( $ascii, $encoding );
+    is $native, $ascii, 'an ASCII character path keeps its spelling';
+    ok !utf8::is_utf8($native), 'the target filesystem receives an ASCII byte string';
+    {
+        local $INC{'Encode.pm'} = undef;
+        my $no_page = sub { return q{} };
+        is scalar $characters->( "\x83\x5c", $no_page ), undef, 'unidentified path bytes need no decoder';
+        is scalar $bytes->( "\x{30bd}", $no_page ), undef, 'a target without a code page declines a non-ASCII name';
+    }
     for my $case (
         [ 'a partial byte sequence',      $characters, "Q:/\x83",      $encoding ],
         [ 'an unrepresentable character', $bytes,      "Q:/\x{1f600}", $encoding ],

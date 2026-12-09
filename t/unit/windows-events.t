@@ -29,7 +29,13 @@ sub exercise ( $execute, @results ) {
     no warnings qw(once redefine);
     ## no critic (Variables::ProtectPrivateVars)
     local *Test::Mutation::Pool::Windows::_new_port = sub { return $port };
-    local *Test::Mutation::Pool::Windows::_wait     = sub ( $got, $ms ) {
+    local *Test::Mutation::Pool::Windows::_environment_strings =
+      sub { return Encode::encode( 'UTF-16LE', "PATH=tools;C:\\other\0TM_REMOVE=present\0\0" ) };
+    local *Test::Mutation::Pool::Windows::_compare_names = sub ( $first_name, $second_name ) {
+        die 'missing Windows name' unless defined $first_name && defined $second_name;
+        return wide_text($first_name) =~ tr/a-z/A-Z/r cmp wide_text($second_name) =~ tr/a-z/A-Z/r;
+    };
+    local *Test::Mutation::Pool::Windows::_wait = sub ( $got, $ms ) {
         die 'wrong completion port' if $got != $port;
         die 'too many waits'        if @wait > 15;
         push @wait, $ms;
@@ -116,7 +122,7 @@ subtest 'kernel readiness feeds complete stdout and stderr to the common pool' =
       [
         [
             "C:\\work\\bin\\prog.exe\0", "C:\\work;C:\\work\\tools;C:\\other\0",
-            qq{bin/prog.exe "a b"\0},    "ADDED=set\0PATH=tools;C:\\other\0\0",
+            qq{bin/prog.exe "a b"\0},    "Added=set\0PATH=tools;C:\\other\0\0",
             "C:\\work\0",                0,
             0
         ]
@@ -151,18 +157,42 @@ subtest 'each failed launch completes independently' => sub {
     is $r->{counts}, [1], 'a failed launch opens no streams';
 };
 
-subtest 'an enumerated environment name without a value is absent in the child' => sub {
+subtest 'a child keeps empty values, embedded equals signs, and drive directories' => sub {
     my $r = exercise(
         sub ($clock) {
-            local $ENV{REMOVED} = undef;
-            local $ENV{EMPTY}   = q{};
+            no warnings 'redefine';
+            local *Test::Mutation::Pool::Windows::_environment_strings =    ## no critic (Variables::ProtectPrivateVars)
+              sub {
+                return Encode::encode( 'UTF-16LE', "EMPTY=\0PAIR=x=y\0BROKEN\0=C:=C:\\work\0TM_REMOVE=present\0\0" );
+              };
             run_tasks( $clock, sub { }, task() );
         },
         [ undef, 2 ]
     );
     my $block = $r->{launched}[0][3];
-    unlike $block, qr/REMOVED=/, 'a missing value does not create an environment entry';
-    like $block,   qr/EMPTY=\0/, 'a defined empty value survives';
+    unlike $block, qr/TM_REMOVE=/,     'an unset task variable is absent';
+    like $block,   qr/EMPTY=\0/,       'a defined empty value survives';
+    like $block,   qr/PAIR=x=y\0/,     'equals signs in a value survive';
+    like $block,   qr/=C:=C:\\work\0/, 'the per-drive directory survives';
+    unlike $block, qr/BROKEN/,         'a record without a separator contributes no variable';
+};
+
+subtest 'inherited Windows names retain their spelling when full uppercase mappings collide' => sub {
+    my $sharp = "Mixed_\x{df}";
+    my $r     = exercise(
+        sub ($clock) {
+            no warnings 'redefine';
+            local *Test::Mutation::Pool::Windows::_environment_strings =    ## no critic (Variables::ProtectPrivateVars)
+              sub { return Encode::encode( 'UTF-16LE', "Mixed_SS=double\0$sharp=sharp\0Path=old\0\0" ) };
+            run_tasks( $clock, sub { }, task( env => { PATH => 'tools', mixed_ss => 'changed' } ) );
+        },
+        [ undef, 2 ]
+    );
+    my $block = $r->{launched}[0][3];
+    like $block,   qr/\Q$sharp\E=sharp\0/,  'a distinct inherited name keeps its original spelling';
+    like $block,   qr/mixed_ss=changed\0/i, 'the override replaces the matching name';
+    unlike $block, qr/=double\0|=old\0/,    'replaced entries occur only once';
+    is $r->{launched}[0][1], "C:\\work;C:\\work\\tools\0", 'the replacement PATH supplies the executable search';
 };
 
 subtest 'native bytes are decoded before paths and environment blocks are joined' => sub {
@@ -173,7 +203,8 @@ subtest 'native bytes are decoded before paths and environment blocks are joined
     my $raw = Encode::encode_utf8($day);
     my $r   = exercise(
         sub ($clock) {
-            local $ENV{"RAW_$raw"} = $raw;
+            local *Test::Mutation::Pool::Windows::_environment_strings =    ## no critic (Variables::ProtectPrivateVars)
+              sub { return Encode::encode( 'UTF-16LE', "RAW_$day=$day\0\0" ) };
             run_tasks(
                 $clock,
                 sub { },
@@ -259,6 +290,66 @@ subtest 'a failed native launch releases its observation owner' => sub {
         sub { ok defined $weak, 'the owner reaches the native launch'; return ( undef, 5 ) }
     );
     ok !defined $weak, 'a launch without a native job leaves no observation owner';
+};
+
+subtest 'each observation owner is released exactly once' => sub {
+    my ( @owners, @released );
+    no warnings qw(once redefine);    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+    local *Test::Mutation::Witness::native_handle = sub ($directory) {
+        my $owner = bless { directory => $directory }, 'WindowsEvents::RecordedObservationOwner';
+        push @owners, $owner;
+        return ( $owner, 46 + @owners );
+    };
+    local *Test::Mutation::Witness::release_native_handle = sub ($owner) {
+        push @released, $owner;
+        return;
+    };
+    my $completed = job( 0, 0, [ [undef] ], [ [undef] ] );
+    my $launch    = sub ($directory) {
+        my $source = task( observation => { directory => $directory, descriptor => 5 } );
+        return { $source->%{qw(command cwd env observation)} };
+    };
+    my $result = exercise(
+        sub ($clock) {
+            my $selector = Test::Mutation::Pool::Windows::selector();
+            my ( $process, $code ) = $selector->spawn( $launch->('C:\\work\\tmp\\completed') )->@*;
+            is $code, 21, 'the successful launch returns its native code';
+            $selector->release_observation($process);
+            $selector->release_observation($process);
+
+            my ( $missing, $failure ) = $selector->spawn( $launch->('C:\\work\\tmp\\failed') )->@*;
+            ok !defined $missing, 'the failed launch returns no process';
+            is $failure, 5, 'the failed launch returns its native error';
+            return $selector->{observations};
+        },
+        [ $completed, 21 ],
+        [ undef,      5 ]
+    );
+    is $result->{result}, {}, 'the selector retains no released owner';
+    is \@released, \@owners, 'successful and failed launches release their exact owner once';
+};
+
+subtest 'a failed observation release remains retryable' => sub {
+    my $process  = bless {}, 'WindowsEvents::RetryableObservationProcess';
+    my $owner    = bless {}, 'WindowsEvents::RetryableObservationOwner';
+    my $address  = Scalar::Util::refaddr($process);
+    my $selector = bless { observations => { $address => $owner } }, 'Test::Mutation::Pool::Windows';
+    my $attempts = 0;
+    no warnings qw(once redefine);    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+    local *Test::Mutation::Witness::release_native_handle = sub ($given) {
+        $attempts++;
+        is $given, $owner, 'each release attempt receives the registered owner';
+        die "marker cleanup failed\n" if $attempts == 1;
+        return;
+    };
+
+    like dies { $selector->release_observation($process) }, qr/marker cleanup failed/,
+      'the first native release failure reaches the caller';
+    is $selector->{observations}{$address}, $owner, 'the failed release retains the owner for retry';
+    $selector->release_observation($process);
+    ok !exists $selector->{observations}{$address}, 'the successful retry removes the owner';
+    $selector->release_observation($process);
+    is $attempts, 2, 'a later release performs no duplicate native cleanup';
 };
 
 subtest 'a deadline terminates only the active job' => sub {
@@ -377,7 +468,7 @@ subtest 'a callback failure releases every remaining native job' => sub {
 };
 
 subtest 'a callback failure releases every observation owner' => sub {
-    my ( @owners, @weak );
+    my ( @owners, @released, @weak );
     no warnings qw(once redefine);    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
     local *Test::Mutation::Witness::native_handle = sub ($directory) {
         my $owner = bless {}, 'WindowsEvents::FailedCallbackObservationOwner';
@@ -386,7 +477,10 @@ subtest 'a callback failure releases every observation owner' => sub {
         Scalar::Util::weaken( $weak[-1] );
         return ( $owner, 47 + @owners );
     };
-    local *Test::Mutation::Witness::release_native_handle = sub ($owner) { return };
+    local *Test::Mutation::Witness::release_native_handle = sub ($owner) {
+        push @released, $owner;
+        return;
+    };
     my $ready = job( 0, 0, [ [undef] ], [ [undef] ] );
     my $busy  = job( 1, 8, [ [] ],      [ [] ] );
     like dies {
@@ -403,7 +497,8 @@ subtest 'a callback failure releases every observation owner' => sub {
             [ $busy,  20 ]
         );
     }, qr/callback failed/, 'the callback exception reaches the caller';
-    @owners = ();
+    is \@released, \@owners, 'exception cleanup releases every exact owner once';
+    @owners = @released = ();
     is [ grep { defined } @weak ], [], 'normal completion and exceptional cleanup release both observation owners';
 };
 

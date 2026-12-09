@@ -9,6 +9,7 @@ use Types::Standard        qw(FileHandle Int Maybe Str StrMatch Tuple Undef);
 use Types::Common::Numeric qw(PositiveOrZeroInt PositiveInt);
 use Type::Params           qw(signature_for);
 use Test::Mutation::Error;
+use Test::Mutation::NativePath;
 use Test::Mutation::Tree;
 use Test::Mutation::Witness::MarkerLease;
 
@@ -38,21 +39,16 @@ sub insert ( $text, $offset, $generation, $index, $records, $descriptor ) {
     return $text;
 }
 
-sub _path_bytes ($path) {
-    return utf8::is_utf8($path) ? Encode::encode_utf8($path) : $path;
-}
-
 sub _identity_bytes ($path) {
     if ( $^O eq 'MSWin32' ) {
         require Test::Mutation::Windows::Path;
         $path = Test::Mutation::Windows::Path::characters($path);
     }
-    return _path_bytes($path);
+    return utf8::is_utf8($path) ? Encode::encode_utf8($path) : $path;
 }
 
 sub _literal ($path) {
-    my $hex = unpack 'H*', _path_bytes($path);
-    return 'CORE::pack(q{H*},q{' . $hex . '})';
+    return Test::Mutation::NativePath::literal($path);
 }
 
 sub _preloaded ( $generation, $work ) {

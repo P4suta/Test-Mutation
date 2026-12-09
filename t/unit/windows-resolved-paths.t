@@ -15,7 +15,7 @@ use Test::Mutation::Windows::Path;
 my $adapter = 'Test::Mutation::Windows::Path';
 my $resolve = $adapter->can('resolved');
 ok $resolve, 'the driver can resolve a native search directory' or bail_out('missing path resolution');
-for my $name (qw(characters wide resolved)) {
+for my $name (qw(characters forward_slashes native wide resolved)) {
     my $convert = $adapter->can($name);
     isa_ok dies { $convert->( 'path', 'extra' ) }, ['Error::TypeTiny'],
       "$name rejects extra arguments at the driver boundary";

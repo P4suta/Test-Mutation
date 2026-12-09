@@ -39,7 +39,11 @@ BEGIN {
           : CORE::sysread( $stream, $$buffer, $length );
     };
     *CORE::GLOBAL::waitpid = sub : prototype($$) ( $pid, $flags ) {
-        if ( $failing{waitpid} && $$ != $failing{waitpid} && caller eq 'Test::Mutation::Pool::Posix' ) {
+        if (   $failing{waitpid}
+            && $$ != $failing{waitpid}
+            && getpgrp() == $$
+            && caller eq 'Test::Mutation::Pool::Posix' )
+        {
             $pid = PosixChildPid->assert_return($pid);
             CORE::waitpid( $pid, 0 ) == $pid or die "reap the fixture command: $!";
         }
@@ -243,6 +247,21 @@ subtest 'invalid generated code identifies the mutant and its source' => sub {
     like $run->{stderr}, qr/invalid mutant [0-9a-f]+ in lib\/Small[.]pm/, 'the diagnostic identifies the replacement';
     like $run->{stdout}, qr/lib\/Small[.]pm:.*\n(?:.*\n)*?    parse\n    the introduced function max is undefined/m,
       'the terminal report includes the site, cause and function';
+};
+
+subtest 'an unverified copied cache key reports an internal defect' => sub {
+    my $root   = directory( 'input' => "measured\n" );
+    my $config = Test::Mutation::Settings::of_call( { root => $root, cache => 1 } );
+    my $run    = {
+        config         => $config,
+        project        => $root,
+        copy_inputs    => {},
+        copies         => "$root/slot",
+        report_outputs => [],
+        test_paths     => []
+    };
+    is raised( sub { Test::Mutation::Runner::_cache_project( $run, [] ) } ),    ## no critic (Subroutines::ProtectPrivateSubs)
+      "copied project inputs were not verified\n", 'the invariant names the missing verification';
 };
 
 subtest 'the space rejects a message that no case produces' => sub {
@@ -703,6 +722,52 @@ like raised( sub { measured( { %builder_files, 'Build.PL' => "die qq{broken buil
     like $exec_failure, qr{blib/lib/Small[.]pm.*private build.*lib/Small[.]pm},
       'exec identifies both the unchanged generated product and the selected source';
 }
+
+subtest 'report lock failures preserve transaction state and secondary context' => sub {
+    require Test::Mutation::Report::Publication::Failure;
+    my $invalid  = dies { Test::Mutation::Error::raise('report-lock-invalid') };
+    my $foreign  = dies { Test::Mutation::Error::raise('report-lock-foreign-process') };
+    my $mismatch = dies {
+        Test::Mutation::Error::raise( 'report-lock-mismatch', path => 'mutation.json' );
+    };
+    my $released = dies { Test::Mutation::Error::raise('report-lock-released') };
+    my $shared   = dies { Test::Mutation::Error::raise('report-lock-shared') };
+    require Test::Mutation::Report::Publication;
+    no warnings qw(once redefine);
+    local *Test::Mutation::Report::Publication::directory_lock = sub (@) { return { outcome => 'Busy' } };
+    my $busy = dies {
+        Test::Mutation::Report::Publication::blocking_directory_lock( 'reports', Fcntl::LOCK_SH(), 'reports' );
+    };
+    like $foreign, qr/different process/,      'a foreign lock capability identifies its issuing process boundary';
+    like $busy,    qr/remained busy.*reports/, 'a blocking acquisition reports its impossible busy outcome';
+    my $indeterminate = Test::Mutation::Report::Publication::Failure->new(
+        outcome  => 'Indeterminate',
+        primary  => $invalid,
+        rollback => $mismatch,
+        release  => $released
+    );
+    my $committed = Test::Mutation::Report::Publication::Failure->new(
+        outcome => 'Committed',
+        primary => $shared
+    );
+    my $unchanged = Test::Mutation::Report::Publication::Failure->new(
+        outcome => 'Unchanged',
+        primary => $released
+    );
+    my $render = Test::Mutation::CLI->can('_failure');
+    like $render->( $indeterminate, 'run' )->{text}, qr/rollback also failed.*lock release also failed/s,
+      'an indeterminate publication reports both secondary failures';
+    like $render->( $committed, 'run' )->{text}, qr/committed the new generation/,
+      'a committed publication keeps its state';
+    like $render->( $unchanged, 'run' )->{text}, qr/preceding generation unchanged/,
+      'an unchanged publication keeps its state';
+    like dies { Test::Mutation::Error::raise( 'report-destination-shared', path => 'reports/mutation.json' ) },
+      qr{\Areports/mutation[.]json resolves to a destination of more than one report file},
+      'a joined destination names the report that reaches it';
+    like dies { Test::Mutation::Error::raise( 'report-receipt-changed', path => 'reports/.test-mutation-outputs' ) },
+      qr{\Areports/[.]test-mutation-outputs changed after the report read it},
+      'a changed receipt names the entry that publication keeps';
+};
 
 my %inapplicable = $^O eq 'MSWin32' ? map { $_ => 1 } qw(test-directory-closed test-streams-unset) : ();
 my @applicable   = grep                   { !$inapplicable{$_} } @catalog;

@@ -1,6 +1,7 @@
 use v5.36;
 use Test2::V0;
 use Config            qw(%Config);
+use Digest::SHA       ();
 use Encode            ();
 use File::Spec::Win32 ();
 use File::Temp        ();
@@ -72,14 +73,25 @@ subtest 'a Windows project keeps its full native name when resolving work paths'
 };
 
 subtest 'a Windows trace package survives native path decoding' => sub {
-    my $characters = "C:/caf\N{LATIN SMALL LETTER E WITH ACUTE}/work";
-    my $native     = Encode::encode( 'cp1252', $characters );
+    my $characters = "C:/\N{KATAKANA LETTER SO}/work";
+    my $native     = Encode::encode( 'cp932', $characters );
+    my $expected   = 'Test::Mutation::Shim::Trace_' . Digest::SHA::sha256_hex( Encode::encode_utf8($characters) );
     no warnings qw(once redefine);    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
     local $^O              = 'MSWin32';
     local $INC{'Win32.pm'} = __FILE__;
-    local *Win32::GetACP   = sub { return 1252 };
-    is Test::Mutation::Witness::trace_package($native), Test::Mutation::Witness::trace_package($characters),
-      'the generated resolver keeps one identity before and after a Windows process boundary';
+    local *Win32::GetACP   = sub { return 932 };
+    is Test::Mutation::Witness::trace_package($native), $expected,
+      'native code page bytes give the resolver the UTF-8 digest of the directory name';
+    is Test::Mutation::Witness::trace_package($characters), $expected,
+      'the character path retains its identity across the Windows process boundary';
+};
+
+subtest 'a POSIX trace package retains native path bytes' => sub {
+    local $^O = 'linux';
+    my $raw      = "/tmp/\xFF/work";
+    my $expected = 'Test::Mutation::Shim::Trace_' . Digest::SHA::sha256_hex($raw);
+    is Test::Mutation::Witness::trace_package($raw), $expected,
+      'a non-UTF-8 byte remains part of the directory identity';
 };
 
 subtest 'generated Windows probes load the same private path module' => sub {
@@ -127,26 +139,32 @@ subtest 'generated Windows probes load the same private path module' => sub {
     ok -f $helper, 'the generated probes have a path module in their own workspace' or return;
     my $probe = <<'PERL';
 BEGIN {
-    my ($work, $generation, $package, $helper) = @ARGV;
+    my ($kind, $work, $generation, $package, $helper) = @ARGV;
     local $^O = 'MSWin32';
     local $INC{'Win32.pm'} = 'fixture';
     local *Win32::GetACP = sub { return };
     local @INC = (sub { die "searched for $_[1]\n" if $_[1] =~ m{/LexicalPath\.pm\z}; return }, @INC);
     local $ENV{TEST_MUTATION_COMPILER_INPUTS} = q{};
-    require "$work/trace.pl";
-    require "$work/compiler/B/Test/Mutation/CompilerInputs/G$generation.pm";
-    my $trace = $package->can('_disk_path');
-    my $compiler = "B::Test::Mutation::CompilerInputs::G$generation"->can('_absolute');
+    my $convert;
+    if ($kind eq 'trace') {
+        require "$work/trace.pl";
+        $convert = $package->can('_disk_path');
+    } else {
+        require "$work/compiler/B/Test/Mutation/CompilerInputs/G$generation.pm";
+        $convert = "B::Test::Mutation::CompilerInputs::G$generation"->can('_absolute');
+    }
     my $native = pack('H*', '835c');
-    print join "\n", $trace->("C:\\source\\$native.pm"), $compiler->("C:\\source\\$native.pm"), $INC{$helper};
+    print join "\n", $convert->("C:\\source\\$native.pm"), $INC{$helper};
 }
 PERL
     my $package = Test::Mutation::Witness::trace_package($work);
-    my $result  = run_bare( root => $root, args => [ '-e', $probe, $work, $generation, $package, $helper ] );
-    is $result->{status}, 0, 'the standalone probes need only their own path module' or diag $result->{stderr};
-    my $native = pack( 'H*', '835c' );
-    is [ split /\n/, $result->{stdout} ], [ "C:/source/$native.pm", "C:/source/$native.pm", $helper ],
-      'both probes preserve the filename and load the exact workspace file';
+    my $native  = pack( 'H*', '835c' );
+    for my $kind (qw(trace compiler)) {
+        my $result = run_bare( root => $root, args => [ '-e', $probe, $kind, $work, $generation, $package, $helper ] );
+        is $result->{status}, 0, "the standalone $kind probe loads its own path module" or diag $result->{stderr};
+        is [ split /\n/, $result->{stdout} ], [ "C:/source/$native.pm", $helper ],
+          "the $kind probe preserves the filename and loads the exact workspace file";
+    }
 };
 
 subtest 'the standalone trace keeps its package with CRLF source' => sub {
@@ -259,29 +277,41 @@ subtest 'compilation retains the selected interpreter, file and working tree' =>
     ok $workspace->release(0),    'the compiler leaves its workspace releasable';
 };
 
-subtest 'compiler input records distinguish a rejection from an interrupted compiler' => sub {
+subtest 'compiler exit and input records determine whether a verdict can be reused' => sub {
     my $tmp = File::Temp::tempdir( CLEANUP => 1 );
     for my $case (
-        [ 'syntax-mutant',   { exit       => 25 },                 ".\n",  1, 0 ],
-        [ 'syntax-mutant',   { exit       => 25 },                 "ab\n", 0, 1 ],
-        [ 'syntax-mutant',   { signal     => 9 },                  ".\n",  0, 1 ],
-        [ 'syntax-mutant',   { timed_out  => 1 },                  ".\n",  0, 1 ],
-        [ 'syntax-mutant',   { overflowed => 1 },                  ".\n",  0, 1 ],
-        [ 'syntax-mutant',   { exit       => 25, timed_out => 1 }, ".\n",  0, 1 ],
-        [ 'code-mutant',     { exit       => 25 },                 ".\n",  0, 0 ],
-        [ 'syntax-original', { exit       => 25 },                 ".\n",  0, 1 ],
-        [ 'code-original',   { exit       => 25 },                 ".\n",  0, 1 ],
+        [ 'syntax-mutant',   { exit       => 0 },                  ".\n",  1, 0, 0 ],
+        [ 'syntax-mutant',   { exit       => 0 },                  "ab\n", 0, 1, 1 ],
+        [ 'code-mutant',     { exit       => 0 },                  "ab\n", 0, 0, 1 ],
+        [ 'syntax-mutant',   { exit       => 25 },                 ".\n",  1, 0, 1 ],
+        [ 'syntax-mutant',   { exit       => 25 },                 "ab\n", 0, 1, 1 ],
+        [ 'syntax-mutant',   { signal     => 9 },                  ".\n",  0, 1, 1 ],
+        [ 'syntax-mutant',   { timed_out  => 1 },                  ".\n",  0, 1, 1 ],
+        [ 'syntax-mutant',   { overflowed => 1 },                  ".\n",  0, 1, 1 ],
+        [ 'syntax-mutant',   { exit       => 25, timed_out => 1 }, ".\n",  0, 1, 1 ],
+        [ 'code-mutant',     { exit       => 25 },                 ".\n",  0, 0, 1 ],
+        [ 'syntax-original', { exit       => 25 },                 ".\n",  0, 1, 1 ],
+        [ 'code-original',   { exit       => 25 },                 ".\n",  0, 1, 1 ],
       )
     {
-        my ( $kind, $outcome, $record, $known, $missing ) = @$case;
+        my ( $kind, $outcome, $record, $known, $missing, $unbound ) = @$case;
         write_file( "$tmp/inputs", $record );
-        my ( $run, $job, $result ) = ( {}, {}, {%$outcome} );
+        my ( $run, $job, $result ) = ( {}, {}, { %$outcome, digest => 'compiler output digest' } );
         my $task = { payload => { tmp => $tmp, kind => $kind }, env => { TEST_MUTATION_COMPILER_READS => q{} } };
         Test::Mutation::Runner::_remember_compiler_inputs( $run, $job, $task, $result );
         my $label = join q{ }, $kind, sort keys %$outcome;
         is $result->{compiler_inputs}, $known ? {} : undef, "$label checks the record of the performed compilation";
-        is $run->{missing_compiler_inputs} || 0, $missing,  "$label preserves the completeness of the run";
-        ok $job->{unbound_compiler}, "$label requires the mutant to be checked again";
+        is $run->{missing_compiler_inputs} || 0, $missing, "$label preserves the completeness of the run";
+        is $job->{unbound_compiler} || 0, $unbound, "$label records whether the mutant needs new compiler evidence";
+        is $result->{digest}, $known ? 'compiler output digest' : q{}, "$label discards output with unknown inputs";
+    }
+
+    for my $requested ( q{}, 'f' . unpack( 'H*', 'table' ) ) {
+        my $result = { exit    => 0, compiler_inputs => undef };
+        my $task   = { payload => { kind => 'code-mutant' }, env => { TEST_MUTATION_COMPILER_READS => $requested } };
+        Test::Mutation::Runner::_remember_compiler_inputs( {}, {}, $task, $result );
+        is $result->{opaque_reads} || 0, length($requested) ? 1 : 0,
+          'a missing input record leaves a requested read opaque';
     }
 };
 
@@ -362,6 +392,38 @@ subtest 'one comparison ends when the original and the uncovered mutant have com
     is $extra,      undef,                           'the completed comparison schedules no further compiler';
     like $job->{code}, qr/\A[0-9a-f]{64}\z/, 'the result keeps the real mutant fingerprint';
     ok $workspace->release(0), 'the workspace is released after the comparison';
+};
+
+subtest 'only comparisons with known compiler inputs can establish equivalent code' => sub {
+    my $mutant        = $mutants[0];
+    my $digest        = 'ab' x 32;
+    my $original      = { 'original-input' => 'cd' x 32 };
+    my $mutant_inputs = { 'mutant-input'   => 'ef' x 32 };
+    for my $case (
+        [ $original, 0, $digest,   'Ignored',    $digest ],
+        [ $original, 0, '12' x 32, 'NoCoverage', '12' x 32 ],
+        [ undef,     0, $digest,   'NoCoverage', undef ],
+        [ $original, 1, $digest,   'NoCoverage', undef ],
+        [ $original, 0, undef,     'NoCoverage', undef ],
+      )
+    {
+        my ( $inputs, $unbound, $compiled, $status, $saved ) = @$case;
+        my $run = { original_compile => { $mutant->path => { inputs => $inputs, code => $inputs ? $digest : q{} } } };
+        my $job = {
+            mutant           => $mutant,
+            tests            => [],
+            duration         => 0,
+            verdict          => Test::Mutation::Verdict::start(),
+            compiler_inputs  => $mutant_inputs,
+            unbound_compiler => $unbound,
+            code             => $compiled,
+        };
+        my $entry = Test::Mutation::Runner::_finish( $run, $job );
+        is $entry->{status},                      $status, 'an unverified comparison preserves the test verdict';
+        is $run->{code_of_mutant}{ $mutant->id }, $saved,  'only a verified digest can identify equivalent mutants';
+        is $run->{compiler_of_mutant}{ $mutant->id }, $inputs && !$unbound ? { %$original, %$mutant_inputs } : undef,
+          'the binding includes the inputs to both compilations or remains unavailable';
+    }
 };
 
 subtest 'every original compiler observation records the result before the job continues' => sub {

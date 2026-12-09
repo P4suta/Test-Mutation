@@ -1,8 +1,9 @@
 use v5.36;
 use Test2::V0;
-use Cwd        ();
-use File::Temp ();
-use TOML::Tiny ();
+use Cwd         ();
+use File::Temp  ();
+use Time::HiRes ();
+use TOML::Tiny  ();
 use lib 't/lib', 't/e2e/lib';
 use Fixture qw(write_file);
 use Gate;
@@ -170,17 +171,20 @@ isnt $dirty->[0], 0,   'a dirty checkout is refused before testing';
 is $dirty->[1],   q{}, 'a dirty checkout starts no gate and changes no status';
 subtest 'a memory event invalidates a successful self measurement' => sub {
     my $dockerfile = Test::Mutation::Source::read_bytes('xt/realworld/Dockerfile');
-    like $dockerfile, qr{sh xt/bin/run-with-memory-check .*perl xt/bin/confirm-self-measurement},
+    like $dockerfile, qr{perl xt/bin/run-with-memory-check .*perl xt/bin/confirm-self-measurement},
       'the container checks memory events around the measurement';
+    like $dockerfile,
+      qr{perl xt/bin/run-with-memory-check .*prlimit --as=1073741824:1073741824 -- perl xt/bin/confirm-self-measurement},
+      'each measurement process inherits an address-space limit below the container boundary';
     like $dockerfile, qr{if \[ .*?\$memory_checked.*? = checked \] && \[ -f mutation-report/mutation.json \]},
       'only a memory check can authorize the container to return a report';
     my $guard    = Cwd::abs_path('xt/bin') . '/run-with-memory-check';
     my $counters = "$scratch/memory.events";
     my $run      = sub ( $before, $after, $status ) {
         write_file( $counters, $before );
-        my $command = 'printf "%s" "$2" > "$1"; printf "checked\\n"; exit "$3"';
+        my $command = 'printf "%s" "$2" > "$1.next" && mv "$1.next" "$1"; printf "checked\\n"; exit "$3"';
         return run_in_project( 'sh', '-c', 'log=$1; shift; "$@" > "$log"',
-            'fixture', $log, 'sh', $guard, $counters, 'sh', '-c', $command, 'child', $counters, $after, $status );
+            'fixture', $log, $^X, $guard, $counters, 'sh', '-c', $command, 'child', $counters, $after, $status );
     };
     my $normal = "oom 0\noom_kill 0\nmax 0\n";
     is $run->( $normal, "max 2\noom 0\noom_kill 0\n", 0 ), [ 0, "checked\n" ],
@@ -193,6 +197,18 @@ subtest 'a memory event invalidates a successful self measurement' => sub {
     is $run->( "oom\noom_kill 0\n", $normal, 0 ), [ 1, q{} ], 'a malformed counter cannot authorize a report';
     is $run->( "max 1\n",           $normal, 0 ), [ 1, q{} ], 'a missing counter refuses to start the measurement';
     is Test::Mutation::Source::read_bytes($counters), "max 1\n", 'the child cannot run without memory accounting';
+
+    write_file( $counters, $normal );
+    my $completed = "$scratch/memory-command-completed";
+    my $command   = 'printf "%s" "$2" > "$1.next" && mv "$1.next" "$1"; sleep 3; printf done > "$3"';
+    my $started   = Time::HiRes::time();
+    my $aborted   = run_in_project( 'sh', '-c', 'log=$1; shift; "$@" > "$log"',
+        'fixture', $log, $^X, $guard, $counters, 'sh', '-c', $command, 'child', $counters,
+        "oom 1\noom_kill 0\nmax 0\n", $completed );
+    my $elapsed = Time::HiRes::time() - $started;
+    is $aborted->[0], 1, 'a memory event fails a running measurement';
+    cmp_ok $elapsed, '<', 2.5, 'the memory event stops the measurement before its command finishes';
+    ok !-e $completed, 'the stopped measurement cannot complete later work';
 };
 subtest 'the local release tasks run a cold measurement in a bounded container' => sub {
     my $config = TOML::Tiny::from_toml( Test::Mutation::Source::read_bytes('mise.toml') );
@@ -200,9 +216,9 @@ subtest 'the local release tasks run a cold measurement in a bounded container' 
     my $inside = 'sh xt/bin/run-in-private-container ';
     is $tasks->{test}{run}, $inside . 'prove -lr t/unit t/assumptions t/contract t/discovery',
       'component tests use the private campaign launcher';
-    is $tasks->{'test-shim'}{run}, $inside . 'prove -l t/shim', 'shim tests use the private campaign launcher';
-    is $tasks->{e2e}{run},         $inside . 'prove -l t/e2e',  'end-to-end tests use the private campaign launcher';
-    is $tasks->{gate}{run},        $inside . 'prove -l xt',     'author tests use the private campaign launcher';
+    is $tasks->{'test-shim'}{run}, $inside . 'prove -l t/shim',    'shim tests use the private campaign launcher';
+    is $tasks->{e2e}{run},         $inside . 'prove -l -j2 t/e2e', 'end-to-end tests use the private campaign launcher';
+    is $tasks->{gate}{run},        $inside . 'prove -l -j3 xt',    'author tests use the private campaign launcher';
     is [ sort( ( $tasks->{gate}{depends} || [] )->@* ) ], [qw(discover-fast test test-shim)],
       'the author tests wait for the campaigns that their distribution checks repeat or compete with';
     is $tasks->{'discover-fast'}{depends}, ['test'], 'fast discovery waits for its overlapping component tests';
@@ -221,7 +237,7 @@ subtest 'the local release tasks run a cold measurement in a bounded container' 
       'one maintained task builds every campaign package architecture';
     ok scalar grep( { $_ eq 'campaign-architectures' } $tasks->{'check-components'}{depends}->@* ),
       'the local pull-request gate checks both campaign architectures';
-    is $tasks->{'check-hosted-policy'}{run}, $inside . 'prove -l xt',
+    is $tasks->{'check-hosted-policy'}{run}, $inside . 'prove -l -j3 xt',
       'the hosted fast gate runs the author policy in isolation';
     is $tasks->{'check-discovery-oracles'}{run}, $tasks->{'discover-fast'}{run},
       'the hosted gate uses the same discovery oracle command without the local component dependency';

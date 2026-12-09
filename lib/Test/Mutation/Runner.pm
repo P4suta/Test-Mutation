@@ -11,6 +11,7 @@ use Types::Standard qw(ArrayRef Bool CodeRef Dict HashRef InstanceOf Int Maybe O
 use Type::Params    qw(signature_for);
 use Test::Mutation::Attribution;
 use Test::Mutation::Build;
+use Test::Mutation::CommandOutcome;
 use Test::Mutation::Config;
 use Test::Mutation::Store;
 use Test::Mutation::Store::History;
@@ -19,6 +20,7 @@ use Test::Mutation::Error;
 use Test::Mutation::Event;
 use Test::Mutation::Git;
 use Test::Mutation::Message;
+use Test::Mutation::NativePath;
 use Test::Mutation::Launch;
 use Test::Mutation::Once;
 use Test::Mutation::Pool;
@@ -182,7 +184,7 @@ sub _recheck ( $config, $options ) {
     my $named     = Test::Mutation::Settings::for_mutants( $config, \@ids );
     my $selection = Test::Mutation::Select::resolve(
         config           => $named,
-        reports          => $options->{reports} || 0,
+        reports          => $options->{reports} ? 1 : 0,
         summary          => $options->{summary},
         changed          => $changed,
         identifiers      => \@ids,
@@ -199,13 +201,14 @@ sub _recheck ( $config, $options ) {
     );
 }
 
+sub _recheckable_prefix ( $prefix, $historical, $all ) {
+    my @known = grep { index( $_, $prefix ) == 0 } @$all;
+    return 0 if length($prefix) >= 4 && @known == 1 && !exists $historical->{ $known[0] };
+    return 1;
+}
+
 sub _explicit_gaps ( $config, $historical, $all ) {
-    my @request;
-    for my $prefix ( $config->mutant->@* ) {
-        my @known = grep { index( $_, $prefix ) == 0 } @$all;
-        next if length($prefix) >= 4 && @known == 1 && !exists $historical->{ $known[0] };
-        push @request, $prefix;
-    }
+    my @request = grep { _recheckable_prefix( $_, $historical, $all ) } $config->mutant->@*;
     return unless @request;
     my $catalog  = Test::Mutation::Settings::for_mutants( $config, \@request, undef );
     my $explicit = Test::Mutation::Select::resolve(
@@ -223,7 +226,7 @@ sub _copy_project ($run) {
 
     my $directory = $run->{workspace}->directory;
     $run->{copies} = "$directory/slot";
-    my @skip = _copy_exclusions($run);
+    my @skip = _private_copy_exclusions($run);
     $run->{listener}->( 'copy_started', { project => $project } );
     my $copied = Test::Mutation::Try::attempt(
         sub { $run->{root} = _new_copy( $run, "$directory/tree", $project, \@skip, $config->link ) } );
@@ -389,6 +392,16 @@ sub _release ( $run, $job ) {
     return;
 }
 
+sub _defined_once (@values) {
+    my ( %seen, @unique );
+    for my $value (@values) {
+        next if !defined $value || exists $seen{$value};
+        $seen{$value} = 1;
+        push @unique, $value;
+    }
+    return @unique;
+}
+
 sub _retire_baseline_references ($run) {
     my $free     = delete $run->{free}     || {};
     my $controls = delete $run->{controls} || {};
@@ -396,10 +409,7 @@ sub _retire_baseline_references ($run) {
     push @roots, map { $_->{root} } @$_ for values %$free;
     push @roots, map { $_->{root} } grep { defined $_->{root} } values %$controls;
     push @roots, delete $run->{pristine};
-    my %seen;
-    _discard( grep { defined && !$seen{$_}++ } @roots );
-    $run->{free}     = {};
-    $run->{controls} = {};
+    _discard( _defined_once(@roots) );
     return;
 }
 
@@ -504,6 +514,10 @@ sub _windows_path_inputs () {
     return defined $page ? ( _module_text($PATH_FILE), $page ) : q{};
 }
 
+sub _confirms_named_mutants ($config) {
+    return $config->mutant->@* ? 1 : 0;
+}
+
 sub _measurement_digest ( $run, $selection ) {
     my $config  = $run->{config};
     my $project = $run->{project};
@@ -534,7 +548,7 @@ sub _measurement_digest ( $run, $selection ) {
         _module_text($COMPILER_FILE),
         _windows_path_inputs(),
         _module_text('Test/Mutation/Witness.pm'),
-        $config->mutant->@* ? 1 : 0,
+        _confirms_named_mutants($config),
         $config->coverage,
         $config->equivalence,
         $config->in_place,
@@ -580,11 +594,10 @@ sub _input_exclusions ($run) {
     } @skip;
 }
 
-sub _copy_exclusions ($run) {
+sub _private_copy_exclusions ($run) {
     my $config  = $run->{config};
     my $project = $run->{project};
     my @skip    = ( '.git', map { _inside( $project, $_ ) } $config->cache_dir, $config->report_dir );
-    return @skip if $config->in_place;
     $run->{report_outputs} ||= Test::Mutation::Store::Key::published_outputs( $project, \@skip, $config->link );
     return @skip, $run->{report_outputs}->@*;
 }
@@ -839,9 +852,8 @@ signature_for shim_text => ( positional => [Str], returns => Str );
 
 sub shim_text ($generation) {
     my $text   = _generation_text( $SHIM_FILE, $generation );
-    my $driver = $^X;
-    utf8::encode($driver) if utf8::is_utf8($driver);
-    my $hex = unpack 'H*', $driver;
+    my $driver = Test::Mutation::NativePath::bytes($^X);
+    my $hex    = unpack 'H*', $driver;
     $text =~ s/^my \$IDENTITY_PERL;(?=\r?$)/my \$IDENTITY_PERL = pack 'H*', '$hex';/m;
     $text = _with_windows_code_page($text) if $^O eq 'MSWin32';
     $text =~ s/^my \$GENERATION = 0;(?=\r?$)/my \$GENERATION = $generation;/m
@@ -1021,6 +1033,29 @@ sub _write_mutant ( $run, $source, $mutant, $root, $raw = 0 ) {
     return ( $file, $spec, $stale );
 }
 
+sub _run_command_outcome ( $run, $command, $where ) {
+    if ( $^O eq 'MSWin32' ) {
+        return Test::Mutation::CommandOutcome::from_wait(
+            Test::Mutation::Pool::Windows::run_command( $command, $where ) );
+    }
+    my $lease = Test::Mutation::Workspace::Processes::inherit( $run->{workspace}->directory . '/processes' );
+
+    # A command that cannot start ends exec with one line of the tool, and the warning of Perl would add another.
+    no warnings 'exec';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+    my $previous = Cwd::getcwd();
+    chdir $where or Test::Mutation::Error::raise( 'test-directory-closed', directory => $where, reason => "$!" );
+    return Test::Mutation::Try::with_cleanup(
+        sub {
+            my $status = system { $command->[0] } $command->@*;
+            return Test::Mutation::CommandOutcome::from_wait( [ $status, $! == Errno::ENOENT(), "$!" ] );
+        },
+        sub {
+            chdir $previous
+              or Test::Mutation::Error::raise( 'test-directory-closed', directory => $previous, reason => "$!" );
+        },
+    );
+}
+
 signature_for run_command => (
     positional => [
         InstanceOf ['Test::Mutation::Config'],
@@ -1055,24 +1090,8 @@ sub run_command ( $config, $source, $mutant, $command ) {
             env     => \%ENV,
         )->{env};
         delete $environment->@{qw(HARNESS_ACTIVE HARNESS_VERSION)};
-        local %ENV = ( %ENV, $environment->%* );
-        return Test::Mutation::Pool::Windows::run_command( $command, $where ) if $^O eq 'MSWin32';
-        my $lease = Test::Mutation::Workspace::Processes::inherit( $run->{workspace}->directory . '/processes' );
-
-        # A command that cannot start ends exec with one line of the tool, and the warning of Perl would add another.
-        no warnings 'exec';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
-        my $previous = Cwd::getcwd();
-        chdir $where or Test::Mutation::Error::raise( 'test-directory-closed', directory => $where, reason => "$!" );
-        return Test::Mutation::Try::with_cleanup(
-            sub {
-                my $status = system { $command->[0] } $command->@*;
-                return [ $status, $! == Errno::ENOENT(), "$!" ];
-            },
-            sub {
-                chdir $previous
-                  or Test::Mutation::Error::raise( 'test-directory-closed', directory => $previous, reason => "$!" );
-            },
-        );
+        local @ENV{ keys %$environment } = values %$environment;
+        return _run_command_outcome( $run, $command, $where );
     };
 
     # A signal for the tool alone waits while the command runs, and it ends the work once the work directory is gone.
@@ -1081,13 +1100,12 @@ sub run_command ( $config, $source, $mutant, $command ) {
             Test::Mutation::Try::with_cleanup( $work, sub { _release_workspace($run) } );
         }
     );
-    my ( $status, $missing, $reason ) = $ran->@*;
-    if ( $status == -1 ) {
-        Test::Mutation::Error::raise( 'command-not-found',    command => $command->[0], reason => $reason ) if $missing;
-        Test::Mutation::Error::raise( 'command-not-runnable', command => $command->[0], reason => $reason );
+    if ( $ran->{kind} eq 'launch-failed' ) {
+        Test::Mutation::Error::raise( 'command-not-found', command => $command->[0], reason => $ran->{reason} )
+          if $ran->{missing};
+        Test::Mutation::Error::raise( 'command-not-runnable', command => $command->[0], reason => $ran->{reason} );
     }
-    return 128 + ( $status & 127 ) if $status & 127;
-    return $status >> 8;
+    return Int->assert_return( Test::Mutation::CommandOutcome::public_status($ran) );
 }
 
 sub _launch ( $run, $root, $tmp, $source, %task ) {
@@ -1356,7 +1374,7 @@ sub _reusable_baseline ( $run, $test, $result, $record, $anomalies ) {
 }
 
 sub _baseline_records ( $run, $tests, $targets, $outcome ) {
-    my @roots = map { Test::Mutation::Tree::physical($_) || $_ } $run->{project}, $run->{workspace}->directory;
+    my @roots = ( $run->{project}, $run->{workspace}->directory );
     my %tests;
     for my $test ( $tests->@* ) {
         my ( $result, $record ) = $outcome->{$test}->@{qw(result record)};
@@ -1564,14 +1582,17 @@ sub _verification_outcome ( $sample, $observations, $entries ) {
             $valid = 0;
             next;
         }
-        $valid = 0 if $seen{$id}++;
-        delete $remaining{$id};
+        if ( exists $seen{$id} ) { $valid = 0 }
+        else {
+            $seen{$id} = 1;
+            delete $remaining{$id};
+        }
         my $cached  = $entries->{$id};
         my $changed = grep {
             my ( $before, $after ) = ( $cached->{$_}, $observation->{$_} );
             defined $before ? !defined $after || $before ne $after : defined $after;
         } qw(status reason by);
-        $changed_id //= $id if $changed;
+        $changed_id = $id if $changed && !defined $changed_id;
     }
     return { changed_id => $changed_id, complete => $valid && !keys %remaining };
 }
@@ -1736,8 +1757,9 @@ sub _execute_jobs ( $run, $baseline, $next_job, $entries, $cache ) {
 sub _publish_finished ( $run, $cache, $entry, $entries, $unfinished ) {
     my $id = $entry->{mutant}->id;
     return sub ($may_wait) {
-        return 1 if $entries->{$id};
-        return 0 if $cache && !_save_observation( $run, $cache, $entry, $may_wait );
+        return 1 if defined $entries->{$id};
+        my $durable = !$cache || _save_observation( $run, $cache, $entry, $may_wait );
+        return 0 if !$durable;
         $entries->{$id} = $entry;
         delete $unfinished->{$id};
         $run->{listener}->( 'mutant', $entry );
@@ -1879,17 +1901,42 @@ sub _discard_detector ( $run, $job ) {
     return;
 }
 
+sub _observation_release_transition ($job) {
+    return { kind => !defined $job->{detector} ? 'record' : 'release' };
+}
+
+sub _observation_record_transition ($job) {
+    my $record = !defined $job->{restore_error}
+      && Test::Mutation::Verdict::final( $job->{verdict} ) eq 'Killed';
+    return { kind => $record ? 'record' : 'discard' };
+}
+
 sub _record_observation ( $run, $job ) {
     $job->{verdict} = Test::Mutation::Verdict::step( $job->{verdict}, $job->{outcome} );
-    if ( defined $job->{detector} ) {
+    my $transition = _observation_release_transition($job);
+    if ( $transition->{kind} eq 'release' ) {
         _release( $run, $job );
-        if ( $job->{restore_error} || Test::Mutation::Verdict::final( $job->{verdict} ) ne 'Killed' ) {
-            return _discard_detector( $run, $job );
-        }
+        $transition = _observation_record_transition($job);
     }
-    push $job->{observations}[ $job->{first} ? 1 : 0 ]->@*, $job->{outcome};
+    return _discard_detector( $run, $job ) if $transition->{kind} eq 'discard';
+    my $attempt = exists $job->{first} ? 1 : 0;
+    push $job->{observations}[$attempt]->@*, $job->{outcome};
     $job->{index}++;
     return;
+}
+
+sub _confirmation_transition ( $explicit, $first, $trial ) {
+    if ( defined $first ) {
+        return { kind => 'complete', verdict => Test::Mutation::Verdict::confirm( $first, $trial ) };
+    }
+    if ( $explicit && ( $trial->{status} eq 'Killed' || $trial->{status} eq 'Survived' ) ) {
+        return {
+            kind    => 'repeat',
+            first   => $trial,
+            verdict => Test::Mutation::Verdict::start(),
+        };
+    }
+    return { kind => 'complete', verdict => $trial };
 }
 
 sub _after_task ( $run, $baseline, $task, $result ) {
@@ -1923,19 +1970,18 @@ sub _after_task ( $run, $baseline, $task, $result ) {
         _record_observation( $run, $job );
         return _next_test( $run, $job, $baseline )
           if !defined $job->{verdict}{status} && $job->{index} < $job->{tests}->@*;
-        my $trial = Test::Mutation::Verdict::conclude( $job->{verdict} );
-        if ( my $first = delete $job->{first} ) {
-            $job->{verdict} = Test::Mutation::Verdict::confirm( $first, $trial );
-        }
-        elsif ( $run->{config}->mutant->@* && ( $trial->{status} eq 'Killed' || $trial->{status} eq 'Survived' ) ) {
+        my $trial      = Test::Mutation::Verdict::conclude( $job->{verdict} );
+        my $first      = delete $job->{first};
+        my $transition = _confirmation_transition( _confirms_named_mutants( $run->{config} ), $first, $trial );
+        $job->{verdict} = $transition->{verdict};
+        if ( $transition->{kind} eq 'repeat' ) {
             _release( $run, $job );
 
             # A failed restore retires the slot, so confirmation starts from a new copy of the reference tree.
             delete $job->{restore_error};
             delete $job->{spec};
-            $job->{first}   = $trial;
-            $job->{index}   = 0;
-            $job->{verdict} = Test::Mutation::Verdict::start();
+            $job->{first} = $transition->{first};
+            $job->{index} = 0;
             return _next_test( $run, $job, $baseline );
         }
     }
@@ -1994,6 +2040,9 @@ sub _fingerprint ( $run, $baseline ) {
 sub _cache_project ( $run, $targets ) {
     my $inputs = $run->{copy_inputs};
     return $inputs->{cache_project} if $inputs && defined $inputs->{cache_project};
+    if ( $inputs && defined $run->{copies} ) {
+        die Test::Mutation::Message::text_of('cache-inputs-unverified') . "\n";
+    }
     my @skip = ( _input_exclusions($run), @{ $run->{report_outputs} || [] }, @$targets, $run->{test_paths}->@* );
     return Test::Mutation::Store::Key::tree( $run->{project}, \@skip ) unless $inputs;
     $inputs->{cache_project} = Test::Mutation::Store::Key::workspace( $run->{project}, \@skip, $run->{config}->link );
@@ -2051,7 +2100,7 @@ sub _open_cache ( $run, $baseline, $mutants = undef ) {
     }
     my $ids = $run->{narrowed} && $mutants ? [ map { $_->id } @$mutants ] : undef;
     my $snapshot =
-      $run->{config}->mutant->@*
+      _confirms_named_mutants( $run->{config} )
       ? { records => {}, generation => undef }
       : Test::Mutation::Store::verification_snapshot( $path, $ids );
     return {
@@ -2096,7 +2145,7 @@ sub _may_read_at_compile_time ( $run, $path ) {
 }
 
 sub _reused_entry ( $run, $cache, $mutant, $tests ) {
-    return if $run->{config}->mutant->@*;
+    return if _confirms_named_mutants( $run->{config} );
     my $record = $cache->{records}{ $mutant->id } or return;
     return if $record->{status} eq 'NoCoverage' && $tests->@*;
     my $key = _verdict_key( $cache, $mutant, $tests, $record->{status}, $record->{by} );
@@ -2179,8 +2228,8 @@ sub _after_code ( $run, $task, $result ) {
 }
 
 sub _control_copy ( $run, $from ) {
-    my @skip = $from eq $run->{project} ? _copy_exclusions($run) : ();
-    my $link = $from eq $run->{project} ? $run->{config}->link   : [];
+    my @skip = $from eq $run->{project} ? _private_copy_exclusions($run) : ();
+    my $link = $from eq $run->{project} ? $run->{config}->link           : [];
     return _new_copy( $run, "$run->{work}/controls/" . ++$run->{control_sequence}, $from, \@skip, $link );
 }
 
@@ -2399,18 +2448,31 @@ sub _compiler_inputs ( $run, $tmp, $result ) {
             next;
         }
         return unless $line =~ /\A(?:[0-9a-f]{2})+\z/;
-        my $path  = Test::Mutation::Tree::find_root( Test::Mutation::Tree::absolute( pack 'H*', $line ) );
-        my @roots = ( $run->{project}, $run->{workspace}->directory );
-        if ( grep { Test::Mutation::Tree::contains( $_, $path ) } @roots ) {
-            $path = Test::Mutation::Tree::physical($path);
-            return unless defined $path;
-            next if grep { Test::Mutation::Tree::contains( Test::Mutation::Tree::physical($_) || $_, $path ) } @roots;
-        }
+        my $binding = Test::Mutation::Tree::find_root( Test::Mutation::Tree::absolute( pack 'H*', $line ) );
+        my @roots   = ( $run->{project}, $run->{workspace}->directory );
+        my $path    = Test::Mutation::Tree::physical($binding);
+        return unless defined $path;
+
+        # The verified trees cover an input only when they hold both its binding and its current target.
+        my $covered = grep { Test::Mutation::Tree::contains( $_, $path ) } @roots;
+        next if $covered && grep { Test::Mutation::Tree::contains( $_, $binding ) } @roots;
+        $binding = _stable_binding( $run, $binding );
+        return unless defined $binding;
         my $digest = _compiler_input_digest( $run, $path );
         return unless defined $digest;
-        $inputs{$path} = $digest;
+        $inputs{$binding} = $digest;
     }
     return \%inputs;
+}
+
+# A binding in a copy of the project names its project path, which outlives the workspace.
+sub _stable_binding ( $run, $binding ) {
+    my $workspace = $run->{workspace}->directory;
+    return $binding unless Test::Mutation::Tree::contains( $workspace, $binding );
+    my $name = Test::Mutation::Tree::name( $run->{project} );
+    my ($inside) = Test::Mutation::Tree::relative( $workspace, $binding ) =~ m{\A(?:tree|slot/[^/]+)/\Q$name\E/(.+)\z}s;
+    return unless defined $inside;
+    return Test::Mutation::Tree::find_root("$run->{project}/$inside");
 }
 
 sub _remember_compiler_inputs ( $run, $job, $task, $result ) {

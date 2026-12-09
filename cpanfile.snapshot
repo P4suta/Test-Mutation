@@ -1311,15 +1311,14 @@ DISTRIBUTIONS
       ExtUtils::MakeMaker 0
       Scalar::Util 1.08
       Test::More 0.88
-  JSON-Schema-Tiny-0.034
-    pathname: E/ET/ETHER/JSON-Schema-Tiny-0.034.tar.gz
+  JSON-Schema-Tiny-0.036
+    pathname: E/ET/ETHER/JSON-Schema-Tiny-0.036.tar.gz
     provides:
-      JSON::Schema::Tiny 0.034
+      JSON::Schema::Tiny 0.036
     requirements:
       Feature::Compat::Try 0
       Module::Build::Tiny 0.034
       Mojolicious 7.23
-      autovivification 0
       builtin::compat 0.003003
       experimental 0.026
       if 0

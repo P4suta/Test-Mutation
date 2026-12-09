@@ -56,7 +56,7 @@ sub absolute ( $path, $base = undef ) {
 sub _drive_directory ($drive) {
     my $directory;
     $directory = Cwd::getdcwd($drive) if defined &Cwd::getdcwd;
-    $directory //= Cwd::getcwd();
+    $directory = Cwd::getcwd() unless defined $directory;
     return $directory if defined $directory && lc( substr( $directory, 0, 2 ) ) eq lc $drive;
     return Test::Mutation::Error::raise(
         'directory-unopenable',
@@ -321,8 +321,8 @@ sub _copy_node ( $source, $target ) {
     return q{} if !-f _;
     my $stamp;
     if ( $^O eq 'MSWin32' ) {
-        $stamp = Test::Mutation::Windows::FileTime::snapshot($source)
-          // Test::Mutation::Error::raise( 'file-unreadable', path => $source, reason => "$^E" );
+        $stamp = Test::Mutation::Windows::FileTime::snapshot($source);
+        Test::Mutation::Error::raise( 'file-unreadable', path => $source, reason => "$^E" ) unless defined $stamp;
     }
     File::Copy::copy( $source, $target )
       or Test::Mutation::Error::raise( 'file-uncopyable', source => $source, target => $target, reason => "$!" );

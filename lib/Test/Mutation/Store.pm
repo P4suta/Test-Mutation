@@ -318,7 +318,8 @@ sub _connect ( $path, $read_only = 0 ) {
 sub _initialized ( $db, $path, $read_only = 0 ) {
     my $probe = Test::Mutation::Try::attempt( sub { return $db->selectrow_array('PRAGMA user_version') } );
     if ( exists $probe->{error} ) {
-        die $probe->{error} unless ( ( $db->err // 0 ) & 255 ) == SQLITE_NOTADB;    ## no critic (ErrorHandling::RequireCarping)
+        my $code = $db->err;
+        die $probe->{error} unless defined $code && ( $code & 255 ) == SQLITE_NOTADB;    ## no critic (ErrorHandling::RequireCarping)
         return 0 if $read_only;
         Test::Mutation::Error::raise(
             'file-unwritable',

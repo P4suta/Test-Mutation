@@ -1,6 +1,8 @@
 use v5.36;
 use Test2::V0;
 use DBI;
+use DBD::SQLite::Constants qw(SQLITE_DENY);
+
 use Cwd        ();
 use Errno      qw(EACCES EBUSY EPERM);
 use File::Temp ();
@@ -13,6 +15,7 @@ use ManualClock;
 use Test::Mutation::Settings;
 use Test::Mutation::Source;
 use Test::Mutation::Store;
+use Test::Mutation::Store::PrivateDirectory;
 
 if ( @ARGV && $ARGV[0] eq 'writer' ) {
     my ( undef, $path, $number ) = @ARGV;
@@ -33,6 +36,19 @@ if ( @ARGV && $ARGV[0] eq 'verification' ) {
 
 my $directory = File::Temp::tempdir( CLEANUP => 1 );
 my $database  = "$directory/measurement.sqlite";
+subtest 'only a valid private cache owner can release its directory' => sub {
+    my $class = 'Test::Mutation::Store::PrivateDirectory';
+    my $path  = "$directory/private-cache";
+    mkdir $path or die "create private cache: $!";
+    like dies { $class->new( dirname => $path, directory => $path ) }, qr/takes no argument directory/,
+      'an unknown constructor option cannot transfer cleanup responsibility';
+    my $guard = $class->new( dirname => $path );
+    isa_ok dies { $guard->DESTROY('extra') }, ['Error::TypeTiny'], 'cleanup rejects extra arguments';
+    ok -d $path, 'the directory remains available while the guard is live';
+    undef $guard;
+    ok !-d $path, 'dropping the guard removes its directory';
+};
+
 subtest 'an empty lookup leaves the project tree untouched' => sub {
     my $missing = "$directory/absent/measurement.sqlite";
     is Test::Mutation::Store::load($missing),      {},                           'a new checkout has no saved verdicts';
@@ -139,6 +155,32 @@ subtest 'an unsupported SQLite schema remains an actionable error' => sub {
     is $connection->selectrow_array('PRAGMA user_version'), 314, 'the original schema version survives';
 };
 
+subtest 'a denied schema probe preserves the SQLite error for each access mode' => sub {
+    my $path = "$directory/denied/measurement.sqlite";
+    Test::Mutation::Store::save( $path, { present => $record } );
+    my $connect = \&DBI::connect;
+    no warnings 'redefine';
+    local *DBI::connect = sub (@args) {
+        my $connection = $connect->(@args);
+        $connection->sqlite_set_authorizer( sub { return SQLITE_DENY } );
+        return $connection;
+    };
+    for my $case (
+        [ 'file-unreadable', sub { Test::Mutation::Store::read_database($path) } ],
+        [ 'file-unwritable', sub { Test::Mutation::Store::database($path) } ],
+      )
+    {
+        my ( $id, $open ) = @$case;
+        is dies { $open->() }, object {
+            call id      => $id;
+            call message => match qr/\Q$path\E.*not authorized/i;
+        }, "$id keeps the denied schema query and database path";
+    }
+    local *DBI::db::selectrow_array = sub { die "schema probe stopped\n" };
+    is dies { Test::Mutation::Store::read_database($path) }, "schema probe stopped\n",
+      'a callback failure before SQLite assigns an error code keeps its original exception';
+};
+
 subtest 'an unreadable SQLite database reports the access failure' => sub {
     Capability::need( 'unprivileged', $> != 0, 'the superuser can read protected files' );
     my $path = "$directory/protected/measurement.sqlite";
@@ -168,6 +210,7 @@ subtest 'a damaged build setting preserves independently recorded baseline obser
     my $tests = { 't/sum.t' => { inputs => 'measured', includes => [], duration => 1, files => {}, breakable => {} } };
     Test::Mutation::Store::save( $path, {}, undef, {}, { build => $build, tests => $tests } );
     is Test::Mutation::Store::originals($path), { build => $build, tests => $tests }, 'valid build arguments survive';
+    my $valid      = begin_verification( $path, [] );
     my $connection = Test::Mutation::Store::database($path);
     for my $case (
         [ 'broken JSON'   => '{' ],
@@ -182,6 +225,14 @@ subtest 'a damaged build setting preserves independently recorded baseline obser
         my $error = dies { $saved = Test::Mutation::Store::originals($path) };
         is [ $error, $saved ], [ undef, { build => [], tests => $tests } ], "the baseline survives $fault";
     }
+    $connection->do(q{DELETE FROM setting WHERE id = 'build'});
+    my $absent = begin_verification( $path, [] );
+    isnt $absent->{generation}, $valid->{generation}, 'removing only the build changes the cache generation';
+    $connection->do(q{INSERT INTO setting (id, data) VALUES ('build', '0')});
+    ok !Test::Mutation::Store::finish_verification( $path, $absent, 0 ),
+      'a mismatch from before the damaged build record cannot invalidate the cache';
+    is Test::Mutation::Store::originals($path), { build => [], tests => $tests },
+      'a stale mismatch leaves the independently measured baseline intact';
 };
 
 subtest 'invalidating one source takes bounded work as unrelated verdicts grow' => sub {
@@ -423,6 +474,21 @@ sub checkpoints_on ( $path, $connection ) {
     return Test::Mutation::Store::checkpoints($path);
 }
 
+subtest 'new cache connections share a bounded lock wait' => sub {
+    my $path    = "$directory/lock-budget/measurement.sqlite";
+    my $connect = \&DBI::connect;
+    no warnings 'redefine';
+    local *DBI::connect = sub (@args) {
+        my $connection = $connect->(@args);
+        $connection->sqlite_busy_timeout(0);
+        return $connection;
+    };
+    my $writer = Test::Mutation::Store::database($path);
+    my $reader = Test::Mutation::Store::read_database($path);
+    is [ $writer->sqlite_busy_timeout, $reader->sqlite_busy_timeout ], [ 30_000, 30_000 ],
+      'both access modes set the measurement lock timeout on a connection that initially returns immediately';
+};
+
 subtest 'a nonblocking checkpoint retries only a competing writer' => sub {
     my $path   = "$directory/checkpoints/measurement.sqlite";
     my $writer = Test::Mutation::Store::database($path);
@@ -512,10 +578,16 @@ subtest 'measurements in a read-only checkout' => sub {
     my $legacy    = "$read_only/.mutation/cache.json";
     Test::Mutation::Store::save( $legacy, { first => $record } );
     chmod oct('555'), $read_only or die "chmod: $!";
+    my $stored = "$read_only/.mutation/measurement.sqlite";
+    is Test::Mutation::Store::path( $config, 0 ), $stored, 'a reader looks in the checkout for the cache';
+    my $disabled = Test::Mutation::Settings::of_call( { root => $read_only, cache => 0 } );
+    is Test::Mutation::Store::path($disabled), $stored, 'disabling the cache avoids copying it for a write';
+    my $shared = Test::Mutation::Settings::of_call( { root => $read_only, cache_dir => $directory } );
+    is Test::Mutation::Store::path($shared), $database, 'a writer uses the explicitly selected cache directory';
     my $private = Test::Mutation::Store::path($config);
     is Test::Mutation::Store::load($private), { first => $record },
       'input-identified verdicts migrate from a read-only checkout into the private database';
-    ok !-e "$read_only/.mutation/measurement.sqlite", 'migration leaves the checkout intact';
+    ok !-e $stored, 'migration leaves the checkout intact';
     chmod oct('755'), $read_only or die "chmod: $!";
     ok index( $private, "$read_only/" ) != 0, 'a read-only project uses a private database outside the checkout';
     is Test::Mutation::Store::path($config), $private, 'the configuration keeps its private database for the whole run';

@@ -123,20 +123,29 @@ subtest 'a command reaped before its deadline keeps its result while the supervi
     };
     my $reply   = Test::Mutation::Pool::Posix->can('_reply');
     my $request = Test::Mutation::Pool::Posix->can('request');
+    my $send    = Test::Mutation::Pool::Posix->can('_send');
+    my $driver  = $$;
     my @requests;
     no warnings 'redefine';
     local *Test::Mutation::Pool::Posix::_reply = sub ( $channel, $kind, $requested, $status ) {    ## no critic (Variables::ProtectPrivateVars)
+        return $reply->( $channel, $kind, $requested, $status ) if $kind != 1;
         die "the command was not reaped with a clean exit\n" unless $kind == 1 && $requested == 0 && $status == 0;
         syswrite( $supervisor, 'R' ) == 1 or die "announce exit: $!";
         $expect->( $supervisor, 'T' );
         return $reply->( $channel, $kind, $requested, $status );
     };
+
+    # The release leaves the driver after the terminal deadline, so the handoff needs its own bound.
+    local *Test::Mutation::Pool::Posix::_send = sub ( $channel, $message ) {                       ## no critic (Variables::ProtectPrivateVars)
+        Time::HiRes::sleep(1.05) if $$ == $driver && $message eq 'R';
+        return $send->( $channel, $message );
+    };
+
+    # The stop request reaches the custodian before the session publishes its result.
     local *Test::Mutation::Pool::Posix::request = sub ( $process, $cause ) {
-        $request->( $process, $cause );
         push @requests, $cause;
-        if ( $cause eq 'T' ) {
-            syswrite( $parent, 'T' ) == 1 or die "release reply: $!";
-        }
+        $request->( $process, $cause );
+        syswrite( $parent, 'T' ) == 1 or die "release reply: $!" if $cause eq 'T';
         return;
     };
     my $clock =
@@ -257,6 +266,40 @@ subtest 'a test that ignores the request to end meets force when its grace ends 
       'at the end of the grace the pool kills it';
 };
 
+subtest 'a supervisor that never answers the force ends the pool at its own deadline' => sub {
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'POSIX force reaches the command through its supervisor' )
+      or return;
+    my $silent = gated(
+        'unanswered-force.t',
+        qq{\$SIG{TERM} = 'IGNORE';\n$NOTED$PLAN},
+        qq{print "# still running\\n";\nsleep 30;\n}
+    );
+    my $request = Test::Mutation::Pool::Posix->can('request');
+    my @lost;
+    no warnings 'redefine';
+
+    # The force never reaches the supervisor, so only the deadline of the pool can end the test.
+    local *Test::Mutation::Pool::Posix::request = sub ( $process, $cause ) {
+        return push @lost, $cause if $cause eq 'K';
+        return $request->( $process, $cause );
+    };
+
+    # Output a quarter of a second before the deadline wakes the pool once without ending the test.
+    my $clock = ManualClock->new(
+        at    => 100,
+        steps => [
+            ManualClock::after_ready( "$silent.pid", move_by(3) ),        move_by(0.5),
+            sub ( $clock, @ ) { $clock->move(4.75); open_gate($silent) }, move_by(0.25)
+        ]
+    );
+    my $error = dies { pooled( $clock, task($silent) ) };
+
+    is $error, object { call id => 'process-wait-failed' }, 'the unanswered force ends the pool with a typed failure';
+    is \@lost, ['K'],                                       'the pool forces the test once';
+    is [ $clock->asked->@[ 0 .. 3 ] ], [ 3, 0.5, 5, 0.25 ], 'the pool waits five seconds for the forced test to end';
+    ok ended($silent), 'the abandoned supervisor stopped its command';
+};
+
 subtest 'the pool reads a pipe that a process outside the group holds for a second after the end of the test' => sub {
     Capability::has(
         'posix-processes',
@@ -305,12 +348,12 @@ PERL
     release_script($lost);
 };
 
-# The test prints nothing, and a process outside its group holds its pipes, so only the signal of its end can wake the pool.
-subtest 'the end of a test whose pipes another process holds wakes the pool at once' => sub {
+# The test prints nothing, and a process outside its group holds its pipes, so only the terminal frame can wake the pool.
+subtest 'the terminal frame wakes a pool while another process holds the command pipes' => sub {
     Capability::has(
         'posix-processes',
         $^O ne 'MSWin32',
-        'POSIX SIGCHLD wakes the pool while another process holds its pipes'
+        'the POSIX controller wakes the pool while another process holds the command pipes'
     ) or return;
     no warnings 'redefine';
     local *Test::Mutation::Pool::Linux::adopt = sub { return 0 };

@@ -1,17 +1,24 @@
 use v5.36;
 use Test2::V0;
-use Errno      ();
-use Fcntl      ();
-use File::Temp ();
-use IO::File   ();
-use POSIX      ();
+use Errno        ();
+use Fcntl        ();
+use File::Temp   ();
+use IO::File     ();
+use POSIX        ();
+use Scalar::Util ();
 
 our $failed_observation_close;     ## no critic (Variables::ProhibitPackageVars)
 our $failed_observation_unlink;    ## no critic (Variables::ProhibitPackageVars)
 our $failed_observation_write;     ## no critic (Variables::ProhibitPackageVars)
+our $short_observation_write;      ## no critic (Variables::ProhibitPackageVars)
+our $observation_identity;         ## no critic (Variables::ProhibitPackageVars)
 
 BEGIN {
     no warnings 'once';
+    *CORE::GLOBAL::stat = sub : prototype(;$) (@files) {
+        return $observation_identity->@* if defined $observation_identity && caller eq 'Test::Mutation::Witness';
+        return @files ? CORE::stat( $files[0] ) : CORE::stat();
+    };
     *CORE::GLOBAL::close = sub : prototype(;*) (@handles) {
         my $closed = @handles ? CORE::close( $handles[0] ) : CORE::close();
         return $closed unless $failed_observation_close && caller eq 'Test::Mutation::Witness';
@@ -19,6 +26,8 @@ BEGIN {
         return 0;
     };
     *CORE::GLOBAL::syswrite = sub : prototype(*;$@) (@arguments) {
+        return CORE::syswrite( $arguments[0], $arguments[1], $short_observation_write )
+          if defined $short_observation_write && caller eq 'Test::Mutation::Witness';
         unless ( $failed_observation_write && caller eq 'Test::Mutation::Witness' ) {
             return CORE::syswrite( $arguments[0], $arguments[1] ) if @arguments == 2;
             return CORE::syswrite( $arguments[0], $arguments[1], $arguments[2] ) if @arguments == 3;
@@ -89,6 +98,10 @@ mkdir "$work/records" or die "create records: $!";
         return 1;
     };
     $failure = 'none';
+    for my $name (qw(trace_package native_handle release_native_handle)) {
+        my $call = Test::Mutation::Witness->can($name);
+        isa_ok dies { $call->() }, ['Error::TypeTiny'], "$name rejects a missing argument";
+    }
     my ( $list_owner, $value ) = Test::Mutation::Witness::native_handle($task);
     is $value, 42, 'the pool receives the native handle in list context';
     ok defined fileno($list_owner), 'the pool can retain the handle for the duration of process creation';
@@ -111,6 +124,14 @@ mkdir "$work/records" or die "create records: $!";
       'the last owner explicitly invalidates its candidate number';
     undef $list_owner;
     ok !-e $hint, 'the last owner removes the candidate number before it can become stale';
+
+    for my $identity ( [], [ 1, 0, (0) x 11 ] ) {
+        local $observation_identity = $identity;
+        like Raised::error( sub { Test::Mutation::Witness::native_handle($task) } ),
+          [ 'environment', 'test-streams-unset', qr/no stable identity/ ],
+          'a failed stat or a missing inode prevents handle publication';
+        ok !-e $hint, 'an unidentified handle leaves no marker';
+    }
 
     $failure = 'open';
     like Raised::error( sub { Test::Mutation::Witness::native_handle($task) } ),
@@ -144,19 +165,39 @@ mkdir "$work/records" or die "create records: $!";
 
     local $failed_observation_close = 0;
     local $failed_observation_write = 1;
+    my $write_error = POSIX::strerror( Errno::EIO() );
     like Raised::error( sub { Test::Mutation::Witness::native_handle($task) } ),
-      [ 'environment', 'file-unwritable', qr/handle-42/ ], 'a failed identity write rejects the observation';
+      [ 'environment', 'file-unwritable', qr/handle-42.*\Q$write_error\E/ ],
+      'a failed identity write reports the system error';
     ok !-e $hint, 'a failed identity write leaves no candidate number';
 
-    local $failed_observation_write  = 0;
+    local $failed_observation_write = 0;
+    {
+        local $short_observation_write = 1;
+        my $size = length $published_identity;
+        like Raised::error( sub { Test::Mutation::Witness::native_handle($task) } ),
+          [ 'environment', 'file-unwritable', qr/handle-42.*wrote 1 of \Q$size\E bytes/ ],
+          'an incomplete identity write reports the actual and expected lengths';
+        ok !-e $hint, 'a partial identity leaves no marker';
+    }
+
     local $failed_observation_unlink = 1;
     my $unremovable = Test::Mutation::Witness::native_handle($task);
+    my $observed_lease;
+    my $release = Test::Mutation::Witness::MarkerLease->can('release');
+    local *Test::Mutation::Witness::MarkerLease::release = sub ($lease) {
+        $observed_lease = $lease;
+        Scalar::Util::weaken($observed_lease);
+        return $release->($lease);
+    };
     like Raised::error( sub { Test::Mutation::Witness::release_native_handle($unremovable) } ),
       [ 'environment', 'file-unremovable', qr/handle-42/ ], 'a failed explicit release reports its marker';
-    ok -e $hint, 'a failed explicit release retains the candidate for a checked retry';
+    ok -e $hint,                'a failed explicit release retains the candidate for a checked retry';
+    ok defined $observed_lease, 'the open handle retains the failed lease for a checked retry';
     $failed_observation_unlink = 0;
     ok lives { Test::Mutation::Witness::release_native_handle($unremovable) },
       'a later explicit release retries the marker';
+    ok !defined $observed_lease, 'checked release frees the lease while the handle is still open';
     undef $unremovable;
     ok !-e $hint, 'the successful retry removes the candidate number';
 
@@ -170,6 +211,50 @@ mkdir "$work/records" or die "create records: $!";
     undef $replacement;
     ok !-e $hint, 'a replacement owner is not blocked by a ghost reference from failed fallback cleanup';
 }
+subtest 'released marker leases cannot remove a marker acquired by another handle' => sub {
+    my $class = 'Test::Mutation::Witness::MarkerLease';
+    my $path  = "$work/records/reused-handle";
+    my %counts;
+    my $acquire = sub {
+        write_file( $path, 'identity' );
+        return $class->new( path => $path, owners => \%counts );
+    };
+    like dies { $class->new( path => $path, owners => \%counts, handle => 42 ) }, qr/takes no argument handle/,
+      'a misspelled lease option cannot register an owner';
+    my $first = $acquire->();
+    my $last  = $acquire->();
+    for my $method (qw(release DESTROY)) {
+        isa_ok dies { $first->$method('extra') }, ['Error::TypeTiny'], "$method rejects extra arguments";
+    }
+    $first->release;
+    $first->release;
+    is $counts{$path}, 1, 'repeated release leaves the other lease registered';
+    ok -f $path, 'the other lease still has its marker';
+
+    unlink $path or die "remove $path: $!";
+    is dies { $last->release }, undef, 'a marker already removed from disk completes the last release';
+    is \%counts, {}, 'the last release removes the shared count';
+    my $retired = $acquire->();
+    $last->release;
+    ok -f $path, 'a completed last release leaves a newly acquired marker intact';
+
+    delete $counts{$path};
+    $retired->release;
+    my $abandoned = $acquire->();
+    $retired->release;
+    ok -f $path, 'a lease retired without a registry entry cannot unlink a later marker';
+    {
+        local $failed_observation_unlink = 1;
+        $abandoned->DESTROY;
+        is \%counts, {}, 'best-effort cleanup releases the registration after an unlink failure';
+    }
+    my $replacement = $acquire->();
+    $abandoned->release;
+    ok -f $path, 'cleanup after a failed destructor cannot remove the replacement marker';
+    $replacement->release;
+    ok !-e $path, 'the current lease can remove its own marker';
+};
+
 my $child = write_file( "$work/reserve.pl", <<'PERL' );
 use strict;
 use warnings;

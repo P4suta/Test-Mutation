@@ -69,7 +69,16 @@ subtest 'failed signal setup never runs the command' => sub {
         return;
     };
     my $reason = do { local $! = Errno::EINVAL(); "$!" };
-    like dies { capture() }, qr/\Acannot start a process: \Q$reason\E/,
+    my $error  = do {
+
+        # The supervisor reports the failure before READY, so a driver that missed it would wait for a command that never starts.
+        local $SIG{ALRM} = sub { die "the driver kept waiting after the failed signal setup\n" };
+        alarm 1;
+        my $caught = dies { capture() };
+        alarm 0;
+        $caught;
+    };
+    like $error, qr/\Acannot start a process: \Q$reason\E/,
       'the supervisor reports the reason when it cannot block termination';
     $fail = POSIX::SIG_SETMASK();
     my $failed = capture();
