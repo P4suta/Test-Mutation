@@ -1,9 +1,39 @@
 package ProofRules;
 use v5.36;
 use utf8;
+use Hash::Util::FieldHash ();
 use PPI;
 use Library;
 use Test::Mutation::Source ();
+
+# Each counterexample changes one source, so the others keep their parsed form across rule builds.
+# The bound counts source characters because parsed forms grow with their source.
+my $CACHED_CHARACTERS = 1_000_000;
+my %parsed_document   = ( entries => {}, characters => 0, tick => 0 );
+my %lexed_native      = ( entries => {}, characters => 0, tick => 0 );
+Hash::Util::FieldHash::fieldhash my %subroutines_in;
+
+sub _cached ( $cache, $source, $build ) {
+    my $entry = $cache->{entries}{$source};
+    if ( !$entry ) {
+        $entry = $cache->{entries}{$source} = [ $build->() ];
+        $cache->{characters} += length $source;
+        while ( $cache->{characters} > $CACHED_CHARACTERS && keys $cache->{entries}->%* > 1 ) {
+            my ($oldest) =
+              sort { $cache->{entries}{$a}[1] <=> $cache->{entries}{$b}[1] }
+              grep { $_ ne $source } keys $cache->{entries}->%*;
+            delete $cache->{entries}{$oldest};
+            $cache->{characters} -= length $oldest;
+        }
+    }
+    $entry->[1] = ++$cache->{tick};
+    return $entry->[0];
+}
+
+# Rule builders only read documents, so equal sources share one parse.
+sub _document ($source) {
+    return _cached( \%parsed_document, $source, sub { PPI::Document->new( \$source ) } );
+}
 
 sub sources () {
     my %required = map { $_ => 1 }
@@ -44,7 +74,7 @@ sub _replace_once_in_range ( $source, $start, $end, $scope, $before, $after ) {
 }
 
 sub replace_in_perl_subroutine ( $source, $name, $before, $after ) {
-    my $document = PPI::Document->new( \$source ) || die 'cannot parse scoped Perl source';
+    my $document = _document($source) || die 'cannot parse scoped Perl source';
     my @matches  = grep { ( $_->name || q{} ) eq $name } @{ $document->find('PPI::Statement::Sub') || [] };
     die "expected exactly one Perl subroutine named $name" unless @matches == 1;
     my $content = $matches[0]->content;
@@ -54,13 +84,14 @@ sub replace_in_perl_subroutine ( $source, $name, $before, $after ) {
     return _replace_once_in_range( $source, $start, $start + length($content), $name, $before, $after );
 }
 
+# The lexer passes its source by reference, so each token costs its own length instead of the remaining source.
 sub _native_literal_at ( $source, $at ) {
-    my $length = length $source;
+    my $length = length $$source;
     my ( $literal_prefix, $quote );
     for my $prefix ( qw(u8 u U L), q{} ) {
         next if $at + length($prefix) >= $length;
-        my $candidate = substr $source, $at, length($prefix);
-        my $suffix    = substr $source, $at + length($prefix), 1;
+        my $candidate = substr $$source, $at, length($prefix);
+        my $suffix    = substr $$source, $at + length($prefix), 1;
         if ( $candidate eq $prefix && ( $suffix eq q{"} || $suffix eq q{'} ) ) {
             ( $literal_prefix, $quote ) = ( $prefix, $suffix );
             last;
@@ -70,7 +101,7 @@ sub _native_literal_at ( $source, $at ) {
 
     my $end = $at + length($literal_prefix) + 1;
     while ( $end < $length ) {
-        my $current = substr $source, $end, 1;
+        my $current = substr $$source, $end, 1;
         die 'unterminated native literal' if $current eq "\n" || $current eq "\r";
         if ( $current eq '\\' ) {
             $end += 2;
@@ -79,34 +110,40 @@ sub _native_literal_at ( $source, $at ) {
         ++$end;
         last if $current eq $quote;
     }
-    die 'unterminated native literal' if $end > $length || substr( $source, $end - 1, 1 ) ne $quote;
-    return ( substr( $source, $at, $end - $at ), $end );
+    die 'unterminated native literal' if $end > $length || substr( $$source, $end - 1, 1 ) ne $quote;
+    return ( substr( $$source, $at, $end - $at ), $end );
 }
 
+my %NATIVE_DIGRAPH     = ( '%:%:' => '##', '<:' => '[', ':>' => ']', '<%' => '{', '%>' => '}', '%:' => '#' );
+my @NATIVE_PUNCTUATORS = (
+    '%:%:', '>>=', '<<=', '...', '->', '++', '--', '<<', '>>', '<=', '>=', '==', '!=', '&&',
+    '||',   '*=',  '/=',  '%=',  '+=', '-=', '&=', '^=', '|=', '##', '<:', ':>', '<%', '%>',
+    '%:',   '[',   ']',   '(',   ')',  '{',  '}',  '.',  '&',  '*',  '+',  '-',  '~',  '!',
+    '/',    '%',   '<',   '>',   '^',  '|',  '?',  ':',  ';',  '=',  ',',  '#'
+);
+
 sub _native_token_at ( $source, $at ) {
-    my $remaining = substr $source, $at;
-    if ( $remaining =~ /\A([A-Za-z_][A-Za-z_0-9]*)/ ) {
+    pos($$source) = $at;
+    if ( $$source =~ /\G([A-Za-z_][A-Za-z_0-9]*)/gc ) {
         return ( $1, 'identifier', length($1) );
     }
-    if ( $remaining =~ /\A((?:\.\d|\d)(?:(?:[eEpP][+-])|[A-Za-z_0-9.])*)/ ) {
+    if ( $$source =~ /\G((?:\.\d|\d)(?:(?:[eEpP][+-])|[A-Za-z_0-9.])*)/gc ) {
         return ( $1, 'number', length($1) );
     }
-    my %digraph = ( '%:%:' => '##', '<:' => '[', ':>' => ']', '<%' => '{', '%>' => '}', '%:' => '#' );
-    for my $punctuator (
-        '%:%:', '>>=', '<<=', '...', '->', '++', '--', '<<', '>>', '<=', '>=', '==', '!=', '&&',
-        '||',   '*=',  '/=',  '%=',  '+=', '-=', '&=', '^=', '|=', '##', '<:', ':>', '<%', '%>',
-        '%:',   '[',   ']',   '(',   ')',  '{',  '}',  '.',  '&',  '*',  '+',  '-',  '~',  '!',
-        '/',    '%',   '<',   '>',   '^',  '|',  '?',  ':',  ';',  '=',  ',',  '#'
-      )
-    {
-        my $token = defined $digraph{$punctuator} ? $digraph{$punctuator} : $punctuator;
+    for my $punctuator (@NATIVE_PUNCTUATORS) {
+        my $token = defined $NATIVE_DIGRAPH{$punctuator} ? $NATIVE_DIGRAPH{$punctuator} : $punctuator;
         return ( $token, 'punctuator', length($punctuator) )
-          if substr( $source, $at, length($punctuator) ) eq $punctuator;
+          if substr( $$source, $at, length($punctuator) ) eq $punctuator;
     }
     return;
 }
 
+# Callers only read the lexed form, so equal sources share one lexing.
 sub _native_lex ($source) {
+    return _cached( \%lexed_native, $source, sub { _lex_native($source) } );
+}
+
+sub _lex_native ($source) {
     die 'unsupported native line splicing' if $source =~ /\\(?:\r\n|\n|\r)/;
     die 'unsupported native trigraph'      if $source =~ /\?\?[=\/'()!<>-]/;
 
@@ -138,7 +175,7 @@ sub _native_lex ($source) {
             next;
         }
 
-        my ( $literal, $literal_end ) = _native_literal_at( $source, $at );
+        my ( $literal, $literal_end ) = _native_literal_at( \$source, $at );
         if ( defined $literal ) {
             $mask .= $literal =~ s/[^\r\n]/ /gr;
             push @tokens, { text => $literal, start => $at, end => $literal_end, kind => 'literal' };
@@ -146,7 +183,7 @@ sub _native_lex ($source) {
             next;
         }
 
-        my ( $token, $kind, $consumed ) = _native_token_at( $source, $at );
+        my ( $token, $kind, $consumed ) = _native_token_at( \$source, $at );
         die "unsupported native token at offset $at" unless defined $token;
         my $start = $at;
         $at += $consumed;
@@ -592,7 +629,12 @@ sub _xs_scope_source_if_unique ( $source, $scope ) {
 }
 
 sub subroutine ( $document, $name ) {
-    my ($sub) = grep { ( $_->name || q{} ) eq $name } @{ $document->find('PPI::Statement::Sub') || [] };
+    my $first = $subroutines_in{$document} ||= do {
+        my %named;
+        $named{ $_->name || q{} } ||= $_ for @{ $document->find('PPI::Statement::Sub') || [] };
+        \%named;
+    };
+    my $sub = $first->{$name};
     die "missing implementation of $name" unless $sub;
     return $sub;
 }
@@ -2295,8 +2337,8 @@ sub capture_process_rules ( $capture, $tree ) {
 }
 
 sub capture_lean ( $source, $tree_source ) {
-    my $capture = PPI::Document->new( \$source )      || die 'cannot parse bounded process capture';
-    my $tree    = PPI::Document->new( \$tree_source ) || die 'cannot parse bounded Linux process tree';
+    my $capture = _document($source)      || die 'cannot parse bounded process capture';
+    my $tree    = _document($tree_source) || die 'cannot parse bounded Linux process tree';
     die 'unknown bounded process capture package'
       unless index( compact($capture), 'packageBoundedProcessCapture;' ) == 0;
     return join "\n", 'namespace BoundedProcessCapture', capture_budget_rules($capture),
@@ -3394,11 +3436,11 @@ sub windows_native_rules ( $job_source, $xs_source, $report_source, $xs_baseline
 }
 
 sub windows_observation_rules ( $witness_source, $lease_source, $windows_source, $pool_source, $shim_source ) {
-    my $witness             = PPI::Document->new( \$witness_source ) || die 'cannot parse Windows observation witness';
-    my $lease               = PPI::Document->new( \$lease_source )   || die 'cannot parse Windows marker lease';
-    my $windows             = PPI::Document->new( \$windows_source ) || die 'cannot parse Windows pool adapter';
-    my $pool                = PPI::Document->new( \$pool_source )    || die 'cannot parse process pool';
-    my $shim                = PPI::Document->new( \$shim_source )    || die 'cannot parse measurement shim';
+    my $witness             = _document($witness_source) || die 'cannot parse Windows observation witness';
+    my $lease               = _document($lease_source)   || die 'cannot parse Windows marker lease';
+    my $windows             = _document($windows_source) || die 'cannot parse Windows pool adapter';
+    my $pool                = _document($pool_source)    || die 'cannot parse process pool';
+    my $shim                = _document($shim_source)    || die 'cannot parse measurement shim';
     my $build               = body( $lease,   'BUILD' );
     my $release             = body( $lease,   'release' );
     my $release_impl        = body( $lease,   '_release' );
@@ -3511,7 +3553,7 @@ sub windows_capture_lean (
 {
     die 'incomplete Windows XS source baselines'
       unless defined $xs_baseline_source && defined $report_baseline_source;
-    my $capture = PPI::Document->new( \$capture_source ) || die 'cannot parse bounded Windows process capture';
+    my $capture = _document($capture_source) || die 'cannot parse bounded Windows process capture';
     die 'unknown bounded Windows process capture package'
       unless index( compact($capture), 'packageBoundedWindowsProcessCapture;' ) == 0;
     my @observation;
@@ -3531,8 +3573,8 @@ sub _boolean_rule ( $name, $holds ) {
 }
 
 sub cache_verification_lean ( $store_source, $runner_source ) {
-    my $store       = PPI::Document->new( \$store_source )  || die 'cannot parse cache store';
-    my $runner      = PPI::Document->new( \$runner_source ) || die 'cannot parse cache runner';
+    my $store       = _document($store_source)  || die 'cannot parse cache store';
+    my $runner      = _document($runner_source) || die 'cannot parse cache runner';
     my $rotate      = body( $store,  '_rotating_sample' );
     my $generation  = body( $store,  '_cache_generation' );
     my $snapshot    = body( $store,  'verification_snapshot' );
@@ -3650,13 +3692,13 @@ sub report_compiler_boundary_lean (
     $compiler_source,    $runner_source, $store_key_source
   )
 {
-    my $publication          = PPI::Document->new( \$publication_source ) || die 'cannot parse report publication';
-    my $lock                 = PPI::Document->new( \$lock_source )        || die 'cannot parse publication lock';
-    my $transaction          = PPI::Document->new( \$failure_source )     || die 'cannot parse publication failure';
-    my $cli                  = PPI::Document->new( \$cli_source )         || die 'cannot parse command line interface';
-    my $compiler             = PPI::Document->new( \$compiler_source )    || die 'cannot parse compiler input observer';
-    my $runner               = PPI::Document->new( \$runner_source )      || die 'cannot parse runner';
-    my $store_key            = PPI::Document->new( \$store_key_source )   || die 'cannot parse store key';
+    my $publication          = _document($publication_source) || die 'cannot parse report publication';
+    my $lock                 = _document($lock_source)        || die 'cannot parse publication lock';
+    my $transaction          = _document($failure_source)     || die 'cannot parse publication failure';
+    my $cli                  = _document($cli_source)         || die 'cannot parse command line interface';
+    my $compiler             = _document($compiler_source)    || die 'cannot parse compiler input observer';
+    my $runner               = _document($runner_source)      || die 'cannot parse runner';
+    my $store_key            = _document($store_key_source)   || die 'cannot parse store key';
     my $publication_text     = compact($publication);
     my $lock_text            = compact($lock);
     my $transaction_text     = compact($transaction);
@@ -3894,7 +3936,7 @@ sub self_measurement_memory_lean ( $docker_source, $measure_source, $guard_sourc
       ? $container_amount * $factor{ lc $container_unit }
       : 0;
 
-    my $guard           = PPI::Document->new( \$guard_source ) || die 'cannot parse the self-measurement memory guard';
+    my $guard           = _document($guard_source) || die 'cannot parse the self-measurement memory guard';
     my $all             = compact($guard);
     my $count           = body( $guard, 'memory_counts' );
     my $reap            = body( $guard, 'reap' );
@@ -3952,7 +3994,7 @@ sub self_measurement_memory_lean ( $docker_source, $measure_source, $guard_sourc
 }
 
 sub lean ($source) {
-    my %doc = map { $_ => PPI::Document->new( \$source->{$_} ) || die "cannot parse $_" } keys %$source;
+    my %doc = map { $_ => _document( $source->{$_} ) || die "cannot parse $_" } keys %$source;
     check_cleanup_owner( $doc{Try} );
     for my $name ( keys %doc ) {
         next if $name eq 'Pool/Posix' || $name eq 'Pool/Linux';
