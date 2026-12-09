@@ -59,6 +59,49 @@ subtest 'production publication rules generate one source-bound Lean module' => 
     like $source, qr/def notSubmittedCode : Nat := 6/,            'the no-request code reaches Lean';
     like $source, qr/def cleanupCodes : List Nat := \[1, 4, 6\]/, 'the workflow cleanup cases reach Lean';
     like $source, qr/def durableRetryStates : Bool := true/,      'the typed durable retry states reach Lean';
+    like $source, qr/def durableAttemptBeforePost : Bool := true/,
+      'the attempt recorded before the request reaches Lean';
+    like $source, qr/def retryNeedsProviderOutcome : Bool := true/,
+      'the provider outcome that a retry needs reaches Lean';
+    like $source, qr/def unstartedRequestIsNotSubmitted : Bool := true/, 'the request that never started reaches Lean';
+};
+
+subtest 'extracted values follow the source' => sub {
+    my $root = source_copy();
+    replace_one( $root, 'xt/release-publish/pause.rs',        'Self::Rejected(_) => 4', 'Self::Rejected(_) => 7' );
+    replace_one( $root, '.github/workflows/publish-cpan.yml', '4) outcome=rejected ;;', '7) outcome=rejected ;;' );
+    my ( $status, $rules ) = generate($root);
+    is $status, 0, 'the changed values still form publication rules';
+    my $source = -f $rules ? read_file($rules) : q{};
+    like $source, qr/def rejectedCode : Nat := 7/,                'the rejection code comes from the adapter';
+    like $source, qr/def cleanupCodes : List Nat := \[1, 6, 7\]/, 'the cleanup codes come from the workflow';
+
+    my $unmapped = source_copy();
+    replace_one( $unmapped, 'xt/release-publish/pause.rs', 'Self::Rejected(_) => 4', 'Self::Rejected(_) => 7' );
+    my ($refused) = generate($unmapped);
+    isnt $refused, 0, 'an adapter code that the workflow does not map is refused';
+};
+
+subtest 'each counterexample changes one publication fact' => sub {
+    my ( $status, $rules ) = generate( source_copy() );
+    is $status, 0, 'the production sources satisfy the proof extractor';
+    my %production  = map { $_ => 1 } split /\n/, -f $rules ? read_file($rules) : q{};
+    my ($directory) = $rules =~ m{\A(.+)/[^/]+\z};
+    my %variant     = (
+        AbandonedSubmissionClaim      => 'def claimedResumesSubmission : Bool := false',
+        AmbiguousReplyCleanup         => 'def cleanupCodes : List Nat := [1, 4, 5, 6]',
+        LostRetryState                => 'def durableRetryStates : Bool := false',
+        ResubmittedAttempt            => 'def attemptedReconciles : Bool := false',
+        ResubmittedPublicRelease      => 'def publicReleaseReconciles : Bool := false',
+        RetryWithoutProviderOutcome   => 'def retryNeedsProviderOutcome : Bool := false',
+        UnrecordedSubmissionAttempt   => 'def durableAttemptBeforePost : Bool := false',
+        UnstartedRequestLeftAmbiguous => 'def unstartedRequestIsNotSubmitted : Bool := false',
+    );
+    for my $name ( sort keys %variant ) {
+        my $path    = "$directory/$name.lean";
+        my @changed = grep { !$production{$_} } split /\n/, -f $path ? read_file($path) : q{};
+        is \@changed, [ $variant{$name} ], "$name changes one fact";
+    }
 };
 
 subtest 'source drift is rejected before proof checking' => sub {
@@ -106,6 +149,22 @@ subtest 'source drift is rejected before proof checking' => sub {
             "PublicationState::Attempted\n            | PublicationState::PublishedClaimed\n            | PublicationState::PublishedAttempted => println!(\"action=submit\"),\n            PublicationState::Empty\n            | PublicationState::Staged"
         ],
         [
+            'begin durable attempt',
+            'xt/release-publish/draft.rs',
+            "PublicationState::Claimed => {\n                self.upload(&self.staging_dir.join(self.submission()))?;",
+            "PublicationState::Claimed => {\n                self.check_receipt(&release, &digest)?;"
+        ],
+        [
+            'retry provider outcome',                                      'xt/release-publish/draft.rs',
+            '.ok_or("an attempted submission needs a provider outcome")?', '.unwrap_or(SubmissionOutcome::Rejected)'
+        ],
+        [
+            'unstarted request outcome',
+            'xt/release-publish/pause.rs',
+            'Err(Execution::Unstarted(error)) => Err(Failure::NotSubmitted(',
+            'Err(Execution::Unstarted(error)) => Err(Failure::Ambiguous('
+        ],
+        [
             'invalid candidate outcome',
             'xt/release-publish/pause.rs',
             'Err(error) if command == "publish" => Err(Failure::NotSubmitted(error))',
@@ -142,6 +201,7 @@ subtest 'the maintained proof gate checks publication transitions' => sub {
     like $checker, qr/checked\('Publication'\)/, 'the kernel checks the publication model';
     like $checker, qr/verify_axioms\( 'PublicationContracts', 'Publication'/,
       'the proof gate inspects publication theorem axioms';
+    like $checker, qr/rejects_at\( \$variant, 'Publication'/, 'the proof gate rejects every publication counterexample';
 };
 
 done_testing;

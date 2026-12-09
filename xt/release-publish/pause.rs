@@ -39,14 +39,28 @@ fn tool(executable: &str) -> Command {
     command
 }
 
-fn execute(command: &mut Command, input: &[u8]) -> Result<Output> {
+// A program that never started cannot have sent a request.
+enum Execution {
+    Unstarted(String),
+    Failed(String),
+}
+
+impl From<Execution> for String {
+    fn from(error: Execution) -> Self {
+        match error {
+            Execution::Unstarted(message) | Execution::Failed(message) => message,
+        }
+    }
+}
+
+fn execute(command: &mut Command, input: &[u8]) -> std::result::Result<Output, Execution> {
     let executable = command.get_program().to_string_lossy().into_owned();
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("Cannot start {executable}: {e}"))?;
+        .map_err(|e| Execution::Unstarted(format!("Cannot start {executable}: {e}")))?;
     let mut stdin = child.stdin.take().unwrap();
     let (output, write) = std::thread::scope(|scope| {
         let writer = scope.spawn(move || stdin.write_all(input));
@@ -55,11 +69,12 @@ fn execute(command: &mut Command, input: &[u8]) -> Result<Output> {
             .join()
             .map_err(|_| format!("Cannot write to {executable}: writer panicked"))?;
         Ok::<_, String>((output, write))
-    })?;
+    })
+    .map_err(Execution::Failed)?;
     if !output.status.success() {
-        return Err(format!("{executable} failed ({})", output.status));
+        return Err(Execution::Failed(format!("{executable} failed ({})", output.status)));
     }
-    write.map_err(|e| format!("Cannot write to {executable}: {e}"))?;
+    write.map_err(|e| Execution::Failed(format!("Cannot write to {executable}: {e}")))?;
     Ok(output)
 }
 
@@ -157,22 +172,22 @@ fn curl(protocol: &str, url: &str) -> Command {
     curl
 }
 
-fn exchange(curl: &mut Command, input: &[u8]) -> Result<Response> {
+fn exchange(curl: &mut Command, input: &[u8]) -> std::result::Result<Response, Execution> {
     let mut body = execute(curl, input)?.stdout;
     let end = body
         .iter()
         .rposition(|byte| *byte == b'\n')
-        .ok_or("Missing HTTP status")?;
+        .ok_or_else(|| Execution::Failed("Missing HTTP status".into()))?;
     let status = std::str::from_utf8(&body[end + 1..])
         .ok()
         .and_then(|s| s.parse().ok())
-        .ok_or("Invalid HTTP status")?;
+        .ok_or_else(|| Execution::Failed("Invalid HTTP status".into()))?;
     body.truncate(end);
     Ok(Response { status, body })
 }
 
 fn request(protocol: &str, url: &str) -> Result<Response> {
-    exchange(&mut curl(protocol, url), &[])
+    Ok(exchange(&mut curl(protocol, url), &[])?)
 }
 
 enum Outcome {
@@ -331,17 +346,24 @@ fn submit(
             archive.filename
         ),
     ]);
-    let reply = exchange(&mut upload, &archive.bytes);
+    submission_reply(exchange(&mut upload, &archive.bytes), &archive.filename)
+}
+
+fn submission_reply(
+    reply: std::result::Result<Response, Execution>,
+    filename: &str,
+) -> std::result::Result<Outcome, Failure> {
     match reply {
         Ok(response) if response.status == 200 && response.has_json(r#". == {"result":"Upload succeeded"}"#) => {
-            Ok(Outcome::Complete(format!("PAUSE accepted {}. Verify the public archive with reconcile.", archive.filename)))
+            Ok(Outcome::Complete(format!("PAUSE accepted {filename}. Verify the public archive with reconcile.")))
         }
         Ok(response) if (response.status == 400 && response.has_json(r#".error == ["Invalid token"] or .error == ["Invalid scope"] or .error == ["Out of allowed IP ranges"] or .error == "Empty file""#))
             || (response.status == 406 && response.has_json(r#".error == "Not accepted""#)) => {
-            Err(Failure::Rejected(format!("PAUSE rejected {} (HTTP {})", archive.filename, response.status)))
+            Err(Failure::Rejected(format!("PAUSE rejected {filename} (HTTP {})", response.status)))
         }
         Ok(response) => Err(Failure::Ambiguous(format!("PAUSE submission is unconfirmed (HTTP {}). Run reconcile for the same archive.", response.status))),
-        Err(error) => Err(Failure::Ambiguous(format!("PAUSE submission is unconfirmed ({error}). Run reconcile for the same archive."))),
+        Err(Execution::Unstarted(error)) => Err(Failure::NotSubmitted(format!("PAUSE received no request ({error})."))),
+        Err(Execution::Failed(error)) => Err(Failure::Ambiguous(format!("PAUSE submission is unconfirmed ({error}). Run reconcile for the same archive."))),
     }
 }
 
@@ -386,6 +408,25 @@ pub(crate) fn run(pause: &str, cpan: &str, metacpan: &str, protocol: &str) -> Ex
             eprintln!("{}", error.message());
             ExitCode::from(error.code())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_program_that_cannot_start_is_unstarted() {
+        let result = execute(&mut tool("/nonexistent/curl"), b"");
+        assert!(matches!(result, Err(Execution::Unstarted(_))));
+    }
+
+    #[test]
+    fn only_an_unstarted_upload_proves_no_submission() {
+        let unstarted = submission_reply(Err(Execution::Unstarted("Cannot start curl".into())), "a.tar.gz");
+        assert!(matches!(unstarted, Err(Failure::NotSubmitted(_))));
+        let failed = submission_reply(Err(Execution::Failed("curl failed".into())), "a.tar.gz");
+        assert!(matches!(failed, Err(Failure::Ambiguous(_))));
     }
 }
 

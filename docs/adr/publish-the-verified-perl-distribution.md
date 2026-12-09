@@ -32,7 +32,8 @@ Uploading each push would bypass the release decision.
 
 ## Consequences
 
-An ambiguous POST blocks retry until the uniquely named public archive and package index match.
+An ambiguous POST blocks retry until the public archive and package index match.
+An unlabeled definite outcome also stays reconcile-only.
 Archive publication can precede package indexing.
 
 ## Confirmation

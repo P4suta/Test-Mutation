@@ -468,6 +468,27 @@ class Pause(unittest.TestCase):
                 )
         self.assertEqual(self.server.requests, [])
 
+    def test_an_upload_that_never_starts_sends_no_request(self):
+        # The fixture spawns curl for the permission check first.
+        # A unit test alone can make the upload fail to start.
+        binary = Path(self.build.name) / "pause-units"
+        subprocess.run(
+            [
+                "rustc",
+                "--edition=2021",
+                "--test",
+                "-D",
+                "warnings",
+                HERE / "fixture.rs",
+                "-o",
+                binary,
+            ],
+            check=True,
+        )
+        result = subprocess.run([binary], capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(b"test result: ok. 2 passed", result.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

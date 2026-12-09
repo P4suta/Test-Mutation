@@ -34,8 +34,10 @@ PAUSE has no idempotency key, so a retained marker forbids another upload reques
 It checks that `02packages.details.txt.gz` maps `Test::Mutation` to the matching version and archive.
 MetaCPAN supplies the public permission records used by preflight, but its unversioned module response doesn't decide reconciliation.
 The command returns 0 when the archive and canonical package index match.
-It returns 3 while either public state is missing, 4 for a definite PAUSE rejection, 5 for an ambiguous request outcome, and 6 when no request was sent.
+It returns 3 while either public state is missing.
 It returns 1 for invalid input, an invalid public response, or conflicting bytes.
+`pause publish` returns 0 after an acknowledged submission or a complete public release, and 3 while a matching archive waits for the package index.
+It returns 4 for a definite PAUSE rejection, 5 for an ambiguous request outcome, and 6 when it sent no request.
 After a duplicate response, an interrupted request, or a lost acknowledgement, repeat the read-only reconciliation with the original archive and digest.
 An exact public archive and matching package index converge a duplicate-filename response to success.
 A public archive with different bytes is a permanent conflict.

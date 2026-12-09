@@ -70,6 +70,12 @@ sub memory_rules ($variant) {
     return;
 }
 
+sub publication_rules ($variant) {
+    File::Copy::copy( "$inputs/$variant.lean", 'PublicationRules.lean' ) or die "copy $variant: $!";
+    checked('PublicationRules');
+    return;
+}
+
 my %allowed_axiom = map { $_ => 1 } qw(propext Classical.choice Quot.sound);
 
 sub verify_axioms ( $module, $namespace, @obligations ) {
@@ -106,10 +112,10 @@ checked('CacheVerification');
 verify_axioms( 'CacheVerificationContracts', 'CacheVerification',
     qw(stableInventoryGenerationCoveredWithinRounds interruptionReplaysPending interruptedStateIsUnchanged acceptedSnapshotUsesSameGeneration staleSnapshotCannotBegin staleSnapshotCannotPublish completeAgreementClearsPending nextAcceptedSampleUsesSuccessorSequence partialAgreementRetries malformedAgreementRetries partialMismatchInvalidates malformedPartialMismatchInvalidates lateSameGenerationMismatchInvalidates staleGenerationCompletionIsNoOp rollbackIdentity publicationRequiresAcceptedAgreement staleCompletionRetriesWithoutCache generationCoverageIsSourceBound snapshotReadIsSourceBound snapshotBeginIsSourceBound snapshotRetryIsSourceBound serializedTransactionIsSourceBound replayGenerationIsSourceBound tokenIdentityIsSourceBound agreementGuardIsSourceBound mismatchGuardIsSourceBound atomicRejectionIsSourceBound rollbackIsSourceBound interruptionIsSourceBound observationSetIsSourceBound completeSampleIsSourceBound mismatchDominanceIsSourceBound publicationGateIsSourceBound staleRetryIsSourceBound)
 );
-checked('PublicationRules');
+publication_rules('PublicationRules');
 checked('Publication');
 verify_axioms( 'PublicationContracts', 'Publication',
-    qw(providerCodesAreBound cleanupCodesAreBound sourceTransitionsAreBound restartClearsPermit cancelledClaimCanBegin postConsumesPermit ambiguousBlocksAnotherPost rejectedOutcomeRecovers notSubmittedOutcomeRecovers publicReleaseIsReadOnly)
+    qw(providerCodesAreBound cleanupCodesAreBound restartClearsPermit permitOnlyFromRecordedBegin onePostPerBegin restartAdmitsNoPost restartedAttemptOnlyReconciles ambiguousReplyBlocksRetry rejectedReplyRecovers unstartedRequestRecovers stagedArchiveIsStable retryableStatesPublish publicReleaseIsReadOnly)
 );
 report_compiler_rules('ReportCompilerBoundaryRules');
 checked('ReportCompilerBoundaries');
@@ -812,6 +818,21 @@ for my $case (
     my ( $variant, @obligations ) = @$case;
     rejects_at( $variant, 'SelfMeasurementMemory', \&memory_rules,
         $memory_declaration, \@obligations, [ @obligations, 'productionMemoryBoundariesAreSourceBound' ] );
+}
+my $publication_declaration = declarations('Publication.lean');
+for my $case (
+    [ AbandonedSubmissionClaim      => 'retryableStatesPublish' ],
+    [ AmbiguousReplyCleanup         => 'cleanupCodesAreBound', 'ambiguousReplyBlocksRetry' ],
+    [ LostRetryState                => 'retryableStatesPublish' ],
+    [ ResubmittedAttempt            => 'permitOnlyFromRecordedBegin', 'restartedAttemptOnlyReconciles' ],
+    [ ResubmittedPublicRelease      => 'permitOnlyFromRecordedBegin', 'publicReleaseIsReadOnly' ],
+    [ RetryWithoutProviderOutcome   => 'restartedAttemptOnlyReconciles' ],
+    [ UnrecordedSubmissionAttempt   => 'permitOnlyFromRecordedBegin' ],
+    [ UnstartedRequestLeftAmbiguous => 'unstartedRequestRecovers' ],
+  )
+{
+    my ( $variant, @obligations ) = @$case;
+    rejects_at( $variant, 'Publication', \&publication_rules, $publication_declaration, \@obligations );
 }
 chdir $inputs or die "leave $work: $!";
 die join( "\n\n", @counterexample_failures ) . "\n" if @counterexample_failures;
