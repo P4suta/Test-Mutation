@@ -19,8 +19,16 @@ sub read_text ($path) {
     return $text // q{};
 }
 
+sub embeds_perl_program ($path) {
+    open my $handle, '<:raw', $path or return 0;
+    while ( defined( my $line = readline $handle ) ) {
+        return 1 if index( $line, '#!' ) == 0 && index( $line, 'perl' ) >= 0;
+    }
+    return 0;
+}
+
 sub first_installer ( $windows, @candidates ) {
-    my ($installer) = grep { -f && ( $windows || -x ) } @candidates;
+    my ($installer) = grep { -f && ( $windows ? embeds_perl_program($_) : -x ) } @candidates;
     return $installer;
 }
 
@@ -39,11 +47,20 @@ my $name      = $windows ? 'cpanm.bat' : 'cpanm';
 my $installer = first_installer( $windows, map { File::Spec->catfile( $_, $name ) } File::Spec->path );
 bail_out('cpanm is required to install the distribution') unless defined $installer;
 $installer = Cwd::abs_path($installer);
+note "installer: $installer";
 my $scratch = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
 subtest 'the installer search uses the platform file permissions' => sub {
+    my $launcher = File::Temp->new( DIR => $scratch );
+    print {$launcher} qq{\@perl -x -S "%~dp0cpanm" %*\r\n};
+    $launcher->flush;
+    my $shell = File::Temp->new( DIR => $scratch );
+    print {$shell} qq{#!/bin/sh\r\nexec cpanm "\$\@"\r\n};
+    $shell->flush;
     my $file = File::Temp->new( DIR => $scratch );
-    is first_installer( 1, $scratch, $file->filename ), $file->filename,
-      'a Windows batch installer must be a regular file';
+    print {$file} qq{\@rem = '--*-Perl-*--\r\n\@perl -x -S %0 %*\r\n\@rem ';\r\n#!perl\r\nexit;\r\n};
+    $file->flush;
+    is first_installer( 1, $scratch, $launcher->filename, $shell->filename, $file->filename ), $file->filename,
+      'a Windows batch installer must be a regular file that embeds the Perl program';
     is first_installer( 0, $file->filename, $^X ), $^X, 'Unix skips a non-executable file earlier in the search'
       unless $windows;
 };
