@@ -5,6 +5,7 @@ use CPAN::Meta::YAML   ();
 use Digest::SHA        ();
 use ExtUtils::Manifest ();
 use File::Basename     ();
+use File::Temp         ();
 use FindBin            qw($Bin);
 use JSON::PP           ();
 
@@ -79,8 +80,14 @@ for my $entry ( $tar->get_files ) {
 }
 my @missing = sort( keys %generated, keys %blobs );
 die "missing archive member $missing[0]\n" if @missing;
+
+# maniread reads only a named file, and each line passes through it alone so a repeated entry stays visible.
+my $listing = File::Temp->new;
 for my $line ( split /\n/, $manifest ) {
-    my ($file) = keys ExtUtils::Manifest::maniread( \$line )->%*;
+    open my $entry, '>:raw', $listing->filename or die "write a MANIFEST entry: $!\n";
+    print {$entry} "$line\n" or die "write a MANIFEST entry: $!\n";
+    close $entry             or die "write a MANIFEST entry: $!\n";
+    my ($file) = keys ExtUtils::Manifest::maniread( $listing->filename )->%*;
     next                                                    unless defined $file;
     die "MANIFEST lists an absent or repeated file $file\n" unless delete $seen{"$root/$file"};
 }
