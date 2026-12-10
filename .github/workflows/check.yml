@@ -68,7 +68,8 @@ jobs:
       - run: perl xt/bin/check-ci-interpreters driver "$CHECK_PERL"
         env:
           CHECK_PERL: ${{ matrix.perl }}
-          CHECK_COMMAND: perl -S prove -lr -j2 t/unit t/shim t/assumptions t/contract t/discovery t/e2e
+          # The release gate verifies the archive with the system Perl of its runner, so the verifier runs on every series here.
+          CHECK_COMMAND: perl -S prove -lr -j2 t/unit t/shim t/assumptions t/contract t/discovery t/e2e xt/release-archive.t
 
   shim:
     name: shim on Perl ${{ matrix.perl }}
