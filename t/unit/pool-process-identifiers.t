@@ -551,6 +551,37 @@ subtest 'failed command supervision restores the child handler before propagatin
     }
 };
 
+subtest 'a child notification pending at restoration never calls the restored default as a handler' => sub {
+    posix_channels() or return;
+    local $kernel{fork} = 42;
+    my $supervise = Test::Mutation::Pool::Posix->can('_supervise');
+    my $sigaction = \&POSIX::sigaction;
+    my $child     = POSIX::SigSet->new( POSIX::SIGCHLD() );
+    my $before    = $SIG{CHLD};
+    my @warnings;
+    {
+        local $SIG{CHLD}     = 'DEFAULT';
+        local $SIG{__WARN__} = sub ($message) { push @warnings, $message };
+        no warnings 'redefine';
+        local *POSIX::sigaction = sub ( $signal, $action, @previous ) {
+            return $sigaction->( $signal, $action, @previous ) if @previous;
+            defined POSIX::sigprocmask( POSIX::SIG_BLOCK(), $child ) or die "hold a child notification: $OS_ERROR";
+            CORE::kill 'CHLD', $PID or die "send a child notification: $OS_ERROR";
+
+            # The kernel releases the notification after the last dispatch point before the real restore.
+            return ( POSIX::sigprocmask( POSIX::SIG_UNBLOCK(), $child ), $sigaction->( $signal, $action ) )[-1];
+        };
+        local *Test::Mutation::Pool::Posix::_supervise_command = sub { return [ 1, 0, 0 ] };    ## no critic (Variables::ProtectPrivateVars)
+        is $supervise->( undef, sub { die 'unexpected command' }, [], 0 ), [ 1, 0, 0 ],
+          'supervision returns the command outcome';
+        my $current = POSIX::SigAction->new;
+        defined $sigaction->( POSIX::SIGCHLD(), undef, $current ) or die "read the child disposition: $OS_ERROR";
+        is [ $current->handler, $current->safe ], [ 'DEFAULT', 0 ], 'the default child disposition is restored';
+    }
+    is \@warnings, [],      'no pending notification calls a handler named DEFAULT';
+    is $SIG{CHLD}, $before, 'the caller recovers its own child disposition';
+};
+
 subtest 'supervision requires both input handles to be nonblocking' => sub {
     posix_channels() or return;
     my ( $channel, $wake ) = map { File::Temp->new } 1 .. 2;

@@ -1030,6 +1030,7 @@ sub check_command_signal_setup ( $posix, $supervise, $command_child ) {
         'my$child=fork;',
         '_run_command_child($channel,$wake,$woken,$start,$release,$previous,$command)',
         '_supervise_command($child,$channel,$wake,$start,$release,$streams,$linux)',
+        'delete$SIG{CHLD};',
         'POSIX::sigaction(POSIX::SIGCHLD(),$previous_child)'
       )
       && in_order(
