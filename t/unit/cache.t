@@ -1,5 +1,6 @@
 use v5.36;
 use Test2::V0;
+use Cwd        ();
 use File::Temp ();
 use JSON::PP   ();
 use lib 't/e2e/lib';
@@ -11,6 +12,9 @@ use Test::Mutation::Settings;
 use Test::Mutation::Store;
 use Test::Mutation::Store::Key;
 use Test::Mutation::Status;
+
+# Parallel test processes draw the same temporary names from the date seed of Test2, so removed directories stay in a private root.
+local @ENV{qw(TMPDIR TMP TEMP)} = ( Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) ) ) x 3;
 
 my $dir = File::Temp::tempdir( CLEANUP => 1 );
 
