@@ -556,20 +556,32 @@ subtest 'a child notification pending at restoration never calls the restored de
     local $kernel{fork} = 42;
     my $supervise = Test::Mutation::Pool::Posix->can('_supervise');
     my $sigaction = \&POSIX::sigaction;
+    my $mask      = \&POSIX::sigprocmask;
     my $child     = POSIX::SigSet->new( POSIX::SIGCHLD() );
     my $before    = $SIG{CHLD};
+    my $blocked   = sub {
+        my $current = POSIX::SigSet->new;
+        defined $mask->( POSIX::SIG_BLOCK(), POSIX::SigSet->new, $current ) or die "read signal mask: $OS_ERROR";
+        return [ map { $current->ismember($_) } POSIX::SIGTERM(), POSIX::SIGCHLD() ];
+    };
+    my $original = $blocked->();
     my @warnings;
     {
         local $SIG{CHLD}     = 'DEFAULT';
         local $SIG{__WARN__} = sub ($message) { push @warnings, $message };
         no warnings 'redefine';
+        local *POSIX::sigprocmask = sub ( $how, $signals, $previous ) {
+            die "unexpected simulated signal mask\n"
+              unless $how == POSIX::SIG_BLOCK() && $signals->ismember( POSIX::SIGTERM() );
+            return 0;
+        };
         local *POSIX::sigaction = sub ( $signal, $action, @previous ) {
             return $sigaction->( $signal, $action, @previous ) if @previous;
-            defined POSIX::sigprocmask( POSIX::SIG_BLOCK(), $child ) or die "hold a child notification: $OS_ERROR";
+            defined $mask->( POSIX::SIG_BLOCK(), $child ) or die "hold a child notification: $OS_ERROR";
             CORE::kill 'CHLD', $PID or die "send a child notification: $OS_ERROR";
 
             # The kernel releases the notification after the last dispatch point before the real restore.
-            return ( POSIX::sigprocmask( POSIX::SIG_UNBLOCK(), $child ), $sigaction->( $signal, $action ) )[-1];
+            return ( $mask->( POSIX::SIG_UNBLOCK(), $child ), $sigaction->( $signal, $action ) )[-1];
         };
         local *Test::Mutation::Pool::Posix::_supervise_command = sub { return [ 1, 0, 0 ] };    ## no critic (Variables::ProtectPrivateVars)
         is $supervise->( undef, sub { die 'unexpected command' }, [], 0 ), [ 1, 0, 0 ],
@@ -578,8 +590,9 @@ subtest 'a child notification pending at restoration never calls the restored de
         defined $sigaction->( POSIX::SIGCHLD(), undef, $current ) or die "read the child disposition: $OS_ERROR";
         is [ $current->handler, $current->safe ], [ 'DEFAULT', 0 ], 'the default child disposition is restored';
     }
-    is \@warnings, [],      'no pending notification calls a handler named DEFAULT';
-    is $SIG{CHLD}, $before, 'the caller recovers its own child disposition';
+    is \@warnings,   [],        'no pending notification calls a handler named DEFAULT';
+    is $SIG{CHLD},   $before,   'the caller recovers its own child disposition';
+    is $blocked->(), $original, 'simulating a supervisor preserves the real test process signal mask';
 };
 
 subtest 'supervision requires both input handles to be nonblocking' => sub {
