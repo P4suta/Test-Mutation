@@ -1,5 +1,6 @@
 use v5.36;
 use Test2::V0;
+use Cwd          ();
 use Errno        ();
 use Fcntl        ();
 use File::Temp   ();
@@ -54,6 +55,9 @@ use Test::Mutation::Shim ();
 use Test::Mutation::Runner;
 use Test::Mutation::Settings;
 use Test::Mutation::Workspace;
+
+# Parallel test processes draw the same temporary names from the date seed of Test2, so removed directories stay in a private root.
+local @ENV{qw(TMPDIR TMP TEMP)} = ( Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) ) ) x 3;
 
 my $work = File::Temp::tempdir( CLEANUP => 1 );
 my $task = "$work/tmp/first";

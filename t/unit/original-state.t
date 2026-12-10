@@ -19,6 +19,9 @@ use Test::Mutation::Source;
 use Test::Mutation::Tree;
 use Test::Mutation::Workspace;
 
+# Parallel test processes draw the same temporary names from the date seed of Test2, so removed directories stay in a private root.
+local @ENV{qw(TMPDIR TMP TEMP)} = ( Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) ) ) x 3;
+
 # The runner owns the control states and their effects between test processes.
 ## no critic (Subroutines::ProtectPrivateSubs Variables::ProtectPrivateVars)
 subtest 'a disk-only baseline needs a reproducible difference from the hooked test' => sub {
