@@ -23,6 +23,7 @@ my $store_key_source           = Test::Mutation::Source::read_bytes('lib/Test/Mu
 my $measurement_docker_source  = Test::Mutation::Source::read_bytes('xt/realworld/Dockerfile');
 my $measurement_runner_source  = Test::Mutation::Source::read_bytes('xt/bin/measure-self-in-container');
 my $memory_guard_source        = Test::Mutation::Source::read_bytes('xt/bin/run-with-memory-check');
+my $tap_source                 = Test::Mutation::Source::read_bytes('lib/Test/Mutation/Tap.pm');
 my $script_directory           = File::Basename::dirname( Cwd::abs_path(__FILE__) );
 my $windows_baseline_directory = File::Spec->catdir( $script_directory, '..', 'proofs', 'baselines', 'native' );
 my $windows_xs_baseline =
@@ -97,9 +98,11 @@ sub write_memory_rules ( $name, %override ) {
         docker => $measurement_docker_source,
         runner => $measurement_runner_source,
         guard  => $memory_guard_source,
+        tap    => $tap_source,
+        pool   => $source{Pool},
         %override
     );
-    my $rules = ProofRules::self_measurement_memory_lean( @input{qw(docker runner guard)} );
+    my $rules = ProofRules::self_measurement_memory_lean( @input{qw(docker runner guard tap pool)} );
     open my $output, '>:encoding(UTF-8)', "$ARGV[0]/$name.lean" or die "create $name: $!";
     print {$output} $rules or die "write $name: $!";
     close $output          or die "close $name: $!";
@@ -569,6 +572,32 @@ write_memory_rules(
         "        true; \\\n    fi; \\\n    cat mutation-report/mutation.json; \\\n"
     )
 );
+
+for my $case (
+    [ UncheckedCompleteLine   => '_take',           'if ( length $line > $HELD_BYTES ) {',    'if (0) {' ],
+    [ ReadPastOverlongLine    => 'feed',            'last if $work->{overlong};',             'next if 0;' ],
+    [ UnboundedUnfinishedLine => '_bounded',        'length $work->{rest} <= $HELD_BYTES',    '1' ],
+    [ UnboundedYamlBlock      => '_continue_block', 'if ( $block->{bytes} > $HELD_BYTES ) {', 'if (0) {' ],
+    [ ReadAfterOverlongStream => 'feed',            'return $state if $state->{overlong};',   q{} ],
+  )
+{
+    my ( $name, $scope, $before, $after ) = @$case;
+    write_memory_rules( $name, tap => ProofRules::replace_in_perl_subroutine( $tap_source, $scope, $before, $after ) );
+}
+write_memory_rules( 'LargeHeldLine',
+    tap =>
+      altered_boundary_source( 'LargeHeldLine', $tap_source, '$HELD_BYTES = 1_048_576;', '$HELD_BYTES = 268_435_456;' )
+);
+for my $case (
+    [ GrowingStreamTail      => '_consume', 'substr $slot->{$name} . $chunk, -$KEPT_BYTES', '$slot->{$name} . $chunk' ],
+    [ UnboundedDigestTail    => '_digest_output', 'length($line) > $CHUNK_BYTES',                                '0' ],
+    [ OverlongTestKeepsGoing => '_overlong',      '$task->{tap_verdict} && Test::Mutation::Tap::overlong($tap)', '0' ],
+  )
+{
+    my ( $name, $scope, $before, $after ) = @$case;
+    write_memory_rules( $name,
+        pool => ProofRules::replace_in_perl_subroutine( $source{Pool}, $scope, $before, $after ) );
+}
 
 write_capture_rules( 'BoundedProcessCaptureRules', $capture_source );
 for my $case (

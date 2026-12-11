@@ -57,6 +57,21 @@ The source check binds the observation, latch, delivery order, and shared drain 
 The Lean model proves one delivery for a stable observation and a new delivery after clearing.
 Counterexamples that repeat a stable request or fail to clear the latch must fail the corresponding theorem.
 
+## Test output buffers
+
+The pool reads each test in pieces of at most `CHUNK_BYTES`, and its TAP reader keeps the unfinished line between pieces.
+`_take` checks a line when it ends, and `_bounded` checks the unfinished line at the end of each piece.
+The Lean model reads a stream as bytes and newlines, and proves that this lazy check equals a reader that stops at the first byte past the bound.
+Every way to cut one stream into pieces therefore leaves the same reader, and its unfinished line never passes `held_bytes`.
+The pool keeps two stream tails of `KEPT_BYTES`, the unfinished line and the open YAML block of at most `held_bytes` each, and a digest line of at most `CHUNK_BYTES` for each test.
+With the default of one test fewer than its processors, the tests of the self-measurement keep less than its 1 GiB address space.
+The source rules bind these checks and constants, and the case that ends a test with a TAP verdict as overflowed.
+Counterexamples remove each check, raise the bound to 256 MiB, or keep an overlong test running, and must fail the corresponding theorem.
+
+The model counts the bytes of the strings that the pool keeps between reads.
+The copies that Perl makes inside one read, and the size of its scalars, are outside the model.
+A task that the pool captures keeps its whole output and is outside the bound.
+
 ## POSIX process ownership
 
 The driver sends termination requests over a private socket.

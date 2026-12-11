@@ -14,6 +14,7 @@ use lib 't/lib', 'xt/lib';
 use Gate;
 use ProofRules;
 use Test::Mutation::Source;
+use Test::Mutation::Tap ();
 
 my %source = ProofRules::sources()->%*;
 my $rules  = ProofRules::lean( \%source );
@@ -2413,7 +2414,7 @@ subtest 'proofs have independent generated inputs' => sub {
           "$name remains separate from the other proof models";
     }
     for my $name (
-        qw(SelfMeasurementMemoryRules UnboundedMeasurementProcess UnboundedMeasurementContainer DeferredMemoryObservation MemoryReadFailureDoesNotStopChild MemoryChangeDoesNotStopChild GroupMemorySignal BlockingMemoryStop MemoryStopDoesNotReap ReportWithoutMemoryCheck ReportOutsideMemoryCheck)
+        qw(SelfMeasurementMemoryRules UnboundedMeasurementProcess UnboundedMeasurementContainer DeferredMemoryObservation MemoryReadFailureDoesNotStopChild MemoryChangeDoesNotStopChild GroupMemorySignal BlockingMemoryStop MemoryStopDoesNotReap ReportWithoutMemoryCheck ReportOutsideMemoryCheck UncheckedCompleteLine ReadPastOverlongLine UnboundedUnfinishedLine ReadAfterOverlongStream UnboundedYamlBlock LargeHeldLine GrowingStreamTail UnboundedDigestTail OverlongTestKeepsGoing)
       )
     {
         my $path = "$directory/$name.lean";
@@ -2715,10 +2716,13 @@ subtest 'self-measurement memory boundaries are source-bound proof obligations' 
         my $memory_rules = $builder->(
             Test::Mutation::Source::read_bytes('xt/realworld/Dockerfile'),
             Test::Mutation::Source::read_bytes('xt/bin/measure-self-in-container'),
-            Test::Mutation::Source::read_bytes('xt/bin/run-with-memory-check')
+            Test::Mutation::Source::read_bytes('xt/bin/run-with-memory-check'),
+            Test::Mutation::Source::read_bytes('lib/Test/Mutation/Tap.pm'),
+            Test::Mutation::Source::read_bytes('lib/Test/Mutation/Pool.pm')
         );
         for my $rule (
-            qw(perProcessAddressSpaceBound aggregateMemoryBound liveCountersObserved readFailureStopsAndReaps changedCountersStopAndReap exactChildStopTarget boundedStopEscalation terminalReapRequired reportRequiresMemoryCheck)
+            qw(perProcessAddressSpaceBound aggregateMemoryBound liveCountersObserved readFailureStopsAndReaps changedCountersStopAndReap exactChildStopTarget boundedStopEscalation terminalReapRequired reportRequiresMemoryCheck),
+            qw(tapCompleteLineBounded tapReadStopsAtOverlong tapOverlongIgnoresInput tapUnfinishedLineBounded tapBlockBounded poolKeepsStreamTails poolReadsBoundedChunks poolDigestTailBounded overlongTestEndsAsOverflow)
           )
         {
             like $memory_rules, qr/def \Q$rule\E : Bool := true/, "$rule is bound to the production source";
@@ -2727,6 +2731,13 @@ subtest 'self-measurement memory boundaries are source-bound proof obligations' 
           'the proof input preserves the per-process address-space limit';
         like $memory_rules, qr/def containerMemoryBytes : Nat := 4294967296/,
           'the proof input preserves the aggregate container memory limit';
+        like $memory_rules, qr/def measureProcessors : Nat := 3\n/,
+          'the proof input keeps the processors of the measurement';
+        like $memory_rules, qr/def tapHeldBytes : Nat := \Q${\ Test::Mutation::Tap::held_bytes() }\E\n/,
+          'the proof input keeps the bound of the TAP reader';
+        like $memory_rules, qr/def poolKeptBytes : Nat := 262144\n/,
+          'the proof input keeps the stream tails of the pool';
+        like $memory_rules, qr/def poolChunkBytes : Nat := 65536\n/, 'the proof input keeps the read size of the pool';
     }
 
     my $model = 'xt/proofs/SelfMeasurementMemory.lean';
@@ -2740,6 +2751,10 @@ subtest 'self-measurement memory boundaries are source-bound proof obligations' 
         like $text, qr/theorem stopSequenceAlwaysReaps/, 'bounded escalation formally ends with exact reaping';
         like $text, qr/theorem productionMemoryBoundariesAreSourceBound/,
           'the memory model consumes production source predicates';
+        like $text, qr/theorem tapReaderIsCutIndependent/, 'every cut of a stream formally leaves the same TAP reader';
+        like $text, qr/theorem tapReaderHoldsTheBound/,    'the unfinished line formally stays within its bound';
+        like $text, qr/theorem keptTestBytesFitTheAddressSpace/,
+          'the bytes kept for the tests formally fit the address space of the measurement';
     }
 
     my $runner = Test::Mutation::Source::read_bytes('xt/bin/check-measurement-proofs');
@@ -2750,7 +2765,7 @@ subtest 'self-measurement memory boundaries are source-bound proof obligations' 
     like $checker, qr/SelfMeasurementMemoryRules/,     'the checker compiles the production memory rules';
     like $checker, qr/SelfMeasurementMemoryContracts/, 'the checker verifies the memory theorem axioms';
     for my $variant (
-        qw(UnboundedMeasurementProcess UnboundedMeasurementContainer DeferredMemoryObservation MemoryReadFailureDoesNotStopChild MemoryChangeDoesNotStopChild GroupMemorySignal BlockingMemoryStop MemoryStopDoesNotReap ReportWithoutMemoryCheck ReportOutsideMemoryCheck)
+        qw(UnboundedMeasurementProcess UnboundedMeasurementContainer DeferredMemoryObservation MemoryReadFailureDoesNotStopChild MemoryChangeDoesNotStopChild GroupMemorySignal BlockingMemoryStop MemoryStopDoesNotReap ReportWithoutMemoryCheck ReportOutsideMemoryCheck UncheckedCompleteLine ReadPastOverlongLine UnboundedUnfinishedLine ReadAfterOverlongStream UnboundedYamlBlock LargeHeldLine GrowingStreamTail UnboundedDigestTail OverlongTestKeepsGoing)
       )
     {
         like $checker, qr/\Q$variant\E/, "$variant has a checked counterexample";
