@@ -133,6 +133,8 @@ for my $case ( 1 .. 30 ) {
     for my $index ( 0 .. $#chosen ) {
         my $kind    = (qw(modified modified modified deleted renamed copied added untracked))[ int rand 8 ];
         my $similar = $kind eq 'renamed' || $kind eq 'copied';
+
+        # One edit adds at most two lines of under 50 bytes, so 30 lines of 8 bytes stay over 70 percent similar.
         $files{ $chosen[$index] } = {
             kind    => $kind,
             old     => [ map { "old $index $_" } 1 .. ( $similar ? 30 + int rand 10 : int rand 10 ) ],

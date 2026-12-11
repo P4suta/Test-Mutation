@@ -1135,6 +1135,11 @@ A git command failed, with the first line of its error.
 C<git {command} failed>
 A git command failed and left no error to read.
 
+=item C<git-diff-unreadable>
+
+C<cannot read the changes from git diff: {reason}>
+Git printed a patch that the changed-line reader can't read.
+
 =item C<process-unstartable>
 
 C<cannot start a process: {reason}>

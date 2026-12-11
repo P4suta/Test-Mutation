@@ -440,7 +440,7 @@ my @ROWS = (
     [
         'git-diff-unreadable', 'environment',
         'cannot read the changes from git diff: {reason}',
-        'Git printed a patch that the changed-line reader does not understand.'
+        q{Git printed a patch that the changed-line reader can't read.}
     ],
     [
         'process-unstartable',              'environment',

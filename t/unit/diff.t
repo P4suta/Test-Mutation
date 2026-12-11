@@ -45,12 +45,13 @@ subtest 'changed_lines reads the new side of every hunk' => sub {
 subtest 'changed_lines reads every form of a new file name' => sub {
     my $names = join q{},
       map { "diff --git x y\n--- a/x\n+++ $_\n\@\@ -1 +1 \@\@\n-old\n+new\n" } 'b/with space.pm' . "\t",
-      q{"b/caf\303\251 \"q\" \\\\ \t.pm"}, qq{"b/two words\\303\\251.pm"\t}, '/dev/null';
+      q{"b/caf\303\251 \"q\" \\\\ \t.pm"}, qq{"b/two words\\303\\251.pm"\t}, q{"b/\377.pm"}, '/dev/null';
     is Test::Mutation::Diff::changed_lines($names),
       {
         'with space.pm'              => [ [ 1, 1 ] ],
         qq{caf\xc3\xa9 "q" \\ \t.pm} => [ [ 1, 1 ] ],
         "two words\xc3\xa9.pm"       => [ [ 1, 1 ] ],
+        "\xff.pm"                    => [ [ 1, 1 ] ],
       },
       'the space marker, C quoting, octal bytes, and deleted files';
 };
@@ -103,8 +104,9 @@ subtest 'changed_lines refuses a patch it cannot read' => sub {
         "diff --git x y\n+++ b/x\n\@\@ -0,0 +1 \@\@\n-a\n" => 'line 4: a hunk has more lines than its header counts',
         "diff --git x y\n+++ b/x\n\@\@ -1 +1,3 \@\@\n-a\n+b\n" =>
           'line 5: the last hunk has fewer lines than its header counts',
-        "diff --git x y\n+++ c/x\n"          => 'line 2: the new file name lacks its b/ prefix',
-        qq{diff --git x y\n+++ "b/\\q.pm"\n} => 'line 2: a quoted file name has an unknown escape',
+        "diff --git x y\n+++ c/x\n"            => 'line 2: the new file name lacks its b/ prefix',
+        qq{diff --git x y\n+++ "b/\\q.pm"\n}   => 'line 2: a quoted file name has an unknown escape',
+        qq{diff --git x y\n+++ "b/\\400.pm"\n} => 'line 2: a quoted file name has an unknown escape',
         "diff --git x y\n+++ b/x\n\@\@ -1 +1 \@\@\n-a\n+b\n\@\@ -9 +9 \@\@\n-c\n+d\n+++ b/y\n" =>
           "line 9: the line doesn't belong to a file section",
     );
