@@ -1,6 +1,8 @@
 use v5.36;
 use Test2::V0;
-use Cwd ();
+use Cwd        ();
+use File::Copy ();
+use File::Temp ();
 use lib 't/lib';
 use BoundedCommandCapture qw(capture_command);
 
@@ -56,6 +58,18 @@ subtest 'processes that the test starts run without the check' => sub {
         HARNESS_PERL_SWITCHES => "-MDevel::Cover -Mlib=$helper -MNoUncapturedWarnings -w" );
     is $mixed->{stdout}, "-MDevel::Cover -w\n",
       'a nested harness keeps the other switches without the check or its library';
+
+    my $spaced = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) ) . '/helper library';
+    mkdir $spaced                                                  or die "create $spaced: $!";
+    File::Copy::copy( "$helper/NoUncapturedWarnings.pm", $spaced ) or die "copy the helper: $!";
+    my $from_spaced = capture_command(
+        command     => [ $^X, "-I$spaced", '-MNoUncapturedWarnings', '-e', q{print $ENV{HARNESS_PERL_SWITCHES}, "\n"} ],
+        cwd         => Cwd::getcwd(),
+        environment => { HARNESS_PERL_SWITCHES => "-MDevel::Cover -Mlib=$spaced -MNoUncapturedWarnings -w" },
+        output_limit => 64 * 1024,
+        timeout      => 30,
+    );
+    is $from_spaced->{stdout}, "-MDevel::Cover -w\n", 'a library path with a space leaves the switches whole';
 };
 
 done_testing;
