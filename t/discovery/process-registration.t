@@ -73,7 +73,11 @@ subtest 'a fixture owns its liveness until cleanup requests release' => sub {
 subtest 'the independent check detects the saboteur and the actual detached zoo processes' => sub {
     Capability::has( 'posix-processes', $^O ne 'MSWin32', 'the zoo includes POSIX process groups and sessions' )
       or return;
-    die "detached process fixtures require a private PID namespace\n" if !$ENV{TEST_MUTATION_CAPTURE_ISOLATED};
+    Capability::has(
+        'private-pid-namespace',
+        $ENV{TEST_MUTATION_CAPTURE_ISOLATED},
+        'the detached process fixtures need a private PID namespace'
+    ) or return;
     require Discovery::Check;
     require Discovery::Known;
     require Discovery::Saboteur;

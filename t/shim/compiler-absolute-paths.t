@@ -9,7 +9,10 @@ my $dependency = 'Test/Mutation/Windows/LexicalPath.pm';
 Test::Mutation::CompilerInputs::_load_windows_path();    ## no critic (Subroutines::ProtectPrivateSubs)
 delete $INC{$dependency};
 my $loads = 0;
+my @reloaded;
 {
+    # The retry compiles the helper again, so Perl reports each of its functions as redefined.
+    local $SIG{__WARN__} = sub { push @reloaded, @_ };
     local @INC = (
         sub {
             my ( undef, $name ) = @_;
@@ -25,6 +28,8 @@ my $loads = 0;
     ok $retry, 'a later compiler can retry the path dependency';
 }
 ok exists $INC{$dependency}, 'the successful retry records the loaded dependency';
+is_deeply [ grep { !/\ASubroutine \w+ redefined at .*\Q$dependency\E line \d+[.]\n\z/ } @reloaded ], [],
+  'the retry warns only about the helper functions it compiles again';
 
 for my $case (
     [ 'File::Spec::Unix',  '/usr/lib/sample.pm',         '/usr/lib/sample.pm' ],
