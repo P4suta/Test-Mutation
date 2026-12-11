@@ -17,8 +17,14 @@ my $switches = $ENV{HARNESS_PERL_SWITCHES};
 my $shared   = Cwd::abs_path( File::Spec->tmpdir );
 my ( @registered, %objects, @vanished );
 
-# Processes that the test starts, such as a nested prove in a fixture project, run without this module.
-delete $ENV{HARNESS_PERL_SWITCHES} if defined $switches && $switches =~ /-MNoVanishedSharedTemporaries\b/;
+# Processes that the test starts, such as a nested prove in a fixture project, run without this module and its library.
+if ( defined $switches && $switches =~ /-MNoVanishedSharedTemporaries\b/ ) {
+    my @kept =
+      grep { $_ ne '-MNoVanishedSharedTemporaries' && !( /\A-Mlib=(.+)\z/ && -e "$1/NoVanishedSharedTemporaries.pm" ) }
+      split q{ }, $switches;
+    if (@kept) { $ENV{HARNESS_PERL_SWITCHES} = join q{ }, @kept }    ## no critic (Variables::RequireLocalizedPunctuationVars)
+    else       { delete $ENV{HARNESS_PERL_SWITCHES} }
+}
 
 sub _entry {
     my ( $kind, $path ) = @_;

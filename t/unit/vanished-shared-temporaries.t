@@ -111,6 +111,10 @@ subtest 'processes that the test starts run without the audit' => sub {
     my $other = run_test_process( q{print defined $ENV{HARNESS_PERL_SWITCHES} ? "kept\n" : "removed\n"},
         HARNESS_PERL_SWITCHES => '-MDevel::Cover' );
     is $other->{stdout}, "kept\n", 'switches that name another module stay';
+    my $mixed = run_test_process( q{print $ENV{HARNESS_PERL_SWITCHES} // 'removed', "\n"},
+        HARNESS_PERL_SWITCHES => "-MDevel::Cover -Mlib=$helper -MNoVanishedSharedTemporaries -w" );
+    is $mixed->{stdout}, "-MDevel::Cover -w\n",
+      'a nested harness keeps the other switches without the audit or its library';
 };
 
 done_testing;
