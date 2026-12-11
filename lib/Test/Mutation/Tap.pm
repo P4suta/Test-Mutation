@@ -128,7 +128,7 @@ sub _bail_out ( $work, @parts ) {
 }
 
 sub _open_block ( $work, $pad, $marker ) {
-    $work->{block} = { width => length $pad, bytes => length( $pad . $marker ), lines => [$marker] };
+    $work->{block} = { width => length $pad, lines => [$marker] };
     return;
 }
 
@@ -218,7 +218,11 @@ sub _read ( $work, $bytes ) {
     for my $kind ( $ROWS{ $work->{grammar} }->@* ) {
         my @parts = $line =~ $kind->{pattern} or next;
         $work->{phase} = $kind->{follows}{ $work->{phase} };
-        return $kind->{act}->( $work, @parts );
+        $kind->{act}->( $work, @parts );
+
+        # A block counts the bytes of the stream, so its opening line counts before decoding as the lines after it do.
+        $work->{block}{bytes} = length $bytes if $work->{block};
+        return;
     }
     return;
 }
@@ -365,8 +369,9 @@ A failure, a refused line, and a bail out are final, so the same state answers d
 Indented lines belong to subtests and change nothing, apart from a bail out and the lines of a YAML block.
 The reader hands a YAML block of version 13 to C<TAP::Parser::YAMLish::Reader>, which comes with Perl.
 It holds the lines of such a block and the last line without a newline in memory until each one ends.
-After each piece it holds at most C<held_bytes> of them.
-A line or a block beyond that bound makes the stream overlong: the reader drops its bytes and reads no more of the stream.
+After each piece it holds at most C<held_bytes> bytes of the unfinished line and at most as many of an open block.
+Each bound applies to whole lines, so the place where a pipe cuts the stream never changes a verdict.
+A line or a block beyond its bound makes the stream overlong: the reader drops its bytes and reads no more of the stream.
 
 The reader takes bytes, and it reads a stream as C<prove> reads the output of a test process.
 Under version 12 a line stays bytes, and only ASCII counts as a space, a digit, or a letter.
@@ -425,6 +430,6 @@ An overlong stream hasn't failed, and the caller treats it as output beyond a li
 
 =head2 held_bytes
 
-The most bytes of an unfinished line and an open YAML block that the reader holds after a piece.
+The most bytes of an unfinished line that the reader holds after a piece, and the most bytes of an open YAML block.
 
 =cut
