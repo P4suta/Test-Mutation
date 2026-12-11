@@ -1050,6 +1050,11 @@ The report files are current, but cleanup or lock release failed.
 C<report publication left the public generation indeterminate>
 Publication and rollback both failed, so the visible files may belong to different generations.
 
+=item C<report-publication-incomplete>
+
+C<report publication in {path} did not finish; publish the reports again or remove its .test-mutation-incomplete file>
+A publisher stopped between two renames, so the report files there may come from different runs.
+
 =item C<report-publication-unchanged>
 
 C<report publication left the preceding generation unchanged>
