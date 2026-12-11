@@ -11,6 +11,12 @@ sub valid_rejection ( $status, $found, $required, $allowed ) {
     return 1;
 }
 
+# A private copy holds the models and their compiled modules, since a model can import a module that no rule rewrites.
+sub private_inputs (@names) {
+    my @inputs = sort grep { /[.]o?lean\z/ } @names;
+    return @inputs;
+}
+
 # Worker N checks every counterexample whose position leaves the remainder N.
 sub share ( $count, $workers, $worker ) {
     die "invalid worker $worker of $workers\n" if $workers < 1 || $worker < 0 || $worker >= $workers;

@@ -207,7 +207,7 @@ sub rejection ( $variant, $module, $rules, $declaration, $obligations, $allowed 
 sub counterexample_worker ( $worker, $workers ) {
     my $copy = File::Temp::tempdir( CLEANUP => 1 );
     opendir my $entries, $work or die "list $work: $!";
-    for my $name ( grep { /[.]lean\z/ } readdir $entries ) {
+    for my $name ( ProofCounterexampleGate::private_inputs( readdir $entries ) ) {
         File::Copy::copy( "$work/$name", "$copy/$name" ) or die "copy $name: $!";
     }
     closedir $entries or die "close $work: $!";

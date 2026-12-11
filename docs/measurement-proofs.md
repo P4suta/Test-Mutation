@@ -133,7 +133,7 @@ The project inspects theorem dependencies using Lean's validation procedure.
 ## Time budget
 
 `mise run proofs` runs the checker under a limit of 600 seconds in a container with two processors.
-The checker compiles the models and replays their kernels first, then two workers share the counterexamples in private copies of the models.
+The checker compiles the models and replays their kernels first, then two workers share the counterexamples in private copies of the models and their compiled modules.
 At the end it prints the Lean time of each module, summed over the workers, and the wall time of the whole check.
 
 Before the workers, the hosted release gate of 2026-12-11 spent 390 seconds on the step, image build included, with every counterexample on one processor.

@@ -29,6 +29,15 @@ subtest 'the workers share every counterexample exactly once' => sub {
     like dies { ProofCounterexampleGate::share( 5, 2, 2 ) }, qr/invalid worker 2 of 2/, 'a third worker has no share';
 };
 
+subtest 'a worker copies the compiled modules with the models' => sub {
+    is [
+        ProofCounterexampleGate::private_inputs(
+            qw(. .. VerdictCore.lean VerdictCore.olean Verdict.lean counterexamples-0.json check.pl Rules.olean))
+      ],
+      [qw(Rules.olean Verdict.lean VerdictCore.lean VerdictCore.olean)],
+      'a model that imports a module without rules finds its compiled form in the copy';
+};
+
 subtest 'a counterexample that stops failing fails the merged result' => sub {
     my $merged = ProofCounterexampleGate::merge(
         3,
