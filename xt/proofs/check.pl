@@ -2,8 +2,19 @@ use v5.36;
 use Cwd        ();
 use File::Copy ();
 use File::Temp ();
+use JSON::PP   ();
+use POSIX      ();
 use lib '.';
 use ProofCounterexampleGate;
+
+# The checker forks its counterexample workers, so no buffered output may be copied into them.
+STDOUT->autoflush(1);
+
+# The image has no Time::HiRes, and the elapsed clock ticks of POSIX times give each Lean run to a hundredth of a second.
+my $TICKS = POSIX::sysconf( POSIX::_SC_CLK_TCK() ) or die 'read the clock tick rate';
+sub elapsed_ticks () { return ( POSIX::times() )[0] }
+my $run_started = elapsed_ticks();
+my %spent;
 
 my $inputs = Cwd::getcwd();
 my $work   = File::Temp::tempdir( CLEANUP => 1 );
@@ -15,12 +26,24 @@ File::Copy::copy( "$inputs/$_", $_ )
   qw(Measurement.lean Contracts.lean CacheVerification.lean CacheVerificationContracts.lean ReportCompilerBoundaries.lean ReportCompilerBoundariesContracts.lean SelfMeasurementMemory.lean SelfMeasurementMemoryContracts.lean BoundedProcessCapture.lean BoundedProcessCaptureContracts.lean BoundedWindowsProcessCapture.lean BoundedWindowsProcessCaptureContracts.lean PublicationRules.lean Publication.lean PublicationContracts.lean);
 
 sub run_lean ($module) {
+    my $started = elapsed_ticks();
     open my $process, q{-|}, 'lean', '-DwarningAsError=true', '-o', "$module.olean", "$module.lean"
       or die "start Lean: $!";
     my $output = do { local $/ = undef; readline $process }
       // q{};
     close $process;
-    return ( $?, $output );
+    my $status = $?;
+    $spent{$module}{runs}++;
+    $spent{$module}{ticks} += elapsed_ticks() - $started;
+    return ( $status, $output );
+}
+
+sub replayed (@modules) {
+    my $started = elapsed_ticks();
+    my $status  = system( 'leanchecker', @modules );
+    $spent{"leanchecker $modules[-1]"}{runs}++;
+    $spent{"leanchecker $modules[-1]"}{ticks} += elapsed_ticks() - $started;
+    return $status;
 }
 
 sub checked ($module) {
@@ -127,20 +150,19 @@ checked('SelfMeasurementMemory');
 verify_axioms( 'SelfMeasurementMemoryContracts', 'SelfMeasurementMemory',
     qw(stableCountersContinue changedCountersFailClosed unreadableCountersFailClosed exitedCommandPreservesStatus stopSequenceAlwaysReaps stopSequenceIsBounded perProcessLimitIsSourceBound aggregateLimitIsSourceBound liveCounterPollingIsSourceBound readFailureStopIsSourceBound changedCounterStopIsSourceBound exactChildTargetIsSourceBound boundedEscalationIsSourceBound terminalReapIsSourceBound reportGateIsSourceBound productionMemoryBoundariesAreSourceBound)
 );
-system( 'leanchecker',
-    qw(Rules Measurement Contracts BoundedProcessCaptureRules BoundedProcessCapture BoundedProcessCaptureContracts) )
-  == 0
+replayed(
+    qw(Rules Measurement Contracts BoundedProcessCaptureRules BoundedProcessCapture BoundedProcessCaptureContracts)) ==
+  0
   or die "production kernel replay failed: $?";
-system( 'leanchecker',
-    qw(BoundedWindowsProcessCaptureRules BoundedWindowsProcessCapture BoundedWindowsProcessCaptureContracts) ) == 0
+replayed(qw(BoundedWindowsProcessCaptureRules BoundedWindowsProcessCapture BoundedWindowsProcessCaptureContracts)) == 0
   or die "Windows capture kernel replay failed: $?";
-system( 'leanchecker', qw(CacheVerificationRules CacheVerification CacheVerificationContracts) ) == 0
+replayed(qw(CacheVerificationRules CacheVerification CacheVerificationContracts)) == 0
   or die "cache verification kernel replay failed: $?";
-system( 'leanchecker', qw(PublicationRules Publication PublicationContracts) ) == 0
+replayed(qw(PublicationRules Publication PublicationContracts)) == 0
   or die "publication kernel replay failed: $?";
-system( 'leanchecker', qw(ReportCompilerBoundaryRules ReportCompilerBoundaries ReportCompilerBoundariesContracts) ) == 0
+replayed(qw(ReportCompilerBoundaryRules ReportCompilerBoundaries ReportCompilerBoundariesContracts)) == 0
   or die "report and compiler boundary kernel replay failed: $?";
-system( 'leanchecker', qw(SelfMeasurementMemoryRules SelfMeasurementMemory SelfMeasurementMemoryContracts) ) == 0
+replayed(qw(SelfMeasurementMemoryRules SelfMeasurementMemory SelfMeasurementMemoryContracts)) == 0
   or die "self-measurement memory kernel replay failed: $?";
 
 sub declarations ($path) {
@@ -154,10 +176,16 @@ sub declarations ($path) {
     return \%declaration;
 }
 
-my @counterexample_failures;
+my @counterexamples;
 my %compilations;
 
-sub rejects_at ( $variant, $module, $rules, $declaration, $obligations, $allowed = $obligations ) {
+# Each counterexample waits in a queue until every model has its own list.
+sub rejects_at (@case) {
+    push @counterexamples, \@case;
+    return;
+}
+
+sub rejection ( $variant, $module, $rules, $declaration, $obligations, $allowed = $obligations ) {
     open my $input, '<:raw', "$inputs/$variant.lean" or die "open $variant: $!";
     my $source = do { local $/ = undef; readline $input };
     close $input or die "close $variant: $!";
@@ -169,13 +197,57 @@ sub rejects_at ( $variant, $module, $rules, $declaration, $obligations, $allowed
     my ( $status, $diagnostic ) = $compilations{$module}{$source}->@*;
     my @lines = $diagnostic =~ /^\Q$module\E\.lean:(\d+):\d+: error\b/gm;
     my %found = map { ( $declaration->{$_} || q{} ) => 1 } @lines;
-    if ( !ProofCounterexampleGate::valid_rejection( $status, [ keys %found ], $obligations, $allowed ) ) {
-        push @counterexample_failures, "unexpected result for $variant ($status)\n$diagnostic";
-        say "Unexpected $variant at " . join( ', ', sort keys %found );
-        return;
+    my $at    = join ', ', sort keys %found;
+    return ( "Rejected $variant at $at", undef )
+      if ProofCounterexampleGate::valid_rejection( $status, [ keys %found ], $obligations, $allowed );
+    return ( "Unexpected $variant at $at", "unexpected result for $variant ($status)\n$diagnostic" );
+}
+
+# A worker compiles its share of the counterexamples in a private copy of the models, since each one rewrites a rule module.
+sub counterexample_worker ( $worker, $workers ) {
+    my $copy = File::Temp::tempdir( CLEANUP => 1 );
+    opendir my $entries, $work or die "list $work: $!";
+    for my $name ( grep { /[.]lean\z/ } readdir $entries ) {
+        File::Copy::copy( "$work/$name", "$copy/$name" ) or die "copy $name: $!";
     }
-    say "Rejected $variant at " . join( ', ', sort keys %found );
+    closedir $entries or die "close $work: $!";
+    chdir $copy       or die "enter $copy: $!";
+    local $ENV{LEAN_PATH} = $copy;
+    %spent = ();
+    my @results = map { [ $_, rejection( $counterexamples[$_]->@* ) ] }
+      ProofCounterexampleGate::share( scalar @counterexamples, $workers, $worker )->@*;
+    chdir $work or die "leave $copy: $!";
+    open my $report, '>', "$work/counterexamples-$worker.json" or die "record worker $worker: $!";
+    print {$report} JSON::PP->new->canonical->encode( { results => \@results, spent => \%spent } )
+      or die "write worker $worker: $!";
+    close $report or die "close worker $worker: $!";
     return;
+}
+
+sub check_counterexamples ($workers) {
+    my @pids;
+    for my $worker ( 0 .. $workers - 1 ) {
+        my $pid = fork // die "fork counterexample worker: $!";
+        if ( !$pid ) {
+            my $done = eval { counterexample_worker( $worker, $workers ); 1 };
+            print STDERR $@ if !$done;
+            exit( $done ? 0 : 1 );
+        }
+        push @pids, $pid;
+    }
+    my @stopped = grep { waitpid( $_, 0 ) != $_ || $? } @pids;
+    die "a counterexample worker failed\n" if @stopped;
+    my @reports;
+    for my $worker ( 0 .. $workers - 1 ) {
+        open my $report, '<', "$work/counterexamples-$worker.json" or die "read worker $worker: $!";
+        push @reports, JSON::PP->new->decode( do { local $/ = undef; readline $report } );
+        close $report or die "close worker $worker: $!";
+    }
+    my $merged =
+      ProofCounterexampleGate::merge( scalar @counterexamples, { results => [], spent => \%spent }, @reports );
+    %spent = $merged->{spent}->%*;
+    say for $merged->{lines}->@*;
+    return $merged->{failures}->@*;
 }
 
 my $measurement_declaration = declarations('Measurement.lean');
@@ -834,5 +906,13 @@ for my $case (
     my ( $variant, @obligations ) = @$case;
     rejects_at( $variant, 'Publication', \&publication_rules, $publication_declaration, \@obligations );
 }
+
+# The container receives two processors, so two workers share the counterexamples.
+my @counterexample_failures = check_counterexamples(2);
+say 'Lean time by module, summed over the workers:';
+for my $module ( sort { $spent{$b}{ticks} <=> $spent{$a}{ticks} || $a cmp $b } keys %spent ) {
+    printf "  %-48s %4d runs %8.2f s\n", $module, $spent{$module}{runs}, $spent{$module}{ticks} / $TICKS;
+}
+printf "Wall time of the proof check: %.2f s\n", ( elapsed_ticks() - $run_started ) / $TICKS;
 chdir $inputs or die "leave $work: $!";
 die join( "\n\n", @counterexample_failures ) . "\n" if @counterexample_failures;
