@@ -246,7 +246,12 @@ subtest 'draining more data does not retry a busy database at the same instant' 
 subtest 'a test that ignores the request to end meets force when its grace ends and no earlier' => sub {
     Capability::has( 'posix-processes', $^O ne 'MSWin32', 'POSIX TERM precedes the forced end of a process group' )
       or return;
-    my $deaf        = qq{\$SIG{TERM} = 'IGNORE';\n$NOTED$PLAN};
+    my $deaf = qq{\$SIG{TERM} = 'IGNORE';\n$NOTED$PLAN};
+
+    # The patient notes the request it ignores, and the step releases it only then.
+    # A supervisor that reads the request late would otherwise find the test already ended and report no request.
+    my $noting =
+      qq{\$SIG{TERM} = sub { open my \$term, '>', "\$0.term"; print {\$term} 1; close \$term };\n$NOTED$PLAN};
     my $termination = Test::Mutation::Pool::Posix->can('_termination_request');
     for my $case ( [ 0, 'at once' ], [ 0.3, 'late' ] ) {
         my ( $delay, $timing ) = @$case;
@@ -255,12 +260,14 @@ subtest 'a test that ignores the request to end meets force when its grace ends 
             Time::HiRes::sleep($delay);
             return $termination->(@request);
         };
-        my $patient = gated( "within-grace-$delay.t", $deaf, $OK );
+        my $patient = gated( "within-grace-$delay.t", $noting, $OK );
         my $clock   = ManualClock->new(
             at    => 100,
             steps => [
                 ManualClock::after_ready( "$patient.pid", move_by(3) ),
-                sub ( $clock, @ ) { $clock->move(0.25); open_gate($patient) }
+                ManualClock::after_ready(
+                    "$patient.term", sub ( $clock, @ ) { $clock->move(0.25); open_gate($patient) }
+                )
             ]
         );
         is pooled( $clock, task($patient) )->{$patient}, hash { field timed_out => 1; field signal => 0; etc },
