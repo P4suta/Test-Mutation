@@ -22,7 +22,7 @@ Retrying inside `start` reuses streams that the driver already closed.
 
 ## Consequences
 
-A startup that keeps failing ends the run after at most 18 seconds instead of 3.
+The deadlines of a startup that keeps failing sum to at most 18 seconds instead of 3.
 A retry hides one transient failure from the report.
 
 ## Confirmation

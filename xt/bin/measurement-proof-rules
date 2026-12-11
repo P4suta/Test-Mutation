@@ -617,6 +617,11 @@ for my $case (
     ],
     [ ExpiryInsideSessionStop => '_expire_supervisor', '$SESSION_STOP_SECONDS + $RELAY_SECONDS', '$TERMINAL_SECONDS' ],
     [ StartSentBeforeReady => 'start', '_ready( $host, $clock );', q{_send( $host, 'S' ); _ready( $host, $clock );} ],
+    [
+        UnparsedDescendantCleanup => '_reap_adopted',
+        '$clock->now + $DESCENDANT_CLEANUP_SECONDS',
+        '$clock->now + 2 * $DESCENDANT_CLEANUP_SECONDS'
+    ],
   )
 {
     my ( $name, $scope, $before, $after ) = @$case;

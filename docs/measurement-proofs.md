@@ -160,9 +160,12 @@ Each theorem takes the margin as a hypothesis, so a machine that exceeds it can 
 The driver sends `S` as the last step of `start`, and the pool retries only a `process-unstartable` error that `start` raises.
 A startup that fails before `S` released no command, so the pool starts it again with new pipes, up to `STARTUP_ATTEMPTS` attempts.
 The Lean model proves that the attempts release the command at most once, and that a startup that times out once and then starts releases it exactly once.
-It also proves that the attempts of one startup take at most 18 seconds.
+It also proves that the deadlines of the attempts of one startup sum to at most 18 seconds.
+The fork and a reap after an end of file have no deadline of their own.
 The source rules bind each deadline as whole milliseconds, the reply of the custodian at its deadline, the order of the startup, and the bound of the retry.
-Counterexamples shorten each outer wait, silence the custodian at its deadline, send `S` before the readiness frame, keep one attempt, or remove the bound of the retry.
+A deadline that the rules can't read becomes zero, and each theorem requires its inner deadlines and the margin to be positive.
+Counterexamples shorten each outer wait, hide the cleanup deadline from the rules, or silence the custodian at its deadline.
+Others send `S` before the readiness frame, keep one attempt, or remove the bound of the retry.
 Each must fail its corresponding theorem.
 
 ## Test the assertions

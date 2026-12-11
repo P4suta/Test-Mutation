@@ -3,17 +3,23 @@ import PosixDeadlines
 open PosixDeadlines
 
 example (preparation relay : Nat) (margin : preparation + relay ≤ PosixDeadlineRules.relayMillis) :
-    ∃ frameAt, custodianFrameAt preparation relay = some frameAt ∧ driverStartupEnd frameAt = .custodianFrame :=
+    0 < PosixDeadlineRules.custodianReadyMillis ∧ 0 < PosixDeadlineRules.relayMillis ∧
+      ∃ frameAt, custodianFrameAt preparation relay = some frameAt ∧ driverStartupEnd frameAt = .custodianFrame :=
   custodianFrameDecidesStartup preparation relay margin
 
-example : contains PosixDeadlineRules.sessionStopMillis PosixDeadlineRules.descendantCleanupMillis :=
+example :
+    0 < PosixDeadlineRules.descendantCleanupMillis ∧ 0 < PosixDeadlineRules.relayMillis ∧
+      contains PosixDeadlineRules.sessionStopMillis PosixDeadlineRules.descendantCleanupMillis :=
   sessionStopContainsSessionCleanup
 
-example : contains PosixDeadlineRules.expiryMillis PosixDeadlineRules.sessionStopMillis :=
+example :
+    0 < PosixDeadlineRules.sessionStopMillis ∧ 0 < PosixDeadlineRules.relayMillis ∧
+      contains PosixDeadlineRules.expiryMillis PosixDeadlineRules.sessionStopMillis :=
   expiryContainsSessionStop
 
 example :
-    contains PosixDeadlineRules.endAllForceMillis PosixDeadlineRules.descendantCleanupMillis ∧
+    0 < PosixDeadlineRules.descendantCleanupMillis ∧ 0 < PosixDeadlineRules.relayMillis ∧
+      contains PosixDeadlineRules.endAllForceMillis PosixDeadlineRules.descendantCleanupMillis ∧
       contains PosixDeadlineRules.superviseForceMillis PosixDeadlineRules.descendantCleanupMillis :=
   forcedFrameReachesPool
 
@@ -27,7 +33,9 @@ example : ((spawn fun position => if position = 0 then .unstarted else .started)
   timedOutStartupIsRetried
 
 example :
-    PosixDeadlineRules.retryBounded = true ∧ PosixDeadlineRules.startupAttempts * attemptMillis ≤ startupBoundMillis ∧
+    PosixDeadlineRules.retryBounded = true ∧ 0 < PosixDeadlineRules.driverReadyMillis ∧
+      0 < PosixDeadlineRules.abortMillis ∧ 0 < PosixDeadlineRules.expiryMillis ∧
+      PosixDeadlineRules.startupAttempts * attemptMillis ≤ startupBoundMillis ∧
       ∀ (outcome : Nat → Attempt) (durations : List Nat),
         durations.length = (spawn outcome).length → (∀ d ∈ durations, d ≤ attemptMillis) →
           durations.sum ≤ startupBoundMillis :=

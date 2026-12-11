@@ -523,6 +523,29 @@ subtest 'a signal ends the wait at once and leaves the tests their grace, then f
     is $status->($stubborn), "9\n", 'its supervisor reaped its signal termination';
 };
 
+subtest 'the time limit of a retried test counts from its last startup attempt' => sub {
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'the POSIX pool retries a supervisor startup' ) or return;
+    my $retried  = script( 'retried-limit.t', $PLAN . $OK );
+    my $clock    = ManualClock->new( at => 100 );
+    my $start    = Test::Mutation::Pool::Posix->can('start');
+    my $attempts = 0;
+    no warnings 'redefine';
+
+    # The first startup takes longer than the time limit of the test, and then fails before it releases the command.
+    local *Test::Mutation::Pool::Posix::start = sub (@args) {
+        return $start->(@args) if $attempts++;
+        $clock->move(10);
+        return Test::Mutation::Error::raise( 'process-unstartable', reason => 'an injected startup failure' );
+    };
+    my $result;
+    my $error = dies { $result = pooled( $clock, task( $retried, timeout => 5 ) )->{$retried} };
+
+    is $error,    undef, 'the retried test ends within its time limit';
+    is $attempts, 2,     'the pool starts the test again after the failed startup';
+    is $result, hash { field timed_out => 0; field passed => 1; field duration => 0; etc },
+      'the time limit and the duration count from the last attempt';
+};
+
 subtest 'the end of the pool waits for the frame of a forced test while its session cleans up' => sub {
     Capability::has( 'posix-processes', $^O ne 'MSWin32', 'POSIX sessions publish their frame after their cleanup' )
       or return;

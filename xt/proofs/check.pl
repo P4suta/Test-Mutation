@@ -847,6 +847,7 @@ for my $case (
     [ CustodianSilentAtStartupDeadline => 'custodianFrameDecidesStartup' ],
     [ SessionStopInsideCleanup         => 'sessionStopContainsSessionCleanup' ],
     [ ExpiryInsideSessionStop          => 'expiryContainsSessionStop' ],
+    [ UnparsedDescendantCleanup        => 'sessionStopContainsSessionCleanup', 'forcedFrameReachesPool' ],
     [ CollectRightAfterForce           => 'forcedFrameReachesPool' ],
     [ SupervisedCollectRightAfterForce => 'forcedFrameReachesPool' ],
     [

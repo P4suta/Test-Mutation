@@ -10,6 +10,7 @@ Times are whole milliseconds from the moment that a waiter starts its wait.
 The relay margin covers what the source cannot bound: the preparation of the custodian,
 the reap that ends a wait inside another wait, and the delivery of a reply over a local socket.
 Each theorem therefore takes that margin as a hypothesis.
+A deadline that the rules can't read becomes zero, so each theorem also requires its inner deadlines and the margin to be positive.
 -/
 
 inductive StartupEnd where
@@ -26,12 +27,13 @@ def custodianFrameAt (preparation relay : Nat) : Option Nat :=
   if custodianRepliesAtDeadline then some (preparation + custodianReadyMillis + relay) else none
 
 theorem custodianFrameDecidesStartup (preparation relay : Nat) (margin : preparation + relay ≤ relayMillis) :
-    ∃ frameAt, custodianFrameAt preparation relay = some frameAt ∧
-      driverStartupEnd frameAt = .custodianFrame := by
+    0 < custodianReadyMillis ∧ 0 < relayMillis ∧
+      ∃ frameAt, custodianFrameAt preparation relay = some frameAt ∧
+        driverStartupEnd frameAt = .custodianFrame := by
   have replies : custodianRepliesAtDeadline = true := by decide
   have nested : custodianReadyMillis + relayMillis ≤ driverReadyMillis := by decide
   have arrives : preparation + custodianReadyMillis + relay ≤ driverReadyMillis := by omega
-  refine ⟨preparation + custodianReadyMillis + relay, ?_, ?_⟩
+  refine ⟨by decide, by decide, preparation + custodianReadyMillis + relay, ?_, ?_⟩
   · simp [custodianFrameAt, replies]
   · simp [driverStartupEnd, arrives]
 
@@ -39,27 +41,33 @@ theorem custodianFrameDecidesStartup (preparation relay : Nat) (margin : prepara
 def contains (outer inner : Nat) : Prop :=
   ∀ answer delay, answer ≤ inner → delay ≤ relayMillis → answer + delay ≤ outer
 
-theorem sessionStopContainsSessionCleanup : contains sessionStopMillis descendantCleanupMillis := by
+theorem sessionStopContainsSessionCleanup :
+    0 < descendantCleanupMillis ∧ 0 < relayMillis ∧ contains sessionStopMillis descendantCleanupMillis := by
   have nested : descendantCleanupMillis + relayMillis ≤ sessionStopMillis := by decide
+  refine ⟨by decide, by decide, ?_⟩
   unfold contains
   intro answer delay answered relayed
   omega
 
-theorem expiryContainsSessionStop : contains expiryMillis sessionStopMillis := by
+theorem expiryContainsSessionStop :
+    0 < sessionStopMillis ∧ 0 < relayMillis ∧ contains expiryMillis sessionStopMillis := by
   have nested : sessionStopMillis + relayMillis ≤ expiryMillis := by decide
+  refine ⟨by decide, by decide, ?_⟩
   unfold contains
   intro answer delay answered relayed
   omega
 
 theorem forcedFrameReachesPool :
-    contains endAllForceMillis descendantCleanupMillis ∧ contains superviseForceMillis descendantCleanupMillis := by
+    0 < descendantCleanupMillis ∧ 0 < relayMillis ∧
+      contains endAllForceMillis descendantCleanupMillis ∧ contains superviseForceMillis descendantCleanupMillis := by
   have endAll : descendantCleanupMillis + relayMillis ≤ endAllForceMillis := by decide
   have supervised : descendantCleanupMillis + relayMillis ≤ superviseForceMillis := by decide
-  unfold contains
-  constructor
-  · intro answer delay answered relayed
+  refine ⟨by decide, by decide, ?_, ?_⟩
+  · unfold contains
+    intro answer delay answered relayed
     omega
-  · intro answer delay answered relayed
+  · unfold contains
+    intro answer delay answered relayed
     omega
 
 inductive Attempt where
@@ -112,7 +120,7 @@ theorem timedOutStartupIsRetried :
 /-- The longest attempt: the wait for the readiness frame, the abort, and the expiry of a custodian that stays. -/
 def attemptMillis : Nat := driverReadyMillis + abortMillis + expiryMillis
 
-/-- The longest time that the pool spends to start one test, whatever the outcome of each attempt. -/
+/-- The sum of the deadlines of the attempts to start one test, whatever the outcome of each attempt. -/
 def startupBoundMillis : Nat := 18000
 
 private theorem attemptsWithinFuel (fuel : Nat) (outcome : Nat → Attempt) :
@@ -141,13 +149,14 @@ private theorem sumWithinBound (durations : List Nat) (bound : Nat) (each : ∀ 
       omega
 
 theorem startupTimeBounded :
-    retryBounded = true ∧ startupAttempts * attemptMillis ≤ startupBoundMillis ∧
+    retryBounded = true ∧ 0 < driverReadyMillis ∧ 0 < abortMillis ∧ 0 < expiryMillis ∧
+      startupAttempts * attemptMillis ≤ startupBoundMillis ∧
       ∀ (outcome : Nat → Attempt) (durations : List Nat),
         durations.length = (spawn outcome).length → (∀ d ∈ durations, d ≤ attemptMillis) →
           durations.sum ≤ startupBoundMillis := by
   have bounded : retryBounded = true := by decide
   have fits : startupAttempts * attemptMillis ≤ startupBoundMillis := by decide
-  refine ⟨bounded, fits, ?_⟩
+  refine ⟨bounded, by decide, by decide, by decide, fits, ?_⟩
   intro outcome durations counted each
   have within := sumWithinBound durations attemptMillis each
   have few : durations.length ≤ startupAttempts := by

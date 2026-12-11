@@ -2424,7 +2424,7 @@ subtest 'proofs have independent generated inputs' => sub {
           "$name remains separate from the other proof models";
     }
     for my $name (
-        qw(PosixDeadlineRules DriverWaitsInnerStartup CustodianSilentAtStartupDeadline ExpiryInsideSessionStop StartSentBeforeReady SessionStopInsideCleanup CollectRightAfterForce SupervisedCollectRightAfterForce UnboundedStartupRetry SingleStartupAttempt)
+        qw(PosixDeadlineRules DriverWaitsInnerStartup CustodianSilentAtStartupDeadline ExpiryInsideSessionStop StartSentBeforeReady SessionStopInsideCleanup CollectRightAfterForce SupervisedCollectRightAfterForce UnboundedStartupRetry SingleStartupAttempt UnparsedDescendantCleanup)
       )
     {
         my $path = "$directory/$name.lean";
@@ -2831,7 +2831,7 @@ subtest 'POSIX deadlines nest inside the deadlines that wait for them' => sub {
     like $checker, qr/PosixDeadlineRules/,      'the checker compiles the production deadline rules';
     like $checker, qr/PosixDeadlinesContracts/, 'the checker verifies the deadline theorem axioms';
     for my $variant (
-        qw(DriverWaitsInnerStartup CustodianSilentAtStartupDeadline ExpiryInsideSessionStop StartSentBeforeReady SessionStopInsideCleanup CollectRightAfterForce SupervisedCollectRightAfterForce UnboundedStartupRetry SingleStartupAttempt)
+        qw(DriverWaitsInnerStartup CustodianSilentAtStartupDeadline ExpiryInsideSessionStop StartSentBeforeReady SessionStopInsideCleanup CollectRightAfterForce SupervisedCollectRightAfterForce UnboundedStartupRetry SingleStartupAttempt UnparsedDescendantCleanup)
       )
     {
         like $checker, qr/\Q$variant\E/, "$variant has a checked counterexample";
