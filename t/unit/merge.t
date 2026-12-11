@@ -124,6 +124,15 @@ subtest 'merging applies a common deferred threshold' => sub {
     }
     is merged( part( '1/2', \@first ), part( '2/2', \@rest ) )->min_score, undef,
       'shards without any threshold merge without one';
+    my @thirds = (
+        [ entry( 1, 'Killed' ),   entry( 2, 'Timeout' ) ],
+        [ entry( 3, 'Survived' ), entry( 4, 'Killed' ) ],
+        [ entry( 5, 'Killed' ),   entry( 6, 'NoCoverage' ) ],
+    );
+    my @agreeing = map { part( "$_/3", $thirds[ $_ - 1 ], min_score => 90 ) } 1, 2;
+    is [ Raised::error( sub { merged( @agreeing, part( '3/3', $thirds[2], min_score => 50 ) ) } )->@[ 1, 2 ] ],
+      [ 'merge-other-floor', 'report 3 asks for a minimum score of 50%, and report 1 asks for a minimum score of 90%' ],
+      'a disagreeing report after an agreeing one is refused as well';
     my $reports =
       [ { name => 'first', result => $first }, { name => 'second', result => part( '2/2', \@rest, min_score => 90 ) } ];
     my $override = Test::Mutation::Merge::merge( $reports, 50 );
