@@ -774,7 +774,11 @@ for my $case (
         'livePublicationCapabilityIsSourceBound', 'exclusivePublicationCapabilityIsSourceBound',
         'ownedPublicationDirectoryIsSourceBound', 'publicationReleaseInvalidationIsSourceBound'
     ],
-    [ UncheckedReaderDirectoryIdentity   => 'readerDirectoryIdentityIsSourceBound' ],
+    [
+        UncheckedReaderDirectoryIdentity => 'readerDirectoryIdentityIsSourceBound',
+        'committedPublicationNeverShowsMixedReports', 'recoveredPublicationNeverShowsMixedReports',
+        'earlierMarkSurvivesRecovery'
+    ],
     [ MergeReadAfterIdentityChecks       => 'readerDirectoryIdentityIsSourceBound' ],
     [ UncheckedLogicalPublicationBinding => 'logicalPublicationBindingIsSourceBound' ],
     [ PartialReportInstallation          => 'everyFormatInstallationIsSourceBound' ],
