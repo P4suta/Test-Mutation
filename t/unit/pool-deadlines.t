@@ -246,21 +246,30 @@ subtest 'draining more data does not retry a busy database at the same instant' 
 subtest 'a test that ignores the request to end meets force when its grace ends and no earlier' => sub {
     Capability::has( 'posix-processes', $^O ne 'MSWin32', 'POSIX TERM precedes the forced end of a process group' )
       or return;
-    my $deaf    = qq{\$SIG{TERM} = 'IGNORE';\n$NOTED$PLAN};
-    my $patient = gated( 'within-grace.t', $deaf, $OK );
-    my $clock   = ManualClock->new(
-        at    => 100,
-        steps => [
-            ManualClock::after_ready( "$patient.pid", move_by(3) ),
-            sub ( $clock, @ ) { $clock->move(0.25); open_gate($patient) }
-        ]
-    );
-    is pooled( $clock, task($patient) )->{$patient}, hash { field timed_out => 1; field signal => 0; etc },
-      'a quarter of a second into the grace the test ends on its own';
-    is [ $clock->asked->@[ 0, 1 ] ], [ 3, 0.5 ], 'the wait after the request lasts for the grace';
+    my $deaf        = qq{\$SIG{TERM} = 'IGNORE';\n$NOTED$PLAN};
+    my $termination = Test::Mutation::Pool::Posix->can('_termination_request');
+    for my $case ( [ 0, 'at once' ], [ 0.3, 'late' ] ) {
+        my ( $delay, $timing ) = @$case;
+        no warnings 'redefine';
+        local *Test::Mutation::Pool::Posix::_termination_request = sub (@request) {    ## no critic (Variables::ProtectPrivateVars)
+            Time::HiRes::sleep($delay);
+            return $termination->(@request);
+        };
+        my $patient = gated( "within-grace-$delay.t", $deaf, $OK );
+        my $clock   = ManualClock->new(
+            at    => 100,
+            steps => [
+                ManualClock::after_ready( "$patient.pid", move_by(3) ),
+                sub ( $clock, @ ) { $clock->move(0.25); open_gate($patient) }
+            ]
+        );
+        is pooled( $clock, task($patient) )->{$patient}, hash { field timed_out => 1; field signal => 0; etc },
+          "a quarter of a second into the grace the test ends on its own when its supervisor reads the request $timing";
+        is [ $clock->asked->@[ 0, 1 ] ], [ 3, 0.5 ], 'the wait after the request lasts for the grace';
+    }
 
     my $stubborn = gated( 'after-grace.t', $deaf, $OK );
-    $clock =
+    my $clock =
       ManualClock->new( at => 100, steps => [ ManualClock::after_ready( "$stubborn.pid", move_by(3) ), move_by(0.5) ] );
     is pooled( $clock, task($stubborn) )->{$stubborn}, hash { field timed_out => 1; field signal => 9; etc },
       'at the end of the grace the pool kills it';
