@@ -109,6 +109,15 @@ sub write_memory_rules ( $name, %override ) {
     return;
 }
 
+sub write_deadline_rules ( $name, %override ) {
+    my %input = ( posix => $source{'Pool/Posix'}, pool => $source{Pool}, %override );
+    my $rules = ProofRules::posix_deadlines_lean( @input{qw(posix pool)} );
+    open my $output, '>:encoding(UTF-8)', "$ARGV[0]/$name.lean" or die "create $name: $!";
+    print {$output} $rules or die "write $name: $!";
+    close $output          or die "close $name: $!";
+    return;
+}
+
 sub altered_boundary_source ( $name, $source, $before, $after ) {
     my $altered = $source;
     my $count   = $altered =~ s/\Q$before\E/$after/g;
@@ -598,6 +607,51 @@ for my $case (
     write_memory_rules( $name,
         pool => ProofRules::replace_in_perl_subroutine( $source{Pool}, $scope, $before, $after ) );
 }
+
+write_deadline_rules('PosixDeadlineRules');
+for my $case (
+    [ DriverWaitsInnerStartup => '_ready', '$STARTUP_SECONDS + $RELAY_SECONDS', '$STARTUP_SECONDS' ],
+    [
+        CustodianSilentAtStartupDeadline => '_guard_startup_frame',
+        '_reply( $driver, 0, 0, Errno::ETIMEDOUT() );', q{}
+    ],
+    [ ExpiryInsideSessionStop => '_expire_supervisor', '$SESSION_STOP_SECONDS + $RELAY_SECONDS', '$TERMINAL_SECONDS' ],
+    [ StartSentBeforeReady => 'start', '_ready( $host, $clock );', q{_send( $host, 'S' ); _ready( $host, $clock );} ],
+  )
+{
+    my ( $name, $scope, $before, $after ) = @$case;
+    write_deadline_rules( $name,
+        posix => ProofRules::replace_in_perl_subroutine( $source{'Pool/Posix'}, $scope, $before, $after ) );
+}
+write_deadline_rules(
+    'SessionStopInsideCleanup',
+    posix => altered_boundary_source(
+        'SessionStopInsideCleanup',               $source{'Pool/Posix'},
+        'my $SESSION_STOP_SECONDS          = 2;', 'my $SESSION_STOP_SECONDS          = 1;'
+    )
+);
+for my $case (
+    [
+        CollectRightAfterForce => '_end_all',
+        'for _await_frames( $pool, $FORCE_SECONDS, @running );',
+        'for @running;'
+    ],
+    [ SupervisedCollectRightAfterForce => '_supervise', '$slot->{killed} + $FORCE_SECONDS',     '$slot->{killed}' ],
+    [ UnboundedStartupRetry            => '_spawn',     ' || ++$failures >= $STARTUP_ATTEMPTS', q{} ],
+  )
+{
+    my ( $name, $scope, $before, $after ) = @$case;
+    write_deadline_rules( $name,
+        pool => ProofRules::replace_in_perl_subroutine( $source{Pool}, $scope, $before, $after ) );
+}
+write_deadline_rules(
+    'SingleStartupAttempt',
+    pool => altered_boundary_source(
+        'SingleStartupAttempt', $source{Pool},
+        'my $STARTUP_ATTEMPTS = 3;',
+        'my $STARTUP_ATTEMPTS = 1;'
+    )
+);
 
 write_capture_rules( 'BoundedProcessCaptureRules', $capture_source );
 for my $case (

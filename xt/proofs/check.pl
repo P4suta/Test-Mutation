@@ -12,7 +12,7 @@ local $ENV{LEAN_PATH} = $work;
 File::Copy::copy( "$inputs/$_", $_ )
   or die "copy $_: $!"
   for
-  qw(Measurement.lean Contracts.lean CacheVerification.lean CacheVerificationContracts.lean ReportCompilerBoundaries.lean ReportCompilerBoundariesContracts.lean SelfMeasurementMemory.lean SelfMeasurementMemoryContracts.lean BoundedProcessCapture.lean BoundedProcessCaptureContracts.lean BoundedWindowsProcessCapture.lean BoundedWindowsProcessCaptureContracts.lean PublicationRules.lean Publication.lean PublicationContracts.lean);
+  qw(Measurement.lean Contracts.lean CacheVerification.lean CacheVerificationContracts.lean ReportCompilerBoundaries.lean ReportCompilerBoundariesContracts.lean SelfMeasurementMemory.lean SelfMeasurementMemoryContracts.lean BoundedProcessCapture.lean BoundedProcessCaptureContracts.lean BoundedWindowsProcessCapture.lean BoundedWindowsProcessCaptureContracts.lean PublicationRules.lean Publication.lean PublicationContracts.lean PosixDeadlines.lean PosixDeadlinesContracts.lean);
 
 sub run_lean ($module) {
     open my $process, q{-|}, 'lean', '-DwarningAsError=true', '-o', "$module.olean", "$module.lean"
@@ -67,6 +67,12 @@ sub memory_rules ($variant) {
     File::Copy::copy( "$inputs/$variant.lean", 'SelfMeasurementMemoryRules.lean' )
       or die "copy $variant: $!";
     checked('SelfMeasurementMemoryRules');
+    return;
+}
+
+sub deadline_rules ($variant) {
+    File::Copy::copy( "$inputs/$variant.lean", 'PosixDeadlineRules.lean' ) or die "copy $variant: $!";
+    checked('PosixDeadlineRules');
     return;
 }
 
@@ -127,6 +133,11 @@ checked('SelfMeasurementMemory');
 verify_axioms( 'SelfMeasurementMemoryContracts', 'SelfMeasurementMemory',
     qw(stableCountersContinue changedCountersFailClosed unreadableCountersFailClosed exitedCommandPreservesStatus stopSequenceAlwaysReaps stopSequenceIsBounded perProcessLimitIsSourceBound aggregateLimitIsSourceBound liveCounterPollingIsSourceBound readFailureStopIsSourceBound changedCounterStopIsSourceBound exactChildTargetIsSourceBound boundedEscalationIsSourceBound terminalReapIsSourceBound reportGateIsSourceBound productionMemoryBoundariesAreSourceBound tapReaderIsCutIndependent tapReaderHoldsTheBound tapReaderIsSourceBound tapBlockIsSourceBound poolBuffersAreSourceBound overlongTestOverflowIsSourceBound keptTestBytesFitTheAddressSpace)
 );
+deadline_rules('PosixDeadlineRules');
+checked('PosixDeadlines');
+verify_axioms( 'PosixDeadlinesContracts', 'PosixDeadlines',
+    qw(custodianFrameDecidesStartup sessionStopContainsSessionCleanup expiryContainsSessionStop forcedFrameReachesPool failureBeforeStartReleasedNoCommand retriedStartupReleasesCommandAtMostOnce timedOutStartupIsRetried startupTimeBounded)
+);
 system( 'leanchecker',
     qw(Rules Measurement Contracts BoundedProcessCaptureRules BoundedProcessCapture BoundedProcessCaptureContracts) )
   == 0
@@ -142,6 +153,8 @@ system( 'leanchecker', qw(ReportCompilerBoundaryRules ReportCompilerBoundaries R
   or die "report and compiler boundary kernel replay failed: $?";
 system( 'leanchecker', qw(SelfMeasurementMemoryRules SelfMeasurementMemory SelfMeasurementMemoryContracts) ) == 0
   or die "self-measurement memory kernel replay failed: $?";
+system( 'leanchecker', qw(PosixDeadlineRules PosixDeadlines PosixDeadlinesContracts) ) == 0
+  or die "POSIX deadline kernel replay failed: $?";
 
 sub declarations ($path) {
     open my $model, '<', $path or die "read $path: $!";
@@ -827,6 +840,25 @@ for my $case (
     my ( $variant, @obligations ) = @$case;
     rejects_at( $variant, 'SelfMeasurementMemory', \&memory_rules,
         $memory_declaration, \@obligations, [ @obligations, 'productionMemoryBoundariesAreSourceBound' ] );
+}
+my $deadline_declaration = declarations('PosixDeadlines.lean');
+for my $case (
+    [ DriverWaitsInnerStartup          => 'custodianFrameDecidesStartup' ],
+    [ CustodianSilentAtStartupDeadline => 'custodianFrameDecidesStartup' ],
+    [ SessionStopInsideCleanup         => 'sessionStopContainsSessionCleanup' ],
+    [ ExpiryInsideSessionStop          => 'expiryContainsSessionStop' ],
+    [ CollectRightAfterForce           => 'forcedFrameReachesPool' ],
+    [ SupervisedCollectRightAfterForce => 'forcedFrameReachesPool' ],
+    [
+        StartSentBeforeReady => 'failureBeforeStartReleasedNoCommand',
+        'retriedStartupReleasesCommandAtMostOnce', 'timedOutStartupIsRetried'
+    ],
+    [ SingleStartupAttempt  => 'timedOutStartupIsRetried' ],
+    [ UnboundedStartupRetry => 'startupTimeBounded' ],
+  )
+{
+    my ( $variant, @obligations ) = @$case;
+    rejects_at( $variant, 'PosixDeadlines', \&deadline_rules, $deadline_declaration, \@obligations );
 }
 my $publication_declaration = declarations('Publication.lean');
 for my $case (
