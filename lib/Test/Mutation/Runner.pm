@@ -1151,6 +1151,7 @@ sub _test_task ( $run, %arg ) {
         timeout         => $arg{timeout},
         output_limit    => $OUTPUT_LIMIT,
         stop_on_failure => $arg{stop_on_failure},
+        tap_verdict     => 1,
         payload         => {
             $arg{payload}->%*,
             test    => $arg{test},

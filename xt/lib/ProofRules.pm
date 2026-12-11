@@ -3925,7 +3925,44 @@ sub report_compiler_boundary_lean (
 }
 ## use critic
 
-sub self_measurement_memory_lean ( $docker_source, $measure_source, $guard_source ) {
+sub _byte_constant ( $source, $name ) {
+    my ($value) = $source =~ /^my \$\Q$name\E\s*=\s*([0-9][0-9_]*);/m;
+    return defined $value ? 0 + ( $value =~ tr/_//dr ) : 0;
+}
+
+# The TAP reader and the pool bound the bytes that each test keeps, whatever the test prints.
+sub _test_buffer_rules ( $tap_source, $pool_source ) {
+    my $tap  = _document($tap_source)  || die 'cannot parse the TAP reader';
+    my $pool = _document($pool_source) || die 'cannot parse the pool';
+    my $feed = body( $tap, 'feed' );
+    return (
+        tapCompleteLineBounded => index( body( $tap, '_take' ), '{if(length$line>$HELD_BYTES){$work->{overlong}=1;}' )
+          == 0,
+        tapReadStopsAtOverlong   => in_order( $feed, '_take($work,$line);', 'lastif$work->{overlong};' ),
+        tapOverlongIgnoresInput  => index( $feed, '{return$stateif$state->{overlong};' ) == 0,
+        tapUnfinishedLineBounded => body( $tap, '_bounded' ) eq
+          '{return$workif!$work->{overlong}&&length$work->{rest}<=$HELD_BYTES;'
+          . 'return{$work->%*,rest=>q{},block=>undef,overlong=>1};}'
+          && substr( $feed, -length 'return_bounded($work);}' ) eq 'return_bounded($work);}',
+        tapBlockBounded => in_order(
+            body( $tap, '_continue_block' ),                                '$block->{bytes}+=$size;',
+            'if($block->{bytes}>$HELD_BYTES){$work->{overlong}=1;return;}', 'push$block->{lines}->@*'
+        ),
+        poolKeepsStreamTails =>
+          index( body( $pool, '_consume' ), '$slot->{$name}=substr$slot->{$name}.$chunk,-$KEPT_BYTES;' ) >= 0,
+        poolReadsBoundedChunks => index( body( $pool, '_take' ), 'sysread($handle,my$chunk,$CHUNK_BYTES)' ) >= 0,
+        poolDigestTailBounded  => in_order(
+            body( $pool, '_digest_output' ), 'length($line)>$CHUNK_BYTES',
+            'if(!$complete&&!$long){$slot->{digest_tail}=$line;'
+        ),
+        overlongTestEndsAsOverflow => body( $pool, '_overlong' ) eq
+          '{return$task->{tap_verdict}&&Test::Mutation::Tap::overlong($tap);}'
+          && index( body( $pool, '_overflowed' ), '{return_overlong($task,$slot->{tap})||' ) == 0
+          && index( body( $pool, '_result' ),     '||_overlong($slot->{task},$tap)&&' ) >= 0,
+    );
+}
+
+sub self_measurement_memory_lean ( $docker_source, $measure_source, $guard_source, $tap_source, $pool_source ) {
     my ( $soft_limit, $hard_limit ) =
       $docker_source =~ /prlimit --as=([0-9]+):([0-9]+) -- perl xt\/bin\/confirm-self-measurement/;
     my $process_bytes = defined $soft_limit ? 0 + $soft_limit : 0;
@@ -3936,6 +3973,7 @@ sub self_measurement_memory_lean ( $docker_source, $measure_source, $guard_sourc
       defined $container_amount
       ? $container_amount * $factor{ lc $container_unit }
       : 0;
+    my ($processors) = $measure_source =~ /0:\)\s+task=measure\s+cpus=([0-9]+)\s/;
 
     my $guard           = _document($guard_source) || die 'cannot parse the self-measurement memory guard';
     my $all             = compact($guard);
@@ -3986,10 +4024,15 @@ sub self_measurement_memory_lean ( $docker_source, $measure_source, $guard_sourc
           && scalar(
             $docker_compact =~ m{if\["\$memory_checked"=checked\]&&[^;]*;thencatmutation-report/mutation\.json;fi;}
           ),
+        _test_buffer_rules( $tap_source, $pool_source ),
     );
     return join "\n", 'namespace SelfMeasurementMemoryRules',
       "def processAddressSpaceBytes : Nat := $process_bytes",
       "def containerMemoryBytes : Nat := $container_bytes",
+      'def measureProcessors : Nat := ' . ( defined $processors ? 0 + $processors : 0 ),
+      'def tapHeldBytes : Nat := ' . _byte_constant( $tap_source, 'HELD_BYTES' ),
+      'def poolKeptBytes : Nat := ' . _byte_constant( $pool_source, 'KEPT_BYTES' ),
+      'def poolChunkBytes : Nat := ' . _byte_constant( $pool_source, 'CHUNK_BYTES' ),
       ( map { _boolean_rule( $_, $rule{$_} ) } sort keys %rule ),
       'end SelfMeasurementMemoryRules', q{};
 }

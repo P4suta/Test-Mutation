@@ -226,6 +226,7 @@ A test that exceeds its time limit leaves the decision to the next test, and a t
 Without such a test the mutant is C<Timeout>, and the second timeout ends the work on the mutant.
 A test that exceeds its time limit before it loads the mutant leaves C<NoVerdict> with the reason C<unstable-test>.
 A test that the pool ended at its output limit counts as a timeout, and the reason C<output-limit> names that limit.
+A line or a YAML block beyond C<Test::Mutation::Tap::held_bytes> reaches the same limit, since its TAP verdict stays unknown.
 
 =head1 FUNCTIONS
 
