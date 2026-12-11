@@ -10,7 +10,7 @@ use Gate;
 use Library;
 use Test::Mutation::Source ();
 
-my $WARNING_SWITCHES = '-Mlib=t/lib -MNoUncapturedWarnings';
+my $WARNING_SWITCHES = '-Mlib=t/lib -MNoUncapturedWarnings -MNoVanishedSharedTemporaries';
 my $WARNING_CHECK    = "HARNESS_PERL_SWITCHES=$WARNING_SWITCHES";
 my $workflow         = CPAN::Meta::YAML->read('.github/workflows/check.yml')->[0];
 my $gate             = $workflow->{jobs}{gate} || {};
