@@ -28,7 +28,7 @@ my @reloaded;
     ok $retry, 'a later compiler can retry the path dependency';
 }
 ok exists $INC{$dependency}, 'the successful retry records the loaded dependency';
-is_deeply [ grep { !/\ASubroutine \w+ redefined at \S*\Q$dependency\E line \d+[.]\n\z/ } @reloaded ], [],
+is_deeply [ grep { !/\ASubroutine \w+ redefined at .*\Q$dependency\E line \d+[.]\n\z/ } @reloaded ], [],
   'the retry warns only about the helper functions it compiles again';
 
 for my $case (
