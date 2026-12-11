@@ -59,6 +59,8 @@ for my $kind (qw(driver shim)) {
             '--env',
             'TEST_MUTATION_CAPTURE_ISOLATED=1',
             '--env',
+            'HARNESS_PERL_SWITCHES=-Mlib=t/lib -MNoUncapturedWarnings',
+            '--env',
             "TEST_MUTATION_REQUIRE=$case->{require}",
             $image,
             @command

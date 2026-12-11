@@ -96,6 +96,7 @@ jobs:
       - run: prove -l t/shim
         env:
           TEST_MUTATION_REQUIRE: toolchain
+          HARNESS_PERL_SWITCHES: -Mlib=t/lib -MNoUncapturedWarnings
 
   windows:
     name: installed driver on Windows
@@ -115,6 +116,8 @@ jobs:
           PERL_CARTON_MIRROR: https://cpan.metacpan.org
       - name: Install the driver and measure a repaired test
         shell: pwsh
+        env:
+          HARNESS_PERL_SWITCHES: -Mlib=t/lib -MNoUncapturedWarnings
         run: |
           $prefix = Join-Path $env:RUNNER_TEMP 'mutation install'
           perl Makefile.PL "INSTALL_BASE=$prefix"
