@@ -97,7 +97,7 @@ subtest 'the gate decides on both bounds that the timeouts leave open' => sub {
       'the lower bound meets the threshold exactly';
     is result( $nine, min_score => 95, shard => '1/2' )->assessment->{gate}, 'deferred until merge',
       'a shard still defers the threshold';
-    is result($nine)->assessment->@{qw(outcome exitCode)}, ( 'measured', 0 ), 'a run without a threshold succeeds';
+    is [ result($nine)->assessment->@{qw(outcome exitCode)} ], [ 'measured', 0 ], 'a run without a threshold succeeds';
     is Test::Mutation::Outcome::of( result($nine), 95 )->{diagnostic},
       'the timeouts leave the score between 90.0% and 100.0%, around the gate of 95%',
       'the diagnostic names both bounds and the threshold';
