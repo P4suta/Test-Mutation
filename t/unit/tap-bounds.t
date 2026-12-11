@@ -64,6 +64,15 @@ subtest 'an open YAML block beyond the bound leaves the verdict unknown' => sub 
     is held($state), 0, 'the reader holds none of the block';
 };
 
+subtest 'a YAML block counts its opening line in bytes' => sub {
+    my $opener = '  --- ' . "\xC3\xA9" x 200_000 . "\n";
+    my $line   = '  a: ' . 'y' x 1_000 . "\n";
+    my $room   = $HELD - length($opener) + 1;
+    my $lines  = 1 + int( $room / ( length($line) - 1 ) );
+    my $state  = fed( "TAP version 13\n1..1\nok 1\n" . $opener, pieces( $line x $lines, $PIECE ) );
+    ok Test::Mutation::Tap::overlong($state), 'a block of more bytes than the bound is overlong';
+};
+
 subtest 'the reader never holds more than the bound and one piece' => sub {
     my $state = Test::Mutation::Tap::start();
     my $most  = 0;
