@@ -26,4 +26,5 @@ exec docker run --init --rm --pid= --network=none --read-only --cap-drop=ALL \
 	--tmpfs /tmp:exec,size=16m,mode=1777 \
 	--mount "type=bind,source=${root},target=/repo,readonly" \
 	--workdir /repo --env TEST_MUTATION_CAPTURE_ISOLATED=1 \
+	--env TEST_MUTATION_REQUIRE=private-pid-namespace \
 	"${image}" "$@"
