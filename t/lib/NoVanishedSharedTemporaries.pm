@@ -18,10 +18,11 @@ my $shared   = Cwd::abs_path( File::Spec->tmpdir );
 my ( @registered, %objects, @vanished );
 
 # Processes that the test starts, such as a nested prove in a fixture project, run without this module and its library.
+# The library switch goes first and whole, since its directory can hold a space.
 if ( defined $switches && $switches =~ /-MNoVanishedSharedTemporaries\b/ ) {
-    my @kept =
-      grep { $_ ne '-MNoVanishedSharedTemporaries' && !( /\A-Mlib=(.+)\z/ && -e "$1/NoVanishedSharedTemporaries.pm" ) }
-      split q{ }, $switches;
+    my $library = $INC{'NoVanishedSharedTemporaries.pm'} =~ s{/NoVanishedSharedTemporaries[.]pm\z}{}r;
+    my @kept    = grep { $_ ne '-MNoVanishedSharedTemporaries' } split q{ },
+      $switches =~ s{(?:\A|\s)-Mlib=\Q$library\E(?=\s|\z)}{ }gr;
     if (@kept) { $ENV{HARNESS_PERL_SWITCHES} = join q{ }, @kept }    ## no critic (Variables::RequireLocalizedPunctuationVars)
     else       { delete $ENV{HARNESS_PERL_SWITCHES} }
 }

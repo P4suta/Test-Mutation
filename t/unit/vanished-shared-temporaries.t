@@ -1,6 +1,7 @@
 use v5.36;
 use Test2::V0;
 use Cwd        ();
+use File::Copy ();
 use File::Temp ();
 use lib 't/lib';
 use BoundedCommandCapture qw(capture_command);
@@ -115,6 +116,19 @@ subtest 'processes that the test starts run without the audit' => sub {
         HARNESS_PERL_SWITCHES => "-MDevel::Cover -Mlib=$helper -MNoVanishedSharedTemporaries -w" );
     is $mixed->{stdout}, "-MDevel::Cover -w\n",
       'a nested harness keeps the other switches without the audit or its library';
+
+    my $spaced = Cwd::abs_path($root) . '/helper library';
+    mkdir $spaced                                                         or die "create $spaced: $!";
+    File::Copy::copy( "$helper/NoVanishedSharedTemporaries.pm", $spaced ) or die "copy the helper: $!";
+    my $from_spaced = capture_command(
+        command =>
+          [ $^X, "-I$spaced", '-MNoVanishedSharedTemporaries', '-e', q{print $ENV{HARNESS_PERL_SWITCHES}, "\n"} ],
+        cwd          => Cwd::getcwd(),
+        environment  => { HARNESS_PERL_SWITCHES => "-MDevel::Cover -Mlib=$spaced -MNoVanishedSharedTemporaries -w" },
+        output_limit => 64 * 1024,
+        timeout      => 30,
+    );
+    is $from_spaced->{stdout}, "-MDevel::Cover -w\n", 'a library path with a space leaves the switches whole';
 };
 
 done_testing;
