@@ -474,6 +474,13 @@ copied( $from, directory( 'linked'     => 'a file' ), 'linked' );
     local $ENV{PATH} = $silent;
     raised( sub { Test::Mutation::Git::changed( $tree, 'HEAD' ) } );
 }
+{
+    my $garbled =
+      directory( 'git' => qq{#!/bin/sh\ncase "\$*" in *rev-parse*) echo 0 ;; *) echo 'not a patch' ;; esac\n} );
+    CORE::chmod( oct '755', "$garbled/git" ) or die "chmod: $!";
+    local $ENV{PATH} = $garbled;
+    raised( sub { Test::Mutation::Git::changed( $tree, 'HEAD' ) } );
+}
 
 # The pool: a process, a pipe, and the three steps of a test before its first line.
 {
