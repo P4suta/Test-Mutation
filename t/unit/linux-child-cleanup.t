@@ -4,6 +4,7 @@ use Errno ();
 use POSIX ();
 use lib 't/lib';
 use Capability;
+use TerminalFrame;
 
 sub Local::BoundaryClock::new ( $class, $now = 0 ) {
     return bless { now => $now }, $class;
@@ -341,7 +342,7 @@ subtest 'a descendant cleanup errno crosses the supervisor boundary' => sub {
         return { kind => 'failed', error => Errno::EPERM() };
     };
     my $process = Test::Mutation::Pool::Posix::start( sub { POSIX::_exit(0) }, [] );
-    my $error   = dies { Test::Mutation::Pool::Posix::finish($process) };
+    my $error   = dies { Test::Mutation::Pool::Posix::finish( TerminalFrame::arrived($process) ) };
     my $reason  = do { local $! = Errno::EPERM(); "$!" };
 
     is $error, object { call id => 'process-wait-failed'; call message => match qr/\Q$reason\E/ },
@@ -357,7 +358,7 @@ subtest 'a descendant cleanup errno does not replace the primary failure' => sub
         return { kind => 'failed', error => Errno::EPERM() };
     };
     my $process = Test::Mutation::Pool::Posix::start( sub { POSIX::_exit(0) }, [] );
-    my $error   = dies { Test::Mutation::Pool::Posix::finish($process) };
+    my $error   = dies { Test::Mutation::Pool::Posix::finish( TerminalFrame::arrived($process) ) };
     my $reason  = do { local $! = Errno::ENOENT(); "$!" };
 
     is $error, object { call id => 'process-unstartable'; call message => match qr/\Q$reason\E/ },
@@ -373,7 +374,7 @@ subtest 'a descendant cleanup failure withholds the status of a failing command'
         return { kind => 'failed', error => Errno::EPERM() };
     };
     my $process = Test::Mutation::Pool::Posix::start( sub { POSIX::_exit(0) }, [] );
-    my $error   = dies { Test::Mutation::Pool::Posix::finish($process) };
+    my $error   = dies { Test::Mutation::Pool::Posix::finish( TerminalFrame::arrived($process) ) };
     my $reason  = do { local $! = Errno::EPERM(); "$!" };
 
     is $error, object { call id => 'process-wait-failed'; call message => match qr/\Q$reason\E/ },

@@ -6,6 +6,7 @@ use Socket      ();
 use Time::HiRes ();
 use lib 't/lib';
 use Capability;
+use TerminalFrame;
 use ManualClock;
 use Test::Mutation::Pool::Posix;
 
@@ -542,12 +543,13 @@ subtest 'a terminal read error releases a guarded custodian and keeps its reason
     };
 
     $process = Test::Mutation::Pool::Posix::start( sub { POSIX::_exit(0) }, [] );
-    is Test::Mutation::Pool::Posix::finish($process), { status => 0, requested => 0 }, 'a readable frame completes';
+    is Test::Mutation::Pool::Posix::finish( TerminalFrame::arrived($process) ), { status => 0, requested => 0 },
+      'a readable frame completes';
     is \@handoff, ['R'], 'the driver releases the custodian after a readable frame';
 
     ( $broken, $process, @handoff ) = (1);
     $process = Test::Mutation::Pool::Posix::start( sub { POSIX::_exit(0) }, [] );
-    my $error  = dies { Test::Mutation::Pool::Posix::finish($process) };
+    my $error  = dies { Test::Mutation::Pool::Posix::finish( TerminalFrame::arrived($process) ) };
     my $reason = do { local $! = Errno::EIO(); "$!" };
 
     is $error, object { call id => 'process-wait-failed'; call message => match qr/\Q$reason\E/ },

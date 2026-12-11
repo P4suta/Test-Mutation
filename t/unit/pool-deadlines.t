@@ -523,4 +523,37 @@ subtest 'a signal ends the wait at once and leaves the tests their grace, then f
     is $status->($stubborn), "9\n", 'its supervisor reaped its signal termination';
 };
 
+subtest 'the end of the pool waits for the frame of a forced test while its session cleans up' => sub {
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'POSIX sessions publish their frame after their cleanup' )
+      or return;
+    my $stubborn = gated( 'held-cleanup.t', qq{\$SIG{TERM} = 'IGNORE';\n$NOTED$PLAN}, $OK );
+    my $released = "$dir/held-cleanup.released";
+    my $finished = Test::Mutation::Pool::Posix->can('_command_finished');
+    no warnings 'redefine';
+
+    # The session holds its terminal frame after the reap of the command, as a slow cleanup of descendants does.
+    local *Test::Mutation::Pool::Posix::_command_finished = sub (@args) {    ## no critic (Variables::ProtectPrivateVars)
+        Time::HiRes::sleep(0.01) until -e $released;
+        return $finished->(@args);
+    };
+    my $release = sub (@) {
+        open my $handle, '>', $released or die "release the cleanup: $!";
+        close $handle or die "close the cleanup release: $!";
+        return 1;
+    };
+    my $clock = ManualClock->new(
+        at    => 100,
+        steps => [
+            ManualClock::after_ready( "$stubborn.pid", sub (@) { kill 'TERM', $$; return 1 } ), move_by(0.5), $release
+        ]
+    );
+    my $error = dies { pooled( $clock, task( $stubborn, timeout => 20 ) ) };
+
+    is $error && $error->can('signal') ? $error->signal : $error, 'TERM',
+      'the pool ends with the signal and not with a failed terminal read';
+    is [ $clock->asked->@[ 0 .. 2 ] ], [ 5, 0.5, 5 ],
+      'after the force the pool waits up to the force time for the frame';
+    ok ended($stubborn), 'the forced command has exited';
+};
+
 done_testing;
