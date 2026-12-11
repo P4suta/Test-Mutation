@@ -152,7 +152,7 @@ run = '''
     fi
   }
   check_checkout
-  TEST_MUTATION_REQUIRE=git,class,second-perl,processor-count,unprivileged,toolchain,linux-subreaper mise run check
+  TEST_MUTATION_REQUIRE=git,class,second-perl,processor-count,unprivileged,toolchain,linux-subreaper,private-pid-namespace mise run check
   check_checkout
   mise run check-ci-interpreters
   check_checkout
@@ -198,6 +198,7 @@ run = "gitleaks dir --no-banner ."
 [tasks.test-release-tools]
 description = "Test release proposals, PAUSE uploads, and GitHub draft recovery"
 tools = { node = "26.14.0", rust = "1.100.1" }
+env = { HARNESS_PERL_SWITCHES = "-Mlib=t/lib -MNoUncapturedWarnings -MNoVanishedSharedTemporaries" }
 run = [
   '''
   set -eu
