@@ -24,14 +24,19 @@ sub held ($state) {
     return length( $state->{rest} ) + ( $block ? $block->{bytes} : 0 );
 }
 
-sub parser_passes ($text) {
-    local $SIG{__WARN__} = sub { };
+# Before Perl 5.38 the engine stops a complex repetition after 65534 rounds and warns.
+# TAP::Parser repeats the same group over an escaped description, so both readers stop there on such a Perl.
+my $REPETITION_LIMIT = qr/\AComplex regular subexpression recursion limit [(]\d+[)] exceeded /;
+
+sub parser_reads ($text) {
+    my @warnings;
+    local $SIG{__WARN__} = sub ($message) { push @warnings, $message };
     my $parser = TAP::Parser->new( { tap => $text } );
     my $bailed = 0;
     while ( my $result = $parser->next ) {
         $bailed = 1 if $result->is_bailout;
     }
-    return !$parser->has_problems && !$bailed ? 1 : 0;
+    return ( !$parser->has_problems && !$bailed ? 1 : 0, ( grep { $_ =~ $REPETITION_LIMIT } @warnings ) ? 1 : 0 );
 }
 
 subtest 'a line beyond the bound leaves the verdict unknown and frees its bytes' => sub {
@@ -95,13 +100,17 @@ subtest 'a line and a block within the bound keep the verdict of prove' => sub {
         [ 'a long unfinished line at the end', "1..1\nok 1 - " . 'g' x ( $HELD - 8 ) ],
     );
     for my $stream (@streams) {
-        my ( $name, $text ) = $stream->@*;
-        my $expected = parser_passes($text);
+        my ( $name,     $text )    = $stream->@*;
+        my ( $expected, $limited ) = parser_reads($text);
         for my $size ( $PIECE, 4_093, length $text ) {
-            my $state = fed( pieces( $text, $size ) );
+            my $state;
+            my $warnings = warnings { $state = fed( pieces( $text, $size ) ) };
             ok !Test::Mutation::Tap::overlong($state), "$name in pieces of $size bytes stays within the bound";
             is Test::Mutation::Tap::passed( $state, 0 ), $expected,
               "$name in pieces of $size bytes gives the verdict of prove";
+            is [ grep { $_ !~ $REPETITION_LIMIT } @$warnings ], [],
+              "$name in pieces of $size bytes warns of nothing else";
+            is @$warnings ? 1 : 0, $limited, "$name in pieces of $size bytes reaches the repetition limit with prove";
         }
     }
 };
