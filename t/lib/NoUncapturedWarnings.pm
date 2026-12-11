@@ -10,8 +10,13 @@ my $owner    = $$;
 my $switches = $ENV{HARNESS_PERL_SWITCHES};
 my $count    = 0;
 
-# Processes that the test starts, such as a nested prove in a fixture project, run without this module.
-delete $ENV{HARNESS_PERL_SWITCHES} if defined $switches && $switches =~ /-MNoUncapturedWarnings\b/;
+# Processes that the test starts, such as a nested prove in a fixture project, run without this module and its library.
+if ( defined $switches && $switches =~ /-MNoUncapturedWarnings\b/ ) {
+    my @kept = grep { $_ ne '-MNoUncapturedWarnings' && !( /\A-Mlib=(.+)\z/ && -e "$1/NoUncapturedWarnings.pm" ) }
+      split q{ }, $switches;
+    if (@kept) { $ENV{HARNESS_PERL_SWITCHES} = join q{ }, @kept }    ## no critic (Variables::RequireLocalizedPunctuationVars)
+    else       { delete $ENV{HARNESS_PERL_SWITCHES} }
+}
 
 # The handler stays for the whole process, so a later local handler of a test replaces it only for its own scope.
 $SIG{__WARN__} = sub {    ## no critic (Variables::RequireLocalizedPunctuationVars)
