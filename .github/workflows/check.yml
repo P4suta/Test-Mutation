@@ -41,7 +41,7 @@ jobs:
       - run: mise run "$CHECK_TASK"
         env:
           CHECK_TASK: ${{ matrix.task }}
-          TEST_MUTATION_REQUIRE: git,class,second-perl,processor-count,unprivileged,toolchain,linux-subreaper
+          TEST_MUTATION_REQUIRE: git,class,second-perl,processor-count,unprivileged,toolchain,linux-subreaper,private-pid-namespace
 
   driver:
     name: driver on Perl ${{ matrix.perl }}
@@ -53,13 +53,13 @@ jobs:
         include:
           # The class syntax arrived with Perl 5.38.
           - perl: "5.36"
-            require: git,second-perl,processor-count,unprivileged,toolchain,linux-subreaper
+            require: git,second-perl,processor-count,unprivileged,toolchain,linux-subreaper,private-pid-namespace
           - perl: "5.38"
-            require: git,class,second-perl,processor-count,unprivileged,toolchain,linux-subreaper
+            require: git,class,second-perl,processor-count,unprivileged,toolchain,linux-subreaper,private-pid-namespace
           - perl: "5.40"
-            require: git,class,second-perl,processor-count,unprivileged,toolchain,linux-subreaper
+            require: git,class,second-perl,processor-count,unprivileged,toolchain,linux-subreaper,private-pid-namespace
           - perl: "5.42"
-            require: git,class,second-perl,processor-count,unprivileged,toolchain,linux-subreaper
+            require: git,class,second-perl,processor-count,unprivileged,toolchain,linux-subreaper,private-pid-namespace
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

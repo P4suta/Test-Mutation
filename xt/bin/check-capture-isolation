@@ -27,4 +27,5 @@ exec docker run --init --rm --pid= --network=none --read-only --cap-drop=ALL \
 	--mount "type=bind,source=${root},target=/repo,readonly" \
 	--workdir /repo --env TEST_MUTATION_CAPTURE_ISOLATED=1 \
 	--env "HARNESS_PERL_SWITCHES=-Mlib=t/lib -MNoUncapturedWarnings" \
+	--env TEST_MUTATION_REQUIRE=private-pid-namespace \
 	"${image}" "$@"
