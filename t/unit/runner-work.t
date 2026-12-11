@@ -576,7 +576,7 @@ subtest 'original test writes invalidate saved observations in the applicable ex
           Test::Mutation::Settings::of_call( { root => $project, cache => $cached, in_place => !$copied } );
         my $run = { root => $project, project => $project, config => $settings, stats => {}, targets => [] };
         if   ($copied) { $run->{copies} = "$project/slots" }
-        else           { $run->{guard}  = { state => Test::Mutation::Runner::_tree($run) } }
+        else           { $run->{guard}  = { state => Test::Mutation::Runner::_tree( $run, {} ) } }
         no warnings 'redefine';
         local *Test::Mutation::Runner::_baseline = sub {
             Fixture::write_file( "$project/observation.txt", "new contents\n" );
