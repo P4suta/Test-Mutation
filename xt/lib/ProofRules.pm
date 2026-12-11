@@ -3757,8 +3757,9 @@ sub report_compiler_boundary_lean (
           index( $authorize, q{Test::Mutation::Error::raise('report-lock-shared')unless$state->{exclusive};} ) >= 0,
         ownedPublicationDirectory        => index( $authorize, 'unless$identityeq$state->{identity};' ) >= 0,
         logicalPublicationBindingChecked => in_order(
-            $stage_report,                                           'my$logical_path=$path;',
-            '$path=Test::Mutation::Tree::physical($path)if-l$path;', 'logical_path=>$logical_path,'
+            $stage_report,                                                  'my$logical_path=$path;',
+            'if(-l$path){my$target=Test::Mutation::Tree::physical($path);', 'unlessdefined$target;$path=$target;}',
+            'logical_path=>$logical_path,'
           )
           && index( $file_reports, 'logical_path=>$report->{logical_path},' ) >= 0
           && index( $publish,      'logical_path=>$output->{logical_path},' ) >= 0

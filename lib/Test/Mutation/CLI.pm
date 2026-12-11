@@ -600,7 +600,12 @@ sub _stage_report ( $path, $name ) {
     require Digest::SHA;
     require Encode;
     my $logical_path = $path;
-    $path = Test::Mutation::Tree::physical($path) if -l $path;
+    if ( -l $path ) {
+        my $target = Test::Mutation::Tree::physical($path);
+        Test::Mutation::Error::raise( 'file-unwritable', path => $name, reason => 'the link has no resolvable target' )
+          unless defined $target;
+        $path = $target;
+    }
     my $parent    = Test::Mutation::Tree::parent($path);
     my $temporary = File::Temp->new( TEMPLATE => "$parent/.mutation-report-XXXXXXXXXX", PERMS => oct '666' );
     if ( -f $path ) {
