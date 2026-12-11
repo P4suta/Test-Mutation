@@ -45,6 +45,12 @@ subtest 'a line beyond the bound leaves the verdict unknown and frees its bytes'
     ok Test::Mutation::Tap::overlong( Test::Mutation::Tap::finish($state) ), 'the end keeps it overlong';
 };
 
+subtest 'the lines after an overlong line in the same piece stay unread' => sub {
+    my $state = fed( "1..1\n" . 'x' x ( $HELD + 1 ) . "\nBail out!\n" );
+    ok Test::Mutation::Tap::overlong($state), 'the stream is overlong';
+    ok !Test::Mutation::Tap::failed_already($state), 'the bailout after the overlong line stays unread';
+};
+
 subtest 'an open YAML block beyond the bound leaves the verdict unknown' => sub {
     my $line  = '  a: ' . 'y' x 1_000 . "\n";
     my $lines = 2 + int( $HELD / ( length($line) - 1 ) );
