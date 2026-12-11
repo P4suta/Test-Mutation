@@ -3994,6 +3994,59 @@ sub self_measurement_memory_lean ( $docker_source, $measure_source, $guard_sourc
       'end SelfMeasurementMemoryRules', q{};
 }
 
+my $GATE_PASSES  = q[)if$lower<$floor;return_decision('measured','success');}];
+my $BOUND_COUNTS = 'my($detected,$timeouts)=($side{detected},$counts->{Timeout});';
+
+sub outcome_lean ( $outcome_source, $merge_source, $status_source ) {
+    my $outcome        = _document($outcome_source) || die 'cannot parse the outcome module';
+    my $merge          = _document($merge_source)   || die 'cannot parse the merge module';
+    my $measured       = body( $outcome, '_measured' );
+    my $bounds         = body( $outcome, '_bounds' );
+    my $common         = body( $merge,   '_common_floor' );
+    my ($timeout_role) = ( $status_source =~ s/\s+//gr ) =~ /\['Timeout','\w+','timeout','Timeout','(\w+)',/;
+
+    my %rule = (
+        earlyOutcomesFirst => body( $outcome, 'of' ) eq
+          '{return_early_outcome($result)||_measured($result,$floor,$result->tally);}'
+          && index( body( $outcome, 'assessment' ),
+            'my$outcome=_early_outcome($result)||_measured($result,$floor,$tally);' ) >= 0,
+        incompleteIsInconclusive => in_order(
+            $measured,
+            'my$incomplete=grep{$_->incomplete&&$counts->{$_->name}}Test::Mutation::Status::rows()->@*;',
+            'return_inconclusive()if$incomplete||!defined$score&&$counts->{Timeout};'
+        ),
+        boundsCountEachTimeoutOnce => ( $timeout_role // q{} ) eq 'outside' && in_order(
+            $bounds,
+            q{$side{$row->role}+=$counts->{$row->name}if$row->rolene} . q{'outside';},
+            'my$measured=$detected+$side{undetected}+$timeouts;',
+            'my$percent=sub($part){return100*$part/$measured};'
+        ),
+        lowerCountsTimeoutsUndetected => in_order( $bounds, $BOUND_COUNTS, 'return($percent->($detected),' ),
+        upperCountsTimeoutsDetected   => in_order( $bounds, $BOUND_COUNTS, ',$percent->($detected+$timeouts));}' ),
+        failureReadsUpperBound        => in_order(
+            $measured,                                   'my($lower,$upper)=_bounds($counts);',
+            q{return_decision('measured','below-gate',}, ')if$upper<$floor;'
+        ),
+        undecidedReadsLowerBound => in_order(
+            $measured,                                         ')if$upper<$floor;',
+            q{return_decision('inconclusive','inconclusive',}, q{'gate-undecided',},
+            ')if$lower<$floor;'
+          )
+          && substr( $measured, -length $GATE_PASSES ) eq $GATE_PASSES,
+        mergeRefusesOtherFloor =>
+          index( body( $merge, 'merge' ), 'my@results=map{$_->{result}}@parts;$floor//=_common_floor(@parts);' ) >= 0
+          && in_order(
+            $common,
+            'my$floor=$first->{result}->min_score;',
+            'formy$part(@rest){my$other=$part->{result}->min_score;',
+            q{nextif($shown->($other)eq$shown->($floor));Test::Mutation::Error::raise('merge-other-floor',},
+            'return$floor;}'
+          ),
+    );
+    return join "\n", 'namespace OutcomeRules', ( map { _boolean_rule( $_, $rule{$_} ) } sort keys %rule ),
+      'end OutcomeRules', q{};
+}
+
 sub lean ($source) {
     my %doc = map { $_ => _document( $source->{$_} ) || die "cannot parse $_" } keys %$source;
     check_cleanup_owner( $doc{Try} );

@@ -377,9 +377,10 @@ merged( { name => 'whole', result => Samples::result( statuses => ['Killed'] ) }
 merged( part( '1/2', inventory         => undef ) );
 merged( part( '1/2', interrupted       => 'TERM' ) );
 merged( part( '1/2', baseline_failures => [ { test => 't/a.t', output => q{}, errors => q{} } ] ) );
-merged( part('1/2'), part('1/3') );
-merged( part('1/2'), part( '2/2', inventory => { mutants => 2, digest => 'b' x 64 } ) );
-merged( part('1/2'), part('1/2') );
+merged( part('1/2'),                    part('1/3') );
+merged( part('1/2'),                    part( '2/2', inventory => { mutants => 2, digest => 'b' x 64 } ) );
+merged( part('1/2'),                    part('1/2') );
+merged( part( '1/2', min_score => 80 ), part('2/2') );
 merged( part('1/2') );
 merged( part('1/3') );
 merged( part('1/2'), part('2/2') );
@@ -541,6 +542,7 @@ raised(
 my $failure = { test => 't/a.t', output => "not ok 1\n", errors => q{} };
 for my $case (
     [ [ statuses => [qw(Killed Survived)] ], '--min-score', 100 ],
+    [ [ statuses => [qw(Killed Timeout)] ],  '--min-score', 100 ],
     [ [ statuses => [], baseline_failures => [$failure] ] ],
     [ [ statuses => ['NoVerdict'] ] ],
     [ [ statuses => [qw(Killed Pending)], interrupted => 'TERM' ] ],

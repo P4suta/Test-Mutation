@@ -94,8 +94,8 @@ my @ROWS = (
         'report', 'Color the progress and the terminal report'
     ],
     [
-        'min-score', undef,  'value',  $PERCENT, 'N', 'a number from 0 to 100',
-        undef,       'none', 'report', 'Fail when the score is below N percent'
+        'min-score', undef, 'value', $PERCENT, 'N', 'a number from 0 to 100',
+        undef, 'none', 'report',     'Pass only when the score meets N percent with every timeout counted as undetected'
     ],
     [
         'format', undef, 'list', $FORMAT, 'NAME',

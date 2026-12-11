@@ -2423,6 +2423,16 @@ subtest 'proofs have independent generated inputs' => sub {
           "$name remains separate from the other proof models";
     }
     for my $name (
+        qw(OutcomeRules EarlyOutcomeAfterVerdicts UnfinishedRunMeasured TimeoutCountedUndetected TimeoutsOutsideTheBounds LowerBoundCountsTimeoutsDetected UpperBoundOmitsTimeouts FailureReadsMeasuredScore UndecidedGatePasses MergeDropsDisagreeingFloors MergeKeepsFirstFloor)
+      )
+    {
+        my $path = "$directory/$name.lean";
+        ok -f $path, "$name is generated";
+        next if !-f $path;
+        like Test::Mutation::Source::read_bytes($path), qr/namespace OutcomeRules/,
+          "$name remains separate from the other proof models";
+    }
+    for my $name (
         qw(BoundedProcessCaptureRules AliasedCaptureObserverSnapshot UnboundedDescendantReapIteration UnboundedDescendantEintrRetry UnboundedDescendantProcRead UnboundedDescendantPidValidation UnboundedDescendantSignalIteration UncountedDescendantCleanupSignal DroppedDescendantCleanupSignalReport ResetCleanupCountAfterReap ResetCleanupCountAfterParse ResetCleanupCountBeforeResult EncodedUnverifiedCleanupAsZero ParsedUnknownCleanupAsZero AcceptedUnknownWithVerifiedCustody AcceptedNumericWithoutVerifiedCustody AcceptedOversizedCleanupRecord DroppedDescendantCleanupAccumulator SingleAttemptDescendantCleanup CleanupFailureExitsGuardian BlockingGuardianReleaseRetry PrecedingBlockingGuardianReleaseRetry UnclosedGuardianStatusBeforeRelease BlockingTerminalGuardianRetry SkippedTerminalDescendantCleanup TerminalExitBeforeDescendantDrain SingleAttemptTerminalGuardian TerminalCleanupBreaksBeforeDrain PrematureGroupStopBeforeRelease PrematureActiveRemoval OverRetainedCaptureRead GrowingCaptureBudget MissedCaptureOverflow RepeatedCaptureSignal UnrearmedCaptureSignal MisplacedCaptureSignalRearm PositiveCaptureGroup UnconfirmedCaptureGroup ReapedCaptureGroup ObservedExitAsActiveCapture LateCaptureRegistration StartupConfirmedChild StartupUnconfirmedGroup UnreapedStartupFailure PrematureSupervisorObservation MissingWorkerStatusStop MissingWorkerStatusChannel PrematureSupervisorReap UnwaitedWorkerStatus ReleasedSupervisorToken ReleaseFlagInitiallyTrue WallClockCaptureDeadline UnboundedCaptureCleanup UnboundedOwnershipHandshake BlockingCaptureReap IndependentStartupReapDeadline IndependentFinishReapDeadline IndependentActiveReapDeadline RegeneratedCapturePhaseDeadline ClosedControlAfterWorkerWait ParentDirectWorkerSignal LatchedFailedStartupStop EarlyEintrReapRetry UnboundedStartupObservation ReleasedWorkerBeforeOwnership MissingCaptureSubreaper BypassedDescendantCleanup StatusBeforeDescendantDrain GroupTargetedDescendantCleanup IncompleteDescendantDrain BlockingDescendantDrain WallClockDescendantDrain UnconfirmedCaptureSubreaper BoundedWindowsProcessCaptureRules OverRetainedWindowsRead GrowingWindowsBudget WallClockWindowsDeadline MissedWindowsOverflowEnd MissedWindowsDeadlineEnd MissedWindowsRootExitEnd UnboundedWindowsStreamCleanup RootOnlyWindowsJobStop MissingExtendedStartupInfo EarlyReturnBeforeWindowsRemainingDeadline EarlyReturnBeforeWindowsJobStop EarlyReturnBeforeWindowsCallbackUnregister EarlyReturnBeforeWindowsStreamQuiesce EarlyReturnBeforeWindowsNativeRelease EarlyReturnBeforeWindowsProcessSpawn ChangedWindowsNativeReturnType ChangedWindowsNativeStorageClass PrefixedWindowsNativeDeclaration AliasedWindowsNewPort PodHiddenWindowsProcessModule EarlyWindowsCleanupWarningExit AdditionalWindowsXsInclude CommandGeneratedWindowsXsInclude RelocatedWindowsXsDirectives EmbeddedWindowsXsTypemap InitExitBeforeNewPortDeferredRetry InitExitBeforeLaunchDeferredRetry InitExitBeforePortDeferredRetry EarlyXsExitBeforeWindowsEndJob EarlyXsExitBeforeWindowsRelease EarlyXsExitBeforeWindowsDestructor ShortCircuitedWindowsJobAttribute DecoyExtendedWindowsStartupFlag RetrylessWindowsJobStop MissingWindowsCompletionEvent UnboundedWindowsCallbackWait BlockingWindowsOverlappedObservation UnboundedWindowsEventWait PerStreamWindowsReleaseDeadline FreedFailedWindowsUnregister FreedFailedWindowsStreamQuiesce MissingWindowsCaptureSuccessRelease MissingWindowsCaptureFailureRelease ReplacedWindowsCapturePrimaryFailure ClosedPendingWindowsUnregisterEvent ClosedEarlyWindowsUnregisterEvent UnreportedWindowsNativeRelease IgnoredWindowsStopReleaseFailure IgnoredWindowsUnregisterReleaseFailure IgnoredWindowsStreamReleaseFailure ClearedWindowsPointerBeforeRelease UnconditionallyClearedWindowsPointer DroppedDeferredWindowsOwner DroppedDeferredWindowsRetry DroppedDeferredWindowsRetryHead MergedDeferredWindowsRetryElse UncountedDeferredWindowsBatch SplitDeferredWindowsBatchIncrement UnreachableDeferredWindowsBatchCount ZeroDeferredWindowsBatchLimit DigraphDeferredWindowsBatchLimit CWhitespaceDeferredWindowsBatchLimit ParenthesizedZeroDeferredWindowsBatchLimit SuffixedZeroDeferredWindowsBatchLimit CommentPrefixedDeferredWindowsOwnerGuard DigraphExtendedDeferredWindowsOwnerScope XsOverridesDeferredWindowsBatchLimit XsRedefinesDeferredWindowsLock XsRedefinesDeferredWindowsRetry MissingDeferredWindowsRetryBoundary DuplicateDeferredWindowsOwner ResetDeferredWindowsOwner DroppedDeferredWindowsQueueHead ClobberedWindowsCleanupWarningException InterruptedWindowsCaptureFailure MissingNewPortDeferredRetry MissingLaunchDeferredRetry MissingPortDestroyDeferredRetry UnreachableNewPortDeferredRetry UnreachableLaunchDeferredRetry UnreachablePortDestroyDeferredRetry DroppedWindowsProcessPortOwner BreakawayWindowsJob)
       )
     {
@@ -2465,7 +2475,7 @@ subtest 'proofs have independent generated inputs' => sub {
         ++$dispatch_count{$1} if $row =~ /\A\[([A-Z]\w*)=>/;
     }
     my %baseline = map { $_ => 1 }
-      qw(Rules BoundedProcessCaptureRules BoundedWindowsProcessCaptureRules CacheVerificationRules ReportCompilerBoundaryRules SelfMeasurementMemoryRules);
+      qw(Rules BoundedProcessCaptureRules BoundedWindowsProcessCaptureRules CacheVerificationRules ReportCompilerBoundaryRules SelfMeasurementMemoryRules OutcomeRules);
     for my $path ( sort glob "$directory/*.lean" ) {
         my ($variant) = $path =~ m{/([^/]+)[.]lean\z};
         next if !defined $variant || $baseline{$variant};
@@ -2751,6 +2761,41 @@ subtest 'self-measurement memory boundaries are source-bound proof obligations' 
     like $checker, qr/SelfMeasurementMemoryContracts/, 'the checker verifies the memory theorem axioms';
     for my $variant (
         qw(UnboundedMeasurementProcess UnboundedMeasurementContainer DeferredMemoryObservation MemoryReadFailureDoesNotStopChild MemoryChangeDoesNotStopChild GroupMemorySignal BlockingMemoryStop MemoryStopDoesNotReap ReportWithoutMemoryCheck ReportOutsideMemoryCheck)
+      )
+    {
+        like $checker, qr/\Q$variant\E/, "$variant has a checked counterexample";
+    }
+};
+
+subtest 'the score gate and the merged threshold are source-bound proof obligations' => sub {
+    my $outcome_rules = ProofRules::outcome_lean(
+        Test::Mutation::Source::read_bytes('lib/Test/Mutation/Outcome.pm'),
+        Test::Mutation::Source::read_bytes('lib/Test/Mutation/Merge.pm'),
+        Test::Mutation::Source::read_bytes('lib/Test/Mutation/Status.pm')
+    );
+    for my $rule (
+        qw(earlyOutcomesFirst incompleteIsInconclusive boundsCountEachTimeoutOnce lowerCountsTimeoutsUndetected upperCountsTimeoutsDetected failureReadsUpperBound undecidedReadsLowerBound mergeRefusesOtherFloor)
+      )
+    {
+        like $outcome_rules, qr/def \Q$rule\E : Bool := true/, "$rule is bound to the production source";
+    }
+
+    my $text = Test::Mutation::Source::read_bytes('xt/proofs/Outcome.lean');
+    like $text, qr/theorem passedGateMeetsLowerBound/,  'a passed gate formally meets its lower bound';
+    like $text, qr/theorem failedGateMissesUpperBound/, 'a failed gate formally misses its upper bound';
+    like $text, qr/theorem mergeKeepsEveryGate/,        'a merge formally keeps the threshold of every report';
+    like $text, qr/theorem productionOutcomeRulesAreSourceBound/,
+      'the outcome model consumes production source predicates';
+
+    my $runner = Test::Mutation::Source::read_bytes('xt/bin/check-measurement-proofs');
+    like $runner, qr/Outcome[.]lean/,          'the proof runner includes the outcome model';
+    like $runner, qr/OutcomeContracts[.]lean/, 'the proof runner includes the outcome contracts';
+
+    my $checker = Test::Mutation::Source::read_bytes('xt/proofs/check.pl');
+    like $checker, qr/OutcomeRules/,     'the checker compiles the production outcome rules';
+    like $checker, qr/OutcomeContracts/, 'the checker verifies the outcome theorem axioms';
+    for my $variant (
+        qw(EarlyOutcomeAfterVerdicts UnfinishedRunMeasured TimeoutCountedUndetected TimeoutsOutsideTheBounds LowerBoundCountsTimeoutsDetected UpperBoundOmitsTimeouts FailureReadsMeasuredScore UndecidedGatePasses MergeDropsDisagreeingFloors MergeKeepsFirstFloor)
       )
     {
         like $checker, qr/\Q$variant\E/, "$variant has a checked counterexample";

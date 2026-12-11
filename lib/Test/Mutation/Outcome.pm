@@ -50,10 +50,36 @@ sub _measured ( $result, $floor, $tally ) {
           if $gated && !keys $result->score_scope->%*;
         return _decision( 'nothing', 'success' );
     }
+    return _decision( 'measured', 'success' ) if !$gated;
+
+    # A timeout may hide a survivor or a detection, so the gate holds only where every reading of the timeouts agrees.
+    my ( $lower, $upper ) = _bounds($counts);
     return _decision( 'measured', 'below-gate',
         Test::Mutation::Message::text_of( 'below-gate', score => sprintf( '%.1f', $score ), gate => $floor ) )
-      if $gated && $score < $floor;
+      if $upper < $floor;
+    return _decision(
+        'inconclusive',
+        'inconclusive',
+        Test::Mutation::Message::text_of(
+            'gate-undecided',
+            lower => sprintf( '%.1f', $lower ),
+            upper => sprintf( '%.1f', $upper ),
+            gate  => $floor
+        )
+    ) if $lower < $floor;
     return _decision( 'measured', 'success' );
+}
+
+# The score with every timeout counted as undetected, and with every timeout counted as detected.
+sub _bounds ($counts) {
+    my %side = ( detected => 0, undetected => 0 );
+    for my $row ( Test::Mutation::Status::rows()->@* ) {
+        $side{ $row->role } += $counts->{ $row->name } if $row->role ne 'outside';
+    }
+    my ( $detected, $timeouts ) = ( $side{detected}, $counts->{Timeout} );
+    my $measured = $detected + $side{undetected} + $timeouts;
+    my $percent  = sub ($part) { return 100 * $part / $measured };
+    return ( $percent->($detected), $percent->( $detected + $timeouts ) );
 }
 
 sub _inconclusive () {
