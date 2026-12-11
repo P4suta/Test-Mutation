@@ -636,6 +636,10 @@ sub _supervise ( $channel, $command, $streams, $linux ) {
             sub { return _supervise_command( $child, $channel, $wake, $start, $release, $streams, $linux ) },
             'interruption' );
     }
+
+    # The restoring call writes DEFAULT over the notifier before Perl dispatches a pending SIGCHLD to a handler of that name.
+    # Deletion dispatches that signal to the notifier first and leaves the default disposition until the restore.
+    delete $SIG{CHLD};
     defined POSIX::sigaction( POSIX::SIGCHLD(), $previous_child )
       or Test::Mutation::Error::raise( 'process-wait-failed', reason => "$!" );
     die $attempt->{error} if exists $attempt->{error};    ## no critic (ErrorHandling::RequireCarping)

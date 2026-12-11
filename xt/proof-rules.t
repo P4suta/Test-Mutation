@@ -434,6 +434,16 @@ PERL
     $extra =~ s/my \$pid = PosixChildPid->assert_return\(\$child\);/$restore $&/ or die 'missing supervisor branch';
     like dies { ProofRules::check_command_custody( PPI::Document->new( \$extra ) ) }, qr/command signal mask/,
       'restoring the supervisor mask invalidates the source contract';
+
+    my $dispatch = 'delete $SIG{CHLD};';
+    my $raise    = q{die $attempt->{error} if exists $attempt->{error};};
+    for my $case ( [ q{}, 'skipping' ], [ "$dispatch $raise", 'postponing' ] ) {
+        my ( $moved, $label ) = @$case;
+        my $changed = ProofRules::replace_in_perl_subroutine( $source{'Pool/Posix'}, '_supervise', $dispatch, q{} );
+        $changed = ProofRules::replace_in_perl_subroutine( $changed, '_supervise', $raise, $moved ) if $moved;
+        like dies { ProofRules::check_command_custody( PPI::Document->new( \$changed ) ) }, qr/command signal mask/,
+          "$label the pending child notification dispatch invalidates the source contract";
+    }
 };
 
 subtest 'new process operations in the driver must have a source-bound rule' => sub {
