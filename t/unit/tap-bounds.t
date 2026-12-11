@@ -47,7 +47,7 @@ subtest 'a line beyond the bound leaves the verdict unknown and frees its bytes'
 
 subtest 'the lines after an overlong line in the same piece stay unread' => sub {
     my $state = fed( "1..1\n" . 'x' x ( $HELD + 1 ) . "\nBail out!\n" );
-    ok Test::Mutation::Tap::overlong($state), 'the stream is overlong';
+    ok Test::Mutation::Tap::overlong($state),        'the stream is overlong';
     ok !Test::Mutation::Tap::failed_already($state), 'the bailout after the overlong line stays unread';
 };
 
