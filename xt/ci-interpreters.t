@@ -10,10 +10,12 @@ use Gate;
 use Library;
 use Test::Mutation::Source ();
 
-my $workflow    = CPAN::Meta::YAML->read('.github/workflows/check.yml')->[0];
-my $gate        = $workflow->{jobs}{gate} || {};
-my @gate_steps  = @{ $gate->{steps} || [] };
-my ($fast_gate) = grep { ( $_->{name} || q{} ) eq 'fast gate' } $gate->{strategy}{matrix}{include}->@*;
+my $WARNING_SWITCHES = '-Mlib=t/lib -MNoUncapturedWarnings';
+my $WARNING_CHECK    = "HARNESS_PERL_SWITCHES=$WARNING_SWITCHES";
+my $workflow         = CPAN::Meta::YAML->read('.github/workflows/check.yml')->[0];
+my $gate             = $workflow->{jobs}{gate} || {};
+my @gate_steps       = @{ $gate->{steps} || [] };
+my ($fast_gate)      = grep { ( $_->{name} || q{} ) eq 'fast gate' } $gate->{strategy}{matrix}{include}->@*;
 is $fast_gate->{task}, 'check-hosted-policy',
   'the hosted fast gate leaves runtime and architecture matrices to their dedicated checks';
 my ($discovery_gate) = grep { ( $_->{name} || q{} ) eq 'discovery oracles' } $gate->{strategy}{matrix}{include}->@*;
@@ -118,6 +120,7 @@ for my $case (@cases) {
     ok scalar( grep { $_ eq '--init' } @$run ), 'reap orphaned test processes as a hosted runner does';
     ok scalar( grep { $_ eq 'TEST_MUTATION_CAPTURE_ISOLATED=1' } @$run ), 'declare the private PID namespace';
     ok scalar( grep { $_ eq "TEST_MUTATION_REQUIRE=$require" } @$run ),   'require every hosted capability';
+    ok scalar( grep { $_ eq $WARNING_CHECK } @$run ),                     'fail a test file on an uncaptured warning';
     my $step      = $workflow->{jobs}{$kind}{steps}[-1];
     my $script    = $step->{env}{CHECK_COMMAND} || $step->{run};
     my @arguments = split q{ }, $script;
@@ -137,5 +140,32 @@ subtest 'the matrix rejects a failing interpreter' => sub {
     isnt system( $^X, 'xt/bin/check-ci-interpreters' ), 0, 'one failing interpreter fails the local gate';
     my @attempts = split /\n/, Test::Mutation::Source::read_bytes( $ENV{CHECK_LOG} );
     is scalar @attempts, 2, 'the first failed interpreter stops the remaining work';
+};
+subtest 'every test runner fails a test file on an uncaptured warning' => sub {
+    for my $wrapper (qw(xt/bin/run-in-private-container xt/bin/check-capture-isolation)) {
+        like Test::Mutation::Source::read_bytes($wrapper), qr/--env "\Q$WARNING_CHECK\E"/,
+          "$wrapper passes the warning check into its container";
+    }
+    for my $job (qw(shim windows)) {
+        my @steps = grep { exists( ( $_->{env} || {} )->{HARNESS_PERL_SWITCHES} ) } $workflow->{jobs}{$job}{steps}->@*;
+        is [ map { $_->{env}{HARNESS_PERL_SWITCHES} } @steps ], [$WARNING_SWITCHES],
+          "the hosted $job tests load the warning check";
+    }
+
+    # Every task that the local CI checks reach runs its tests in a checked wrapper or loads the check itself.
+    my @pending = ('check-ci');
+    my %reached;
+    while ( defined( my $label = shift @pending ) ) {
+        next if $reached{$label}++;
+        my $entry = $tasks->{$label} or die "unknown task $label\n";
+        my @lines = grep { defined } ref $entry->{run} ? $entry->{run}->@* : $entry->{run};
+        push @pending, ( $entry->{depends} || [] )->@*, map { /\bmise run ([\w-]+)/g } @lines;
+        my @direct =
+          grep { /\bprove\b/ && !m{\Ash xt/bin/(?:run-in-private-container|check-capture-isolation) } } @lines;
+        is( ( $entry->{env} || {} )->{HARNESS_PERL_SWITCHES},
+            $WARNING_SWITCHES, "the $label task loads the warning check" )
+          if @direct;
+    }
+    ok $reached{'test-release-tools'}, 'the local CI checks reach the native release tool tests';
 };
 done_testing;
