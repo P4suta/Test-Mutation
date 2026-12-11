@@ -525,6 +525,8 @@ sub _previous_report ( $directory, $select ) {
     my $read = Test::Mutation::Try::attempt(
         sub {
             Test::Mutation::Report::Publication::validate_reader( $lock, $directory, $directory );
+            return { selected => undef }
+              unless Test::Mutation::Report::Publication::complete( $lock, $directory, $directory );
             my $selected;
             my @reports;
             for my $format (qw(json html)) {
@@ -758,6 +760,8 @@ sub _read_report ( $path, $root ) {
     my $read    = Test::Mutation::Try::attempt(
         sub {
             Test::Mutation::Report::Publication::validate_reader( $lock, $directory, $display );
+            Test::Mutation::Error::raise( 'report-publication-incomplete', path => $display )
+              unless Test::Mutation::Report::Publication::complete( $lock, $directory, $display );
             my $report = _read_report_file( $path, $absolute );
             Test::Mutation::Report::Publication::validate_reader( $lock, $directory, $display );
             return $report;

@@ -120,7 +120,7 @@ verify_axioms( 'PublicationContracts', 'Publication',
 report_compiler_rules('ReportCompilerBoundaryRules');
 checked('ReportCompilerBoundaries');
 verify_axioms( 'ReportCompilerBoundariesContracts', 'ReportCompilerBoundaries',
-    qw(lockOutcomeExhaustive successfulPublicationIff unavailableLockPreservesGeneration unauthorizedLockCannotPublish logicalBindingMismatchCannotPublish completedPublicationIsOneGeneration postCommitCleanupPreservesCommittedGeneration recoveredPrimaryFailureIsUnchanged unrecoveredRollbackIsIndeterminate failureRolesRemainDistinct lockedReaderObservesOneGeneration intermediateRenameCannotBeObserved identityMismatchCannotObserve forkedCapabilityCannotObserve compilerInputPermutation compilerBindingSurvivesRetarget compilerProbePermutation privateDependencyDoesNotStopCollection terminalAdviceExhaustive opaquePublicationCapabilityIsSourceBound issuedPublicationCapabilityIsSourceBound livePublicationCapabilityIsSourceBound exclusivePublicationCapabilityIsSourceBound ownedPublicationDirectoryIsSourceBound logicalPublicationBindingIsSourceBound publicationReleaseInvalidationIsSourceBound capabilityIssuerIsSourceBound readerDirectoryIdentityIsSourceBound everyFormatInstallationIsSourceBound lockedCriticalSectionsAreSourceBound primaryFailureClassificationIsSourceBound rollbackFailureClassificationIsSourceBound cleanupFailureClassificationIsSourceBound publicationFailureContextIsSourceBound primaryFailurePrecedenceIsSourceBound mergeSharedLockIsSourceBound mergeFailureReleaseIsSourceBound lockedReaderFailureContextIsSourceBound compilerTargetCanonicalizationIsSourceBound compilerBindingIdentityIsSourceBound pathDependencyCacheOrderIsSourceBound privatePathDependencySkipIsSourceBound productionBoundariesAreSourceBound)
+    qw(lockOutcomeExhaustive successfulPublicationIff unavailableLockPreservesGeneration unauthorizedLockCannotPublish logicalBindingMismatchCannotPublish completedPublicationIsOneGeneration postCommitCleanupPreservesCommittedGeneration recoveredPrimaryFailureIsUnchanged unrecoveredRollbackIsIndeterminate failureRolesRemainDistinct lockedReaderObservesOneGeneration intermediateRenameCannotBeObserved identityMismatchCannotObserve forkedCapabilityCannotObserve committedPublicationNeverShowsMixedReports recoveredPublicationNeverShowsMixedReports finishedPublicationShowsStagedReports recoveredPublicationShowsPreviousReports earlierMarkSurvivesRecovery compilerInputPermutation compilerBindingSurvivesRetarget compilerProbePermutation privateDependencyDoesNotStopCollection terminalAdviceExhaustive opaquePublicationCapabilityIsSourceBound issuedPublicationCapabilityIsSourceBound livePublicationCapabilityIsSourceBound exclusivePublicationCapabilityIsSourceBound ownedPublicationDirectoryIsSourceBound logicalPublicationBindingIsSourceBound publicationReleaseInvalidationIsSourceBound capabilityIssuerIsSourceBound readerDirectoryIdentityIsSourceBound everyFormatInstallationIsSourceBound lockedCriticalSectionsAreSourceBound primaryFailureClassificationIsSourceBound rollbackFailureClassificationIsSourceBound cleanupFailureClassificationIsSourceBound publicationFailureContextIsSourceBound primaryFailurePrecedenceIsSourceBound mergeSharedLockIsSourceBound mergeFailureReleaseIsSourceBound lockedReaderFailureContextIsSourceBound compilerTargetCanonicalizationIsSourceBound compilerBindingIdentityIsSourceBound pathDependencyCacheOrderIsSourceBound privatePathDependencySkipIsSourceBound productionBoundariesAreSourceBound)
 );
 memory_rules('SelfMeasurementMemoryRules');
 checked('SelfMeasurementMemory');
@@ -784,13 +784,34 @@ for my $case (
         LostPrimaryPublicationFailure => 'primaryFailureClassificationIsSourceBound',
         'rollbackFailureClassificationIsSourceBound'
     ],
-    [ LostRollbackPublicationFailure       => 'rollbackFailureClassificationIsSourceBound' ],
-    [ MisclassifiedCleanupFailure          => 'cleanupFailureClassificationIsSourceBound' ],
-    [ LostPublicationFailureContext        => 'publicationFailureContextIsSourceBound' ],
-    [ LostLockedReaderFailureContext       => 'lockedReaderFailureContextIsSourceBound' ],
-    [ UnlockedMergeReportRead              => 'mergeSharedLockIsSourceBound' ],
-    [ MergeReadBeforeDirectoryLock         => 'mergeSharedLockIsSourceBound' ],
-    [ UnreleasedFailedMergeRead            => 'mergeFailureReleaseIsSourceBound' ],
+    [ LostRollbackPublicationFailure => 'rollbackFailureClassificationIsSourceBound' ],
+    [ MisclassifiedCleanupFailure    => 'cleanupFailureClassificationIsSourceBound' ],
+    [ LostPublicationFailureContext  => 'publicationFailureContextIsSourceBound' ],
+    [ LostLockedReaderFailureContext => 'lockedReaderFailureContextIsSourceBound' ],
+    [ UnlockedMergeReportRead        => 'mergeSharedLockIsSourceBound' ],
+    [ MergeReadBeforeDirectoryLock   => 'mergeSharedLockIsSourceBound' ],
+    [ UnreleasedFailedMergeRead      => 'mergeFailureReleaseIsSourceBound' ],
+    [
+        UnmarkedPublication => 'committedPublicationNeverShowsMixedReports',
+        'recoveredPublicationNeverShowsMixedReports', 'finishedPublicationShowsStagedReports',
+        'recoveredPublicationShowsPreviousReports',   'earlierMarkSurvivesRecovery'
+    ],
+    [
+        RollbackUnmarksBeforeRestore => 'recoveredPublicationNeverShowsMixedReports',
+        'recoveredPublicationShowsPreviousReports'
+    ],
+    [
+        CommitUnmarksBeforeInstall => 'committedPublicationNeverShowsMixedReports',
+        'finishedPublicationShowsStagedReports'
+    ],
+    [
+        IgnoredIncompletePublication => 'committedPublicationNeverShowsMixedReports',
+        'recoveredPublicationNeverShowsMixedReports', 'earlierMarkSurvivesRecovery'
+    ],
+    [
+        ListedIncompletePublication => 'committedPublicationNeverShowsMixedReports',
+        'recoveredPublicationNeverShowsMixedReports', 'earlierMarkSurvivesRecovery'
+    ],
     [ UncanonicalCompilerTarget            => 'compilerTargetCanonicalizationIsSourceBound' ],
     [ PhysicalCompilerBinding              => 'compilerBindingIdentityIsSourceBound' ],
     [ PrematurePathDependencyCache         => 'pathDependencyCacheOrderIsSourceBound' ],

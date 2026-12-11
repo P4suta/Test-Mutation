@@ -767,6 +767,9 @@ subtest 'report lock failures preserve transaction state and secondary context' 
     like dies { Test::Mutation::Error::raise( 'report-receipt-changed', path => 'reports/.test-mutation-outputs' ) },
       qr{\Areports/[.]test-mutation-outputs changed after the report read it},
       'a changed receipt names the entry that publication keeps';
+    like dies { Test::Mutation::Error::raise( 'report-publication-incomplete', path => 'reports' ) },
+      qr{\Areport publication in reports did not finish; publish the reports again or remove},
+      'an unfinished publication names its directory and both recoveries';
 };
 
 my %inapplicable = $^O eq 'MSWin32' ? map { $_ => 1 } qw(test-directory-closed test-streams-unset) : ();

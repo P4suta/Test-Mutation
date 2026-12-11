@@ -374,6 +374,12 @@ my @ROWS = (
         'Publication and rollback both failed, so the visible files may belong to different generations.'
     ],
     [
+        'report-publication-incomplete',
+        'environment',
+        'report publication in {path} did not finish; publish the reports again or remove its .test-mutation-incomplete file',
+        'A publisher stopped between two renames, so the report files there may come from different runs.'
+    ],
+    [
         'report-publication-unchanged',
         'environment',
         'report publication left the preceding generation unchanged',

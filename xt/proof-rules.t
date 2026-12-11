@@ -2663,7 +2663,7 @@ subtest 'report and compiler boundaries are source-bound proof obligations' => s
             Test::Mutation::Source::read_bytes('lib/Test/Mutation/Store/Key.pm')
         );
         for my $rule (
-            qw(opaquePublicationCapability issuedPublicationCapability livePublicationCapability exclusivePublicationCapability ownedPublicationDirectory logicalPublicationBindingChecked publicationReleaseInvalidatesCapability capabilityIssuerChecked readerDirectoryIdentityChecked publicationInstallsEveryFormat lockedCriticalSectionsDoNotFork primaryFailureClassified rollbackFailureClassified cleanupFailureClassified publicationFailureContextPreserved primaryFailurePrecedesReleaseFailure mergeReaderUsesSharedLock mergeReaderReleasesAfterFailure lockedReadersPreserveFailures compilerTargetCanonicalized compilerBindingIdentityRetained pathDependencyCachedAfterRequire privatePathDependencySkipped)
+            qw(opaquePublicationCapability issuedPublicationCapability livePublicationCapability exclusivePublicationCapability ownedPublicationDirectory logicalPublicationBindingChecked publicationReleaseInvalidatesCapability capabilityIssuerChecked readerDirectoryIdentityChecked publicationInstallsEveryFormat lockedCriticalSectionsDoNotFork primaryFailureClassified rollbackFailureClassified cleanupFailureClassified publicationFailureContextPreserved primaryFailurePrecedesReleaseFailure mergeReaderUsesSharedLock mergeReaderReleasesAfterFailure lockedReadersPreserveFailures publicationMarksBeforeInstall rollbackUnmarksAfterRestore commitUnmarksAfterInstall lockedReadersRefuseIncompletePublication compilerTargetCanonicalized compilerBindingIdentityRetained pathDependencyCachedAfterRequire privatePathDependencySkipped)
           )
         {
             like $boundary_rules, qr/def \Q$rule\E : Bool := true/, "$rule is bound to the production source";
@@ -2684,6 +2684,17 @@ subtest 'report and compiler boundaries are source-bound proof obligations' => s
     like $model, qr/theorem identityMismatchCannotObserve/,
       'a replaced directory cannot satisfy a locked reader observation';
     like $model, qr/theorem forkedCapabilityCannotObserve/, 'a forked process cannot use inherited reader authority';
+    like $model, qr/theorem committedPublicationNeverShowsMixedReports/,
+      'no prefix of a committed publication shows a reader mixed reports';
+    like $model, qr/theorem recoveredPublicationNeverShowsMixedReports/,
+      'no prefix of a rollback, complete or not, shows a reader mixed reports';
+    like $model, qr/theorem finishedPublicationShowsStagedReports/,
+      'a finished publication shows the staged reports even after an earlier unfinished one';
+    like $model,
+      qr/def markingSteps : List PublicationStep :=\s+if ReportCompilerBoundaryRules[.]publicationMarksBeforeInstall/,
+      'the publication steps consume the production marking rule';
+    like $model, qr/if ReportCompilerBoundaryRules[.]lockedReadersRefuseIncompletePublication && directory[.]marked/,
+      'the reader model consumes the production refusal rule';
     like $model, qr/theorem logicalPublicationBindingIsSourceBound/,
       'the publication model binds each logical report path to its staged destination';
     like $model, qr/theorem compilerBindingSurvivesRetarget/,
@@ -2701,7 +2712,7 @@ subtest 'report and compiler boundaries are source-bound proof obligations' => s
     for my $variant (
         qw(RegisteredPublicationState StrongPublicationOwner ClonedPublicationLock UncheckedPublicationOwner UncheckedPublicationSeal),
         qw(ForgeablePublicationLock UncheckedPublicationCapability UncheckedLogicalPublicationBinding UncheckedReaderDirectoryIdentity MergeReadAfterIdentityChecks PartialReportInstallation ForkedPublicationCapability ForkingLockedCriticalSection LostPrimaryPublicationFailure LostRollbackPublicationFailure MisclassifiedCleanupFailure LostPublicationFailureContext LostLockedReaderFailureContext),
-        qw(UnlockedMergeReportRead MergeReadBeforeDirectoryLock UnreleasedFailedMergeRead UncanonicalCompilerTarget PhysicalCompilerBinding PrematurePathDependencyCache PrivatePathDependencyStopsCollection)
+        qw(UnlockedMergeReportRead MergeReadBeforeDirectoryLock UnreleasedFailedMergeRead UnmarkedPublication RollbackUnmarksBeforeRestore CommitUnmarksBeforeInstall IgnoredIncompletePublication ListedIncompletePublication UncanonicalCompilerTarget PhysicalCompilerBinding PrematurePathDependencyCache PrivatePathDependencyStopsCollection)
       )
     {
         like $checker, qr/\Q$variant\E/, "$variant has a checked counterexample";

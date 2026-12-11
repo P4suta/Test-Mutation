@@ -96,6 +96,7 @@ use Test::Mutation::CLI;
 use Test::Mutation::Report::Publication;
 use Test::Mutation::Settings;
 use Test::Mutation::Source;
+use Test::Mutation::Store::Key;
 use Test::Mutation::Tree;
 
 my $root      = File::Temp::tempdir( CLEANUP => 1 );
@@ -182,6 +183,27 @@ sub capability ($locked) {
 
 sub release_lock ($locked) {
     return Test::Mutation::Report::Publication::release_lock( capability($locked), $directory );
+}
+
+my $incomplete = "$directory/.test-mutation-incomplete";
+
+sub complete () {
+    my $locked   = acquire(LOCK_SH);
+    my $complete = Test::Mutation::Report::Publication::complete( capability($locked), $directory, $directory );
+    release_lock($locked);
+    return $complete;
+}
+
+sub merged () {
+    return Test::Mutation::CLI->can('_read_report')->( 'reports/mutation.json', $root );
+}
+
+sub previous () {
+    return Test::Mutation::CLI->can('_previous_report')->( $directory, sub ($report) { return $report } );
+}
+
+sub published () {
+    return grep { m{\Areports(?:/|\z)} } Test::Mutation::Store::Key::published_outputs( $root, [], [] )->@*;
 }
 
 subtest 'a staging failure releases the lock and retains a release failure' => sub {
@@ -395,17 +417,141 @@ subtest 'a backup placeholder removal failure preserves its private path' => sub
 
 subtest 'a failed rollback has an indeterminate outcome' => sub {
     seed();
-    my $rollback = dies {
-        Test::Mutation::Error::raise( 'file-unremovable', path => 'rollback', reason => 'injected failure' );
-    };
-    local $deny_target    = $paths[1];
-    local $rename_denials = 0;
-    no warnings 'redefine';
-    local *Test::Mutation::Report::Publication::_rollback = sub (@) { die $rollback };    ## no critic (Subroutines::ProtectPrivateSubs Variables::ProtectPrivateVars)
+    {
+        my $rollback = dies {
+            Test::Mutation::Error::raise( 'file-unremovable', path => 'rollback', reason => 'injected failure' );
+        };
+        local $deny_target    = $paths[1];
+        local $rename_denials = 0;
+        no warnings 'redefine';
+        local *Test::Mutation::Report::Publication::_rollback = sub (@) { die $rollback };    ## no critic (Subroutines::ProtectPrivateSubs Variables::ProtectPrivateVars)
+        my ( undef, $outcome ) = transaction();
+        is $outcome->{outcome}, 'Indeterminate', 'an unrecovered transaction reports an unknown public generation';
+        like $outcome->{primary},  qr/cannot rename mutation[.]html/, 'the primary install failure remains distinct';
+        like $outcome->{rollback}, qr/cannot remove rollback/,        'the rollback failure remains distinct';
+    }
+    ok !complete(), 'a locked reader finds the unfinished publication';
+    is dies { merged() }, object {
+        call id      => 'report-publication-incomplete';
+        call message => match qr/\Areport publication in reports did not finish/;
+    }, 'a merge refuses the reports of the unfinished publication';
+    ok !published(), 'the cache key treats the reports as ordinary files';
+
+    publish();
+    ok complete(),         'the next committed publication finishes the directory';
+    ok !-e $incomplete,    'the committed publication removes the marker';
+    ok lives { merged() }, 'a merge reads the committed report';
+    ok defined previous(), 'the list reads the committed report';
+};
+
+subtest 'a committed publication leaves no marker' => sub {
+    seed();
     my ( undef, $outcome ) = transaction();
-    is $outcome->{outcome}, 'Indeterminate', 'an unrecovered transaction reports an unknown public generation';
-    like $outcome->{primary},  qr/cannot rename mutation[.]html/, 'the primary install failure remains distinct';
-    like $outcome->{rollback}, qr/cannot remove rollback/,        'the rollback failure remains distinct';
+    is $outcome, { outcome => 'Committed' }, 'the publication commits';
+    ok complete(),                         'a locked reader finds one generation';
+    ok !-e $incomplete && !-l $incomplete, 'no marker remains';
+    ok published(),                        'the cache key recognizes the committed reports';
+};
+
+subtest 'a publisher that stops between two renames leaves its directory incomplete' => sub {
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'a Windows pseudo-process ends its parent when it exits' )
+      or return;
+    seed();
+    my $publisher = fork // die "fork publisher: $!";
+    if ( !$publisher ) {
+        my $rename = Test::Mutation::Report::Publication->can('_rename');
+        no warnings 'redefine';
+        local *Test::Mutation::Report::Publication::_rename = sub ( $source, $target, $name ) {    ## no critic (Variables::ProtectPrivateVars)
+            $rename->( $source, $target, $name );
+            POSIX::_exit(0) if same_path( $target, $paths[0] );
+            return;
+        };
+        my $published = eval { publish(); 1 };
+        POSIX::_exit( $published ? 2 : 1 );
+    }
+    waitpid $publisher, 0;
+    is $?, 0, 'the publisher stopped right after it installed the JSON report';
+    ok !complete(), 'a locked reader finds the unfinished publication';
+    like dies { merged() }, qr/did not finish/, 'a merge refuses the reports';
+    ok !defined previous(), 'the list shows no earlier result from the directory';
+
+    publish();
+    ok complete(), 'the next committed publication finishes the directory';
+};
+
+subtest 'a completed rollback removes only the marker that its transaction created' => sub {
+    my $before = seed();
+    {
+        local $deny_target    = $paths[1];
+        local $rename_denials = 0;
+        my ( undef, $outcome ) = transaction();
+        is $outcome->{outcome}, 'Unchanged', 'the rollback restores the preceding generation';
+    }
+    is stable(), $before, 'every report keeps its preceding bytes';
+    ok complete(), 'the rollback removes the marker that the transaction created';
+
+    write_file( $incomplete, q{} );
+    {
+        local $deny_target    = $paths[1];
+        local $rename_denials = 0;
+        my ( undef, $outcome ) = transaction();
+        is $outcome->{outcome}, 'Unchanged', 'the second rollback also restores the preceding generation';
+    }
+    ok !complete(), 'the rollback keeps the marker of the earlier unfinished publication';
+    publish();
+    ok complete(), 'a committed publication removes the earlier marker';
+};
+
+subtest 'a marker that cannot be created leaves the reports unchanged' => sub {
+    my $before = seed();
+    no warnings 'redefine';
+    local *Test::Mutation::Report::Publication::_mark = sub (@) {    ## no critic (Variables::ProtectPrivateVars)
+        Test::Mutation::Error::raise( 'file-unwritable', path => $incomplete, reason => 'injected failure' );
+    };
+    my ( undef, $outcome ) = transaction();
+    is $outcome->{outcome}, 'Unchanged', 'the transaction stops before its first rename';
+    like $outcome->{primary}, qr/cannot write .*[.]test-mutation-incomplete/,
+      'the marker failure is the primary failure';
+    is stable(), $before, 'every report keeps its preceding bytes';
+};
+
+subtest 'a marker that remains after a commit is a cleanup failure' => sub {
+    seed();
+    {
+        local $deny_installed_remove = $incomplete;
+        my ( undef, $outcome ) = transaction();
+        is $outcome->{outcome},     'Committed',        'the installed reports remain a committed generation';
+        is $outcome->{cleanup}->id, 'file-unremovable', 'the marker removal reports its remove operation';
+    }
+    ok !complete(), 'a locked reader still refuses the directory';
+    publish();
+    ok complete(), 'the next publication removes the marker';
+};
+
+subtest 'a marker that remains after a completed rollback leaves the outcome indeterminate' => sub {
+    seed();
+    {
+        local $deny_target           = $paths[1];
+        local $rename_denials        = 0;
+        local $deny_installed_remove = $incomplete;
+        my ( undef, $outcome ) = transaction();
+        is $outcome->{outcome}, 'Indeterminate', 'readers keep refusing, so the outcome stays unknown';
+        like $outcome->{rollback}, qr/cannot remove .*[.]test-mutation-incomplete/,
+          'the marker failure is the rollback failure';
+    }
+    ok !complete(), 'a locked reader refuses the directory';
+    publish();
+    ok complete(), 'the next publication removes the marker';
+};
+
+subtest 'a marker that a reader cannot examine counts as unfinished' => sub {
+    seed();
+    publish();
+    ok defined previous(), 'the list reads a committed report';
+    symlink 'absent', $incomplete or mkdir $incomplete or die "place an unusual marker: $!";
+    ok !complete(),         'an unusual entry at the marker path keeps the directory unfinished';
+    ok !defined previous(), 'the list skips the directory';
+    -l $incomplete ? unlink $incomplete : rmdir $incomplete or die "remove the unusual marker: $!";
 };
 
 subtest 'a post-commit cleanup failure retains the committed outcome' => sub {

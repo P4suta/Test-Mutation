@@ -3710,6 +3710,10 @@ sub report_compiler_boundary_lean (
     my $live_state           = body( $publication, '_live_state' );
     my $validate_reader      = body( $publication, 'validate_reader' );
     my $authorize            = body( $publication, '_authorize' );
+    my $complete             = body( $publication, 'complete' );
+    my $mark                 = body( $publication, '_mark' );
+    my $unmark               = body( $publication, '_unmark' );
+    my $rollback             = body( $publication, '_rollback' );
     my $file_reports         = body( $cli,         '_file_reports' );
     my $stage_report         = body( $cli,         '_stage_report' );
     my $failure              = body( $cli,         '_publication_failure' );
@@ -3806,6 +3810,50 @@ sub report_compiler_boundary_lean (
             'push@entries,',                                           'formy$entry(@entries){',
             '_rename($entry->{stage},$entry->{path},$entry->{name});', '$entry->{installed}=1;'
         ),
+        publicationMarksBeforeInstall => index( $publication_text, q{my$INCOMPLETE='.test-mutation-incomplete';} ) >= 0
+          && in_order(
+            $publish,
+            '_prepare(\@entries,\@backups);',
+            '$mark=_mark(\@entries);',
+            "return{outcome=>'Unchanged',primary=>\$prepared->{error}};",
+            '_rename($backup->{target},$backup->{path},$backup->{name});'
+          )
+          && in_order(
+            $mark,
+            'my$path=Test::Mutation::Tree::parent($entries->[0]{logical_path})."/$INCOMPLETE";',
+            'my$handle=_marker($path,O_RDWR|O_CREAT)orreturn{path=>$path,created=>0};',
+            'return{path=>$path,created=>1};'
+          ),
+        rollbackUnmarksAfterRestore =>
+          in_order( $publish, '_rollback(\@entries,\@backups);', '_unmark($mark)if$mark->{created};' )
+          && index( $rollback, 'die$errors[0]if@errors;' ) >= 0
+          && index( $unmark,   'unlink$mark->{path}orTest::Mutation::Error::raise(' ) >= 0,
+        commitUnmarksAfterInstall => count_fragment( $publish, '_unmark($mark)' ) == 2 && in_order(
+            $publish,
+            '$entry->{installed}=1;',
+            '_unmark($mark)if$mark->{created};',
+            q{my$unmarked=Test::Mutation::Try::attempt_effect(sub{_unmark($mark)},'interruption');},
+            'push@errors,$unmarked->{error}ifexists$unmarked->{error};'
+        ),
+        lockedReadersRefuseIncompletePublication => in_order(
+            $complete,                                 'validate_reader($lock,$directory,$display);',
+            'return0iflstat"$directory/$INCOMPLETE";', 'return$!{ENOENT}?1:0;'
+          )
+          && in_order(
+            $read_report,
+            'Test::Mutation::Report::Publication::validate_reader($lock,$directory,$display);',
+            q{Test::Mutation::Error::raise('report-publication-incomplete',path=>$display)}
+              . 'unlessTest::Mutation::Report::Publication::complete($lock,$directory,$display);',
+            'my$report=_read_report_file($path,$absolute);'
+          )
+          && in_order(
+            $previous_report,
+            'Test::Mutation::Report::Publication::validate_reader($lock,$directory,$directory);',
+            'return{selected=>undef}unlessTest::Mutation::Report::Publication::complete($lock,$directory,$directory);',
+            'formy$format(qw(json html)){'
+          )
+          && index( $directory_files,
+            'if(@candidates&&Test::Mutation::Report::Publication::complete($lock,$directory,$directory)){' ) >= 0,
         lockedCriticalSectionsDoNotFork => $locked_critical_sections_do_not_fork,
         primaryFailureClassified => index( $publish, "return{outcome=>'Unchanged',primary=>\$prepared->{error}};" ) >=
           0 && index( $publish, "return{outcome=>'Unchanged',primary=>\$attempt->{error}};" ) >= 0,

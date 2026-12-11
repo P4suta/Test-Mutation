@@ -16,6 +16,7 @@ use Test::Mutation::Try;
 our $VERSION = '0.001';
 
 my $NAME       = '.test-mutation-outputs';
+my $INCOMPLETE = '.test-mutation-incomplete';
 my @FILES      = qw(mutation.json mutation.html);
 my $HEX        = qr/[0-9a-f]{64}/;
 my $DIGEST     = StrMatch [qr/\A$HEX\z/];
@@ -165,6 +166,14 @@ sub validate_reader ( $lock, $directory, $display ) {
     return 1;
 }
 
+signature_for complete => ( positional => [ $CAPABILITY, Str, Str ], returns => Bool );
+
+sub complete ( $lock, $directory, $display ) {
+    validate_reader( $lock, $directory, $display );
+    return 0 if lstat "$directory/$INCOMPLETE";
+    return $!{ENOENT} ? 1 : 0;
+}
+
 sub _authorize ( $lock, $entries ) {
     my $state = _live_state($lock);
     Test::Mutation::Error::raise('report-lock-shared') unless $state->{exclusive};
@@ -193,6 +202,20 @@ sub _rename ( $source, $target, $name ) {
 sub _remove_installed ($entry) {
     unlink $entry->{path}
       or Test::Mutation::Error::raise( 'file-unremovable', path => $entry->{name}, reason => "$!" );
+    return;
+}
+
+# The publisher marks its directory before the first rename, and only a finished transaction removes the mark.
+# An existing mark belongs to an earlier transaction that left the directory unfinished.
+sub _mark ($entries) {
+    my $path   = Test::Mutation::Tree::parent( $entries->[0]{logical_path} ) . "/$INCOMPLETE";
+    my $handle = _marker( $path, O_RDWR | O_CREAT ) or return { path => $path, created => 0 };
+    close $handle or Test::Mutation::Error::raise( 'file-unclosable', path => $path, reason => "$!" );
+    return { path => $path, created => 1 };
+}
+
+sub _unmark ($mark) {
+    unlink $mark->{path} or Test::Mutation::Error::raise( 'file-unremovable', path => $mark->{path}, reason => "$!" );
     return;
 }
 
@@ -274,7 +297,7 @@ sub _prepare ( $entries, $backups ) {
     return;
 }
 
-signature_for publish => ( positional => [ $CAPABILITY, ArrayRef [$STAGED] ], returns => $PUBLICATION );
+signature_for publish => ( positional => [ $CAPABILITY, ArrayRef [ $STAGED, 1 ] ], returns => $PUBLICATION );
 
 sub publish ( $lock, $outputs ) {
     my @entries;
@@ -290,10 +313,12 @@ sub publish ( $lock, $outputs ) {
           };
     }
     my @backups;
+    my $mark;
     my $prepared = Test::Mutation::Try::attempt_effect(
         sub {
             _authorize( $lock, \@entries );
             _prepare( \@entries, \@backups );
+            $mark = _mark( \@entries );
             return;
         },
         'interruption'
@@ -318,7 +343,14 @@ sub publish ( $lock, $outputs ) {
         'interruption'
     );
     if ( exists $attempt->{error} ) {
-        my $rollback = Test::Mutation::Try::attempt_effect( sub { _rollback( \@entries, \@backups ) }, 'interruption' );
+        my $rollback = Test::Mutation::Try::attempt_effect(
+            sub {
+                _rollback( \@entries, \@backups );
+                _unmark($mark) if $mark->{created};
+                return;
+            },
+            'interruption'
+        );
         return {
             outcome  => 'Indeterminate',
             primary  => $attempt->{error},
@@ -342,6 +374,8 @@ sub publish ( $lock, $outputs ) {
                 );
                 push @errors, $removed->{error} if exists $removed->{error};
             }
+            my $unmarked = Test::Mutation::Try::attempt_effect( sub { _unmark($mark) }, 'interruption' );
+            push @errors, $unmarked->{error} if exists $unmarked->{error};
             die $errors[0] if @errors;    ## no critic (ErrorHandling::RequireCarping)
             return;
         },
@@ -491,6 +525,11 @@ A failed native close invalidates the capability and reaches the caller as a typ
 Verifies that a live shared capability still owns the directory identity that the reader will inspect.
 Readers validate before and after inspection so a replacement directory cannot be accepted as one locked generation.
 
+=head2 complete
+
+Reports whether a locked report directory holds no unfinished publication.
+A publication marks its directory before the first rename, and a marker that the reader can't examine counts as unfinished.
+
 =head2 names
 
 Returns the names a publisher can change while holding its directory lock.
@@ -501,6 +540,8 @@ Closes every staged report before replacing any public path.
 If a backup or install fails, restores the preceding set of reports before returning the error.
 The caller supplies an acquired exclusive directory lock and receives a typed publication outcome.
 A completed rollback returns I<Unchanged>, an unrecovered rollback returns I<Indeterminate>, and post-commit cleanup retains I<Committed>.
+The directory carries a marker from before the first rename until a commit or a complete rollback, so a stopped publisher leaves it behind.
+A rollback keeps the marker of an earlier unfinished publication, and a failure to remove the marker after a rollback leaves the outcome I<Indeterminate>.
 
 =head2 record
 
