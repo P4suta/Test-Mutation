@@ -546,6 +546,22 @@ subtest 'the time limit of a retried test counts from its last startup attempt' 
       'the time limit and the duration count from the last attempt';
 };
 
+subtest 'a startup failure other than an unstartable process ends the pool without a retry' => sub {
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'the POSIX pool retries a supervisor startup' ) or return;
+    my $plain  = "an injected plain failure\n";
+    my $other  = dies { Test::Mutation::Error::raise( 'pipe-unopenable', reason => 'an injected typed failure' ) };
+    my $script = script( 'unretried.t', $PLAN . $OK );
+    for my $failure ( [ 'a typed error of another kind', $other ], [ 'an untyped error', $plain ] ) {
+        my ( $name, $raised ) = $failure->@*;
+        my $attempts = 0;
+        no warnings 'redefine';
+        local *Test::Mutation::Pool::Posix::start = sub (@) { $attempts++; die $raised };
+        my $error = dies { pooled( ManualClock->new( at => 100 ), task( $script, timeout => 5 ) ) };
+        is $error,    $raised, "$name reaches the caller as it was raised";
+        is $attempts, 1,       "the pool starts the test once after $name";
+    }
+};
+
 subtest 'the end of the pool waits for the frame of a forced test while its session cleans up' => sub {
     Capability::has( 'posix-processes', $^O ne 'MSWin32', 'POSIX sessions publish their frame after their cleanup' )
       or return;
