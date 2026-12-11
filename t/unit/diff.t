@@ -98,6 +98,7 @@ subtest 'changed_lines refuses a patch it cannot read' => sub {
     my %unreadable = (
         "garbage\n"                                              => "line 1: the line doesn't belong to a file section",
         "diff --git x y\nweird header\n"                         => "line 2: the line doesn't belong to a file section",
+        "diff --git x y\nweird index header\n"                   => "line 2: the line doesn't belong to a file section",
         "diff --git x y\n+++ b/x\n\@\@ -1 +1 \@\@\n-a\n+b\n+c\n" => "line 6: the line doesn't belong to a file section",
         "diff --git x y\n+++ b/x\n\@\@ -1 +1,2 \@\@\n+b\ndiff --git z w\n" =>
           'line 5: a hunk has fewer lines than its header counts',

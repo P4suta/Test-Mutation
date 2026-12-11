@@ -80,14 +80,10 @@ sub _new_path ( $name, $number ) {
 }
 
 sub _unquote ( $quoted, $number ) {
-    my $name = q{};
-    while ( length $quoted ) {
-        if    ( $quoted =~ s/\A([^"\\]+)// )         { $name .= $1 }
-        elsif ( $quoted =~ s/\A\\([0-3][0-7]{2})// ) { $name .= pack 'C', oct $1 }
-        elsif ( $quoted =~ s/\A\\([abtnvfr"\\])// )  { $name .= $ESCAPE{$1} }
-        else { _unreadable( $number, 'a quoted file name has an unknown escape' ) }
-    }
-    return $name;
+    _unreadable( $number, 'a quoted file name has an unknown escape' )
+      unless $quoted =~ /\A (?: [^"\\] | \\[0-3][0-7]{2} | \\[abtnvfr"\\] )* \z/x;
+    $quoted =~ s{\\([0-7]{3}|.)}{length $1 == 1 ? $ESCAPE{$1} : pack 'C', oct $1}ge;
+    return $quoted;
 }
 
 sub _unreadable ( $number, $reason ) {
