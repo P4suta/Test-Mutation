@@ -33,7 +33,7 @@ sub tree (%files) {
 }
 
 sub snapshot ( $root, @skip ) {
-    return Test::Mutation::Tree::snapshot( root => $root, skip => \@skip );
+    return Test::Mutation::Tree::snapshot( root => $root, skip => \@skip, known => {} );
 }
 
 sub restore (%arguments) {
@@ -124,6 +124,66 @@ subtest 'the snapshot reads contents when either file time is recent' => sub {
     my $files = snapshot($root);
     unlike $files->{stable}, qr/\0/,               'the metadata suffices for older files';
     like $files->{modified}, qr/\0[0-9a-f]{64}\z/, 'a recent modification time includes the content digest';
+};
+
+# A file system with whole-second times gives a rewrite within the same second the times of the first write.
+sub whole_second_times ( $tick, $code ) {
+    my $lstat = \&Time::HiRes::lstat;
+    no warnings 'redefine';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+    local *Time::HiRes::lstat = sub ($file) {
+        my @status = $lstat->($file);
+        @status[ 9, 10 ] = ( $tick, $tick ) if @status;
+        return @status;
+    };
+    return $code->();
+}
+
+sub observe ( $root, $known ) {
+    return Test::Mutation::Tree::snapshot( root => $root, skip => [], known => $known );
+}
+
+subtest 'a rewrite within the tick of a recent observation stays visible after the tick' => sub {
+    my $tick = int Time::HiRes::time();
+    my $now  = $tick;
+    no warnings 'redefine';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+    local *Time::HiRes::time = sub { return $now };
+    my $root = tree( 'data.txt' => 'first' );
+    whole_second_times(
+        $tick,
+        sub {
+            my $before = observe( $root, {} );
+            like $before->{'data.txt'}, qr/\0[0-9a-f]{64}\z/, 'the recent observation reads the contents';
+            tree_file( "$root/data.txt", 'other' );
+            $now = $tick + 60;
+            is Test::Mutation::Tree::changes( $before, observe( $root, $before ) ), ['changed data.txt'],
+              'the same-size rewrite within the tick is a change';
+        }
+    );
+};
+
+subtest 'a file whose contents match after its tick settles' => sub {
+    my $tick = int Time::HiRes::time();
+    my $now  = $tick;
+    no warnings 'redefine';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+    local *Time::HiRes::time = sub { return $now };
+    my $root = tree( 'data.txt' => 'first' );
+    whole_second_times(
+        $tick,
+        sub {
+            my $before = observe( $root, {} );
+            my $recent = $before->{'data.txt'};
+            $now = $tick + 60;
+            my $after = observe( $root, $before );
+            is Test::Mutation::Tree::changes( $before, $after ), [], 'the same contents are no change';
+            is $after->{'data.txt'},  $recent =~ s/\0.*\z//sr,       'the settled signature holds the metadata alone';
+            is $before->{'data.txt'}, $after->{'data.txt'},          'the earlier state takes the settled signature';
+            my $reads   = 0;
+            my $addfile = \&Digest::SHA::addfile;
+            local *Digest::SHA::addfile = sub (@arguments) { $reads++; return $addfile->(@arguments) };
+            observe( $root, $before );
+            is $reads, 0, 'the next snapshot of a settled file reads no contents';
+        }
+    );
 };
 
 subtest 'a same-size rewrite or a replacement with a preserved modification time is visible' => sub {

@@ -253,7 +253,7 @@ sub _prepare_project ( $run, $selection ) {
     _warn( $run, Test::Mutation::Message::warning('in-place-observation') );
     my $root     = $run->{project};
     my $backup   = $run->{workspace}->directory . '/tree/original';
-    my $original = _tree($run);
+    my $original = _tree( $run, {} );
     my @skip     = ( '.git', map { _inside( $root, $_ ) } $run->{config}->cache_dir, $run->{config}->report_dir );
     my @opaque   = grep { !-l "$root/$_" && ( !-r _ || !( -f _ || -d _ && -x _ ) ) } keys $original->%*;
     Test::Mutation::Tree::copy( from => $root, to => $backup, skip => [ @skip, @opaque ], link => [] );
@@ -335,9 +335,9 @@ sub _new_copy ( $run, $directory, $from, $skip, $link, $state = undef ) {
     return $to;
 }
 
-sub _walk ( $run, $root, @skip ) {
+sub _walk ( $run, $root, $known, @skip ) {
     $run->{stats}{walks}++;
-    return Test::Mutation::Tree::snapshot( root => $root, skip => \@skip );
+    return Test::Mutation::Tree::snapshot( root => $root, skip => \@skip, known => $known );
 }
 
 # Every mutant starts from the state that the unmodified run left, so each job works in a copy of its own.
@@ -362,7 +362,7 @@ sub _job_root ( $run, $job ) {
 sub _release ( $run, $job ) {
     if ( $run->{guard} && delete $job->{used_project} ) {
         my $guard   = $run->{guard};
-        my $changes = Test::Mutation::Tree::changes( $guard->{state}, _tree($run) );
+        my $changes = Test::Mutation::Tree::changes( $guard->{state}, _tree( $run, $guard->{state} ) );
         _restore_changes( $run, $guard, $changes );
         if ( $changes->@* && !$run->{setup_tests} ) {
             _changed_paths( $run, $changes );
@@ -372,7 +372,7 @@ sub _release ( $run, $job ) {
     }
     my $copy    = delete $job->{copy} or return;
     my $root    = $copy->{root};
-    my $changes = Test::Mutation::Tree::changes( $copy->{state}, _walk( $run, $root ) );
+    my $changes = Test::Mutation::Tree::changes( $copy->{state}, _walk( $run, $root, $copy->{state} ) );
     my $restore = sub {
         Test::Mutation::Tree::restore(
             from    => $copy->{reference},
@@ -796,7 +796,7 @@ sub _restore_project ( $run, $workspace, $guard ) {
         path   => $guard->{backup},
         reason => 'test processes still hold the workspace'
     ) unless $workspace->finish_lease;
-    my $changes = Test::Mutation::Tree::changes( $guard->{state}, _tree($run) );
+    my $changes = Test::Mutation::Tree::changes( $guard->{state}, _tree( $run, $guard->{state} ) );
     return _restore_changes( $run, $guard, $changes );
 }
 
@@ -1250,10 +1250,12 @@ sub _mark_originals ( $run, $root, $install, @paths ) {
 sub _observed_baseline ( $run, $tests ) {
     _mark_originals( $run, $run->{root}, 1 ) if $run->{task_descriptor};
     my $original =
-      defined $run->{copies} ? _tree($run) : $run->{config}->cache && $run->{guard} ? $run->{guard}{state} : undef;
+        defined $run->{copies}                 ? _tree( $run, {} )
+      : $run->{config}->cache && $run->{guard} ? $run->{guard}{state}
+      :                                          undef;
     my $baseline = _baseline( $run, $tests, $run->{targets} );
     if ( defined $original ) {
-        my $after = _tree($run);
+        my $after = _tree( $run, $original );
         $run->{baseline_changed} = Test::Mutation::Tree::changes( $original, $after )->@* ? 1 : 0;
         $run->{tree}             = $after if !defined $run->{copies};
     }
@@ -1844,9 +1846,9 @@ sub _scheduled_result ( $run, $baseline, $schedule, $task, $result ) {
     return _after_task( $run, $baseline, $task, $result );
 }
 
-sub _tree ($run) {
+sub _tree ( $run, $known ) {
     return _walk(
-        $run, $run->{root}, '.git',
+        $run, $run->{root}, $known, '.git',
         map { _inside( $run->{project}, $_ ) } $run->{config}->cache_dir,
         $run->{config}->report_dir
     );
@@ -1855,7 +1857,8 @@ sub _tree ($run) {
 sub _begin_in_place ( $run, $baseline ) {
     my $guard = $run->{guard};
     $run->{jobs} = 1;
-    my $changes = Test::Mutation::Tree::changes( $guard->{state}, delete $run->{tree} || _tree($run) );
+    my $changes =
+      Test::Mutation::Tree::changes( $guard->{state}, delete $run->{tree} || _tree( $run, $guard->{state} ) );
     return unless $changes->@*;
     _restore_changes( $run, $guard, $changes );
     $run->{setup_tests} = [ sort keys $baseline->{tests}->%* ];
@@ -1878,7 +1881,7 @@ sub _confirm_after_restore ( $run, $job, $guard ) {
     return unless ( $verdict->{status} || q{} ) eq 'Killed';
     my $test     = $verdict->{by};
     my $observed = _unmodified( $run, 'restored-' . ++$run->{sequence}, 0, 1, [$test], 'verifications' );
-    my $changes  = Test::Mutation::Tree::changes( $guard->{state}, _tree($run) );
+    my $changes  = Test::Mutation::Tree::changes( $guard->{state}, _tree( $run, $guard->{state} ) );
     _restore_changes( $run, $guard, $changes );
     return if $observed->{$test}{result}{passed};
     $verdict->@{qw(status reason detail)} =
