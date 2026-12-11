@@ -13,7 +13,7 @@ our (
     $close_at,          $close_calls,           $deny_rollback_source, $deny_source,
     $deny_target,       $deny_installed_remove, $lock_released,        $rename_denials,
     $short_stage_write, $unlink_at,             $unlink_calls,         $receipt_close_failure,
-    $receipt_write,     $receipt_read_error,
+    $receipt_write,     $receipt_read_error,    $mark_close_failure,
 );
 ## use critic
 
@@ -30,7 +30,9 @@ BEGIN {    ## no critic (Subroutines::ProhibitExcessComplexity)
     *CORE::GLOBAL::close = sub : prototype(;*) (@handle) {
         my $closed = @handle ? CORE::close( $handle[0] ) : CORE::close();
         my $caller = ( caller 1 )[3] || 'main';
-        if ( $receipt_close_failure && $caller eq 'Test::Mutation::Report::Publication::stage_receipt' ) {
+        if (   $receipt_close_failure && $caller eq 'Test::Mutation::Report::Publication::stage_receipt'
+            || $mark_close_failure && $caller eq 'Test::Mutation::Report::Publication::_mark' )
+        {
             $! = Errno::EIO();    ## no critic (Variables::RequireLocalizedPunctuationVars)
             return 0;
         }
@@ -513,6 +515,33 @@ subtest 'a marker that cannot be created leaves the reports unchanged' => sub {
     like $outcome->{primary}, qr/cannot write .*[.]test-mutation-incomplete/,
       'the marker failure is the primary failure';
     is stable(), $before, 'every report keeps its preceding bytes';
+};
+
+subtest 'a marker that fails to close leaves the reports unchanged and the directory unfinished' => sub {
+    my $before = seed();
+    my $outcome;
+    {
+        local $mark_close_failure = 1;
+        ( undef, $outcome ) = transaction();
+    }
+    is $outcome->{outcome}, 'Unchanged', 'the transaction stops before its first rename';
+    like $outcome->{primary}, qr/cannot close .*[.]test-mutation-incomplete/,
+      'the close failure is the primary failure';
+    is stable(), $before, 'every report keeps its preceding bytes';
+    ok !complete(), 'a locked reader still treats the directory as unfinished';
+    publish();
+    ok complete(), 'the next publication removes the marker';
+};
+
+subtest 'a reader needs a live lock on its own directory' => sub {
+    seed();
+    my $foreign = File::Temp::tempdir( CLEANUP => 1 );
+    my $locked  = acquire(LOCK_SH);
+    is dies { Test::Mutation::Report::Publication::complete( capability($locked), $foreign, $foreign ) },
+      object { call id => 'report-lock-mismatch' }, 'a lock on another directory cannot read its completion';
+    release_lock($locked);
+    is dies { Test::Mutation::Report::Publication::complete( capability($locked), $directory, $directory ) },
+      object { call id => 'report-lock-released' }, 'a released lock cannot read the completion';
 };
 
 subtest 'a marker that remains after a commit is a cleanup failure' => sub {
