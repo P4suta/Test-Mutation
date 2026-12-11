@@ -23,9 +23,13 @@ my $STATE = Dict [
     ignore_exit => Bool,
     bailed      => Bool,
     blank       => Bool,
-    block       => Maybe [ Dict [ width => Int, lines => ArrayRef [Str] ] ],
+    block       => Maybe [ Dict [ width => Int, bytes => Int, lines => ArrayRef [Str] ] ],
     rest        => $BYTES,
+    overlong    => Bool,
 ];
+
+# The reader holds at most this many bytes of an unfinished line and an open YAML block after each piece.
+my $HELD_BYTES = 1_048_576;
 
 # Each pattern stands as a text, and each grammar compiles it under the rules of the characters it reads.
 # A directive stands behind the first hash that no backslash escapes, and TODO alone changes a verdict.
@@ -124,7 +128,7 @@ sub _bail_out ( $work, @parts ) {
 }
 
 sub _open_block ( $work, $pad, $marker ) {
-    $work->{block} = { width => length $pad, lines => [$marker] };
+    $work->{block} = { width => length $pad, bytes => length( $pad . $marker ), lines => [$marker] };
     return;
 }
 
@@ -181,14 +185,21 @@ sub _is_document (@lines) {
 }
 
 # A YAML block holds every line up to three dots at its own indentation, and TAP::Parser reads none of them as TAP.
-sub _continue_block ( $work, $line ) {
+sub _continue_block ( $work, $line, $size ) {
     my $block = $work->{block};
     $work->{block} = undef;
     my ($pad) = $line =~ /\A(\s*)/u;
     if ( length $pad < $block->{width} ) {
         $work->{phase} = 'failed';
+        return;
     }
-    elsif ( ( push $block->{lines}->@*, substr $line, $block->{width} ) && $block->{lines}[-1] !~ $BLOCK_END ) {
+    $block->{bytes} += $size;
+    if ( $block->{bytes} > $HELD_BYTES ) {
+        $work->{overlong} = 1;
+        return;
+    }
+    push $block->{lines}->@*, substr $line, $block->{width};
+    if ( $block->{lines}[-1] !~ $BLOCK_END ) {
         $work->{block} = $block;
     }
     elsif ( !_is_document( $block->{lines}->@* ) ) {
@@ -203,7 +214,7 @@ sub _read ( $work, $bytes ) {
         $work->{phase} = 'failed';
         return;
     }
-    return _continue_block( $work, $line ) if $work->{block};
+    return _continue_block( $work, $line, length $bytes ) if $work->{block};
     for my $kind ( $ROWS{ $work->{grammar} }->@* ) {
         my @parts = $line =~ $kind->{pattern} or next;
         $work->{phase} = $kind->{follows}{ $work->{phase} };
@@ -214,7 +225,10 @@ sub _read ( $work, $bytes ) {
 
 # TAP::Parser drops the empty lines at the end of a stream, so an empty line counts when a later line follows it.
 sub _take ( $work, $line ) {
-    if ( length $line ) {
+    if ( length $line > $HELD_BYTES ) {
+        $work->{overlong} = 1;
+    }
+    elsif ( length $line ) {
         _read( $work, q{} ) if $work->{blank};
         $work->{blank} = 0;
         _read( $work, $line );
@@ -231,8 +245,15 @@ sub _private ($state) {
     return {
         $state->%*,
         todo  => { $state->{todo}->%* },
-        block => $block ? { width => $block->{width}, lines => [ $block->{lines}->@* ] } : undef,
+        block => $block ? { $block->%{qw(width bytes)}, lines => [ $block->{lines}->@* ] } : undef,
     };
+}
+
+# A line or a block beyond the bound leaves the verdict unknown, and the reader keeps none of its bytes.
+# The bound applies to whole lines and blocks, so every way to cut a stream makes it overlong at the same line.
+sub _bounded ($work) {
+    return $work if !$work->{overlong} && length $work->{rest} <= $HELD_BYTES;
+    return { $work->%*, rest => q{}, block => undef, overlong => 1 };
 }
 
 signature_for start => ( positional => [], returns => $STATE );
@@ -250,18 +271,28 @@ sub start () {
         blank       => 0,
         block       => undef,
         rest        => q{},
+        overlong    => 0,
     };
 }
 
 signature_for feed => ( positional => [ $STATE, $BYTES ], returns => $STATE );
 
+# Each call copies only its piece and the bounded state, so a stream costs time linear in its length.
 sub feed ( $state, $piece ) {
-    my $text = $state->{rest} . $piece;
-    my $cut  = 1 + rindex $text, "\n";
+    return $state if $state->{overlong};
     my $work = _private($state);
-    _take( $work, $_ ) for substr( $text, 0, $cut ) =~ /([^\n]*)\n/g;
-    $work->{rest} = substr $text, $cut;
-    return $work;
+    my $cut  = 1 + rindex $piece, "\n";
+    if ($cut) {
+        for my $line ( ( $state->{rest} . substr $piece, 0, $cut ) =~ /([^\n]*)\n/g ) {
+            _take( $work, $line );
+            last if $work->{overlong};
+        }
+        $work->{rest} = substr $piece, $cut;
+    }
+    else {
+        $work->{rest} .= $piece;
+    }
+    return _bounded($work);
 }
 
 signature_for finish => ( positional => [$STATE], returns => $STATE );
@@ -285,9 +316,21 @@ signature_for passed => ( positional => [ $STATE, Int ], returns => Bool );
 
 sub passed ( $state, $status ) {
     my $end = finish($state);
-    return 0 if failed_already($end);
+    return 0 if failed_already($end) || $end->{overlong};
     return 0 if $status != 0 && !$end->{ignore_exit};
     return defined $end->{planned} && $end->{seen} == $end->{planned} ? 1 : 0;
+}
+
+signature_for overlong => ( positional => [$STATE], returns => Bool );
+
+sub overlong ($state) {
+    return $state->{overlong};
+}
+
+signature_for held_bytes => ( positional => [], returns => Int );
+
+sub held_bytes () {
+    return $HELD_BYTES;
 }
 
 1;
@@ -322,6 +365,8 @@ A failure, a refused line, and a bail out are final, so the same state answers d
 Indented lines belong to subtests and change nothing, apart from a bail out and the lines of a YAML block.
 The reader hands a YAML block of version 13 to C<TAP::Parser::YAMLish::Reader>, which comes with Perl.
 It holds the lines of such a block and the last line without a newline in memory until each one ends.
+After each piece it holds at most C<held_bytes> of them.
+A line or a block beyond that bound makes the stream overlong: the reader drops its bytes and reads no more of the stream.
 
 The reader takes bytes, and it reads a stream as C<prove> reads the output of a test process.
 Under version 12 a line stays bytes, and only ASCII counts as a space, a digit, or a letter.
@@ -346,7 +391,7 @@ C<TAP::Parser> joins a line that holds C<not> alone to the next line on VMS, and
 
 Returns the state before any piece.
 
-A state has the keys C<grammar>, C<phase>, C<planned>, C<seen>, C<todo>, C<strict>, C<ignore_exit>, C<bailed>, C<blank>, C<block>, and C<rest>.
+A state has the keys C<grammar>, C<phase>, C<planned>, C<seen>, C<todo>, C<strict>, C<ignore_exit>, C<bailed>, C<blank>, C<block>, C<rest>, and C<overlong>.
 C<phase> is C<failed> once a test failed or C<TAP::Parser> would report an error.
 C<bailed> is true after a bail out.
 
@@ -371,5 +416,15 @@ True when the stream that ends here passes and the process ended well.
 The second argument is the wait status of the process.
 A stream with a plan passes when no line failed it and the number of tests equals the plan.
 A process ended well with a wait status of zero, and with every status after the pragma C<ignore_exit>.
+An overlong stream never passes.
+
+=head2 overlong
+
+True when a line or a YAML block grew beyond C<held_bytes>, so the reader can't give the verdict of C<prove>.
+An overlong stream hasn't failed, and the caller treats it as output beyond a limit.
+
+=head2 held_bytes
+
+The most bytes of an unfinished line and an open YAML block that the reader holds after a piece.
 
 =cut

@@ -395,6 +395,9 @@ subtest 'arguments are checked' => sub {
       'failed_already needs a state';
     like dies { Test::Mutation::Tap::passed( $state, 'zero' ) }, qr/did not pass type constraint/,
       'passed needs a numeric status';
+    like dies { Test::Mutation::Tap::overlong('state') }, qr/did not pass type constraint/, 'overlong needs a state';
+    like dies { Test::Mutation::Tap::held_bytes('extra') }, qr/Wrong number of parameters/,
+      'held_bytes takes no argument';
     is $state,
       {
         grammar     => 12,
@@ -408,6 +411,7 @@ subtest 'arguments are checked' => sub {
         blank       => 0,
         block       => undef,
         rest        => q{},
+        overlong    => 0,
       },
       'the state before any line';
 };
