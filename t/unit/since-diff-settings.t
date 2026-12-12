@@ -192,7 +192,12 @@ for my $case ( 1 .. 30 ) {
     git( $root, 'config', @$_ ) for @settings;
     write_bytes( "$root/.git/info/attributes", "* diff=drop\n" );
 
-    my $shown = join q{, }, map { "$_->[0]=$_->[1]" } @settings;
+    # Git lets the inherited context length of GIT_DIFF_OPTS override -U, so every other case sets one.
+    my %environment = $case % 2 ? ( GIT_DIFF_OPTS => ( '--unified=3', '-u5' )[ int rand 2 ] ) : ();
+    local @ENV{ keys %environment } = values %environment;
+
+    my $shown = join q{, }, map { "$_->[0]=$_->[1]" } @settings,
+      map { [ $_, $environment{$_} ] } sort keys %environment;
     is Test::Mutation::Git::changed( $root, 'HEAD' ), \%expected, "case $case reads every edit with $shown"
       or diag join "\n", map { "$_: $files{$_}{kind}" } sort keys %files;
 }

@@ -25,6 +25,8 @@ sub changed ( $root, $revision ) {
     chomp $commit;
 
     # The options fix every part of the patch that the line reader depends on, whatever the diff settings of the user.
+    # An inherited GIT_DIFF_OPTS overrides -U, so git runs without it.
+    delete local $ENV{GIT_DIFF_OPTS};
     my $diff = _git(
         $root, undef, 'diff',
         qw(--no-color --no-ext-diff --no-textconv --text --relative -U0 --inter-hunk-context=0),
