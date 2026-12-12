@@ -7,8 +7,13 @@ use Test::More;
 use Time::HiRes ();
 use lib 't/lib';
 use BoundedProcessCapture qw(capture_owned_process);
+use Capability;
 
-die "capture isolation requires a private PID namespace\n" if !$ENV{TEST_MUTATION_CAPTURE_ISOLATED};
+Capability::need(
+    'private-pid-namespace',
+    $ENV{TEST_MUTATION_CAPTURE_ISOLATED},
+    'capture isolation needs a private PID namespace'
+);
 
 my $test_process = $$;
 my %direct_children;

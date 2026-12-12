@@ -909,6 +909,28 @@ subtest 'a receipt replaced after preparation is neither followed nor awaited' =
     is stable(), $before, 'the failed read restores the receipt and every report';
 };
 
+subtest 'a report link without a resolvable target fails with a typed error' => sub {
+    my $linked = "$root/unresolved";
+    mkdir $linked or die "create linked report directory: $!";
+    my $created = eval { symlink "$root/absent/mutation.json", "$linked/mutation.json" } ? 1 : 0;
+    Capability::has( 'file-symlinks', $created, 'the account cannot create a file symbolic link' ) or return;
+    my $settings = Test::Mutation::Settings::of_call( { root => $root, report_dir => 'unresolved' } );
+
+    my $failure = dies { Test::Mutation::CLI->can('_file_reports')->( $result, $settings, ['json'] ) };
+    is $failure, object {
+        call outcome => 'Unchanged';
+        call primary => object {
+            call id      => 'file-unwritable';
+            call message => match qr{\Acannot write unresolved/mutation[.]json: };
+        };
+    }, 'the publication names the report whose link has no target';
+    is path_spelling( readlink("$linked/mutation.json") ), path_spelling("$root/absent/mutation.json"),
+      'the report link keeps its target';
+    opendir my $entries, $linked or die "list linked report directory: $!";
+    is [ sort grep { !/\A[.][.]?\z/ } readdir $entries ], ['mutation.json'], 'no stage file remains';
+    closedir $entries or die "close linked report directory: $!";
+};
+
 subtest 'a report linked to the receipt path cannot share its destination' => sub {
     my $joined = "$root/joined";
     mkdir $joined or die "create joined report directory: $!";
