@@ -3995,6 +3995,81 @@ sub self_measurement_memory_lean ( $docker_source, $measure_source, $guard_sourc
       'end SelfMeasurementMemoryRules', q{};
 }
 
+# The sorted words of a table that maps each word of one qw list to a true value.
+sub _word_table ( $document, $name ) {
+    my @tables = grep { index( compact($_), "my$name=" ) == 0 } @{ $document->find('PPI::Statement::Variable') || [] };
+    die "expected one table $name" unless @tables == 1;
+    my @words = grep { $_->isa('PPI::Token::QuoteLike::Words') } $tables[0]->tokens;
+    die "expected the table $name to map one word list"
+      unless @words == 1 && compact( $tables[0] ) eq "my$name=map{\$_=>1}" . $words[0]->content . ';';
+    my @sorted = sort $words[0]->literal;
+    return @sorted;
+}
+
+sub _lean_strings (@strings) {
+    return '[' . join( ', ', map { '"' . s/(["\\])/\\$1/gr . '"' } @strings ) . ']';
+}
+
+sub pattern_flag_lean ( $flags_source, $syntax_source, $catalog_source ) {
+    my $flags   = _document($flags_source)   || die 'cannot parse the pattern flag rule';
+    my $syntax  = _document($syntax_source)  || die 'cannot parse the syntax analysis';
+    my $catalog = _document($catalog_source) || die 'cannot parse the mutator catalog';
+    my %table   = (
+        lineReaders        => '%LINE_READER',
+        anyReaders         => '%ANY_READER',
+        classes            => '%CLASS',
+        assertions         => '%ASSERTION',
+        arrangingTokens    => '%ARRANGING_TOKEN',
+        arrangingGroups    => '%ARRANGING_GROUP',
+        arrangingOperators => '%ARRANGING_OPERATOR',
+        arrangingControls  => '%ARRANGING_CONTROL',
+    );
+    my @readers = grep { compact($_) eq 'my%READER=(m=>\%LINE_READER,s=>\%ANY_READER);' }
+      @{ $flags->find('PPI::Statement::Variable') || [] };
+    my %rule = (
+        readersByFlag          => @readers == 1,
+        unreadChecksEveryToken => body( $flags, 'unread' ) eq
+          q[{my$pattern=$regex->regular_expressionorreturn{};return{}if_escapes_a_delimiter($pattern);]
+          . q[my%unread=(m=>1,s=>1);formy$token($pattern->tokens){my$spelling=_spelling($token);]
+          . q[return{}if!defined$spelling;formy$flag(keys%unread){$unread{$flag}=0if$READER{$flag}{$spelling};}}]
+          . q[return{map{$_=>1}grep{$unread{$_}}keys%unread};}],
+        escapedDelimiterReadsEveryFlag => body( $flags, '_escapes_a_delimiter' ) eq
+          q[{my$text=$pattern->content;my%delimiter=map{$_=>1}grep{$_ne'/'}substr($text,0,1),substr($text,-1);]
+          . q[my@escaped=substr($text,1,-1)=~/\\\\(.)/gs;returnscalargrep{$delimiter{$_}}@escaped;}],
+        spellingsComeFromTheTables => body( $flags, '_spelling' ) eq q[{my$content=$token->content;]
+          . q[return$contentif$token->isa('PPIx::Regexp::Token::CharClass::Simple')&&$CLASS{$content};]
+          . q[return$contentif$token->isa('PPIx::Regexp::Token::Assertion')&&$ASSERTION{$content};]
+          . q[returnq{}if$token->isa('PPIx::Regexp::Token::Literal');]
+          . q[returnq{}if$token->isa('PPIx::Regexp::Token::CharClass::POSIX');]
+          . q[returnq{}ifgrep{$token->isa("PPIx::Regexp::Token::$_")}keys%ARRANGING_TOKEN;]
+          . q[returnq{}ifgrep{$token->isa("PPIx::Regexp::Token::GroupType::$_")}keys%ARRANGING_GROUP;]
+          . q[returnq{}if$token->isa('PPIx::Regexp::Token::Operator')&&$ARRANGING_OPERATOR{$content};]
+          . q[returnq{}if$token->isa('PPIx::Regexp::Token::Control')&&$ARRANGING_CONTROL{$content};]
+          . q[returnq{}if_keeps_line_flags($token);return;}],
+        lineFlagModifierReadsEveryFlag => body( $flags, '_keeps_line_flags' ) eq
+          q[{return0if!$token->isa('PPIx::Regexp::Token::GroupType::Modifier')]
+          . q[&&!$token->isa('PPIx::Regexp::Token::Modifier');return$token->content=~/[ms^]/?0:1;}],
+        regexpObjectsKeepFlags => body( $syntax, '_unread_flags' ) eq
+          q[{return{}if$token->isa('PPI::Token::QuoteLike::Regexp');]
+          . q[returnTest::Mutation::Syntax::PatternFlags::unread($regex);}],
+        flagFactFollowsTheRule => index( body( $syntax, '_regex_sites' ),
+            q[if($roleeq'flag'){_regex_flags($context,$token,$scope,$text,$from,_unread_flags($token,$regex));}] ) >= 0
+          && body( $syntax, '_regex_flags' ) eq
+          q[{while($text=~/([imsg])/g){nextif$1eq'g'&&!$token->isa('PPI::Token::Regexp::Substitute');]
+          . q[my$at=$from+$-[0];_add($context,kind=>'regex',role=>'flag',start=>$at,end=>$at+1,scope=>$scope,]
+          . q[$unread->{$1}?(facts=>{unread=>1}):());}return;}],
+        unreadFlagYieldsNoMutant => index(
+            body( $catalog, '_regex_flag' ),
+            q[{returnif$site->kindne'regex';my$text=$site->text;returnif$site->facts->{unread};]
+              . q[return{replacement=>q{},description=>"removed the flag $text"}if$site->roleeq'flag';]
+        ) == 0,
+    );
+    return join "\n", 'namespace PatternFlagRules',
+      ( map { "def $_ : List String := " . _lean_strings( _word_table( $flags, $table{$_} ) ) } sort keys %table ),
+      ( map { _boolean_rule( $_, $rule{$_} ) } sort keys %rule ),
+      'end PatternFlagRules', q{};
+}
+
 sub lean ($source) {
     my %doc = map { $_ => _document( $source->{$_} ) || die "cannot parse $_" } keys %$source;
     check_cleanup_owner( $doc{Try} );

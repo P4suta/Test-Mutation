@@ -1614,3 +1614,57 @@ for my $case (
     my $altered = altered_windows_source( $name, $windows_job_source, $before, $after );
     write_windows_capture_rules( $name, $windows_capture_source, $altered );
 }
+
+my %pattern_flag_source = (
+    flags   => Test::Mutation::Source::read_bytes('lib/Test/Mutation/Syntax/PatternFlags.pm'),
+    syntax  => Test::Mutation::Source::read_bytes('lib/Test/Mutation/Syntax/PPI.pm'),
+    catalog => Test::Mutation::Source::read_bytes('lib/Test/Mutation/Mutator/Catalog.pm'),
+);
+
+sub write_pattern_flag_rules ( $name, %override ) {
+    my %input = ( %pattern_flag_source, %override );
+    my $rules = ProofRules::pattern_flag_lean( @input{qw(flags syntax catalog)} );
+    open my $output, '>:encoding(UTF-8)', "$ARGV[0]/$name.lean" or die "create $name: $!";
+    print {$output} $rules or die "write $name: $!";
+    close $output          or die "close $name: $!";
+    return;
+}
+
+write_pattern_flag_rules('PatternFlagRules');
+for my $case (
+    [ DollarReadsNoFlag    => flags => undef, 'qw(^ $);',     'qw(^);' ],
+    [ DotReadsNoFlag       => flags => undef, 'qw(.);',       'qw();' ],
+    [ UnmodeledClass       => flags => undef, 'qw(. \N',      'qw(. \C \N' ],
+    [ UnmodeledAssertion   => flags => undef, 'qw(^ $ \A',    'qw(^ $ \G \A' ],
+    [ UnmodeledArrangement => flags => undef, 'qw(Structure', 'qw(Backreference Structure' ],
+    [ UnmodeledGroup       => flags => undef, 'qw(Assertion', 'qw(Code Assertion' ],
+    [ UnmodeledOperator    => flags => undef, 'qw(| ^ -);',   'qw(| ^ - &);' ],
+    [ UnmodeledControl     => flags => undef, 'qw(\Q \E);',   'qw(\Q \E \U);' ],
+    [
+        SwappedReaders => flags => undef,
+        'm => \%LINE_READER, s => \%ANY_READER', 'm => \%ANY_READER, s => \%LINE_READER'
+    ],
+    [ UnknownTokenSkipped    => flags => 'unread', 'return {} if !defined $spelling;', 'next if !defined $spelling;' ],
+    [ EscapedDelimiterUnread => flags => 'unread', 'return {} if _escapes_a_delimiter($pattern);', q{} ],
+    [ WholeTokenRead         => flags => 'unread', '$regex->regular_expression or return {};', '$regex or return {};' ],
+    [
+        EscapedDelimiterIgnored => flags => '_escapes_a_delimiter',
+        'return scalar grep { $delimiter{$_} } @escaped;', 'return 0;'
+    ],
+    [ AnyAssertionKnown    => flags => '_spelling',         ' && $ASSERTION{$content}', q{} ],
+    [ LineFlagModifierKept => flags => '_keeps_line_flags', '/[ms^]/',                  '/[m^]/' ],
+    [
+        RegexpObjectFlagsRead => syntax => '_unread_flags',
+        q[return {} if $token->isa('PPI::Token::QuoteLike::Regexp');], q{}
+    ],
+    [ EveryFlagUnread  => syntax  => '_regex_flags', '$unread->{$1} ?',            '1 ?' ],
+    [ EveryFlagSkipped => catalog => '_regex_flag',  'if $site->facts->{unread};', q[if $site->role eq 'flag';] ],
+  )
+{
+    my ( $name, $input, $scope, $before, $after ) = @$case;
+    my $altered =
+      defined $scope
+      ? ProofRules::replace_in_perl_subroutine( $pattern_flag_source{$input}, $scope, $before, $after )
+      : altered_boundary_source( $name, $pattern_flag_source{$input}, $before, $after );
+    write_pattern_flag_rules( $name, $input => $altered );
+}
