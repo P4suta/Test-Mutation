@@ -33,6 +33,7 @@ my @variables = (
     [ TEST_MUTATION_RECORD_Gn      => 'Names the process record directory for shim generation n.' ],
     [ PERL_HASH_SEED               => 'The compiler comparison uses a fixed seed for reproducible deparsing.' ],
     [ PERL_PERTURB_KEYS            => 'The compiler comparison uses a fixed hash traversal mode.' ],
+    [ GIT_DIFF_OPTS                => 'The diff of --since runs without it, because its context length overrides -U.' ],
     [ OLDPWD                       => 'The previous shell working directory is excluded from the cache key.' ],
     [ SHLVL                        => 'The shell nesting level is excluded from the cache key.' ],
     [ '_'                          => 'The previous shell command is excluded from the cache key.' ],
