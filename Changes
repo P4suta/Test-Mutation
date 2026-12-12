@@ -9,6 +9,7 @@ Revision history for Test-Mutation
     - Open a mutant's diff by identifier from the SQLite index and inspect its last measured verdict.
     - Apply the same score threshold to runs, merged shards, and Perl assertions.
     - After adding a test, use `mutation run --undetected` to recheck surviving and uncovered mutants.
+    - Cover the lines changed since a Git revision with `--since`, whatever the diff settings and file names.
     - Pass `--enable early-exit` to include guarded exits in the default profile.
     - Skip the removal of a trailing m or s flag that no element of its pattern reads.
     - Publish results in the terminal, schema-compatible JSON, a single HTML file, and GitHub Actions summaries.
