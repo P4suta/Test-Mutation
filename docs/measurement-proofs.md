@@ -97,7 +97,7 @@ The supervisor calls `setsid` before starting the command.
 Before releasing the command, the supervisor verifies that the command leads its own process group inside the new session.
 On the portable POSIX path, the supervisor sends `SIGTERM` to the group while the command still belongs to it.
 Forced cleanup sends `SIGKILL` to the original group before reaping the command, even when macOS can no longer look up the exited leader.
-If group delivery cannot confirm a signal to the command, forced cleanup also signals the unreaped command directly.
+If group delivery can't confirm a signal to the command, forced cleanup also signals the unreaped command directly.
 The proofs distinguish a running supervisor from a controller, a collected supervisor, and a process observed through a workspace lease.
 A reported PID gives the last three states no signal target.
 
@@ -198,6 +198,17 @@ It also supplies the guards for an unknown token, a modifier of `m` or `s`, an e
 The analysis marks a flag unread only when the rule finds it unread, and the mutator skips only a marked flag.
 A counterexample for each table and each guard breaks the theorem that depends on it.
 `t/assumptions/pattern-flags.t` checks the compiler and the matches of perl for the steps of the model.
+
+## Time budget
+
+`mise run proofs` runs the checker under a limit of 600 seconds in a container with two processors.
+The checker compiles the models and replays their kernels first, then two workers share the counterexamples in private copies of the models and their compiled modules.
+At the end it prints the Lean time of each module, summed over the workers, and the wall time of the whole check.
+
+Before the workers, the hosted release gate of 2026-12-11 spent 390 seconds on the step, image build included, with every counterexample on one processor.
+With the workers, a local run on two arm64 processors took 153 seconds of wall time for 286 seconds of Lean time.
+The counterexamples of the report and compiler model and of the two capture models take most of that time.
+The limit stops a check that exceeds the budget, and the printed times name the module to shrink.
 
 ## Test the assertions
 
