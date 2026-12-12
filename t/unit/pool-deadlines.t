@@ -108,6 +108,36 @@ subtest 'the time limit ends a test at its deadline and no earlier' => sub {
     is $clock->asked->[0], 3, 'the first wait lasts until the deadline';
 };
 
+# Each script reports its output before it notes its process, so the step reaches the limit in the turn that reads it.
+subtest 'a failure read in the turn that reaches a limit decides how a stopping test ends' => sub {
+    my $FAILED = qq{print "1..2\\nnot ok 1\\n";\n};
+    my $limit  = sub ($path) {
+        return ManualClock->new( at => 100, steps => [ ManualClock::after_ready( "$path.pid", move_by(3) ) ] );
+    };
+
+    my $stopping = gated( 'failed-at-deadline.t', $FAILED . $NOTED, $OK );
+    is pooled( $limit->($stopping), task( $stopping, stop_on_failure => 1 ) )->{$stopping},
+      hash { field stopped => 1; field timed_out => 0; field passed => 0; etc },
+      'a test that stops at its first failure ends as stopped at its deadline';
+
+    my $running = gated( 'failed-running-on.t', $FAILED . $NOTED, $OK );
+    is pooled( $limit->($running), task( $running, stop_on_failure => 0 ) )->{$running},
+      hash { field stopped => 0; field timed_out => 1; etc },
+      'a test that runs on after a failure ends at its deadline';
+
+    my $on_request =
+      gated( 'failed-on-request.t', qq{\$SIG{TERM} = sub { print "not ok 1\\n"; exit 1 };\n$NOTED$PLAN}, $OK );
+    is pooled( $limit->($on_request), task( $on_request, stop_on_failure => 1 ) )->{$on_request},
+      hash { field stopped => 0; field timed_out => 1; etc },
+      'a failure printed after the request to end leaves the deadline as the cause';
+
+    my $loud  = gated( 'failed-over-limit.t', qq{print "1..2\\nnot ok 1\\n", "#" x 100, "\\n";\n$NOTED}, $OK );
+    my $clock = ManualClock->new( at => 100, steps => [ ManualClock::after_ready( "$loud.pid", move_by(0.1) ) ] );
+    is pooled( $clock, task( $loud, stop_on_failure => 1, output_limit => 20 ) )->{$loud},
+      hash { field stopped => 1; field overflowed => 0; field passed => 0; etc },
+      'a test that stops at its first failure ends as stopped over its output limit';
+};
+
 subtest 'a command reaped before its deadline keeps its result while the supervisor reply is in transit' => sub {
     Capability::has(
         'posix-processes',
