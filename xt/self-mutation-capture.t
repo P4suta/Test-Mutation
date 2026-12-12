@@ -240,6 +240,8 @@ my $exceptions = {
       'Git prints one object identifier from the temporary test repository',
     't/unit/launch.t:70 captures a child through an unbounded single pipe' =>
       'the child loads a temporary fixture module and prints one digit',
+    't/unit/since-diff-settings.t:65 captures a child through an unbounded single pipe' =>
+      'Git prints one object identifier from the temporary test repository',
     't/unit/pool-edges.t:160 redirects STDOUT to an unbounded scalar' =>
       'the pool owns task output, and the driver scalar remains undefined',
     't/unit/pool-edges.t:161 redirects STDERR to an unbounded scalar' =>

@@ -615,6 +615,10 @@ The compiler comparison uses a fixed seed for reproducible deparsing.
 
 The compiler comparison uses a fixed hash traversal mode.
 
+=item C<GIT_DIFF_OPTS>
+
+The diff of --since runs without it, because its context length overrides -U.
+
 =item C<OLDPWD>
 
 The previous shell working directory is excluded from the cache key.
@@ -1144,6 +1148,11 @@ A git command failed, with the first line of its error.
 
 C<git {command} failed>
 A git command failed and left no error to read.
+
+=item C<git-diff-unreadable>
+
+C<cannot read the changes from git diff: {reason}>
+Git printed a patch that the changed-line reader can't read.
 
 =item C<process-unstartable>
 
