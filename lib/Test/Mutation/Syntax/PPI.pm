@@ -10,6 +10,7 @@ use version         ();
 use Test::Mutation::Mutator::Providers;
 use Test::Mutation::Site;
 use Test::Mutation::Suppression;
+use Test::Mutation::Syntax::PatternFlags;
 use Test::Mutation::Syntax::Precedence;
 use Test::Mutation::Try;
 use Test::Mutation::Types qw(Analysis);
@@ -807,7 +808,7 @@ sub _regex_sites ( $context, $token ) {
         }
         my $role = $REGEX_ROLE{ ref $part } or next;
         if ( $role eq 'flag' ) {
-            _regex_flags( $context, $token, $scope, $text, $from );
+            _regex_flags( $context, $token, $scope, $text, $from, _unread_flags( $token, $regex ) );
         }
         else {
             next if $role eq 'anchor' && !$ANCHOR{$text};
@@ -835,11 +836,25 @@ sub _regex_class_width ($part) {
     return length $class->content;
 }
 
-sub _regex_flags ( $context, $token, $scope, $text, $from ) {
+# A qr object keeps its flags in the text it stringifies to, so only a match or a substitution leaves a flag unread.
+sub _unread_flags ( $token, $regex ) {
+    return {} if $token->isa('PPI::Token::QuoteLike::Regexp');
+    return Test::Mutation::Syntax::PatternFlags::unread($regex);
+}
+
+sub _regex_flags ( $context, $token, $scope, $text, $from, $unread ) {
     while ( $text =~ /([imsg])/g ) {
         next if $1 eq 'g' && !$token->isa('PPI::Token::Regexp::Substitute');
         my $at = $from + $-[0];
-        _add( $context, kind => 'regex', role => 'flag', start => $at, end => $at + 1, scope => $scope );
+        _add(
+            $context,
+            kind  => 'regex',
+            role  => 'flag',
+            start => $at,
+            end   => $at + 1,
+            scope => $scope,
+            $unread->{$1} ? ( facts => { unread => 1 } ) : ()
+        );
     }
     return;
 }

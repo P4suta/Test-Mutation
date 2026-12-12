@@ -47,6 +47,7 @@ my $TASK = Dict [
     output_limit    => Maybe [PositiveInt],
     capture         => Optional [Bool],
     stop_on_failure => Bool,
+    tap_verdict     => Optional [Bool],
     payload         => Optional [ HashRef [Defined] ],
 ];
 
@@ -343,11 +344,13 @@ sub _digest_output ( $slot, $chunk ) {
 sub _supervise ( $pool, $slot, $now ) {
     return if defined $slot->{status} || _reaped( $slot, $now );
     my $task = $slot->{task};
+
+    # A failure that the pool has read decides the end of a stopping test, even in the turn that also reaches a limit.
     my $cause =
-        defined $slot->{deadline}     && $now >= $slot->{deadline}                           ? 'timed_out'
-      : defined $task->{output_limit} && $slot->{printed} > $task->{output_limit}            ? 'overflowed'
-      : $task->{stop_on_failure}      && Test::Mutation::Tap::failed_already( $slot->{tap} ) ? 'stopped'
-      :                                                                                        undef;
+        $task->{stop_on_failure} && Test::Mutation::Tap::failed_already( $slot->{tap} ) ? 'stopped'
+      : defined $slot->{deadline} && $now >= $slot->{deadline}                          ? 'timed_out'
+      : _overflowed( $slot, $task )                                                     ? 'overflowed'
+      :                                                                                   undef;
     _ask_to_end( $pool, $slot, $now, $cause ) if defined $cause && !defined $slot->{asked};
     return                                    if !defined $slot->{asked} || $now < $slot->{asked} + $GRACE_SECONDS;
 
@@ -361,6 +364,16 @@ sub _supervise ( $pool, $slot, $now ) {
         _collect( $pool, $slot );
     }
     return;
+}
+
+# A line beyond the bound of the TAP reader leaves the verdict of a test unknown, as output beyond the limit does.
+sub _overflowed ( $slot, $task ) {
+    return _overlong( $task, $slot->{tap} )
+      || defined $task->{output_limit} && $slot->{printed} > $task->{output_limit};
+}
+
+sub _overlong ( $task, $tap ) {
+    return $task->{tap_verdict} && Test::Mutation::Tap::overlong($tap);
 }
 
 sub _ask_to_end ( $pool, $slot, $now, $cause ) {
@@ -527,13 +540,17 @@ sub _result ($slot) {
     if ( defined $tail ) {
         $slot->{digest}->add( $slot->{task}{digest_line}->($tail) );
     }
-    my $tap     = Test::Mutation::Tap::finish( $slot->{tap} );
-    my $limited = $slot->{timed_out} || $slot->{overflowed};
+    my $tap = Test::Mutation::Tap::finish( $slot->{tap} );
+
+    # A test that ended before the pool looked keeps one cause, and an overlong stream gives none of its own.
+    my $overflowed = $slot->{overflowed}
+      || _overlong( $slot->{task}, $tap ) && !$slot->{stopped} && !$slot->{timed_out};
+    my $limited = $slot->{timed_out} || $overflowed;
     return {
         exit       => $slot->{status} >> 8,
         signal     => $slot->{status} & 127,
         timed_out  => $slot->{timed_out}                                                ? 1 : 0,
-        overflowed => $slot->{overflowed}                                               ? 1 : 0,
+        overflowed => $overflowed                                                       ? 1 : 0,
         stopped    => $slot->{stopped}                                                  ? 1 : 0,
         passed     => !$limited && Test::Mutation::Tap::passed( $tap, $slot->{status} ) ? 1 : 0,
         early      => Test::Mutation::Tap::failed_already($tap),
@@ -571,6 +588,8 @@ On Windows, each task starts in a job object and an I/O completion port wakes th
 Both waits end at the nearest deadline.
 
 The pool ends a task that exceeds its time limit, that prints more than its output limit, or that asked to stop at its first failure.
+A failure that the pool has read ends such a task as stopped, even when the same look also finds a limit exceeded.
+For a task with C<tap_verdict>, a line or a YAML block beyond C<Test::Mutation::Tap::held_bytes> counts as output beyond the limit, since the reader can't give its verdict.
 On POSIX systems each command starts only after the supervisor validates its dedicated process group.
 The supervisor signals that group and kills remaining members before it reaps the command leader.
 On supported Linux systems it also reaps descendants that the kernel assigns to it.
@@ -593,6 +612,7 @@ C<work> is a hash where the pool adds the commands it started under C<spawns>.
 
 A task has the keys C<command>, C<env>, C<cwd>, C<timeout>, C<output_limit>, C<stop_on_failure>, and an optional C<payload> hash.
 An undefined value in C<env> removes the variable.
+A true C<tap_verdict> marks a test whose result comes from its TAP stream, and other tasks print any lines.
 An optional C<digest_line> transforms ordinary lines for the digest and preserves the raw diagnostic output.
 Lines longer than the input chunk size pass through intact.
 C<output_limit> is the number of bytes that the task may print on its two streams together.

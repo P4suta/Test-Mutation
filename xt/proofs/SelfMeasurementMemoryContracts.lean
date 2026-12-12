@@ -35,6 +35,23 @@ example :
       SelfMeasurementMemoryRules.reportRequiresMemoryCheck = true :=
   productionMemoryBoundariesAreSourceBound
 
+example (first second : List (List Bool)) (sameStream : first.flatten = second.flatten) :
+    first.foldl (feed SelfMeasurementMemoryRules.tapHeldBytes) tapStart =
+      second.foldl (feed SelfMeasurementMemoryRules.tapHeldBytes) tapStart :=
+  tapReaderIsCutIndependent first second sameStream
+
+example (pieces : List (List Bool)) :
+    (pieces.foldl (feed SelfMeasurementMemoryRules.tapHeldBytes) tapStart).rest ≤
+      SelfMeasurementMemoryRules.tapHeldBytes :=
+  tapReaderHoldsTheBound pieces
+
+example :
+    0 < SelfMeasurementMemoryRules.tapHeldBytes ∧
+      0 < SelfMeasurementMemoryRules.measureProcessors ∧
+      SelfMeasurementMemoryRules.measureProcessors * keptTestBytes <
+        SelfMeasurementMemoryRules.processAddressSpaceBytes :=
+  keptTestBytesFitTheAddressSpace
+
 #print axioms SelfMeasurementMemory.stableCountersContinue
 #print axioms SelfMeasurementMemory.changedCountersFailClosed
 #print axioms SelfMeasurementMemory.unreadableCountersFailClosed
@@ -51,3 +68,10 @@ example :
 #print axioms SelfMeasurementMemory.terminalReapIsSourceBound
 #print axioms SelfMeasurementMemory.reportGateIsSourceBound
 #print axioms SelfMeasurementMemory.productionMemoryBoundariesAreSourceBound
+#print axioms SelfMeasurementMemory.tapReaderIsCutIndependent
+#print axioms SelfMeasurementMemory.tapReaderHoldsTheBound
+#print axioms SelfMeasurementMemory.tapReaderIsSourceBound
+#print axioms SelfMeasurementMemory.tapBlockIsSourceBound
+#print axioms SelfMeasurementMemory.poolBuffersAreSourceBound
+#print axioms SelfMeasurementMemory.overlongTestOverflowIsSourceBound
+#print axioms SelfMeasurementMemory.keptTestBytesFitTheAddressSpace
