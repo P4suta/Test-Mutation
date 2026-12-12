@@ -4114,6 +4114,17 @@ sub self_measurement_memory_lean ( $docker_source, $measure_source, $guard_sourc
 my $GATE_PASSES  = q[)if$lower<$floor;return_decision('measured','success');}];
 my $BOUND_COUNTS = 'my($detected,$timeouts)=($side{detected},$counts->{Timeout});';
 
+# A statement ahead of an early outcome can return first, so the binding reads the whole body.
+my $EARLY_OUTCOMES = join q{}, '{my$signal=$result->interrupted;',
+  q[return_decision('interrupted',$signal,Test::Mutation::Message::text_of('interrupted',signal=>$signal))],
+  'ifdefined$signal;my$failed=scalar$result->baseline_failures->@*;',
+  q[return_decision('baseline-failed','baseline-failed',],
+  q[Test::Mutation::Message::text_of('baseline-failed',failed=>$failed))if$failed;],
+  'if(my$invalid=$result->invalid_entry){my$mutant=$invalid->{mutant};',
+  q[return_decision('invalid-mutant','internal',],
+  q[Test::Mutation::Message::text_of('invalid-mutant',id=>$mutant->id,path=>$mutant->path));}],
+  'return_inconclusive()if$result->cache_mismatch||$result->problems->@*;return;}';
+
 sub outcome_lean ( $outcome_source, $merge_source, $status_source ) {
     my $outcome        = _document($outcome_source) || die 'cannot parse the outcome module';
     my $merge          = _document($merge_source)   || die 'cannot parse the merge module';
@@ -4128,19 +4139,7 @@ sub outcome_lean ( $outcome_source, $merge_source, $status_source ) {
           '{return_early_outcome($result)||_measured($result,$floor,$result->tally);}'
           && index( body( $outcome, 'assessment' ),
             'my$outcome=_early_outcome($result)||_measured($result,$floor,$tally);' ) >= 0,
-        earlyOutcomesStopTheRun => in_order(
-            $early,
-            'my$signal=$result->interrupted;',
-            q{return_decision('interrupted',$signal,},
-            ')ifdefined$signal;',
-            'my$failed=scalar$result->baseline_failures->@*;',
-            q{return_decision('baseline-failed','baseline-failed',},
-            ')if$failed;',
-            'if(my$invalid=$result->invalid_entry){',
-            q{return_decision('invalid-mutant','internal',},
-            'return_inconclusive()if$result->cache_mismatch||$result->problems->@*;',
-            'return;}'
-        ),
+        earlyOutcomesStopTheRun  => $early eq $EARLY_OUTCOMES,
         incompleteIsInconclusive => in_order(
             $measured,
             'my$incomplete=grep{$_->incomplete&&$counts->{$_->name}}Test::Mutation::Status::rows()->@*;',

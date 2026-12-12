@@ -2845,6 +2845,24 @@ subtest 'the score gate and the merged threshold are source-bound proof obligati
     {
         like $outcome_rules, qr/def \Q$rule\E : Bool := true/, "$rule is bound to the production source";
     }
+    my $outcome = Test::Mutation::Source::read_bytes('lib/Test/Mutation/Outcome.pm');
+    my @gate    = map { Test::Mutation::Source::read_bytes("lib/Test/Mutation/$_.pm") } qw(Merge Status);
+    for my $case (
+        [ 'every early outcome', 'sub _early_outcome ($result) {', "sub _early_outcome (\$result) {\n    return;" ],
+        [
+            'the invalid mutant',
+            'my $mutant = $invalid->{mutant};',
+            "my \$mutant = \$invalid->{mutant};\n        return;"
+        ],
+        [ 'the inconclusive outcome', '    return _inconclusive() if', "    return;\n    return _inconclusive() if" ],
+      )
+    {
+        my ( $name, $before, $after ) = @$case;
+        my $changed = $outcome =~ s/\Q$before\E/$after/r;
+        isnt $changed, $outcome, "a return can stand ahead of $name";
+        like ProofRules::outcome_lean( $changed, @gate ), qr/def earlyOutcomesStopTheRun : Bool := false/,
+          "a return ahead of $name leaves the early outcomes unbound";
+    }
 
     my $text = Test::Mutation::Source::read_bytes('xt/proofs/Outcome.lean');
     like $text, qr/theorem passedGateMeetsLowerBound/,  'a passed gate formally meets its lower bound';
