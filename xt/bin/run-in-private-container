@@ -90,6 +90,7 @@ run_private() {
 		--tmpfs /tmp:exec,size=512m,mode=1777 \
 		--mount "type=bind,source=${root},target=/repo,readonly" \
 		--workdir /repo --env TEST_MUTATION_CAPTURE_ISOLATED=1 \
+		--env "HARNESS_PERL_SWITCHES=-Mlib=t/lib -MNoUncapturedWarnings -MNoVanishedSharedTemporaries" \
 		"$@"
 }
 

@@ -443,6 +443,16 @@ subtest 'the parts of a pattern after an assertion that is no anchor' => sub {
       'a word boundary is no site, and the anchor and the flag after it are';
 };
 
+subtest 'a trailing m or s that no element of its pattern reads is unread' => sub {
+    my $code = 'f() if $x =~ /^a.b/ms; $y =~ s/a/./msg; $z =~ m{a\.b}msi; $w =~ m.a\.b.s; my $r = qr/ab/ms;';
+    is [ map { [ $_->text, $_->facts->{unread} ? 1 : 0 ] } grep { $_->role eq 'flag' } sites_of( $code, 'regex' )->@* ],
+      [
+        [ 'm', 0 ], [ 's', 0 ], [ 'm', 1 ], [ 's', 1 ], [ 'g', 0 ], [ 'm', 1 ],
+        [ 's', 1 ], [ 'i', 0 ], [ 's', 0 ], [ 'm', 0 ], [ 's', 0 ],
+      ],
+      'a match and a substitution mark the flags that their patterns never read, and an escaped delimiter or a qr object marks none';
+};
+
 subtest 'blocks that hold code and blocks that hold data' => sub {
     my $code = join "\n", 'my @a = @{ list() };', 'sub attributed :lvalue { h() }', 'my $f = sub ($x) { g($x) };',
       'frobnicate { k() } 1;', 'print {*STDERR} l();', q{};

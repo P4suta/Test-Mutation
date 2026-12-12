@@ -161,6 +161,30 @@ subtest 'stop_on_failure ends the test at the first failure' => sub {
       'a TODO failure does not stop the test';
 };
 
+# A line beyond the bound of the TAP reader leaves the verdict unknown, so the test ends as over its output limit.
+subtest 'a line beyond the bound of the TAP reader ends the test as overflowed' => sub {
+    my $bytes   = Test::Mutation::Tap::held_bytes() + 1;
+    my $endless = script( 'endless-line.t', qq{\$| = 1; print "1..1\\n", "x" x $bytes; sleep 30;\n} );
+    my $started = Time::HiRes::time();
+    is run_one( $endless, output_limit => undef, tap_verdict => 1 ),
+      hash { field overflowed => 1; field passed => 0; etc },
+      'a test that keeps printing one line meets the output limit';
+    ok Time::HiRes::time() - $started < 10, 'without waiting for it';
+
+    my $ended = script( 'ended-line.t', qq{print "1..1\\nok 1 - ", "x" x $bytes, "\\n";\n} );
+    is run_one( $ended, tap_verdict => 1 ), hash { field overflowed => 1; field passed => 0; field exit => 0; etc },
+      'a test that ended before the pool looked still has an unknown verdict';
+
+    my $failed = script( 'failed-line.t', qq{\$| = 1; print "1..2\\nnot ok 1\\n", "x" x $bytes; sleep 30;\n} );
+    is run_one( $failed, stop_on_failure => 1, tap_verdict => 1 ),
+      hash { field stopped => 1; field overflowed => 0; etc },
+      'a failure read before the line still stops the test';
+
+    # A compiler prints deparsed code, and a long literal deparses to one long line.
+    is run_one($ended), hash { field overflowed => 0; field timed_out => 0; field exit => 0; etc },
+      'a command without a TAP verdict keeps its own end after a long line';
+};
+
 subtest 'a command that cannot start fails' => sub {
     my $result;
     Test::Mutation::Pool::run(

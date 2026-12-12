@@ -89,6 +89,14 @@ sub ended ($path) {
     return 0;
 }
 
+sub exited_soon ($pid) {
+    for ( 1 .. 500 ) {
+        return 1 if has_exited($pid);
+        Time::HiRes::sleep(0.01);
+    }
+    return 0;
+}
+
 my $NOTED = qq{open my \$noted, '>', "\$0.pid";\nprint {\$noted} \$\$;\nclose \$noted;\n};
 
 my $PLAN = qq{print "1..1\\n";\n};
@@ -106,6 +114,36 @@ subtest 'the time limit ends a test at its deadline and no earlier' => sub {
       hash { field timed_out => 1; field passed => 0; field signal => $^O eq 'MSWin32' ? 0 : 15; etc },
       'at the limit the pool ends it';
     is $clock->asked->[0], 3, 'the first wait lasts until the deadline';
+};
+
+# Each script reports its output before it notes its process, so the step reaches the limit in the turn that reads it.
+subtest 'a failure read in the turn that reaches a limit decides how a stopping test ends' => sub {
+    my $FAILED = qq{print "1..2\\nnot ok 1\\n";\n};
+    my $limit  = sub ($path) {
+        return ManualClock->new( at => 100, steps => [ ManualClock::after_ready( "$path.pid", move_by(3) ) ] );
+    };
+
+    my $stopping = gated( 'failed-at-deadline.t', $FAILED . $NOTED, $OK );
+    is pooled( $limit->($stopping), task( $stopping, stop_on_failure => 1 ) )->{$stopping},
+      hash { field stopped => 1; field timed_out => 0; field passed => 0; etc },
+      'a test that stops at its first failure ends as stopped at its deadline';
+
+    my $running = gated( 'failed-running-on.t', $FAILED . $NOTED, $OK );
+    is pooled( $limit->($running), task( $running, stop_on_failure => 0 ) )->{$running},
+      hash { field stopped => 0; field timed_out => 1; etc },
+      'a test that runs on after a failure ends at its deadline';
+
+    my $on_request =
+      gated( 'failed-on-request.t', qq{\$SIG{TERM} = sub { print "not ok 1\\n"; exit 1 };\n$NOTED$PLAN}, $OK );
+    is pooled( $limit->($on_request), task( $on_request, stop_on_failure => 1 ) )->{$on_request},
+      hash { field stopped => 0; field timed_out => 1; etc },
+      'a failure printed after the request to end leaves the deadline as the cause';
+
+    my $loud  = gated( 'failed-over-limit.t', qq{print "1..2\\nnot ok 1\\n", "#" x 100, "\\n";\n$NOTED}, $OK );
+    my $clock = ManualClock->new( at => 100, steps => [ ManualClock::after_ready( "$loud.pid", move_by(0.1) ) ] );
+    is pooled( $clock, task( $loud, stop_on_failure => 1, output_limit => 20 ) )->{$loud},
+      hash { field stopped => 1; field overflowed => 0; field passed => 0; etc },
+      'a test that stops at its first failure ends as stopped over its output limit';
 };
 
 subtest 'a command reaped before its deadline keeps its result while the supervisor reply is in transit' => sub {
@@ -285,9 +323,23 @@ subtest 'a test that ignores the request to end meets force when its grace ends 
 subtest 'a supervisor that never answers the force ends the pool at its own deadline' => sub {
     Capability::has( 'posix-processes', $^O ne 'MSWin32', 'POSIX force reaches the command through its supervisor' )
       or return;
+
+    # The descendant ignores TERM as the command does, and it leaves the output pipes to the command.
+    my $descendant = <<'PERL';
+my $descendant = fork // die "fork descendant: $!";
+if (!$descendant) {
+    close STDOUT;
+    close STDERR;
+    alarm 30;
+    select undef, undef, undef, 0.05 while 1;
+}
+open my $child, '>', "$0.child" or die "record descendant: $!";
+print {$child} $descendant;
+close $child;
+PERL
     my $silent = gated(
         'unanswered-force.t',
-        qq{\$SIG{TERM} = 'IGNORE';\n$NOTED$PLAN},
+        qq{\$SIG{TERM} = 'IGNORE';\n$descendant$NOTED$PLAN},
         qq{print "# still running\\n";\nsleep 30;\n}
     );
     my $request = Test::Mutation::Pool::Posix->can('request');
@@ -314,6 +366,11 @@ subtest 'a supervisor that never answers the force ends the pool at its own dead
     is \@lost, ['K'],                                       'the pool forces the test once';
     is [ $clock->asked->@[ 0 .. 3 ] ], [ 3, 0.5, 5, 0.25 ], 'the pool waits five seconds for the forced test to end';
     ok ended($silent), 'the abandoned supervisor stopped its command';
+    my $child = eval { read_pid("$silent.child") };
+    ok defined $child && exited_soon($child), 'the abandoned supervisor stopped the descendant of its command';
+
+    # A failed check still ends the descendant, so it can't outlive the test.
+    kill 'KILL', $child if defined $child && !has_exited($child);
 };
 
 subtest 'the pool reads a pipe that a process outside the group holds for a second after the end of the test' => sub {
