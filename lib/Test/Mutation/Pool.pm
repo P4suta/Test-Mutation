@@ -343,10 +343,12 @@ sub _digest_output ( $slot, $chunk ) {
 sub _supervise ( $pool, $slot, $now ) {
     return if defined $slot->{status} || _reaped( $slot, $now );
     my $task = $slot->{task};
+
+    # A failure that the pool has read decides the end of a stopping test, even in the turn that also reaches a limit.
     my $cause =
-        defined $slot->{deadline}     && $now >= $slot->{deadline}                           ? 'timed_out'
+        $task->{stop_on_failure}      && Test::Mutation::Tap::failed_already( $slot->{tap} ) ? 'stopped'
+      : defined $slot->{deadline}     && $now >= $slot->{deadline}                           ? 'timed_out'
       : defined $task->{output_limit} && $slot->{printed} > $task->{output_limit}            ? 'overflowed'
-      : $task->{stop_on_failure}      && Test::Mutation::Tap::failed_already( $slot->{tap} ) ? 'stopped'
       :                                                                                        undef;
     _ask_to_end( $pool, $slot, $now, $cause ) if defined $cause && !defined $slot->{asked};
     return                                    if !defined $slot->{asked} || $now < $slot->{asked} + $GRACE_SECONDS;
@@ -571,6 +573,7 @@ On Windows, each task starts in a job object and an I/O completion port wakes th
 Both waits end at the nearest deadline.
 
 The pool ends a task that exceeds its time limit, that prints more than its output limit, or that asked to stop at its first failure.
+A failure that the pool has read ends such a task as stopped, even when the same look also finds a limit exceeded.
 On POSIX systems each command starts only after the supervisor validates its dedicated process group.
 The supervisor signals that group and kills remaining members before it reaps the command leader.
 On supported Linux systems it also reaps descendants that the kernel assigns to it.

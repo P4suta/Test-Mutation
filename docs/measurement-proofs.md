@@ -130,6 +130,19 @@ Each change must fail its corresponding theorem.
 The project inspects theorem dependencies using Lean's validation procedure.
 [Lean reference](https://lean-lang.org/doc/reference/latest/ValidatingProofs/)
 
+## Pattern flags
+
+The model reads a pattern as leaves, sets of leaves, sequences, alternatives, greedy and lazy repetition, atomic groups, and lookaround in both directions.
+Each leaf takes one step from a position, and the classes of the engine stay abstract.
+The flag `m` reaches the start and the end of a line, and the flag `s` reaches any character.
+When no leaf of a pattern reads a flag, removing the flag keeps every end of every match from every position, so the first match stays the same.
+
+The Perl source supplies the tables of readers, classes, assertions, and arranging tokens.
+It also supplies the guards for an unknown token, a modifier of `m` or `s`, an escaped delimiter, the pattern part of a substitution, and a `qr` object.
+The analysis marks a flag unread only when the rule finds it unread, and the mutator skips only a marked flag.
+A counterexample for each table and each guard breaks the theorem that depends on it.
+`t/assumptions/pattern-flags.t` checks the compiler and the matches of perl for the steps of the model.
+
 ## Test the assertions
 
 Run `mise x -- prove -l xt/test-strength.t`.
