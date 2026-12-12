@@ -12,7 +12,7 @@ local $ENV{LEAN_PATH} = $work;
 File::Copy::copy( "$inputs/$_", $_ )
   or die "copy $_: $!"
   for
-  qw(Measurement.lean Contracts.lean CacheVerification.lean CacheVerificationContracts.lean ReportCompilerBoundaries.lean ReportCompilerBoundariesContracts.lean SelfMeasurementMemory.lean SelfMeasurementMemoryContracts.lean BoundedProcessCapture.lean BoundedProcessCaptureContracts.lean BoundedWindowsProcessCapture.lean BoundedWindowsProcessCaptureContracts.lean PublicationRules.lean Publication.lean PublicationContracts.lean);
+  qw(Measurement.lean Contracts.lean CacheVerification.lean CacheVerificationContracts.lean ReportCompilerBoundaries.lean ReportCompilerBoundariesContracts.lean SelfMeasurementMemory.lean SelfMeasurementMemoryContracts.lean BoundedProcessCapture.lean BoundedProcessCaptureContracts.lean BoundedWindowsProcessCapture.lean BoundedWindowsProcessCaptureContracts.lean PublicationRules.lean Publication.lean PublicationContracts.lean PatternFlagCore.lean PatternFlags.lean PatternFlagsContracts.lean);
 
 sub run_lean ($module) {
     open my $process, q{-|}, 'lean', '-DwarningAsError=true', '-o', "$module.olean", "$module.lean"
@@ -76,6 +76,12 @@ sub publication_rules ($variant) {
     return;
 }
 
+sub pattern_flag_rules ($variant) {
+    File::Copy::copy( "$inputs/$variant.lean", 'PatternFlagRules.lean' ) or die "copy $variant: $!";
+    checked('PatternFlagRules');
+    return;
+}
+
 my %allowed_axiom = map { $_ => 1 } qw(propext Classical.choice Quot.sound);
 
 sub verify_axioms ( $module, $namespace, @obligations ) {
@@ -127,6 +133,12 @@ checked('SelfMeasurementMemory');
 verify_axioms( 'SelfMeasurementMemoryContracts', 'SelfMeasurementMemory',
     qw(stableCountersContinue changedCountersFailClosed unreadableCountersFailClosed exitedCommandPreservesStatus stopSequenceAlwaysReaps stopSequenceIsBounded perProcessLimitIsSourceBound aggregateLimitIsSourceBound liveCounterPollingIsSourceBound readFailureStopIsSourceBound changedCounterStopIsSourceBound exactChildTargetIsSourceBound boundedEscalationIsSourceBound terminalReapIsSourceBound reportGateIsSourceBound productionMemoryBoundariesAreSourceBound tapReaderIsCutIndependent tapReaderHoldsTheBound tapReaderIsSourceBound tapBlockIsSourceBound poolBuffersAreSourceBound overlongTestOverflowIsSourceBound keptTestBytesFitTheAddressSpace)
 );
+checked('PatternFlagCore');
+pattern_flag_rules('PatternFlagRules');
+checked('PatternFlags');
+verify_axioms( 'PatternFlagsContracts', 'PatternFlags',
+    qw(knownSpellingsHaveLeaves arrangementsAreModeled unreadLeafKeepsStep unreadFlagKeepsEnds unreadFlagKeepsMatch readersByFlagIsSourceBound spellingsComeFromTheTablesIsSourceBound unreadChecksEveryTokenIsSourceBound escapedDelimiterReadsEveryFlagIsSourceBound lineFlagModifierReadsEveryFlagIsSourceBound regexpObjectsKeepFlagsIsSourceBound flagFactFollowsTheRuleIsSourceBound unreadFlagYieldsNoMutantIsSourceBound productionPatternFlagRulesAreSourceBound)
+);
 system( 'leanchecker',
     qw(Rules Measurement Contracts BoundedProcessCaptureRules BoundedProcessCapture BoundedProcessCaptureContracts) )
   == 0
@@ -142,6 +154,8 @@ system( 'leanchecker', qw(ReportCompilerBoundaryRules ReportCompilerBoundaries R
   or die "report and compiler boundary kernel replay failed: $?";
 system( 'leanchecker', qw(SelfMeasurementMemoryRules SelfMeasurementMemory SelfMeasurementMemoryContracts) ) == 0
   or die "self-measurement memory kernel replay failed: $?";
+system( 'leanchecker', qw(PatternFlagCore PatternFlagRules PatternFlags PatternFlagsContracts) ) == 0
+  or die "pattern flag kernel replay failed: $?";
 
 sub declarations ($path) {
     open my $model, '<', $path or die "read $path: $!";
@@ -844,6 +858,32 @@ for my $case (
 {
     my ( $variant, @obligations ) = @$case;
     rejects_at( $variant, 'Publication', \&publication_rules, $publication_declaration, \@obligations );
+}
+my $pattern_flag_declaration = declarations('PatternFlags.lean');
+for my $case (
+    [ DollarReadsNoFlag       => 'unreadLeafKeepsStep' ],
+    [ DotReadsNoFlag          => 'unreadLeafKeepsStep' ],
+    [ UnmodeledClass          => 'knownSpellingsHaveLeaves' ],
+    [ UnmodeledAssertion      => 'knownSpellingsHaveLeaves' ],
+    [ UnmodeledArrangement    => 'arrangementsAreModeled' ],
+    [ UnmodeledGroup          => 'arrangementsAreModeled' ],
+    [ UnmodeledOperator       => 'arrangementsAreModeled' ],
+    [ UnmodeledControl        => 'arrangementsAreModeled' ],
+    [ SwappedReaders          => 'readersByFlagIsSourceBound' ],
+    [ UnknownTokenSkipped     => 'unreadChecksEveryTokenIsSourceBound' ],
+    [ EscapedDelimiterUnread  => 'unreadChecksEveryTokenIsSourceBound' ],
+    [ WholeTokenRead          => 'unreadChecksEveryTokenIsSourceBound' ],
+    [ EscapedDelimiterIgnored => 'escapedDelimiterReadsEveryFlagIsSourceBound' ],
+    [ AnyAssertionKnown       => 'spellingsComeFromTheTablesIsSourceBound' ],
+    [ LineFlagModifierKept    => 'lineFlagModifierReadsEveryFlagIsSourceBound' ],
+    [ RegexpObjectFlagsRead   => 'regexpObjectsKeepFlagsIsSourceBound' ],
+    [ EveryFlagUnread         => 'flagFactFollowsTheRuleIsSourceBound' ],
+    [ EveryFlagSkipped        => 'unreadFlagYieldsNoMutantIsSourceBound' ],
+  )
+{
+    my ( $variant, @obligations ) = @$case;
+    rejects_at( $variant, 'PatternFlags', \&pattern_flag_rules,
+        $pattern_flag_declaration, \@obligations, [ @obligations, 'productionPatternFlagRulesAreSourceBound' ] );
 }
 chdir $inputs or die "leave $work: $!";
 die join( "\n\n", @counterexample_failures ) . "\n" if @counterexample_failures;

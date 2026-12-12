@@ -2466,7 +2466,7 @@ subtest 'proofs have independent generated inputs' => sub {
         ++$dispatch_count{$1} if $row =~ /\A\[([A-Z]\w*)=>/;
     }
     my %baseline = map { $_ => 1 }
-      qw(Rules BoundedProcessCaptureRules BoundedWindowsProcessCaptureRules CacheVerificationRules ReportCompilerBoundaryRules SelfMeasurementMemoryRules);
+      qw(Rules BoundedProcessCaptureRules BoundedWindowsProcessCaptureRules CacheVerificationRules ReportCompilerBoundaryRules SelfMeasurementMemoryRules PatternFlagRules);
     for my $path ( sort glob "$directory/*.lean" ) {
         my ($variant) = $path =~ m{/([^/]+)[.]lean\z};
         next if !defined $variant || $baseline{$variant};
@@ -2798,6 +2798,47 @@ subtest 'self-measurement memory boundaries are source-bound proof obligations' 
     {
         like $checker, qr/\Q$variant\E/, "$variant has a checked counterexample";
     }
+};
+
+subtest 'the pattern flags that production skips are source-bound proof obligations' => sub {
+    my $flag_rules =
+      ProofRules::pattern_flag_lean( map { Test::Mutation::Source::read_bytes("lib/Test/Mutation/$_.pm") }
+          qw(Syntax/PatternFlags Syntax/PPI Mutator/Catalog) );
+    for my $rule (
+        qw(readersByFlag unreadChecksEveryToken escapedDelimiterReadsEveryFlag spellingsComeFromTheTables lineFlagModifierReadsEveryFlag regexpObjectsKeepFlags flagFactFollowsTheRule unreadFlagYieldsNoMutant)
+      )
+    {
+        like $flag_rules, qr/^def \Q$rule\E : Bool := true$/m, "$rule is bound to the production source";
+    }
+    like $flag_rules, qr/^def lineReaders : List String := \["\$", "\^"\]$/m, 'the flag m reads the line anchors alone';
+    like $flag_rules, qr/^def anyReaders : List String := \["\."\]$/m,        'the flag s reads the dot alone';
+
+    my $directory = File::Temp::tempdir( CLEANUP => 1 );
+    is system( $^X, 'xt/bin/measurement-proof-rules', $directory ), 0,
+      'the proof input generator writes the flag rules';
+    my @baseline = split /\n/, Test::Mutation::Source::read_bytes("$directory/PatternFlagRules.lean");
+    my @variants =
+      qw(DollarReadsNoFlag DotReadsNoFlag UnmodeledClass UnmodeledAssertion UnmodeledArrangement UnmodeledGroup UnmodeledOperator UnmodeledControl SwappedReaders UnknownTokenSkipped EscapedDelimiterUnread WholeTokenRead EscapedDelimiterIgnored AnyAssertionKnown LineFlagModifierKept RegexpObjectFlagsRead EveryFlagUnread EveryFlagSkipped);
+    my $checker = Test::Mutation::Source::read_bytes('xt/proofs/check.pl');
+    for my $variant (@variants) {
+        my $path = "$directory/$variant.lean";
+        ok -f $path, "$variant is generated";
+        next if !-f $path;
+        my @lines = split /\n/, Test::Mutation::Source::read_bytes($path);
+        is scalar(@lines), scalar(@baseline), "$variant keeps every rule";
+        is [ grep { $lines[$_] ne $baseline[$_] } keys @baseline ]->@*, 1,
+          "$variant changes one rule of the production source";
+        like $checker, qr/\[ \Q$variant\E\s+=>/, "$variant has a checked counterexample";
+    }
+
+    my $model = Test::Mutation::Source::read_bytes('xt/proofs/PatternFlags.lean');
+    like $model, qr/theorem unreadFlagKeepsEnds/, 'a flag that no leaf reads formally keeps every end of a match';
+    like $model, qr/theorem productionPatternFlagRulesAreSourceBound/,
+      'the pattern flag model consumes production source predicates';
+    my $runner = Test::Mutation::Source::read_bytes('xt/bin/check-measurement-proofs');
+    like $runner, qr/\Q$_\E[.]lean/, "the proof runner includes $_"
+      for qw(PatternFlagCore PatternFlags PatternFlagsContracts);
+    like $checker, qr/\Q$_\E/, "the checker compiles and replays $_" for qw(PatternFlagRules PatternFlagsContracts);
 };
 
 Gate::checked( 'production modules linked to the proof', scalar keys %source, at_least => 7 );
