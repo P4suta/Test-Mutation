@@ -30,6 +30,10 @@ my $DESCENDANT_RETRY_SECONDS      = 0.005;
 my $SUPERVISOR_REAP_RETRY_SECONDS = 0.005;
 my $READY                         = 3;
 
+# A wait of the driver outlasts the wait of the custodian inside it by this margin.
+# The margin covers the preparation of the custodian, the reap that ends its wait, and the relay of its reply.
+my $RELAY_SECONDS = 1;
+
 signature_for start => (
     positional => [
         CodeRef,
@@ -92,7 +96,7 @@ sub _partition_driver ( $worker, $streams ) {
 }
 
 sub _ready ( $channel, $clock ) {
-    my $reply = _frame_before( $channel, $clock, $STARTUP_SECONDS );
+    my $reply = _frame_before( $channel, $clock, $STARTUP_SECONDS + $RELAY_SECONDS );
     if ($reply) {
         my ( $result, $custody, $value ) = @$reply;
         return if $result == $READY && $custody <= 1 && $value == 0;
@@ -226,7 +230,7 @@ sub _expire_supervisor ($custodian) {
     my $process = $SUPERVISOR->assert_return($custodian);
     _send( $process->{channel}, 'A' );
     my $cleanup_clock = Test::Mutation::Clock->new;
-    my $until         = $cleanup_clock->now + $TERMINAL_SECONDS;
+    my $until         = $cleanup_clock->now + $SESSION_STOP_SECONDS + $RELAY_SECONDS;
     while (1) {
         my ( $waited, $status ) = _wait( $process->{pid}, POSIX::WNOHANG() );
         if ($waited) {

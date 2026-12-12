@@ -249,28 +249,26 @@ subtest 'closing a running controller stops the command before its supervisor' =
     ok $reaped, 'the custodian exited after stopping the command';
 };
 
-subtest 'a silent supervisor cannot keep startup pending' => sub {
-    my $driver = $$;
-    my $setsid = POSIX->can('setsid');
-    my $ran    = "$directory/silent-command";
-    my $clock  = ManualClock->new( steps => [ sub ( $clock, @ ) { return $clock->move(1) } ], limit => 1 );
-    my $abort  = Test::Mutation::Pool::Posix->can('_abort_startup');
-    my $aborts = 0;
+# Starts a command that marks its run, and records each frame that the driver reads and each abort that it sends.
+sub observed_startup ( $clock, $ran ) {
+    my $frame = Test::Mutation::Pool::Posix->can('_frame_before');
+    my $abort = Test::Mutation::Pool::Posix->can('_abort_startup');
+    my %seen  = ( frames => [], aborts => 0 );
     no warnings 'redefine';
-    local *POSIX::setsid = sub {
-        return $setsid->() if $$ == $driver;
-        Time::HiRes::sleep(5);
-        return $setsid->();
+    local *Test::Mutation::Pool::Posix::_frame_before = sub (@args) {    ## no critic (Variables::ProtectPrivateVars)
+        my $reply = $frame->(@args);
+        push $seen{frames}->@*, $reply;
+        return $reply;
     };
     local *Test::Mutation::Pool::Posix::_abort_startup = sub (@args) {    ## no critic (Variables::ProtectPrivateVars)
-        $aborts++;
+        $seen{aborts}++;
         return $abort->(@args);
     };
-    my $error = dies {
+    $seen{error} = dies {
         Test::Mutation::Pool::Posix::start(
             sub {
-                open my $mark, '>', $ran or die "mark silent command: $!";
-                close $mark or die "close silent marker: $!";
+                open my $mark, '>', $ran or die "mark command: $!";
+                close $mark or die "close command marker: $!";
                 return;
             },
             [],
@@ -278,9 +276,54 @@ subtest 'a silent supervisor cannot keep startup pending' => sub {
             $clock
         );
     };
-    is $error,  object { call id => 'process-unstartable' }, 'the startup deadline returns a typed failure';
-    is $aborts, 1,                                           'the failed startup aborts the exact supervisor once';
+    return \%seen;
+}
+
+# The custodian starts its wait for READY after the driver starts its own, so only a relay margin lets its frame arrive first.
+subtest 'the timeout frame of the custodian decides a startup that its session never readies' => sub {
+    my $driver  = $$;
+    my $setsid  = POSIX->can('setsid');
+    my $ran     = "$directory/unreadied-command";
+    my $timeout = do { local $! = Errno::ETIMEDOUT(); "$!" };
+
+    # The clock of the driver reaches the deadline of the custodian, and the abort then waits for the exit of the custodian.
+    my $clock = ManualClock->new( steps => [ sub ( $clock, @ ) { return $clock->move(1) } ], limit => 2 );
+    no warnings 'redefine';
+    local *POSIX::setsid = sub {
+        return $setsid->() if $$ == $driver;
+        Time::HiRes::sleep(5);
+        return $setsid->();
+    };
+    my $seen = observed_startup( $clock, $ran );
+
+    is $seen->{frames},    [ [ 0, 0, Errno::ETIMEDOUT() ] ], 'the driver reads the timeout frame of the custodian';
+    is $clock->asked->[0], 2, 'the driver waits for the startup deadline of the custodian and a relay margin';
+    is $seen->{error}, object { call id => 'process-unstartable'; call message => match qr/\Q$timeout\E/ },
+      'the frame of the custodian names the timeout';
+    is $seen->{aborts}, 1, 'the failed startup aborts the exact supervisor once';
     ok !-e $ran, 'the timed-out supervisor started no command';
+};
+
+subtest 'only the deadline of the driver ends a startup whose custodian sends nothing' => sub {
+    my $ran     = "$directory/silent-command";
+    my $timeout = do { local $! = Errno::ETIMEDOUT(); "$!" };
+    my $stop    = Test::Mutation::Pool::Posix->can('_stop_session_supervisor');
+    my $clock   = ManualClock->new( steps => [ sub ( $clock, @ ) { return $clock->move(2) } ], limit => 2 );
+    no warnings 'redefine';
+
+    # The custodian holds its frame until the driver aborts, and then stops its session.
+    local *Test::Mutation::Pool::Posix::_guard_startup_frame = sub ( $control, $session, $pid, $custodian_clock ) {    ## no critic (Variables::ProtectPrivateVars)
+        IO::Select->new($control)->can_read(10);
+        return { kind => 'done', status => $stop->($pid)->{kind} eq 'reaped' ? 0 : 127 };
+    };
+    my $seen = observed_startup( $clock, $ran );
+
+    is $seen->{frames},    [undef], 'the driver reads no frame from a silent custodian';
+    is $clock->asked->[0], 2,       'the driver ends its wait at its own deadline';
+    is $seen->{error}, object { call id => 'process-unstartable'; call message => match qr/\Q$timeout\E/ },
+      'the deadline of the driver names the timeout';
+    is $seen->{aborts}, 1, 'the failed startup aborts the exact supervisor once';
+    ok !-e $ran, 'the silent supervisor started no command';
 };
 
 subtest 'a queued START wins at its deadline' => sub {

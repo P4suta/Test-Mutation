@@ -163,6 +163,29 @@ Each change must fail its corresponding theorem.
 The project inspects theorem dependencies using Lean's validation procedure.
 [Lean reference](https://lean-lang.org/doc/reference/latest/ValidatingProofs/)
 
+### Nested POSIX deadlines
+
+Each wait of the driver and the pool lasts as long as the wait inside it and a relay margin of `RELAY_SECONDS`.
+The driver waits for the readiness frame for the startup deadline of the custodian and the margin.
+The timeout frame of the custodian then decides a startup whose session never becomes ready.
+The custodian waits `SESSION_STOP_SECONDS` for a stopped session, which covers the cleanup of its descendants and the margin.
+After the driver asks a custodian to stop, it waits for that session stop and the margin before it reports a timeout.
+The end of the pool and each turn wait up to `FORCE_SECONDS` after the force before they read the terminal frame.
+
+The margin covers what the source can't bound: the preparation of the custodian, the reap of a killed command, and the delivery of a reply over a local socket.
+Each theorem takes the margin as a hypothesis, so a machine that exceeds it can still end a startup at the deadline of the driver.
+
+The driver sends `S` as the last step of `start`, and the pool retries only a `process-unstartable` error that `start` raises.
+A startup that fails before `S` released no command, so the pool starts it again with new pipes, up to `STARTUP_ATTEMPTS` attempts.
+The Lean model proves that the attempts release the command at most once, and that a startup that times out once and then starts releases it exactly once.
+It also proves that the deadlines of the attempts of one startup sum to at most 18 seconds.
+The fork and a reap after an end of file have no deadline of their own.
+The source rules bind each deadline as whole milliseconds, the reply of the custodian at its deadline, the order of the startup, and the bound of the retry.
+A deadline that the rules can't read becomes zero, and each theorem requires its inner deadlines and the margin to be positive.
+Counterexamples shorten each outer wait, hide the cleanup deadline from the rules, or silence the custodian at its deadline.
+Others send `S` before the readiness frame, keep one attempt, or remove the bound of the retry.
+Each must fail its corresponding theorem.
+
 ## Pattern flags
 
 The model reads a pattern as leaves, sets of leaves, sequences, alternatives, greedy and lazy repetition, atomic groups, and lookaround in both directions.

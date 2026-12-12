@@ -6,6 +6,7 @@ use IO::Select ();
 use POSIX      ();
 use lib 't/lib';
 use Capability;
+use TerminalFrame;
 
 our $setpgrp_fails;    ## no critic (Variables::ProhibitPackageVars)
 
@@ -39,7 +40,7 @@ subtest 'a portable command owns its process group' => sub {
         [],
         [$write]
     );
-    my $result = Test::Mutation::Pool::Posix::finish($process);
+    my $result = Test::Mutation::Pool::Posix::finish( TerminalFrame::arrived($process) );
     my $count  = sysread $read, my $record, 128;
     close $read or die "close command-group record: $!";
     my ( $pid, $group ) = split ' ', $record;
@@ -92,7 +93,7 @@ subtest 'group validation failure cannot release the command' => sub {
         },
         []
     );
-    my $error = dies { Test::Mutation::Pool::Posix::finish($process) };
+    my $error = dies { Test::Mutation::Pool::Posix::finish( TerminalFrame::arrived($process) ) };
     is $error, object { call id => 'process-unstartable' }, 'the group failure has the process startup error type';
     ok !-e $marker, 'the command did not run before group validation';
 };

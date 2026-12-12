@@ -200,15 +200,15 @@ subtest 'terminal expiry polls a pending custodian until its deadline' => sub {
     no warnings 'redefine';
     local *Test::Mutation::Clock::new = sub { return $clock };
     local *Time::HiRes::sleep         = sub ($seconds) { push @pauses, $seconds; return $clock->move(1) };
-    local $kernel{wait}               = sub { die "custodian polled after its deadline\n" if @requests > 2; return 0 };
+    local $kernel{wait}               = sub { die "custodian polled after its deadline\n" if @requests > 4; return 0 };
     @requests = ();
     my $timeout = do { local $OS_ERROR = Errno::ETIMEDOUT(); "$OS_ERROR" };
     is dies { Test::Mutation::Pool::Posix->can('_expire_supervisor')->($process) },
       object { call id => 'process-wait-failed'; call message => match qr/\Q$timeout\E/ },
       'the deadline reports a pending custodian';
-    is \@requests,           [ ( [ wait => 42, POSIX::WNOHANG() ] ) x 2 ], 'only the specific custodian was polled';
-    is \@pauses,             [0.005],                                      'one pause separates the polls';
-    is channel_bytes($peer), 'A',                                          'expiration sends a single abort request';
+    is \@requests,           [ ( [ wait => 42, POSIX::WNOHANG() ] ) x 4 ], 'only the specific custodian was polled';
+    is \@pauses,             [ (0.005) x 3 ], 'the custodian has its session stop and a relay margin';
+    is channel_bytes($peer), 'A',             'expiration sends a single abort request';
 };
 
 subtest 'unexpected data after the terminal reply expires the custodian' => sub {

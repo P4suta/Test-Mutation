@@ -6,13 +6,14 @@ use POSIX        ();
 use Scalar::Util ();
 use lib 't/lib';
 use Capability;
+use TerminalFrame;
 use Test::Mutation::Pool::Posix;
 
 Capability::need( 'posix-processes', $^O ne 'MSWin32', 'the POSIX custodian uses fork and local sockets' );
 
 sub complete_command () {
     my $process = Test::Mutation::Pool::Posix::start( sub { POSIX::_exit(0) }, [] );
-    return Test::Mutation::Pool::Posix::finish($process);
+    return Test::Mutation::Pool::Posix::finish( TerminalFrame::arrived($process) );
 }
 
 subtest 'the private custodian normalizes inherited child actions' => sub {
@@ -68,7 +69,7 @@ subtest 'a session failure after START reaches the driver as a terminal result' 
     no warnings 'redefine';
     local *Test::Mutation::Pool::Posix::_supervise = sub { die "injected session failure\n" };    ## no critic (Variables::ProtectPrivateVars)
     my $process = Test::Mutation::Pool::Posix::start( sub { POSIX::_exit(0) }, [] );
-    my $error   = dies { Test::Mutation::Pool::Posix::finish($process) };
+    my $error   = dies { Test::Mutation::Pool::Posix::finish( TerminalFrame::arrived($process) ) };
     my $reason  = do { local $! = Errno::EIO(); "$!" };
 
     is $error, object {
