@@ -3927,8 +3927,8 @@ sub report_compiler_boundary_lean (
 ## use critic
 
 sub _byte_constant ( $source, $name ) {
-    my ($value) = $source =~ /^my \$\Q$name\E\s*=\s*([0-9][0-9_]*);/m;
-    return defined $value ? 0 + ( $value =~ tr/_//dr ) : 0;
+    my ($value) = $source =~ /^my \$\Q$name\E\s*=\s*([0-9][0-9_]*);/m or die "cannot read the literal bound \$$name";
+    return 0 + ( $value =~ tr/_//dr );
 }
 
 # The TAP reader and the pool bound the bytes that each test keeps, whatever the test prints.
@@ -3948,7 +3948,12 @@ sub _test_buffer_rules ( $tap_source, $pool_source ) {
         tapBlockBounded => in_order(
             body( $tap, '_continue_block' ),                                '$block->{bytes}+=$size;',
             'if($block->{bytes}>$HELD_BYTES){$work->{overlong}=1;return;}', 'push$block->{lines}->@*'
-        ),
+          )
+          && in_order(
+            body( $tap, '_read' ),
+            'return_continue_block($work,$line,length$bytes)if$work->{block};',
+            '$work->{block}{bytes}=length$bytesif$work->{block};'
+          ),
         poolKeepsStreamTails =>
           index( body( $pool, '_consume' ), '$slot->{$name}=substr$slot->{$name}.$chunk,-$KEPT_BYTES;' ) >= 0,
         poolReadsBoundedChunks => index( body( $pool, '_take' ), 'sysread($handle,my$chunk,$CHUNK_BYTES)' ) >= 0,

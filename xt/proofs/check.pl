@@ -818,6 +818,8 @@ for my $case (
     [ UnboundedUnfinishedLine           => 'tapReaderIsSourceBound' ],
     [ ReadAfterOverlongStream           => 'tapReaderIsSourceBound' ],
     [ UnboundedYamlBlock                => 'tapBlockIsSourceBound' ],
+    [ UncountedBlockLine                => 'tapBlockIsSourceBound' ],
+    [ UncountedBlockOpening             => 'tapBlockIsSourceBound' ],
     [ LargeHeldLine                     => 'keptTestBytesFitTheAddressSpace' ],
     [ GrowingStreamTail                 => 'poolBuffersAreSourceBound' ],
     [ UnboundedDigestTail               => 'poolBuffersAreSourceBound' ],

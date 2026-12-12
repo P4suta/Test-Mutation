@@ -579,6 +579,11 @@ for my $case (
     [ UnboundedUnfinishedLine => '_bounded',        'length $work->{rest} <= $HELD_BYTES',    '1' ],
     [ UnboundedYamlBlock      => '_continue_block', 'if ( $block->{bytes} > $HELD_BYTES ) {', 'if (0) {' ],
     [ ReadAfterOverlongStream => 'feed',            'return $state if $state->{overlong};',   q{} ],
+    [
+        UncountedBlockLine => '_read',
+        'return _continue_block( $work, $line, length $bytes )', 'return _continue_block( $work, $line, 0 )'
+    ],
+    [ UncountedBlockOpening => '_read', '$work->{block}{bytes} = length $bytes', '$work->{block}{bytes} = 0' ],
   )
 {
     my ( $name, $scope, $before, $after ) = @$case;

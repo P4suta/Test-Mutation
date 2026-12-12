@@ -2414,7 +2414,7 @@ subtest 'proofs have independent generated inputs' => sub {
           "$name remains separate from the other proof models";
     }
     for my $name (
-        qw(SelfMeasurementMemoryRules UnboundedMeasurementProcess UnboundedMeasurementContainer DeferredMemoryObservation MemoryReadFailureDoesNotStopChild MemoryChangeDoesNotStopChild GroupMemorySignal BlockingMemoryStop MemoryStopDoesNotReap ReportWithoutMemoryCheck ReportOutsideMemoryCheck UncheckedCompleteLine ReadPastOverlongLine UnboundedUnfinishedLine ReadAfterOverlongStream UnboundedYamlBlock LargeHeldLine GrowingStreamTail UnboundedDigestTail OverlongTestKeepsGoing)
+        qw(SelfMeasurementMemoryRules UnboundedMeasurementProcess UnboundedMeasurementContainer DeferredMemoryObservation MemoryReadFailureDoesNotStopChild MemoryChangeDoesNotStopChild GroupMemorySignal BlockingMemoryStop MemoryStopDoesNotReap ReportWithoutMemoryCheck ReportOutsideMemoryCheck UncheckedCompleteLine ReadPastOverlongLine UnboundedUnfinishedLine ReadAfterOverlongStream UnboundedYamlBlock UncountedBlockLine UncountedBlockOpening LargeHeldLine GrowingStreamTail UnboundedDigestTail OverlongTestKeepsGoing)
       )
     {
         my $path = "$directory/$name.lean";
@@ -2738,6 +2738,30 @@ subtest 'self-measurement memory boundaries are source-bound proof obligations' 
         like $memory_rules, qr/def poolKeptBytes : Nat := 262144\n/,
           'the proof input keeps the stream tails of the pool';
         like $memory_rules, qr/def poolChunkBytes : Nat := 65536\n/, 'the proof input keeps the read size of the pool';
+
+        my @inputs = map { Test::Mutation::Source::read_bytes($_) }
+          qw(xt/realworld/Dockerfile xt/bin/measure-self-in-container xt/bin/run-with-memory-check lib/Test/Mutation/Tap.pm);
+        my $pool = Test::Mutation::Source::read_bytes('lib/Test/Mutation/Pool.pm');
+        for my $name (qw(KEPT_BYTES CHUNK_BYTES)) {
+            my $computed = $pool =~ s/^(my \$$name\s*=\s*)[0-9_]+;/${1}64 * 1024;/mr;
+            like dies { $builder->( @inputs, $computed ) }, qr/\$$name/,
+              "a $name that the rules can't read stops the proof input";
+        }
+        my $tap = pop @inputs;
+        for my $case (
+            [
+                'the line size',
+                'return _continue_block( $work, $line, length $bytes )',
+                'return _continue_block( $work, $line, 0 )'
+            ],
+            [ 'the opening size', '$work->{block}{bytes} = length $bytes', '$work->{block}{bytes} = 0' ],
+          )
+        {
+            my ( $size, $before, $after ) = @$case;
+            my $unbound = ProofRules::replace_in_perl_subroutine( $tap, '_read', $before, $after );
+            like $builder->( @inputs, $unbound, $pool ), qr/def tapBlockBounded : Bool := false/,
+              "a YAML block that drops $size from its count breaks the block bound";
+        }
     }
 
     my $model = 'xt/proofs/SelfMeasurementMemory.lean';
@@ -2765,7 +2789,7 @@ subtest 'self-measurement memory boundaries are source-bound proof obligations' 
     like $checker, qr/SelfMeasurementMemoryRules/,     'the checker compiles the production memory rules';
     like $checker, qr/SelfMeasurementMemoryContracts/, 'the checker verifies the memory theorem axioms';
     for my $variant (
-        qw(UnboundedMeasurementProcess UnboundedMeasurementContainer DeferredMemoryObservation MemoryReadFailureDoesNotStopChild MemoryChangeDoesNotStopChild GroupMemorySignal BlockingMemoryStop MemoryStopDoesNotReap ReportWithoutMemoryCheck ReportOutsideMemoryCheck UncheckedCompleteLine ReadPastOverlongLine UnboundedUnfinishedLine ReadAfterOverlongStream UnboundedYamlBlock LargeHeldLine GrowingStreamTail UnboundedDigestTail OverlongTestKeepsGoing)
+        qw(UnboundedMeasurementProcess UnboundedMeasurementContainer DeferredMemoryObservation MemoryReadFailureDoesNotStopChild MemoryChangeDoesNotStopChild GroupMemorySignal BlockingMemoryStop MemoryStopDoesNotReap ReportWithoutMemoryCheck ReportOutsideMemoryCheck UncheckedCompleteLine ReadPastOverlongLine UnboundedUnfinishedLine ReadAfterOverlongStream UnboundedYamlBlock UncountedBlockLine UncountedBlockOpening LargeHeldLine GrowingStreamTail UnboundedDigestTail OverlongTestKeepsGoing)
       )
     {
         like $checker, qr/\Q$variant\E/, "$variant has a checked counterexample";
