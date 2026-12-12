@@ -1,6 +1,6 @@
 package Test::Mutation::Syntax::PatternFlags;
 use v5.36;
-use Types::Standard qw(HashRef InstanceOf);
+use Types::Standard qw(Bool Enum InstanceOf Map);
 use Type::Params    qw(signature_for);
 
 our $VERSION = '0.001';
@@ -20,7 +20,7 @@ my %ARRANGING_GROUP    = map { $_ => 1 } qw(Assertion NamedCapture Subexpression
 my %ARRANGING_OPERATOR = map { $_ => 1 } qw(| ^ -);
 my %ARRANGING_CONTROL  = map { $_ => 1 } qw(\Q \E);
 
-signature_for unread => ( positional => [ InstanceOf ['PPIx::Regexp'] ], returns => HashRef );
+signature_for unread => ( positional => [ InstanceOf ['PPIx::Regexp'] ], returns => Map [ Enum [qw(m s)], Bool ] );
 
 # The flags among m and s that no element of the pattern of a match or a substitution reads.
 # A pattern with a token that the rule doesn't know reads both.
