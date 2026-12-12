@@ -176,7 +176,7 @@ replayed(qw(ReportCompilerBoundaryRules ReportCompilerBoundaries ReportCompilerB
   or die "report and compiler boundary kernel replay failed: $?";
 replayed(qw(SelfMeasurementMemoryRules SelfMeasurementMemory SelfMeasurementMemoryContracts)) == 0
   or die "self-measurement memory kernel replay failed: $?";
-system( 'leanchecker', qw(PatternFlagCore PatternFlagRules PatternFlags PatternFlagsContracts) ) == 0
+replayed(qw(PatternFlagCore PatternFlagRules PatternFlags PatternFlagsContracts)) == 0
   or die "pattern flag kernel replay failed: $?";
 
 sub declarations ($path) {
