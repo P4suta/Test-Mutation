@@ -384,8 +384,8 @@ my $unchecked_reader_identity = ProofRules::replace_in_perl_subroutine(
     $cli_source,
     '_read_report',
     "            Test::Mutation::Report::Publication::validate_reader( \$lock, \$directory, \$display );\n"
-      . "            my \$report = _read_report_file( \$path, \$absolute );",
-    "            my \$report = _read_report_file( \$path, \$absolute );"
+      . "            Test::Mutation::Error::raise( 'report-publication-incomplete', path => \$display )",
+    "            Test::Mutation::Error::raise( 'report-publication-incomplete', path => \$display )"
 );
 write_report_compiler_rules( 'UncheckedReaderDirectoryIdentity', cli => $unchecked_reader_identity );
 my $merge_read_after_identity_checks = ProofRules::replace_in_perl_subroutine(
@@ -476,6 +476,51 @@ write_report_compiler_rules( 'MergeReadBeforeDirectoryLock', cli => $early_merge
 my $unreleased_merge_reader =
   ProofRules::replace_in_perl_subroutine( $cli_source, '_read_report', '_release_merge_lock( $lock, $display )', '1' );
 write_report_compiler_rules( 'UnreleasedFailedMergeRead', cli => $unreleased_merge_reader );
+my $unmarked_publication = ProofRules::replace_in_perl_subroutine(
+    $publication_source, 'publish',
+    '$mark = _mark( \@entries );',
+    '$mark = { path => q{}, created => 0 };'
+);
+write_report_compiler_rules( 'UnmarkedPublication', publication => $unmarked_publication );
+my $early_rollback_unmark = ProofRules::replace_in_perl_subroutine(
+    $publication_source,
+    'publish',
+    q{_rollback( \@entries, \@backups );} . "\n" . q{                _unmark($mark) if $mark->{created};},
+    q{_unmark($mark) if $mark->{created};} . "\n" . q{                _rollback( \@entries, \@backups );}
+);
+write_report_compiler_rules( 'RollbackUnmarksBeforeRestore', publication => $early_rollback_unmark );
+my $early_commit_unmark = ProofRules::replace_in_perl_subroutine(
+    $publication_source,
+    'publish',
+    q[for my $backup (@backups) {] . "\n" . q[                _rename( $backup->{target}],
+    q[_unmark($mark);] . "\n"
+      . q[            for my $backup (@backups) {] . "\n"
+      . q[                _rename( $backup->{target}]
+);
+write_report_compiler_rules( 'CommitUnmarksBeforeInstall', publication => $early_commit_unmark );
+my $ignored_incomplete_publication = ProofRules::replace_in_perl_subroutine(
+    $publication_source, 'complete',
+    'return 0 if lstat "$directory/$INCOMPLETE";',
+    'return 0 if 0;'
+);
+write_report_compiler_rules( 'IgnoredIncompletePublication', publication => $ignored_incomplete_publication );
+my $listed_incomplete_publication =
+  ProofRules::replace_in_perl_subroutine( $cli_source, '_previous_report', 'return { selected => undef }', '1' );
+write_report_compiler_rules( 'ListedIncompletePublication', cli => $listed_incomplete_publication );
+
+for my $case (
+    [ UnconditionalCommitUnmark => 'publish', '_unmark($mark) if $mark->{clears}; return', '_unmark($mark); return' ],
+    [ EarlierMarkClearedBesideLeftReport => '_mark', 'clears => @unreplaced ? 0 : 1',      'clears => 1' ],
+    [
+        ReportReplacesTheMark => '_authorize',
+        'if fc( Test::Mutation::Tree::name($destination) ) eq fc($INCOMPLETE);', 'if 0;'
+    ],
+  )
+{
+    my ( $name, $scope, $before, $after ) = @$case;
+    write_report_compiler_rules( $name,
+        publication => ProofRules::replace_in_perl_subroutine( $publication_source, $scope, $before, $after ) );
+}
 my $uncanonical_compiler_target = ProofRules::replace_in_perl_subroutine( $source{Runner}, '_compiler_inputs',
     'Test::Mutation::Tree::physical($binding)', '$binding' );
 write_report_compiler_rules( 'UncanonicalCompilerTarget', runner => $uncanonical_compiler_target );
