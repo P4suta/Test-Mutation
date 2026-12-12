@@ -2,6 +2,7 @@ use v5.36;
 use Test2::V0;
 use CPAN::Meta::YAML ();
 use File::Temp       ();
+use YAML::PP         ();
 use lib 't/lib', 't/e2e/lib';
 use Fixture qw(write_file);
 use Gate;
@@ -67,6 +68,38 @@ SH
         is 0 + ( system( '/bin/bash', '-eu', '-o', 'pipefail', '-c', $script ) != 0 ), $case->[1],
           'the token lists exactly the destination repository';
     }
+};
+
+sub skipped_revocations (@paths) {
+    my @skipped;
+    for my $path (@paths) {
+        my $read = YAML::PP->new( schema => [qw(Failsafe)] )->load_file($path);
+        for my $name ( sort keys %{ $read->{jobs} } ) {
+            push @skipped, map { "$path $name" }
+              grep {
+                ( $_->{uses} || q{} ) =~ m{\Aactions/create-github-app-token\@}
+                  && exists $_->{with}{'skip-token-revoke'}
+              } @{ $read->{jobs}{$name}{steps} || [] };
+        }
+    }
+    return \@skipped;
+}
+
+subtest 'the token action revokes every write token when its job ends' => sub {
+    my @workflows = glob '.github/workflows/*.yml';
+    Gate::checked( 'workflows', scalar @workflows, at_least => 2 );
+    is skipped_revocations(@workflows), [], 'no workflow keeps an installation token after its job';
+
+    my $scratch = File::Temp::tempdir( CLEANUP => 1 );
+    write_file( "$scratch/kept.yml", <<'YAML' );
+jobs:
+  proposal:
+    steps:
+      - uses: actions/create-github-app-token@0000000000000000000000000000000000000000
+        with:
+          skip-token-revoke: true
+YAML
+    is skipped_revocations("$scratch/kept.yml"), ["$scratch/kept.yml proposal"], 'a skipped revocation fails the check';
 };
 
 Gate::checked( 'credential jobs', scalar keys %$jobs, at_least => 2 );
