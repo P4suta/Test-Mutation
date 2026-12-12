@@ -588,6 +588,9 @@ subtest 'extended mutators' => sub {
     is changes( $patterns, 'regex-flag', %extended ),
       [ [ 'i', q{} ], [ 'g', q{} ], [ '(?i)', '(?:)' ], map { [ $_, q{} ] } qw(m s i) ],
       'each matching flag can be removed and substitution can also lose g';
+    is changes( 'f() if $x =~ /ab/ms; $y =~ /^a.b/ms; $z =~ s/a/b/msi; my $r = qr/ab/ms;', 'regex-flag', %extended ),
+      [ map { [ $_, q{} ] } qw(m s i m s) ],
+      'a flag m or s that no element of its pattern reads yields no mutant, and i and the flags of a qr object stay';
     is changes( 'sub grouped { qr/(?im:x)(?-i:y)/ }', 'regex-flag', %extended ),
       [ [ '?im:', '?m:' ], [ '?im:', '?i:' ], [ '?-i:', '?:' ] ],
       'a scoped modifier keeps its group and drops an empty negative flag list';

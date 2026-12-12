@@ -534,11 +534,11 @@ subtest 'a terminal read error releases a guarded custodian and keeps its reason
     my ( $process, @handoff, $broken );
     no warnings 'redefine';
     local *Test::Mutation::Pool::Posix::_read = sub ( $channel, $size ) {    ## no critic (Variables::ProtectPrivateVars)
-        return $read->( $channel, $size ) if !$broken || $$ != $driver || $channel != $process->{channel};
+        return $read->( $channel, $size ) if !$broken || $$ != $driver || !$process || $channel != $process->{channel};
         return { kind => 'error', error => Errno::EIO() };
     };
     local *Test::Mutation::Pool::Posix::_send = sub ( $channel, $message ) {    ## no critic (Variables::ProtectPrivateVars)
-        push @handoff, $message if $$ == $driver && $process && $channel == $process->{channel};
+        push @handoff, $message if $$ == $driver && defined $process && $channel == $process->{channel};
         return $send->( $channel, $message );
     };
 

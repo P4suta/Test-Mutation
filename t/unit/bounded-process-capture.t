@@ -1133,7 +1133,8 @@ subtest 'a capture error still reaps the owned child' => sub {
 };
 
 subtest 'a failed group stop still has a finite cleanup deadline' => sub {
-    my ( $lived, $error, $elapsed );
+    my ( $lived, $error, $elapsed, @warnings );
+    local $SIG{__WARN__} = sub { push @warnings, @_ };
     {
         no warnings 'redefine';
         local *BoundedProcessCapture::adopt_descendants = sub { return 0 };    ## no critic (Variables::ProtectPrivateVars)
@@ -1165,6 +1166,8 @@ subtest 'a failed group stop still has a finite cleanup deadline' => sub {
     like $error, qr/capture cleanup deadline expired/,              'the cleanup deadline remains visible';
     cmp_ok $elapsed, '<', 1, 'cleanup returns before the captured child exits';
     BoundedProcessCapture->can('_cleanup_active')->();
+    is [ grep { !/\Acapture cleanup: / } @warnings ], [],
+      'the injected stop failure warns only through the cleanup report';
 };
 
 subtest 'startup cleanup retries a failed signal delivery' => sub {
@@ -1196,7 +1199,8 @@ subtest 'startup cleanup retries a failed signal delivery' => sub {
 };
 
 subtest 'an observer failure cannot bypass the cleanup deadline' => sub {
-    my ( $lived, $error, $elapsed );
+    my ( $lived, $error, $elapsed, @warnings );
+    local $SIG{__WARN__} = sub { push @warnings, @_ };
     {
         local $BoundedProcessCapture::CLEANUP_TIMEOUT = 0.05;
         local $BoundedProcessCapture::DELIVER         = sub {
@@ -1226,6 +1230,8 @@ subtest 'an observer failure cannot bypass the cleanup deadline' => sub {
     like $error, qr/observer failed/, 'the observer failure remains primary';
     cmp_ok $elapsed, '<', 1, 'exception cleanup returns before the child exits';
     BoundedProcessCapture->can('_cleanup_active')->();
+    is [ grep { !/\Acapture cleanup: / } @warnings ], [],
+      'the injected stop failure warns only through the cleanup report';
 };
 
 subtest 'output cleanup and supervisor reap share one deadline' => sub {
@@ -1280,7 +1286,8 @@ subtest 'END cleanup has one finite deadline for every active child' => sub {
         },
         $deadline
     );
-    my $elapsed;
+    my ( $elapsed, @warnings );
+    local $SIG{__WARN__} = sub { push @warnings, @_ };
     {
         local $BoundedProcessCapture::CLEANUP_TIMEOUT = 0.05;
         local $BoundedProcessCapture::DELIVER         = sub {
@@ -1300,6 +1307,8 @@ subtest 'END cleanup has one finite deadline for every active child' => sub {
         CORE::kill 'KILL', -$capture->{pid};
         waitpid $capture->{pid}, 0;
     }
+    is [ grep { !/\Acapture cleanup: / } @warnings ], [],
+      'the injected stop failure warns only through the cleanup report';
 };
 
 subtest 'the ownership handshake shares the capture deadline' => sub {

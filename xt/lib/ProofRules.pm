@@ -3710,6 +3710,10 @@ sub report_compiler_boundary_lean (
     my $live_state           = body( $publication, '_live_state' );
     my $validate_reader      = body( $publication, 'validate_reader' );
     my $authorize            = body( $publication, '_authorize' );
+    my $complete             = body( $publication, 'complete' );
+    my $mark                 = body( $publication, '_mark' );
+    my $unmark               = body( $publication, '_unmark' );
+    my $rollback             = body( $publication, '_rollback' );
     my $file_reports         = body( $cli,         '_file_reports' );
     my $stage_report         = body( $cli,         '_stage_report' );
     my $failure              = body( $cli,         '_publication_failure' );
@@ -3757,8 +3761,9 @@ sub report_compiler_boundary_lean (
           index( $authorize, q{Test::Mutation::Error::raise('report-lock-shared')unless$state->{exclusive};} ) >= 0,
         ownedPublicationDirectory        => index( $authorize, 'unless$identityeq$state->{identity};' ) >= 0,
         logicalPublicationBindingChecked => in_order(
-            $stage_report,                                           'my$logical_path=$path;',
-            '$path=Test::Mutation::Tree::physical($path)if-l$path;', 'logical_path=>$logical_path,'
+            $stage_report,                                                  'my$logical_path=$path;',
+            'if(-l$path){my$target=Test::Mutation::Tree::physical($path);', 'unlessdefined$target;$path=$target;}',
+            'logical_path=>$logical_path,'
           )
           && index( $file_reports, 'logical_path=>$report->{logical_path},' ) >= 0
           && index( $publish,      'logical_path=>$output->{logical_path},' ) >= 0
@@ -3806,6 +3811,68 @@ sub report_compiler_boundary_lean (
             'push@entries,',                                           'formy$entry(@entries){',
             '_rename($entry->{stage},$entry->{path},$entry->{name});', '$entry->{installed}=1;'
         ),
+        publicationMarksBeforeInstall => index( $publication_text, q{my$INCOMPLETE='.test-mutation-incomplete';} ) >= 0
+          && in_order(
+            $publish,
+            '_prepare(\@entries,\@backups);',
+            '$mark=_mark(\@entries);',
+            "return{outcome=>'Unchanged',primary=>\$prepared->{error}};",
+            '_rename($backup->{target},$backup->{path},$backup->{name});'
+          )
+          && in_order(
+            $mark,
+            'my$parent=Test::Mutation::Tree::parent($entries->[0]{logical_path});',
+            'my$path="$parent/$INCOMPLETE";',
+            'my$handle=_marker($path,O_RDWR|O_CREAT);',
+            'return{path=>$path,created=>1,clears=>1};'
+          ),
+        rollbackUnmarksAfterRestore =>
+          in_order( $publish, '_rollback(\@entries,\@backups);', '_unmark($mark)if$mark->{created};' )
+          && index( $rollback, 'die$errors[0]if@errors;' ) >= 0
+          && index( $unmark,   'unlink$mark->{path}orTest::Mutation::Error::raise(' ) >= 0,
+        commitUnmarksAfterInstall => count_fragment( $publish, '_unmark($mark)' ) == 2 && in_order(
+            $publish, '$entry->{installed}=1;',
+            '_unmark($mark)if$mark->{created};',
+            'my$unmarked=Test::Mutation::Try::attempt_effect(sub{_unmark($mark)',
+            'push@errors,$unmarked->{error}ifexists$unmarked->{error};'
+        ),
+        commitKeepsUnfinishedMark => index( $publication_text, 'my@FILES=qw(mutation.json mutation.html);' ) >= 0
+          && in_order(
+            $mark,
+            'my$handle=_marker($path,O_RDWR|O_CREAT);',
+            'if(!$handle){',
+            'my%replaced=map{Test::Mutation::Tree::name($_->{logical_path})=>1}@$entries;',
+            q{my@unreplaced=grep{!$replaced{$_}&&(-e"$parent/$_"||-l"$parent/$_")}@FILES;},
+            'return{path=>$path,created=>0,clears=>@unreplaced?0:1};',
+            'return{path=>$path,created=>1,clears=>1};'
+          )
+          && index( $publish, 'attempt_effect(sub{_unmark($mark)if$mark->{clears};return},' ) >= 0,
+        reportsNeverReplaceTheMark => in_order(
+            $authorize,
+            '$destination=Test::Mutation::Tree::physical($destination)if-l$destination;',
+            q{Test::Mutation::Error::raise('report-destination-reserved',path=>$entry->{name})}
+              . 'iffc(Test::Mutation::Tree::name($destination))eqfc($INCOMPLETE);',
+            '}return;}'
+        ),
+        lockedReadersRefuseIncompletePublication => in_order(
+            $complete,                                 'validate_reader($lock,$directory,$display);',
+            'return0iflstat"$directory/$INCOMPLETE";', 'return$!{ENOENT}?1:0;'
+          )
+          && in_order(
+            $read_report,
+            'Test::Mutation::Report::Publication::validate_reader($lock,$directory,$display);',
+            q{Test::Mutation::Error::raise('report-publication-incomplete',path=>$display)}
+              . 'unlessTest::Mutation::Report::Publication::complete($lock,$directory,$display);',
+            'my$report=_read_report_file($path,$absolute);'
+          )
+          && in_order(
+            $previous_report,
+            'Test::Mutation::Report::Publication::validate_reader($lock,$directory,$directory);',
+            'return{selected=>undef}unlessTest::Mutation::Report::Publication::complete($lock,$directory,$directory);',
+            'formy$format(qw(json html)){'
+          )
+          && index( $directory_files,
+            'if(@candidates&&Test::Mutation::Report::Publication::complete($lock,$directory,$directory)){' ) >= 0,
         lockedCriticalSectionsDoNotFork => $locked_critical_sections_do_not_fork,
         primaryFailureClassified => index( $publish, "return{outcome=>'Unchanged',primary=>\$prepared->{error}};" ) >=
           0 && index( $publish, "return{outcome=>'Unchanged',primary=>\$attempt->{error}};" ) >= 0,
@@ -3925,9 +3992,18 @@ sub report_compiler_boundary_lean (
 }
 ## use critic
 
+# A zero bound keeps a whole stream through a negative substr offset, and a leading zero makes perl read octal.
 sub _byte_constant ( $source, $name ) {
-    my ($value) = $source =~ /^my \$\Q$name\E\s*=\s*([0-9][0-9_]*);/m;
-    return defined $value ? 0 + ( $value =~ tr/_//dr ) : 0;
+    my ($value) = $source =~ /^my \$\Q$name\E\s*=\s*([1-9][0-9_]*);/m
+      or die "cannot read the positive decimal bound \$$name";
+    return 0 + ( $value =~ tr/_//dr );
+}
+
+# A count may be zero, and a leading zero beside other digits makes perl read octal.
+sub _count_constant ( $source, $name ) {
+    my ($value) = $source =~ /^my \$\Q$name\E\s*=\s*(0|[1-9][0-9_]*);/m
+      or die "cannot read the decimal count \$$name";
+    return 0 + ( $value =~ tr/_//dr );
 }
 
 # The TAP reader and the pool bound the bytes that each test keeps, whatever the test prints.
@@ -3947,7 +4023,12 @@ sub _test_buffer_rules ( $tap_source, $pool_source ) {
         tapBlockBounded => in_order(
             body( $tap, '_continue_block' ),                                '$block->{bytes}+=$size;',
             'if($block->{bytes}>$HELD_BYTES){$work->{overlong}=1;return;}', 'push$block->{lines}->@*'
-        ),
+          )
+          && in_order(
+            body( $tap, '_read' ),
+            'return_continue_block($work,$line,length$bytes)if$work->{block};',
+            '$work->{block}{bytes}=length$bytesif$work->{block};'
+          ),
         poolKeepsStreamTails =>
           index( body( $pool, '_consume' ), '$slot->{$name}=substr$slot->{$name}.$chunk,-$KEPT_BYTES;' ) >= 0,
         poolReadsBoundedChunks => index( body( $pool, '_take' ), 'sysread($handle,my$chunk,$CHUNK_BYTES)' ) >= 0,
@@ -4125,9 +4206,84 @@ sub posix_deadlines_lean ( $posix_source, $pool_source ) {
       'def relayMillis : Nat := ' . _millisecond_constant( $posix_source, 'RELAY_SECONDS' ),
       ( map { "def $_ : Nat := " . _millisecond_sum( $posix_source, $posix_wait{$_} ) } sort keys %posix_wait ),
       ( map { "def $_ : Nat := " . _millisecond_sum( $pool_source,  $pool_wait{$_} ) } sort keys %pool_wait ),
-      'def startupAttempts : Nat := ' . _byte_constant( $pool_source, 'STARTUP_ATTEMPTS' ),
+      'def startupAttempts : Nat := ' . _count_constant( $pool_source, 'STARTUP_ATTEMPTS' ),
       ( map { _boolean_rule( $_, $rule{$_} ) } sort keys %rule ),
       'end PosixDeadlineRules', q{};
+}
+
+# The sorted words of a table that maps each word of one qw list to a true value.
+sub _word_table ( $document, $name ) {
+    my @tables = grep { index( compact($_), "my$name=" ) == 0 } @{ $document->find('PPI::Statement::Variable') || [] };
+    die "expected one table $name" unless @tables == 1;
+    my @words = grep { $_->isa('PPI::Token::QuoteLike::Words') } $tables[0]->tokens;
+    die "expected the table $name to map one word list"
+      unless @words == 1 && compact( $tables[0] ) eq "my$name=map{\$_=>1}" . $words[0]->content . ';';
+    my @sorted = sort $words[0]->literal;
+    return @sorted;
+}
+
+sub _lean_strings (@strings) {
+    return '[' . join( ', ', map { '"' . s/(["\\])/\\$1/gr . '"' } @strings ) . ']';
+}
+
+sub pattern_flag_lean ( $flags_source, $syntax_source, $catalog_source ) {
+    my $flags   = _document($flags_source)   || die 'cannot parse the pattern flag rule';
+    my $syntax  = _document($syntax_source)  || die 'cannot parse the syntax analysis';
+    my $catalog = _document($catalog_source) || die 'cannot parse the mutator catalog';
+    my %table   = (
+        lineReaders        => '%LINE_READER',
+        anyReaders         => '%ANY_READER',
+        classes            => '%CLASS',
+        assertions         => '%ASSERTION',
+        arrangingTokens    => '%ARRANGING_TOKEN',
+        arrangingGroups    => '%ARRANGING_GROUP',
+        arrangingOperators => '%ARRANGING_OPERATOR',
+        arrangingControls  => '%ARRANGING_CONTROL',
+    );
+    my @readers = grep { compact($_) eq 'my%READER=(m=>\%LINE_READER,s=>\%ANY_READER);' }
+      @{ $flags->find('PPI::Statement::Variable') || [] };
+    my %rule = (
+        readersByFlag          => @readers == 1,
+        unreadChecksEveryToken => body( $flags, 'unread' ) eq
+          q[{my$pattern=$regex->regular_expressionorreturn{};return{}if_escapes_a_delimiter($pattern);]
+          . q[my%unread=(m=>1,s=>1);formy$token($pattern->tokens){my$spelling=_spelling($token);]
+          . q[return{}if!defined$spelling;formy$flag(keys%unread){$unread{$flag}=0if$READER{$flag}{$spelling};}}]
+          . q[return{map{$_=>1}grep{$unread{$_}}keys%unread};}],
+        escapedDelimiterReadsEveryFlag => body( $flags, '_escapes_a_delimiter' ) eq
+          q[{my$text=$pattern->content;my%delimiter=map{$_=>1}grep{$_ne'/'}substr($text,0,1),substr($text,-1);]
+          . q[my@escaped=substr($text,1,-1)=~/\\\\(.)/gs;returnscalargrep{$delimiter{$_}}@escaped;}],
+        spellingsComeFromTheTables => body( $flags, '_spelling' ) eq q[{my$content=$token->content;]
+          . q[return$contentif$token->isa('PPIx::Regexp::Token::CharClass::Simple')&&$CLASS{$content};]
+          . q[return$contentif$token->isa('PPIx::Regexp::Token::Assertion')&&$ASSERTION{$content};]
+          . q[returnq{}if$token->isa('PPIx::Regexp::Token::Literal');]
+          . q[returnq{}if$token->isa('PPIx::Regexp::Token::CharClass::POSIX');]
+          . q[returnq{}ifgrep{$token->isa("PPIx::Regexp::Token::$_")}keys%ARRANGING_TOKEN;]
+          . q[returnq{}ifgrep{$token->isa("PPIx::Regexp::Token::GroupType::$_")}keys%ARRANGING_GROUP;]
+          . q[returnq{}if$token->isa('PPIx::Regexp::Token::Operator')&&$ARRANGING_OPERATOR{$content};]
+          . q[returnq{}if$token->isa('PPIx::Regexp::Token::Control')&&$ARRANGING_CONTROL{$content};]
+          . q[returnq{}if_keeps_line_flags($token);return;}],
+        lineFlagModifierReadsEveryFlag => body( $flags, '_keeps_line_flags' ) eq
+          q[{return0if!$token->isa('PPIx::Regexp::Token::GroupType::Modifier')]
+          . q[&&!$token->isa('PPIx::Regexp::Token::Modifier');return$token->content=~/[ms^]/?0:1;}],
+        regexpObjectsKeepFlags => body( $syntax, '_unread_flags' ) eq
+          q[{return{}if$token->isa('PPI::Token::QuoteLike::Regexp');]
+          . q[returnTest::Mutation::Syntax::PatternFlags::unread($regex);}],
+        flagFactFollowsTheRule => index( body( $syntax, '_regex_sites' ),
+            q[if($roleeq'flag'){_regex_flags($context,$token,$scope,$text,$from,_unread_flags($token,$regex));}] ) >= 0
+          && body( $syntax, '_regex_flags' ) eq
+          q[{while($text=~/([imsg])/g){nextif$1eq'g'&&!$token->isa('PPI::Token::Regexp::Substitute');]
+          . q[my$at=$from+$-[0];_add($context,kind=>'regex',role=>'flag',start=>$at,end=>$at+1,scope=>$scope,]
+          . q[$unread->{$1}?(facts=>{unread=>1}):());}return;}],
+        unreadFlagYieldsNoMutant => index(
+            body( $catalog, '_regex_flag' ),
+            q[{returnif$site->kindne'regex';my$text=$site->text;returnif$site->facts->{unread};]
+              . q[return{replacement=>q{},description=>"removed the flag $text"}if$site->roleeq'flag';]
+        ) == 0,
+    );
+    return join "\n", 'namespace PatternFlagRules',
+      ( map { "def $_ : List String := " . _lean_strings( _word_table( $flags, $table{$_} ) ) } sort keys %table ),
+      ( map { _boolean_rule( $_, $rule{$_} ) } sort keys %rule ),
+      'end PatternFlagRules', q{};
 }
 
 sub lean ($source) {
