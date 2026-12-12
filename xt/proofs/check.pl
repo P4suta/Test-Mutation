@@ -131,7 +131,7 @@ verify_axioms( 'ReportCompilerBoundariesContracts', 'ReportCompilerBoundaries',
 memory_rules('SelfMeasurementMemoryRules');
 checked('SelfMeasurementMemory');
 verify_axioms( 'SelfMeasurementMemoryContracts', 'SelfMeasurementMemory',
-    qw(stableCountersContinue changedCountersFailClosed unreadableCountersFailClosed exitedCommandPreservesStatus stopSequenceAlwaysReaps stopSequenceIsBounded perProcessLimitIsSourceBound aggregateLimitIsSourceBound liveCounterPollingIsSourceBound readFailureStopIsSourceBound changedCounterStopIsSourceBound exactChildTargetIsSourceBound boundedEscalationIsSourceBound terminalReapIsSourceBound reportGateIsSourceBound productionMemoryBoundariesAreSourceBound)
+    qw(stableCountersContinue changedCountersFailClosed unreadableCountersFailClosed exitedCommandPreservesStatus stopSequenceAlwaysReaps stopSequenceIsBounded perProcessLimitIsSourceBound aggregateLimitIsSourceBound liveCounterPollingIsSourceBound readFailureStopIsSourceBound changedCounterStopIsSourceBound exactChildTargetIsSourceBound boundedEscalationIsSourceBound terminalReapIsSourceBound reportGateIsSourceBound productionMemoryBoundariesAreSourceBound tapReaderIsCutIndependent tapReaderHoldsTheBound tapReaderIsSourceBound tapBlockIsSourceBound poolBuffersAreSourceBound overlongTestOverflowIsSourceBound keptTestBytesFitTheAddressSpace)
 );
 checked('PatternFlagCore');
 pattern_flag_rules('PatternFlagRules');
@@ -817,7 +817,7 @@ for my $case (
 }
 my $memory_declaration = declarations('SelfMeasurementMemory.lean');
 for my $case (
-    [ UnboundedMeasurementProcess       => 'perProcessLimitIsSourceBound' ],
+    [ UnboundedMeasurementProcess       => 'perProcessLimitIsSourceBound', 'keptTestBytesFitTheAddressSpace' ],
     [ UnboundedMeasurementContainer     => 'aggregateLimitIsSourceBound' ],
     [ DeferredMemoryObservation         => 'liveCounterPollingIsSourceBound' ],
     [ MemoryReadFailureDoesNotStopChild => 'readFailureStopIsSourceBound' ],
@@ -827,6 +827,17 @@ for my $case (
     [ MemoryStopDoesNotReap             => 'terminalReapIsSourceBound' ],
     [ ReportWithoutMemoryCheck          => 'reportGateIsSourceBound' ],
     [ ReportOutsideMemoryCheck          => 'reportGateIsSourceBound' ],
+    [ UncheckedCompleteLine             => 'tapReaderIsSourceBound' ],
+    [ ReadPastOverlongLine              => 'tapReaderIsSourceBound' ],
+    [ UnboundedUnfinishedLine           => 'tapReaderIsSourceBound' ],
+    [ ReadAfterOverlongStream           => 'tapReaderIsSourceBound' ],
+    [ UnboundedYamlBlock                => 'tapBlockIsSourceBound' ],
+    [ UncountedBlockLine                => 'tapBlockIsSourceBound' ],
+    [ UncountedBlockOpening             => 'tapBlockIsSourceBound' ],
+    [ LargeHeldLine                     => 'keptTestBytesFitTheAddressSpace' ],
+    [ GrowingStreamTail                 => 'poolBuffersAreSourceBound' ],
+    [ UnboundedDigestTail               => 'poolBuffersAreSourceBound' ],
+    [ OverlongTestKeepsGoing            => 'overlongTestOverflowIsSourceBound' ],
   )
 {
     my ( $variant, @obligations ) = @$case;

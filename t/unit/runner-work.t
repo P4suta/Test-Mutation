@@ -255,8 +255,11 @@ subtest 'compilation retains the selected interpreter, file and working tree' =>
     my $first_test  = $schedule_test->();
     my $compile     = Test::Mutation::Runner::_compile_task( $run, $job, 'code-mutant', $file, '-MO=Deparse' );
     my $second_test = $schedule_test->();
+    is $first_test->{tap_verdict}, 1, 'a test takes its result from its TAP stream';
+    ok !$compile->{tap_verdict}, 'a compiler may print a line of any length';
     my %directories = map { $_->{payload}{tmp} => 1 } $first_test, $compile, $second_test;
     is scalar keys %directories, 3, 'interleaved live compilers and tests cannot share a temporary directory';
+
     for my $key (qw(charnames charnames_inverse_ords charnames_name_aliases charnames_ord_aliases)) {
         my $type = $key eq 'charnames' ? 'CODE' : 'HASH';
         my $line = "  \$^H{'$key'} = '$type(0xDeF0)';\n";
