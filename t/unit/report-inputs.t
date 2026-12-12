@@ -510,6 +510,7 @@ subtest 'a failed directory read retains its lock release failure' => sub {
     ## no critic (Variables::ProtectPrivateVars)
     local *Test::Mutation::Report::Publication::blocking_directory_lock = sub (@) { return \$held };
     local *Test::Mutation::Report::Publication::validate_reader         = sub (@) { return 1 };
+    local *Test::Mutation::Report::Publication::complete                = sub (@) { return 1 };
     local *Test::Mutation::Report::Publication::outputs                 = sub (@) { die $primary };
     local *Test::Mutation::Report::Publication::release_lock            = sub (@) { ++$released; die $release };
     ## use critic

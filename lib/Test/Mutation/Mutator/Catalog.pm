@@ -443,6 +443,7 @@ sub _regex_quantifier ($site) {
 sub _regex_flag ($site) {
     return if $site->kind ne 'regex';
     my $text = $site->text;
+    return                                                                 if $site->facts->{unread};
     return { replacement => q{}, description => "removed the flag $text" } if $site->role eq 'flag';
     return                                                                 if $site->role ne 'modifier';
     my ( $open, $flags, $close ) = $text =~ /\A(\(?\?)([\^a-z-]+)([):])\z/ or return;
@@ -591,6 +592,10 @@ The operator and its replacement give the same value there, apart from the sign 
 The C<comparison-boundary> mutator keeps the boundary of a comparison between C<$]> and a number, as in C<< $] < 5.010 >>.
 The boundary matters on the one interpreter whose version equals the number, and the tests of other interpreters cannot detect its change.
 The negation of such a comparison stays a mutant.
+
+The C<regex-flag> mutator keeps a trailing C<m> or C<s> of a match or a substitution when no element of the pattern reads it.
+C<m> reads only C<^> and C<$>, and C<s> reads only C<.>, so the matches stay in the same place without the flag, as L<Test::Mutation::Syntax::PatternFlags> decides.
+A C<qr> object shows its flags when it becomes a string, so each of its flags stays a mutant.
 
 The C<logical> mutator turns the exclusive C<xor> and C<^^> into the C<or> and the C<||> of their precedence.
 The C<bitwise> mutator swaps C<&> and C<|>, turns C<^> into C<&>, swaps C<<< << >>> and C<<< >> >>>, does the same to the string forms and to the assignments, and removes a complement.

@@ -29,6 +29,7 @@ local *Test::Mutation::Report::Publication::validate_reader = sub (@arguments) {
     push @validation, \@arguments;
     return 1;
 };
+local *Test::Mutation::Report::Publication::complete = sub (@) { return 1 };
 
 my $status =
   Test::Mutation::CLI->can('_previous_report')->( $directory, sub ($prior) { return $prior->entries->[0]{status} } );

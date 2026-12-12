@@ -352,6 +352,12 @@ my @ROWS = (
         'Each report format and the receipt need their own file, so a link that joins two of them stops publication.'
     ],
     [
+        'report-destination-reserved',
+        'environment',
+        '{path} resolves to the .test-mutation-incomplete marker of a report publication',
+        'A report in place of the marker would vanish when the publication removes the marker, so publication stops first.'
+    ],
+    [
         'report-receipt-changed', 'environment',
         '{path} changed after the report read it',
         'Publication replaces only the receipt entry that it read, so it keeps a newer entry in place.'
@@ -372,6 +378,12 @@ my @ROWS = (
         'environment',
         'report publication left the public generation indeterminate',
         'Publication and rollback both failed, so the visible files may belong to different generations.'
+    ],
+    [
+        'report-publication-incomplete',
+        'environment',
+        'report publication in {path} did not finish; publish every report format there again, or remove its reports with its .test-mutation-incomplete file',
+        'A publisher stopped between two renames, so the report files there may come from different runs.'
     ],
     [
         'report-publication-unchanged',

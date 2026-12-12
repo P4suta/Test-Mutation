@@ -17,6 +17,28 @@ example (previous staged observed : Generation)
     observed = previous ∨ observed = staged :=
   lockedReaderObservesOneGeneration validReaderLock .stableNew previous staged observed seen
 
+example (count done prefixLength : Nat) (earlier left aliased : Bool) :
+    markedReaderObservation validReaderLock count
+        (runSteps (startDirectory earlier left)
+          ((committedSteps count earlier left aliased).take prefixLength)) ≠ .mixed ∧
+      markedReaderObservation validReaderLock count
+        (runSteps (startDirectory earlier left) ((recoveredSteps done earlier).take prefixLength)) ≠ .mixed :=
+  ⟨committedPublicationNeverShowsMixedReports validReaderLock count prefixLength earlier left aliased,
+    recoveredPublicationNeverShowsMixedReports validReaderLock count done prefixLength earlier left⟩
+
+example :
+    markedReaderObservation validReaderLock 2
+      (runSteps (startDirectory true false) (committedSteps 2 true false false)) = .staged :=
+  finishedPublicationShowsStagedReports 2 true false (by decide) (Or.inr rfl)
+
+example :
+    markedReaderObservation validReaderLock 2
+      (runSteps (startDirectory true true) (committedSteps 2 true true false)) = .refused :=
+  earlierMarkSurvivesPartialCommit 2
+
+example (earlier left : Bool) : committedSteps 2 earlier left true = [] :=
+  reportOnTheMarkStopsPublication 2 earlier left
+
 example :
     ReportCompilerBoundaryRules.opaquePublicationCapability = true ∧
       ReportCompilerBoundaryRules.issuedPublicationCapability = true ∧
@@ -40,7 +62,13 @@ example :
       ReportCompilerBoundaryRules.compilerTargetCanonicalized = true ∧
       ReportCompilerBoundaryRules.compilerBindingIdentityRetained = true ∧
       ReportCompilerBoundaryRules.pathDependencyCachedAfterRequire = true ∧
-      ReportCompilerBoundaryRules.privatePathDependencySkipped = true :=
+      ReportCompilerBoundaryRules.privatePathDependencySkipped = true ∧
+      ReportCompilerBoundaryRules.publicationMarksBeforeInstall = true ∧
+      ReportCompilerBoundaryRules.rollbackUnmarksAfterRestore = true ∧
+      ReportCompilerBoundaryRules.commitUnmarksAfterInstall = true ∧
+      ReportCompilerBoundaryRules.commitKeepsUnfinishedMark = true ∧
+      ReportCompilerBoundaryRules.reportsNeverReplaceTheMark = true ∧
+      ReportCompilerBoundaryRules.lockedReadersRefuseIncompletePublication = true :=
   productionBoundariesAreSourceBound
 
 #print axioms ReportCompilerBoundaries.lockOutcomeExhaustive
@@ -57,6 +85,13 @@ example :
 #print axioms ReportCompilerBoundaries.intermediateRenameCannotBeObserved
 #print axioms ReportCompilerBoundaries.identityMismatchCannotObserve
 #print axioms ReportCompilerBoundaries.forkedCapabilityCannotObserve
+#print axioms ReportCompilerBoundaries.committedPublicationNeverShowsMixedReports
+#print axioms ReportCompilerBoundaries.recoveredPublicationNeverShowsMixedReports
+#print axioms ReportCompilerBoundaries.finishedPublicationShowsStagedReports
+#print axioms ReportCompilerBoundaries.recoveredPublicationShowsPreviousReports
+#print axioms ReportCompilerBoundaries.earlierMarkSurvivesRecovery
+#print axioms ReportCompilerBoundaries.earlierMarkSurvivesPartialCommit
+#print axioms ReportCompilerBoundaries.reportOnTheMarkStopsPublication
 #print axioms ReportCompilerBoundaries.compilerInputPermutation
 #print axioms ReportCompilerBoundaries.compilerBindingSurvivesRetarget
 #print axioms ReportCompilerBoundaries.compilerProbePermutation

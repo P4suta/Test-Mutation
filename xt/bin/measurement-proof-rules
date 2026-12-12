@@ -23,6 +23,7 @@ my $store_key_source           = Test::Mutation::Source::read_bytes('lib/Test/Mu
 my $measurement_docker_source  = Test::Mutation::Source::read_bytes('xt/realworld/Dockerfile');
 my $measurement_runner_source  = Test::Mutation::Source::read_bytes('xt/bin/measure-self-in-container');
 my $memory_guard_source        = Test::Mutation::Source::read_bytes('xt/bin/run-with-memory-check');
+my $tap_source                 = Test::Mutation::Source::read_bytes('lib/Test/Mutation/Tap.pm');
 my $script_directory           = File::Basename::dirname( Cwd::abs_path(__FILE__) );
 my $windows_baseline_directory = File::Spec->catdir( $script_directory, '..', 'proofs', 'baselines', 'native' );
 my $windows_xs_baseline =
@@ -97,9 +98,11 @@ sub write_memory_rules ( $name, %override ) {
         docker => $measurement_docker_source,
         runner => $measurement_runner_source,
         guard  => $memory_guard_source,
+        tap    => $tap_source,
+        pool   => $source{Pool},
         %override
     );
-    my $rules = ProofRules::self_measurement_memory_lean( @input{qw(docker runner guard)} );
+    my $rules = ProofRules::self_measurement_memory_lean( @input{qw(docker runner guard tap pool)} );
     open my $output, '>:encoding(UTF-8)', "$ARGV[0]/$name.lean" or die "create $name: $!";
     print {$output} $rules or die "write $name: $!";
     close $output          or die "close $name: $!";
@@ -381,8 +384,8 @@ my $unchecked_reader_identity = ProofRules::replace_in_perl_subroutine(
     $cli_source,
     '_read_report',
     "            Test::Mutation::Report::Publication::validate_reader( \$lock, \$directory, \$display );\n"
-      . "            my \$report = _read_report_file( \$path, \$absolute );",
-    "            my \$report = _read_report_file( \$path, \$absolute );"
+      . "            Test::Mutation::Error::raise( 'report-publication-incomplete', path => \$display )",
+    "            Test::Mutation::Error::raise( 'report-publication-incomplete', path => \$display )"
 );
 write_report_compiler_rules( 'UncheckedReaderDirectoryIdentity', cli => $unchecked_reader_identity );
 my $merge_read_after_identity_checks = ProofRules::replace_in_perl_subroutine(
@@ -473,6 +476,51 @@ write_report_compiler_rules( 'MergeReadBeforeDirectoryLock', cli => $early_merge
 my $unreleased_merge_reader =
   ProofRules::replace_in_perl_subroutine( $cli_source, '_read_report', '_release_merge_lock( $lock, $display )', '1' );
 write_report_compiler_rules( 'UnreleasedFailedMergeRead', cli => $unreleased_merge_reader );
+my $unmarked_publication = ProofRules::replace_in_perl_subroutine(
+    $publication_source, 'publish',
+    '$mark = _mark( \@entries );',
+    '$mark = { path => q{}, created => 0 };'
+);
+write_report_compiler_rules( 'UnmarkedPublication', publication => $unmarked_publication );
+my $early_rollback_unmark = ProofRules::replace_in_perl_subroutine(
+    $publication_source,
+    'publish',
+    q{_rollback( \@entries, \@backups );} . "\n" . q{                _unmark($mark) if $mark->{created};},
+    q{_unmark($mark) if $mark->{created};} . "\n" . q{                _rollback( \@entries, \@backups );}
+);
+write_report_compiler_rules( 'RollbackUnmarksBeforeRestore', publication => $early_rollback_unmark );
+my $early_commit_unmark = ProofRules::replace_in_perl_subroutine(
+    $publication_source,
+    'publish',
+    q[for my $backup (@backups) {] . "\n" . q[                _rename( $backup->{target}],
+    q[_unmark($mark);] . "\n"
+      . q[            for my $backup (@backups) {] . "\n"
+      . q[                _rename( $backup->{target}]
+);
+write_report_compiler_rules( 'CommitUnmarksBeforeInstall', publication => $early_commit_unmark );
+my $ignored_incomplete_publication = ProofRules::replace_in_perl_subroutine(
+    $publication_source, 'complete',
+    'return 0 if lstat "$directory/$INCOMPLETE";',
+    'return 0 if 0;'
+);
+write_report_compiler_rules( 'IgnoredIncompletePublication', publication => $ignored_incomplete_publication );
+my $listed_incomplete_publication =
+  ProofRules::replace_in_perl_subroutine( $cli_source, '_previous_report', 'return { selected => undef }', '1' );
+write_report_compiler_rules( 'ListedIncompletePublication', cli => $listed_incomplete_publication );
+
+for my $case (
+    [ UnconditionalCommitUnmark => 'publish', '_unmark($mark) if $mark->{clears}; return', '_unmark($mark); return' ],
+    [ EarlierMarkClearedBesideLeftReport => '_mark', 'clears => @unreplaced ? 0 : 1',      'clears => 1' ],
+    [
+        ReportReplacesTheMark => '_authorize',
+        'if fc( Test::Mutation::Tree::name($destination) ) eq fc($INCOMPLETE);', 'if 0;'
+    ],
+  )
+{
+    my ( $name, $scope, $before, $after ) = @$case;
+    write_report_compiler_rules( $name,
+        publication => ProofRules::replace_in_perl_subroutine( $publication_source, $scope, $before, $after ) );
+}
 my $uncanonical_compiler_target = ProofRules::replace_in_perl_subroutine( $source{Runner}, '_compiler_inputs',
     'Test::Mutation::Tree::physical($binding)', '$binding' );
 write_report_compiler_rules( 'UncanonicalCompilerTarget', runner => $uncanonical_compiler_target );
@@ -569,6 +617,37 @@ write_memory_rules(
         "        true; \\\n    fi; \\\n    cat mutation-report/mutation.json; \\\n"
     )
 );
+
+for my $case (
+    [ UncheckedCompleteLine   => '_take',           'if ( length $line > $HELD_BYTES ) {',    'if (0) {' ],
+    [ ReadPastOverlongLine    => 'feed',            'last if $work->{overlong};',             'next if 0;' ],
+    [ UnboundedUnfinishedLine => '_bounded',        'length $work->{rest} <= $HELD_BYTES',    '1' ],
+    [ UnboundedYamlBlock      => '_continue_block', 'if ( $block->{bytes} > $HELD_BYTES ) {', 'if (0) {' ],
+    [ ReadAfterOverlongStream => 'feed',            'return $state if $state->{overlong};',   q{} ],
+    [
+        UncountedBlockLine => '_read',
+        'return _continue_block( $work, $line, length $bytes )', 'return _continue_block( $work, $line, 0 )'
+    ],
+    [ UncountedBlockOpening => '_read', '$work->{block}{bytes} = length $bytes', '$work->{block}{bytes} = 0' ],
+  )
+{
+    my ( $name, $scope, $before, $after ) = @$case;
+    write_memory_rules( $name, tap => ProofRules::replace_in_perl_subroutine( $tap_source, $scope, $before, $after ) );
+}
+write_memory_rules( 'LargeHeldLine',
+    tap =>
+      altered_boundary_source( 'LargeHeldLine', $tap_source, '$HELD_BYTES = 1_048_576;', '$HELD_BYTES = 268_435_456;' )
+);
+for my $case (
+    [ GrowingStreamTail      => '_consume', 'substr $slot->{$name} . $chunk, -$KEPT_BYTES', '$slot->{$name} . $chunk' ],
+    [ UnboundedDigestTail    => '_digest_output', 'length($line) > $CHUNK_BYTES',                                '0' ],
+    [ OverlongTestKeepsGoing => '_overlong',      '$task->{tap_verdict} && Test::Mutation::Tap::overlong($tap)', '0' ],
+  )
+{
+    my ( $name, $scope, $before, $after ) = @$case;
+    write_memory_rules( $name,
+        pool => ProofRules::replace_in_perl_subroutine( $source{Pool}, $scope, $before, $after ) );
+}
 
 write_capture_rules( 'BoundedProcessCaptureRules', $capture_source );
 for my $case (
@@ -1613,4 +1692,58 @@ for my $case (
     my ( $name, $before, $after ) = @$case;
     my $altered = altered_windows_source( $name, $windows_job_source, $before, $after );
     write_windows_capture_rules( $name, $windows_capture_source, $altered );
+}
+
+my %pattern_flag_source = (
+    flags   => Test::Mutation::Source::read_bytes('lib/Test/Mutation/Syntax/PatternFlags.pm'),
+    syntax  => Test::Mutation::Source::read_bytes('lib/Test/Mutation/Syntax/PPI.pm'),
+    catalog => Test::Mutation::Source::read_bytes('lib/Test/Mutation/Mutator/Catalog.pm'),
+);
+
+sub write_pattern_flag_rules ( $name, %override ) {
+    my %input = ( %pattern_flag_source, %override );
+    my $rules = ProofRules::pattern_flag_lean( @input{qw(flags syntax catalog)} );
+    open my $output, '>:encoding(UTF-8)', "$ARGV[0]/$name.lean" or die "create $name: $!";
+    print {$output} $rules or die "write $name: $!";
+    close $output          or die "close $name: $!";
+    return;
+}
+
+write_pattern_flag_rules('PatternFlagRules');
+for my $case (
+    [ DollarReadsNoFlag    => flags => undef, 'qw(^ $);',     'qw(^);' ],
+    [ DotReadsNoFlag       => flags => undef, 'qw(.);',       'qw();' ],
+    [ UnmodeledClass       => flags => undef, 'qw(. \N',      'qw(. \C \N' ],
+    [ UnmodeledAssertion   => flags => undef, 'qw(^ $ \A',    'qw(^ $ \G \A' ],
+    [ UnmodeledArrangement => flags => undef, 'qw(Structure', 'qw(Backreference Structure' ],
+    [ UnmodeledGroup       => flags => undef, 'qw(Assertion', 'qw(Code Assertion' ],
+    [ UnmodeledOperator    => flags => undef, 'qw(| ^ -);',   'qw(| ^ - &);' ],
+    [ UnmodeledControl     => flags => undef, 'qw(\Q \E);',   'qw(\Q \E \U);' ],
+    [
+        SwappedReaders => flags => undef,
+        'm => \%LINE_READER, s => \%ANY_READER', 'm => \%ANY_READER, s => \%LINE_READER'
+    ],
+    [ UnknownTokenSkipped    => flags => 'unread', 'return {} if !defined $spelling;', 'next if !defined $spelling;' ],
+    [ EscapedDelimiterUnread => flags => 'unread', 'return {} if _escapes_a_delimiter($pattern);', q{} ],
+    [ WholeTokenRead         => flags => 'unread', '$regex->regular_expression or return {};', '$regex or return {};' ],
+    [
+        EscapedDelimiterIgnored => flags => '_escapes_a_delimiter',
+        'return scalar grep { $delimiter{$_} } @escaped;', 'return 0;'
+    ],
+    [ AnyAssertionKnown    => flags => '_spelling',         ' && $ASSERTION{$content}', q{} ],
+    [ LineFlagModifierKept => flags => '_keeps_line_flags', '/[ms^]/',                  '/[m^]/' ],
+    [
+        RegexpObjectFlagsRead => syntax => '_unread_flags',
+        q[return {} if $token->isa('PPI::Token::QuoteLike::Regexp');], q{}
+    ],
+    [ EveryFlagUnread  => syntax  => '_regex_flags', '$unread->{$1} ?',            '1 ?' ],
+    [ EveryFlagSkipped => catalog => '_regex_flag',  'if $site->facts->{unread};', q[if $site->role eq 'flag';] ],
+  )
+{
+    my ( $name, $input, $scope, $before, $after ) = @$case;
+    my $altered =
+      defined $scope
+      ? ProofRules::replace_in_perl_subroutine( $pattern_flag_source{$input}, $scope, $before, $after )
+      : altered_boundary_source( $name, $pattern_flag_source{$input}, $before, $after );
+    write_pattern_flag_rules( $name, $input => $altered );
 }
