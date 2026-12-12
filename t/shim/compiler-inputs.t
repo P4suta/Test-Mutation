@@ -132,24 +132,27 @@ ok !$modules{ 'm' . unpack( 'H*', lib_dir() . '/Test/Mutation/CompilerInputs.pm'
   'the recorder excludes its own source';
 
 {
-    ## no critic (Subroutines::ProtectPrivateSubs Variables::RequireLocalizedPunctuationVars)
-    Test::Mutation::CompilerInputs::_load_windows_path();
-    my $dependency = 'Test/Mutation/Windows/LexicalPath.pm';
-    local %INC = ( $dependency => lib_dir() . "/$dependency" );
-    my @files;
-    for my $number ( 1 .. 128 ) {
-        my $name = "Permutation$number.pm";
-        push @files, write_file( "$root/permutation/$name", "package Permutation$number; 1;\n" );
-        $INC{$name} = $files[-1];
-        my @order = keys %INC;
-        my ($at) = grep { $order[$_] eq $dependency } 0 .. $#order;
-        last if defined $at && $at < $#order;
+    my ( @files, $observed, %paths );
+    {
+        ## no critic (Subroutines::ProtectPrivateSubs Variables::RequireLocalizedPunctuationVars)
+        Test::Mutation::CompilerInputs::_load_windows_path();
+        my $dependency = 'Test/Mutation/Windows/LexicalPath.pm';
+
+        # The assertions run after the module table returns, since an older Test::More loads its helpers on first use.
+        local %INC = ( $dependency => lib_dir() . "/$dependency" );
+        for my $number ( 1 .. 128 ) {
+            my $name = "Permutation$number.pm";
+            push @files, write_file( "$root/permutation/$name", "package Permutation$number; 1;\n" );
+            $INC{$name} = $files[-1];
+            my @order = keys %INC;
+            my ($at) = grep { $order[$_] eq $dependency } 0 .. $#order;
+            last if defined $at && $at < $#order;
+        }
+        $observed = Test::Mutation::CompilerInputs::_modules( [], \%paths );
+        ## use critic
     }
-    my %paths;
-    my $observed = Test::Mutation::CompilerInputs::_modules( [], \%paths );
     is_deeply [ sort keys %$observed ], [ sort @files ], 'the private path dependency cannot hide later loaded modules';
     is_deeply [ sort keys %paths ],     [ sort @files ], 'every module outside the include roots remains an input';
-    ## use critic
 }
 
 my @optional = qw(FirstInput SecondInput);

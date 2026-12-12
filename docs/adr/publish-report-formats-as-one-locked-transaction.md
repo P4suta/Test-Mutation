@@ -9,15 +9,14 @@ date: 2026-12-05
 
 Independent renames expose mixed report generations.
 [Advisory locks](https://perldoc.perl.org/functions/flock) require cooperating participants.
-Replacement and file links can detach locked names or misplace bytes, and `fork` inherits descriptors.
+Replacements and links can detach locked names or misplace bytes, and `fork` inherits descriptors.
 
 ## Decision
 
 Bind each capability to a live handle, directory identity, mode, and issuer PID.
-Each stage carries its logical path and resolved destination.
-Authorize the logical parent under the locked identity and require the re-resolved staged destination.
-Reject forged, expired, shared-for-write, foreign-process, or identity-mismatched capabilities.
-Close stages, install formats, classify faults, release, then report.
+Accept stages only under their logical parent's locked identity and re-resolved destination, never the mark.
+Close stages, mark the directory, install formats, classify faults, release, then report.
+Commits and complete rollbacks clear their mark, but an earlier mark needs every report replaced.
 Shared-lock readers validate identity around inspection.
 Forbid `fork` within CLI lock scopes.
 
@@ -25,17 +24,18 @@ Forbid `fork` within CLI lock scopes.
 
 Generation pointers change public paths.
 Rejecting external file-link targets breaks the contract.
-Locking resolved parents adds ordering yet misses direct external readers.
+Locking resolved parents misses direct external readers.
 
 ## Consequences
 
-Readers see one generation or rejection, except complete files of both after an `Indeterminate` outcome.
-Linked outputs update external targets only while their logical bindings persist.
+Readers see one generation or refuse marked directories; skipped formats keep earlier commits.
+The mark survives process death, not power loss.
+Linked outputs follow their current bindings.
 Noncooperating target writers remain uncoordinated.
 Merge inputs need listable parents.
 
 ## Confirmation
 
 Test external targets, forged paths, retargeted links, inherited descriptors, and transaction faults.
-Prove coherent observations and reject missing identity, partial installation, and forked authority.
+Prove no publication prefix shows mixed reports, and reject missing identity, partial installation, and forked authority.
 Revisit for portable handle access or cross-directory coordination.
