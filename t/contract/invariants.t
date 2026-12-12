@@ -178,9 +178,16 @@ subtest 'the outcome of a result calls for one exit status' => sub {
     is $exit->( { Killed => 1, Survived => 1 }, gate => 50 ),   [ 'measured', 0 ],     'a score at the gate';
     is $exit->( { Killed => 1, Survived => 1 }, gate => 51 ),   [ 'measured', 1 ],     'a score below the gate';
     is $exit->( { Survived => 1 }, gate => 51, part => 1 ), [ 'measured', 0 ], 'a part leaves the gate to the merge';
-    is $exit->( { Ignored => 1 } ),                         [ 'nothing', 0 ],  'no valid mutant and no gate';
-    is $exit->( {}, gate => 0 ),                            [ 'nothing', 4 ],  'no valid mutant under a gate';
-    is $exit->( {}, gate => 0, part => 1 ),                 [ 'nothing', 0 ],  'an empty part';
+    is $exit->( { Killed => 9, Timeout => 1 }, gate => 90 ), [ 'measured', 0 ],
+      'the gate passes when every timeout could be a survivor';
+    is $exit->( { Killed => 9, Timeout => 1 }, gate => 95 ), [ 'inconclusive', 4 ],
+      'the timeouts alone decide the gate';
+    is $exit->( { Killed => 8, Survived => 1, Timeout => 1 }, gate => 95 ), [ 'measured', 1 ],
+      'the gate fails when every timeout could be a detection and the score still misses it';
+    is $exit->( { Killed => 9, Timeout => 1 } ), [ 'measured', 0 ], 'timeouts without a gate';
+    is $exit->( { Ignored => 1 } ),              [ 'nothing', 0 ],  'no valid mutant and no gate';
+    is $exit->( {}, gate => 0 ),                 [ 'nothing', 4 ],  'no valid mutant under a gate';
+    is $exit->( {}, gate => 0, part => 1 ),      [ 'nothing', 0 ],  'an empty part';
 };
 
 subtest 'gate rejects success that no score earned' => sub {

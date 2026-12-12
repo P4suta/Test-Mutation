@@ -53,8 +53,9 @@ subtest 'a Windows traversal keeps a backslash-valued trail byte in its starting
         die 'a pruned entry was visited' unless $path eq $root;
         return qw(source.pm pruned);
     };
-    local *Test::Mutation::Tree::_signature = sub ( $path, $recent ) { return $path };                                ## no critic (Variables::ProtectPrivateVars)
-    is Test::Mutation::Tree::snapshot( root => $root, skip => ['pruned'] ), { 'source.pm' => "$root/source.pm" },
+    local *Test::Mutation::Tree::_signature = sub ( $path, $recent, $earlier ) { return $path };                      ## no critic (Variables::ProtectPrivateVars)
+    is Test::Mutation::Tree::snapshot( root => $root, skip => ['pruned'], known => {} ),
+      { 'source.pm' => "$root/source.pm" },
       'directory entries keep the native root and respect pruning';
 };
 

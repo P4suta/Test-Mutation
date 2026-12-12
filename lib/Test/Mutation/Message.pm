@@ -216,6 +216,11 @@ my @ROWS = (
         'Two reports of a merge come from runs that split the mutants into different numbers of parts.'
     ],
     [
+        'merge-other-floor', 'usage',
+        '{name} asks for {floor}, and {first} asks for {first_floor}',
+        'Two reports of a merge ask for different thresholds, and the merge names none of its own.'
+    ],
+    [
         'merge-other-mutants',                      'usage',
         '{name} covers other mutants than {first}', 'Two reports of a merge come from runs over different mutants.'
     ],
@@ -450,6 +455,11 @@ my @ROWS = (
     ],
     [ 'git-silent', 'environment', 'git {command} failed', 'A git command failed and left no error to read.' ],
     [
+        'git-diff-unreadable', 'environment',
+        'cannot read the changes from git diff: {reason}',
+        q{Git printed a patch that the changed-line reader can't read.}
+    ],
+    [
         'process-unstartable',              'environment',
         'cannot start a process: {reason}', 'The system refuses a new process for a test.'
     ],
@@ -599,6 +609,11 @@ my @ROWS = (
         'below-gate', 'below-gate',
         'the score {score}% is below the gate of {gate}%',
         'The run measured a score below the one that --min-score asks for.'
+    ],
+    [
+        'gate-undecided', 'inconclusive',
+        'the timeouts leave the score between {lower}% and {upper}%, around the gate of {gate}%',
+        'Timeouts could put the score on either side of the one that --min-score asks for.'
     ],
     [
         'baseline-failed', 'baseline-failed',

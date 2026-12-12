@@ -23,8 +23,9 @@ sub merge ( $reports, $floor = undef ) {
     Test::Mutation::Error::raise('merge-empty') if !$reports->@*;
     my @parts   = _parts($reports);
     my @results = map { $_->{result} } @parts;
-    my $count   = $results[0]->inventory->{mutants};
-    my $parts   = scalar @parts;
+    $floor //= _common_floor(@parts);
+    my $count = $results[0]->inventory->{mutants};
+    my $parts = scalar @parts;
 
     my %seen;
     for my $entry ( map { $_->entries->@* } @results ) {
@@ -60,10 +61,7 @@ sub merge ( $reports, $floor = undef ) {
         $active{$name}   = 1 unless $test->{neutral};
         $duration{$name} = max( $test->{duration}, exists $duration{$name} ? $duration{$name} : () );
     }
-    my %problem     = map { $_->{path} => $_ } reverse map { $_->problems->@* } @results;
-    my $first_floor = $results[0]->min_score;
-    $floor //= $first_floor
-      if defined $first_floor && all { defined $_->min_score && $_->min_score == $first_floor } @results;
+    my %problem = map { $_->{path} => $_ } reverse map { $_->problems->@* } @results;
     return Test::Mutation::Result->new(
         min_score => $floor,
         root      => $results[0]->root,
@@ -140,6 +138,25 @@ sub _confirms_inputs ( $prior, $current ) {
     my $before = $prior->compiler_inputs;
     my $after  = $current->compiler_inputs;
     return all { exists $after->{$_} && $after->{$_} eq $before->{$_} } keys %$before;
+}
+
+# Each part records the threshold of its run, and parts that disagree leave the merge without a gate to apply.
+sub _common_floor (@parts) {
+    my ( $first, @rest ) = @parts;
+    my $floor = $first->{result}->min_score;
+    my $shown = sub ($value) { return defined $value ? "a minimum score of $value%" : 'no minimum score' };
+    for my $part (@rest) {
+        my $other = $part->{result}->min_score;
+        next if ( $shown->($other) eq $shown->($floor) );
+        Test::Mutation::Error::raise(
+            'merge-other-floor',
+            name        => $part->{name},
+            floor       => $shown->($other),
+            first       => $first->{name},
+            first_floor => $shown->($floor)
+        );
+    }
+    return $floor;
 }
 
 sub _work (@results) {
