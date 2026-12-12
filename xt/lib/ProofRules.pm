@@ -3926,8 +3926,10 @@ sub report_compiler_boundary_lean (
 }
 ## use critic
 
+# A zero bound keeps a whole stream through a negative substr offset, and a leading zero makes perl read octal.
 sub _byte_constant ( $source, $name ) {
-    my ($value) = $source =~ /^my \$\Q$name\E\s*=\s*([0-9][0-9_]*);/m or die "cannot read the literal bound \$$name";
+    my ($value) = $source =~ /^my \$\Q$name\E\s*=\s*([1-9][0-9_]*);/m
+      or die "cannot read the positive decimal bound \$$name";
     return 0 + ( $value =~ tr/_//dr );
 }
 

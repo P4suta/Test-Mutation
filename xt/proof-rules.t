@@ -2742,12 +2742,16 @@ subtest 'self-measurement memory boundaries are source-bound proof obligations' 
         my @inputs = map { Test::Mutation::Source::read_bytes($_) }
           qw(xt/realworld/Dockerfile xt/bin/measure-self-in-container xt/bin/run-with-memory-check lib/Test/Mutation/Tap.pm);
         my $pool = Test::Mutation::Source::read_bytes('lib/Test/Mutation/Pool.pm');
-        for my $name (qw(KEPT_BYTES CHUNK_BYTES)) {
-            my $computed = $pool =~ s/^(my \$$name\s*=\s*)[0-9_]+;/${1}64 * 1024;/mr;
-            like dies { $builder->( @inputs, $computed ) }, qr/\$$name/,
-              "a $name that the rules can't read stops the proof input";
+        my $tap  = pop @inputs;
+        for my $case ( [ HELD_BYTES => 'tap' ], [ KEPT_BYTES => 'pool' ], [ CHUNK_BYTES => 'pool' ] ) {
+            my ( $name, $owner ) = @$case;
+            for my $literal ( '64 * 1024', '0', '010' ) {
+                my %bounded = ( tap => $tap, pool => $pool );
+                $bounded{$owner} =~ s/^(my \$$name\s*=\s*)[0-9_]+;/${1}$literal;/m or die "cannot find \$$name";
+                like dies { $builder->( @inputs, $bounded{tap}, $bounded{pool} ) }, qr/\$$name/,
+                  "a $name of $literal stops the proof input";
+            }
         }
-        my $tap = pop @inputs;
         for my $case (
             [
                 'the line size',
