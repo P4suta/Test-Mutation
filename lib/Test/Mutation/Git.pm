@@ -23,7 +23,16 @@ sub changed ( $root, $revision ) {
     my $commit =
       _git( $root, $revision, 'rev-parse', '--verify', '--quiet', '--end-of-options', $revision . '^{commit}' );
     chomp $commit;
-    my $diff    = _git( $root, undef, 'diff', '--no-color', '--no-ext-diff', '--relative', '-U0', $commit, q{--} );
+
+    # The options fix every part of the patch that the line reader depends on, whatever the diff settings of the user.
+    # An inherited GIT_DIFF_OPTS overrides -U, so git runs without it.
+    delete local $ENV{GIT_DIFF_OPTS};
+    my $diff = _git(
+        $root, undef, 'diff',
+        qw(--no-color --no-ext-diff --no-textconv --text --relative -U0 --inter-hunk-context=0),
+        qw(--src-prefix=a/ --dst-prefix=b/ --find-renames --submodule=short),
+        $commit, q{--}
+    );
     my $changed = Test::Mutation::Diff::changed_lines($diff);
     for my $path ( split /\0/, _git( $root, undef, 'ls-files', '--others', '--exclude-standard', '-z' ) ) {
         $changed->{$path} = [ [ 1, $WHOLE_FILE ] ];
@@ -74,6 +83,8 @@ Test::Mutation::Git - ask Git which lines changed
 =head2 changed
 
 Returns, for each file under C<$root>, the line ranges that differ from the revision.
+The diff options fix the prefixes, rename detection, and text handling, so the diff settings of the user don't change the result.
+A copied file counts as a new file.
 A file that Git does not track counts as changed from its first line to its last.
 An unknown revision raises a usage error that names the revision.
 An operational failure raises an environment error with the first line of the Git diagnostic.

@@ -14,7 +14,7 @@ my @ROWS = (
     [ 1,   'below-gate',      undef, 'the score is below the one that --min-score asks for' ],
     [ 2,   'usage',           undef, 'the command refuses its arguments, its configuration, or a file that they name' ],
     [ 3,   'baseline-failed', undef, 'a test fails without a mutant' ],
-    [ 4,   'inconclusive',    undef, 'the run states no score' ],
+    [ 4,   'inconclusive',    undef, 'the run states no score that a gate can rely on' ],
     [ 5,   'environment',     undef, 'a file, Git, or a process kept the command from its work' ],
     [ 6,   'internal',        undef, 'an error inside mutation, which is a defect of the tool' ],
     [ 125, 'exec-failed',     undef, 'mutation exec failed apart from the command that it runs' ],

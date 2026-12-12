@@ -81,6 +81,28 @@ subtest 'the public assessment applies the threshold to this scope' => sub {
       'a shard records its deferred threshold';
 };
 
+subtest 'the gate decides on both bounds that the timeouts leave open' => sub {
+    my $nine = [ ('Killed') x 9, 'Timeout' ];
+    my $gate = sub ( $statuses, $floor ) {
+        my $assessment = result( $statuses, min_score => $floor )->assessment;
+        return [ $assessment->@{qw(score outcome gate exitCode)} ];
+    };
+    is $gate->( $nine, 90 ), [ 100, 'measured', 'passed', 0 ],
+      'counting the timeout as undetected still meets the threshold';
+    is $gate->( $nine, 95 ), [ 100, 'inconclusive', 'unavailable', 4 ],
+      'the timeout alone decides whether the score meets the threshold';
+    is $gate->( [ ('Killed') x 8, 'Survived', 'Timeout' ], 95 ), [ 100 * 8 / 9, 'measured', 'failed', 1 ],
+      'counting the timeout as detected still misses the threshold';
+    is $gate->( [ ('Killed') x 8, 'Survived', 'Timeout' ], 80 ), [ 100 * 8 / 9, 'measured', 'passed', 0 ],
+      'the lower bound meets the threshold exactly';
+    is result( $nine, min_score => 95, shard => '1/2' )->assessment->{gate}, 'deferred until merge',
+      'a shard still defers the threshold';
+    is [ result($nine)->assessment->@{qw(outcome exitCode)} ], [ 'measured', 0 ], 'a run without a threshold succeeds';
+    is Test::Mutation::Outcome::of( result($nine), 95 )->{diagnostic},
+      'the timeouts leave the score between 90.0% and 100.0%, around the gate of 95%',
+      'the diagnostic names both bounds and the threshold';
+};
+
 subtest 'an assessment decides and reports from one count of the entries' => sub {
     my $report = result( [qw(Killed Survived)], min_score => 60 );
     my $tally  = Test::Mutation::Result->can('tally');

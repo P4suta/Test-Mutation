@@ -20,6 +20,7 @@ cp xt/proofs/BoundedProcessCapture.lean xt/proofs/BoundedProcessCaptureContracts
 	xt/proofs/SelfMeasurementMemory.lean xt/proofs/SelfMeasurementMemoryContracts.lean \
 	xt/proofs/PatternFlagCore.lean xt/proofs/PatternFlags.lean xt/proofs/PatternFlagsContracts.lean \
 	xt/proofs/PosixDeadlines.lean xt/proofs/PosixDeadlinesContracts.lean \
+	xt/proofs/Outcome.lean xt/proofs/OutcomeContracts.lean \
 	xt/proofs/Contracts.lean xt/proofs/Measurement.lean xt/proofs/check.pl \
 	xt/lib/ProofCounterexampleGate.pm "${inputs}"
 chmod 755 "${inputs}"

@@ -24,6 +24,8 @@ my $measurement_docker_source  = Test::Mutation::Source::read_bytes('xt/realworl
 my $measurement_runner_source  = Test::Mutation::Source::read_bytes('xt/bin/measure-self-in-container');
 my $memory_guard_source        = Test::Mutation::Source::read_bytes('xt/bin/run-with-memory-check');
 my $tap_source                 = Test::Mutation::Source::read_bytes('lib/Test/Mutation/Tap.pm');
+my $outcome_source             = Test::Mutation::Source::read_bytes('lib/Test/Mutation/Outcome.pm');
+my $status_source              = Test::Mutation::Source::read_bytes('lib/Test/Mutation/Status.pm');
 my $script_directory           = File::Basename::dirname( Cwd::abs_path(__FILE__) );
 my $windows_baseline_directory = File::Spec->catdir( $script_directory, '..', 'proofs', 'baselines', 'native' );
 my $windows_xs_baseline =
@@ -112,6 +114,15 @@ sub write_memory_rules ( $name, %override ) {
 sub write_deadline_rules ( $name, %override ) {
     my %input = ( posix => $source{'Pool/Posix'}, pool => $source{Pool}, %override );
     my $rules = ProofRules::posix_deadlines_lean( @input{qw(posix pool)} );
+    open my $output, '>:encoding(UTF-8)', "$ARGV[0]/$name.lean" or die "create $name: $!";
+    print {$output} $rules or die "write $name: $!";
+    close $output          or die "close $name: $!";
+    return;
+}
+
+sub write_outcome_rules ( $name, %override ) {
+    my %input = ( outcome => $outcome_source, merge => $source{Merge}, status => $status_source, %override );
+    my $rules = ProofRules::outcome_lean( @input{qw(outcome merge status)} );
     open my $output, '>:encoding(UTF-8)', "$ARGV[0]/$name.lean" or die "create $name: $!";
     print {$output} $rules or die "write $name: $!";
     close $output          or die "close $name: $!";
@@ -627,6 +638,55 @@ write_memory_rules(
     )
 );
 
+write_outcome_rules('OutcomeRules');
+for my $case (
+    [
+        EarlyOutcomeAfterVerdicts => outcome =>
+          'return _early_outcome($result) || _measured( $result, $floor, $result->tally );',
+        'return _measured( $result, $floor, $result->tally ) || _early_outcome($result);'
+    ],
+    [
+        InterruptionMeasured => outcome =>
+          q{return _decision( 'interrupted', $signal, Test::Mutation::Message::text_of( 'interrupted', signal => $signal ) )}
+          . "\n      if defined \$signal;",
+        q{}
+    ],
+    [
+        UnfinishedRunMeasured => outcome => 'if $incomplete || !defined $score && $counts->{Timeout};',
+        'if !defined $score && $counts->{Timeout};'
+    ],
+    [
+        TimeoutCountedUndetected => status => q{'timeout', 'Timeout', 'outside'},
+        q{'timeout', 'Timeout', 'undetected'}
+    ],
+    [
+        TimeoutsOutsideTheBounds => outcome => 'my $measured = $detected + $side{undetected} + $timeouts;',
+        'my $measured = $detected + $side{undetected};'
+    ],
+    [
+        LowerBoundCountsTimeoutsDetected => outcome => 'return ( $percent->($detected),',
+        'return ( $percent->( $detected + $timeouts ),'
+    ],
+    [
+        UpperBoundOmitsTimeouts => outcome => '$percent->( $detected + $timeouts ) );',
+        '$percent->($detected) );'
+    ],
+    [ FailureReadsMeasuredScore => outcome => 'if $upper < $floor;', 'if $score < $floor;' ],
+    [ UndecidedGatePasses       => outcome => 'if $lower < $floor;', 'if !defined $lower;' ],
+    [
+        MergeDropsDisagreeingFloors => merge => '$floor //= _common_floor(@parts);',
+        '$floor //= eval { _common_floor(@parts) };'
+    ],
+    [
+        MergeKeepsFirstFloor => merge => 'next if ( $shown->($other) eq $shown->($floor) );',
+        'next;'
+    ],
+  )
+{
+    my ( $name, $input, $before, $after ) = @$case;
+    my %original = ( outcome => $outcome_source, merge => $source{Merge}, status => $status_source );
+    write_outcome_rules( $name, $input => altered_boundary_source( $name, $original{$input}, $before, $after ) );
+}
 for my $case (
     [ UncheckedCompleteLine   => '_take',           'if ( length $line > $HELD_BYTES ) {',    'if (0) {' ],
     [ ReadPastOverlongLine    => 'feed',            'last if $work->{overlong};',             'next if 0;' ],

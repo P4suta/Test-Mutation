@@ -55,7 +55,8 @@ sub failing_in ( $pattern, $code ) {
 
 my $recent = write_file( 'recent', 'contents whose digest is required' );
 like dies {
-    failing_in( qr/::Tree::_signature\z/, sub { Test::Mutation::Tree::snapshot( root => $directory, skip => [] ) } )
+    failing_in( qr/::Tree::_signature\z/,
+        sub { Test::Mutation::Tree::snapshot( root => $directory, skip => [], known => {} ) } )
 }, qr/cannot close \Q$recent\E/, 'a failed close invalidates the measured file signature';
 
 like dies {

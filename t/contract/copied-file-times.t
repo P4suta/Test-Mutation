@@ -51,7 +51,7 @@ subtest 'Windows snapshots bind copied bytes to the native change time' => sub {
         }
         return $available ? $stamp : undef;
     };
-    my $state = Test::Mutation::Tree::snapshot( root => "$base/original", skip => [] );
+    my $state = Test::Mutation::Tree::snapshot( root => "$base/original", skip => [], known => {} );
     my ( $identity, $digest ) = split /\0/, $state->{'lib/Clock.pm'};
     my $fingerprint = unpack 'H*', substr $stamp, 8;
     like $identity, qr/\Afile [0-7]{4} \Q$fingerprint\E\z/, 'the native snapshot supplies the recorded identity';

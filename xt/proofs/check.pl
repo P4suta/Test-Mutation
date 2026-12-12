@@ -12,7 +12,7 @@ local $ENV{LEAN_PATH} = $work;
 File::Copy::copy( "$inputs/$_", $_ )
   or die "copy $_: $!"
   for
-  qw(Measurement.lean Contracts.lean CacheVerification.lean CacheVerificationContracts.lean ReportCompilerBoundaries.lean ReportCompilerBoundariesContracts.lean SelfMeasurementMemory.lean SelfMeasurementMemoryContracts.lean BoundedProcessCapture.lean BoundedProcessCaptureContracts.lean BoundedWindowsProcessCapture.lean BoundedWindowsProcessCaptureContracts.lean PublicationRules.lean Publication.lean PublicationContracts.lean PatternFlagCore.lean PatternFlags.lean PatternFlagsContracts.lean PosixDeadlines.lean PosixDeadlinesContracts.lean);
+  qw(Measurement.lean Contracts.lean CacheVerification.lean CacheVerificationContracts.lean ReportCompilerBoundaries.lean ReportCompilerBoundariesContracts.lean SelfMeasurementMemory.lean SelfMeasurementMemoryContracts.lean BoundedProcessCapture.lean BoundedProcessCaptureContracts.lean BoundedWindowsProcessCapture.lean BoundedWindowsProcessCaptureContracts.lean PublicationRules.lean Publication.lean PublicationContracts.lean PatternFlagCore.lean PatternFlags.lean PatternFlagsContracts.lean PosixDeadlines.lean PosixDeadlinesContracts.lean Outcome.lean OutcomeContracts.lean);
 
 sub run_lean ($module) {
     open my $process, q{-|}, 'lean', '-DwarningAsError=true', '-o', "$module.olean", "$module.lean"
@@ -73,6 +73,12 @@ sub memory_rules ($variant) {
 sub deadline_rules ($variant) {
     File::Copy::copy( "$inputs/$variant.lean", 'PosixDeadlineRules.lean' ) or die "copy $variant: $!";
     checked('PosixDeadlineRules');
+    return;
+}
+
+sub outcome_rules ($variant) {
+    File::Copy::copy( "$inputs/$variant.lean", 'OutcomeRules.lean' ) or die "copy $variant: $!";
+    checked('OutcomeRules');
     return;
 }
 
@@ -150,6 +156,11 @@ checked('PosixDeadlines');
 verify_axioms( 'PosixDeadlinesContracts', 'PosixDeadlines',
     qw(custodianFrameDecidesStartup sessionStopContainsSessionCleanup expiryContainsSessionStop forcedFrameReachesPool failureBeforeStartReleasedNoCommand retriedStartupReleasesCommandAtMostOnce timedOutStartupIsRetried startupTimeBounded)
 );
+outcome_rules('OutcomeRules');
+checked('Outcome');
+verify_axioms( 'OutcomeContracts', 'Outcome',
+    qw(gateDecides passingRunHasNoEarlierOutcome passedGateMeetsLowerBound failedGateMissesUpperBound undecidedGateStraddlesThreshold mergeKeepsEveryGate requestedFloorTakesPrecedence mergeDecidesAsWhole earlyOutcomesAreSourceBound earlyOutcomeBranchesAreSourceBound unfinishedRunsAreSourceBound boundDenominatorIsSourceBound lowerBoundIsSourceBound upperBoundIsSourceBound failureGateIsSourceBound undecidedGateIsSourceBound mergeFloorIsSourceBound productionOutcomeRulesAreSourceBound)
+);
 system( 'leanchecker',
     qw(Rules Measurement Contracts BoundedProcessCaptureRules BoundedProcessCapture BoundedProcessCaptureContracts) )
   == 0
@@ -169,6 +180,8 @@ system( 'leanchecker', qw(PatternFlagCore PatternFlagRules PatternFlags PatternF
   or die "pattern flag kernel replay failed: $?";
 system( 'leanchecker', qw(PosixDeadlineRules PosixDeadlines PosixDeadlinesContracts) ) == 0
   or die "POSIX deadline kernel replay failed: $?";
+system( 'leanchecker', qw(Rules Measurement OutcomeRules Outcome OutcomeContracts) ) == 0
+  or die "outcome kernel replay failed: $?";
 
 sub declarations ($path) {
     open my $model, '<', $path or die "read $path: $!";
@@ -192,6 +205,9 @@ sub rejects_at ( $variant, $module, $rules, $declaration, $obligations, $allowed
     if ( !exists $compilations{$module}{$source} ) {
         $rules->($variant);
         $compilations{$module}{$source} = [ run_lean($module) ];
+
+        # Outcome imports Measurement, so a later model must read the production rules again.
+        rules('Rules') if $rules == \&rules;
     }
     my ( $status, $diagnostic ) = $compilations{$module}{$source}->@*;
     my @lines = $diagnostic =~ /^\Q$module\E\.lean:(\d+):\d+: error\b/gm;
@@ -910,6 +926,44 @@ for my $case (
 {
     my ( $variant, @obligations ) = @$case;
     rejects_at( $variant, 'PosixDeadlines', \&deadline_rules, $deadline_declaration, \@obligations );
+}
+my $outcome_declaration = declarations('Outcome.lean');
+for my $case (
+    [ EarlyOutcomeAfterVerdicts => 'earlyOutcomesAreSourceBound',        'passingRunHasNoEarlierOutcome' ],
+    [ InterruptionMeasured      => 'earlyOutcomeBranchesAreSourceBound', 'passingRunHasNoEarlierOutcome' ],
+    [ UnfinishedRunMeasured     => 'unfinishedRunsAreSourceBound',       'passingRunHasNoEarlierOutcome' ],
+    [
+        TimeoutCountedUndetected => 'boundDenominatorIsSourceBound',
+        'passedGateMeetsLowerBound', 'failedGateMissesUpperBound', 'undecidedGateStraddlesThreshold'
+    ],
+    [
+        TimeoutsOutsideTheBounds => 'boundDenominatorIsSourceBound',
+        'passedGateMeetsLowerBound', 'failedGateMissesUpperBound', 'undecidedGateStraddlesThreshold'
+    ],
+    [
+        LowerBoundCountsTimeoutsDetected => 'lowerBoundIsSourceBound',
+        'passedGateMeetsLowerBound', 'undecidedGateStraddlesThreshold'
+    ],
+    [
+        UpperBoundOmitsTimeouts => 'upperBoundIsSourceBound',
+        'failedGateMissesUpperBound', 'undecidedGateStraddlesThreshold'
+    ],
+    [
+        FailureReadsMeasuredScore => 'failureGateIsSourceBound',
+        'undecidedGateIsSourceBound', 'failedGateMissesUpperBound', 'passedGateMeetsLowerBound',
+        'undecidedGateStraddlesThreshold'
+    ],
+    [
+        UndecidedGatePasses => 'undecidedGateIsSourceBound',
+        'passedGateMeetsLowerBound', 'undecidedGateStraddlesThreshold'
+    ],
+    [ MergeDropsDisagreeingFloors => 'mergeFloorIsSourceBound', 'mergeKeepsEveryGate' ],
+    [ MergeKeepsFirstFloor        => 'mergeFloorIsSourceBound', 'mergeKeepsEveryGate' ],
+  )
+{
+    my ( $variant, @obligations ) = @$case;
+    rejects_at( $variant, 'Outcome', \&outcome_rules, $outcome_declaration, \@obligations,
+        [ @obligations, 'productionOutcomeRulesAreSourceBound' ] );
 }
 my $publication_declaration = declarations('Publication.lean');
 for my $case (
