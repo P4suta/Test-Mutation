@@ -89,6 +89,14 @@ sub ended ($path) {
     return 0;
 }
 
+sub exited_soon ($pid) {
+    for ( 1 .. 500 ) {
+        return 1 if has_exited($pid);
+        Time::HiRes::sleep(0.01);
+    }
+    return 0;
+}
+
 my $NOTED = qq{open my \$noted, '>', "\$0.pid";\nprint {\$noted} \$\$;\nclose \$noted;\n};
 
 my $PLAN = qq{print "1..1\\n";\n};
@@ -315,9 +323,23 @@ subtest 'a test that ignores the request to end meets force when its grace ends 
 subtest 'a supervisor that never answers the force ends the pool at its own deadline' => sub {
     Capability::has( 'posix-processes', $^O ne 'MSWin32', 'POSIX force reaches the command through its supervisor' )
       or return;
+
+    # The descendant ignores TERM as the command does, and it leaves the output pipes to the command.
+    my $descendant = <<'PERL';
+my $descendant = fork // die "fork descendant: $!";
+if (!$descendant) {
+    close STDOUT;
+    close STDERR;
+    alarm 30;
+    select undef, undef, undef, 0.05 while 1;
+}
+open my $child, '>', "$0.child" or die "record descendant: $!";
+print {$child} $descendant;
+close $child;
+PERL
     my $silent = gated(
         'unanswered-force.t',
-        qq{\$SIG{TERM} = 'IGNORE';\n$NOTED$PLAN},
+        qq{\$SIG{TERM} = 'IGNORE';\n$descendant$NOTED$PLAN},
         qq{print "# still running\\n";\nsleep 30;\n}
     );
     my $request = Test::Mutation::Pool::Posix->can('request');
@@ -344,6 +366,11 @@ subtest 'a supervisor that never answers the force ends the pool at its own dead
     is \@lost, ['K'],                                       'the pool forces the test once';
     is [ $clock->asked->@[ 0 .. 3 ] ], [ 3, 0.5, 5, 0.25 ], 'the pool waits five seconds for the forced test to end';
     ok ended($silent), 'the abandoned supervisor stopped its command';
+    my $child = eval { read_pid("$silent.child") };
+    ok defined $child && exited_soon($child), 'the abandoned supervisor stopped the descendant of its command';
+
+    # A failed check still ends the descendant, so it can't outlive the test.
+    kill 'KILL', $child if defined $child && !has_exited($child);
 };
 
 subtest 'the pool reads a pipe that a process outside the group holds for a second after the end of the test' => sub {
