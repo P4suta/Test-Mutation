@@ -26,6 +26,7 @@ example (parts : List (Option Floor)) (merged : Option Floor) (h : mergedFloor n
 #print axioms Outcome.requestedFloorTakesPrecedence
 #print axioms Outcome.mergeDecidesAsWhole
 #print axioms Outcome.earlyOutcomesAreSourceBound
+#print axioms Outcome.earlyOutcomeBranchesAreSourceBound
 #print axioms Outcome.unfinishedRunsAreSourceBound
 #print axioms Outcome.boundDenominatorIsSourceBound
 #print axioms Outcome.lowerBoundIsSourceBound

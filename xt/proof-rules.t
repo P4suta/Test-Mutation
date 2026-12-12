@@ -187,6 +187,11 @@ subtest 'the checked rules reject changes to the production decisions' => sub {
     $changed{Merge} = $source{Merge};
     $changed{Merge} =~ s/defined \} mesh_longest/defined } mesh_shortest/ or die 'missing interleave';
     like dies { ProofRules::lean( \%changed ) }, qr/interleave/, 'a join that drops ragged rows needs a new proof';
+    $changed{Merge} = $source{Merge};
+    $changed{Merge} =~ s/map \{ \$_->entries \} \@results;/map { \$_->entries } \@results[ 1 .. \$#results ];/
+      or die 'missing interleaved parts';
+    like dies { ProofRules::lean( \%changed ) }, qr/unknown shard interleave/,
+      'an interleave that drops a part needs a new proof';
 };
 
 subtest 'an unfinished job keeps its admission slot until publication' => sub {
@@ -2424,7 +2429,7 @@ subtest 'proofs have independent generated inputs' => sub {
           "$name remains separate from the other proof models";
     }
     for my $name (
-        qw(OutcomeRules EarlyOutcomeAfterVerdicts UnfinishedRunMeasured TimeoutCountedUndetected TimeoutsOutsideTheBounds LowerBoundCountsTimeoutsDetected UpperBoundOmitsTimeouts FailureReadsMeasuredScore UndecidedGatePasses MergeDropsDisagreeingFloors MergeKeepsFirstFloor)
+        qw(OutcomeRules EarlyOutcomeAfterVerdicts InterruptionMeasured UnfinishedRunMeasured TimeoutCountedUndetected TimeoutsOutsideTheBounds LowerBoundCountsTimeoutsDetected UpperBoundOmitsTimeouts FailureReadsMeasuredScore UndecidedGatePasses MergeDropsDisagreeingFloors MergeKeepsFirstFloor)
       )
     {
         my $path = "$directory/$name.lean";
@@ -2835,7 +2840,7 @@ subtest 'the score gate and the merged threshold are source-bound proof obligati
         Test::Mutation::Source::read_bytes('lib/Test/Mutation/Status.pm')
     );
     for my $rule (
-        qw(earlyOutcomesFirst incompleteIsInconclusive boundsCountEachTimeoutOnce lowerCountsTimeoutsUndetected upperCountsTimeoutsDetected failureReadsUpperBound undecidedReadsLowerBound mergeRefusesOtherFloor)
+        qw(earlyOutcomesFirst earlyOutcomesStopTheRun incompleteIsInconclusive boundsCountEachTimeoutOnce lowerCountsTimeoutsUndetected upperCountsTimeoutsDetected failureReadsUpperBound undecidedReadsLowerBound mergeRefusesOtherFloor)
       )
     {
         like $outcome_rules, qr/def \Q$rule\E : Bool := true/, "$rule is bound to the production source";
@@ -2856,7 +2861,7 @@ subtest 'the score gate and the merged threshold are source-bound proof obligati
     like $checker, qr/OutcomeRules/,     'the checker compiles the production outcome rules';
     like $checker, qr/OutcomeContracts/, 'the checker verifies the outcome theorem axioms';
     for my $variant (
-        qw(EarlyOutcomeAfterVerdicts UnfinishedRunMeasured TimeoutCountedUndetected TimeoutsOutsideTheBounds LowerBoundCountsTimeoutsDetected UpperBoundOmitsTimeouts FailureReadsMeasuredScore UndecidedGatePasses MergeDropsDisagreeingFloors MergeKeepsFirstFloor)
+        qw(EarlyOutcomeAfterVerdicts InterruptionMeasured UnfinishedRunMeasured TimeoutCountedUndetected TimeoutsOutsideTheBounds LowerBoundCountsTimeoutsDetected UpperBoundOmitsTimeouts FailureReadsMeasuredScore UndecidedGatePasses MergeDropsDisagreeingFloors MergeKeepsFirstFloor)
       )
     {
         like $checker, qr/\Q$variant\E/, "$variant has a checked counterexample";

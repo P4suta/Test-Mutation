@@ -148,7 +148,7 @@ verify_axioms( 'PatternFlagsContracts', 'PatternFlags',
 outcome_rules('OutcomeRules');
 checked('Outcome');
 verify_axioms( 'OutcomeContracts', 'Outcome',
-    qw(gateDecides passingRunHasNoEarlierOutcome passedGateMeetsLowerBound failedGateMissesUpperBound undecidedGateStraddlesThreshold mergeKeepsEveryGate requestedFloorTakesPrecedence mergeDecidesAsWhole earlyOutcomesAreSourceBound unfinishedRunsAreSourceBound boundDenominatorIsSourceBound lowerBoundIsSourceBound upperBoundIsSourceBound failureGateIsSourceBound undecidedGateIsSourceBound mergeFloorIsSourceBound productionOutcomeRulesAreSourceBound)
+    qw(gateDecides passingRunHasNoEarlierOutcome passedGateMeetsLowerBound failedGateMissesUpperBound undecidedGateStraddlesThreshold mergeKeepsEveryGate requestedFloorTakesPrecedence mergeDecidesAsWhole earlyOutcomesAreSourceBound earlyOutcomeBranchesAreSourceBound unfinishedRunsAreSourceBound boundDenominatorIsSourceBound lowerBoundIsSourceBound upperBoundIsSourceBound failureGateIsSourceBound undecidedGateIsSourceBound mergeFloorIsSourceBound productionOutcomeRulesAreSourceBound)
 );
 system( 'leanchecker',
     qw(Rules Measurement Contracts BoundedProcessCaptureRules BoundedProcessCapture BoundedProcessCaptureContracts) )
@@ -167,7 +167,7 @@ system( 'leanchecker', qw(SelfMeasurementMemoryRules SelfMeasurementMemory SelfM
   or die "self-measurement memory kernel replay failed: $?";
 system( 'leanchecker', qw(PatternFlagCore PatternFlagRules PatternFlags PatternFlagsContracts) ) == 0
   or die "pattern flag kernel replay failed: $?";
-system( 'leanchecker', qw(OutcomeRules Outcome OutcomeContracts) ) == 0
+system( 'leanchecker', qw(Rules Measurement OutcomeRules Outcome OutcomeContracts) ) == 0
   or die "outcome kernel replay failed: $?";
 
 sub declarations ($path) {
@@ -192,6 +192,9 @@ sub rejects_at ( $variant, $module, $rules, $declaration, $obligations, $allowed
     if ( !exists $compilations{$module}{$source} ) {
         $rules->($variant);
         $compilations{$module}{$source} = [ run_lean($module) ];
+
+        # Outcome imports Measurement, so a later model must read the production rules again.
+        rules('Rules') if $rules == \&rules;
     }
     my ( $status, $diagnostic ) = $compilations{$module}{$source}->@*;
     my @lines = $diagnostic =~ /^\Q$module\E\.lean:(\d+):\d+: error\b/gm;
@@ -893,8 +896,9 @@ for my $case (
 }
 my $outcome_declaration = declarations('Outcome.lean');
 for my $case (
-    [ EarlyOutcomeAfterVerdicts => 'earlyOutcomesAreSourceBound',  'passingRunHasNoEarlierOutcome' ],
-    [ UnfinishedRunMeasured     => 'unfinishedRunsAreSourceBound', 'passingRunHasNoEarlierOutcome' ],
+    [ EarlyOutcomeAfterVerdicts => 'earlyOutcomesAreSourceBound',        'passingRunHasNoEarlierOutcome' ],
+    [ InterruptionMeasured      => 'earlyOutcomeBranchesAreSourceBound', 'passingRunHasNoEarlierOutcome' ],
+    [ UnfinishedRunMeasured     => 'unfinishedRunsAreSourceBound',       'passingRunHasNoEarlierOutcome' ],
     [
         TimeoutCountedUndetected => 'boundDenominatorIsSourceBound',
         'passedGateMeetsLowerBound', 'failedGateMissesUpperBound', 'undecidedGateStraddlesThreshold'

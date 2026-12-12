@@ -637,6 +637,12 @@ for my $case (
         'return _measured( $result, $floor, $result->tally ) || _early_outcome($result);'
     ],
     [
+        InterruptionMeasured => outcome =>
+          q{return _decision( 'interrupted', $signal, Test::Mutation::Message::text_of( 'interrupted', signal => $signal ) )}
+          . "\n      if defined \$signal;",
+        q{}
+    ],
+    [
         UnfinishedRunMeasured => outcome => 'if $incomplete || !defined $score && $counts->{Timeout};',
         'if !defined $score && $counts->{Timeout};'
     ],

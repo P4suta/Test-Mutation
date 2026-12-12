@@ -4117,6 +4117,7 @@ my $BOUND_COUNTS = 'my($detected,$timeouts)=($side{detected},$counts->{Timeout})
 sub outcome_lean ( $outcome_source, $merge_source, $status_source ) {
     my $outcome        = _document($outcome_source) || die 'cannot parse the outcome module';
     my $merge          = _document($merge_source)   || die 'cannot parse the merge module';
+    my $early          = body( $outcome, '_early_outcome' );
     my $measured       = body( $outcome, '_measured' );
     my $bounds         = body( $outcome, '_bounds' );
     my $common         = body( $merge,   '_common_floor' );
@@ -4127,6 +4128,19 @@ sub outcome_lean ( $outcome_source, $merge_source, $status_source ) {
           '{return_early_outcome($result)||_measured($result,$floor,$result->tally);}'
           && index( body( $outcome, 'assessment' ),
             'my$outcome=_early_outcome($result)||_measured($result,$floor,$tally);' ) >= 0,
+        earlyOutcomesStopTheRun => in_order(
+            $early,
+            'my$signal=$result->interrupted;',
+            q{return_decision('interrupted',$signal,},
+            ')ifdefined$signal;',
+            'my$failed=scalar$result->baseline_failures->@*;',
+            q{return_decision('baseline-failed','baseline-failed',},
+            ')if$failed;',
+            'if(my$invalid=$result->invalid_entry){',
+            q{return_decision('invalid-mutant','internal',},
+            'return_inconclusive()if$result->cache_mismatch||$result->problems->@*;',
+            'return;}'
+        ),
         incompleteIsInconclusive => in_order(
             $measured,
             'my$incomplete=grep{$_->incomplete&&$counts->{$_->name}}Test::Mutation::Status::rows()->@*;',

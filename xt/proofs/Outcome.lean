@@ -1,4 +1,5 @@
 import Std
+import Measurement
 import OutcomeRules
 
 namespace Outcome
@@ -11,10 +12,6 @@ structure Counts where
   timeouts : Nat
   incomplete : Nat
   deriving DecidableEq, Repr
-
-instance : Add Counts :=
-  ⟨fun a b => ⟨a.detected + b.detected, a.undetected + b.undetected, a.timeouts + b.timeouts,
-    a.incomplete + b.incomplete⟩⟩
 
 /-- The facts of one result that `Test::Mutation::Outcome::of` reads. -/
 structure Facts where
@@ -86,10 +83,10 @@ def measured (c : Counts) (shard emptyScope : Bool) (floor : Option Floor) : Exi
 
 /-- The outcomes that `Outcome::_early_outcome` decides before the verdicts. -/
 def early (facts : Facts) : Option Exit :=
-  if facts.interrupted then some .interrupted
-  else if facts.baselineFailed then some .baselineFailed
-  else if facts.invalidMutant then some .internal
-  else if facts.problems then some .inconclusive
+  if OutcomeRules.earlyOutcomesStopTheRun = true ∧ facts.interrupted then some .interrupted
+  else if OutcomeRules.earlyOutcomesStopTheRun = true ∧ facts.baselineFailed then some .baselineFailed
+  else if OutcomeRules.earlyOutcomesStopTheRun = true ∧ facts.invalidMutant then some .internal
+  else if OutcomeRules.earlyOutcomesStopTheRun = true ∧ facts.problems then some .inconclusive
   else none
 
 def outcome (facts : Facts) (floor : Option Floor) : Exit :=
@@ -140,7 +137,8 @@ theorem gateDecides (facts : Facts) (f : Floor) (quiet : early facts = none)
 /-- A passing run has no interruption, failing original test, invalid mutant, problem, or unfinished verdict. -/
 theorem passingRunHasNoEarlierOutcome (facts : Facts) (floor : Option Floor)
     (h : outcome facts floor = .success) :
-    early facts = none ∧ facts.counts.incomplete = 0 := by
+    facts.interrupted = false ∧ facts.baselineFailed = false ∧ facts.invalidMutant = false ∧
+      facts.problems = false ∧ facts.counts.incomplete = 0 := by
   unfold outcome at h
   have quiet : early facts = none := by
     cases he : early facts with
@@ -148,7 +146,6 @@ theorem passingRunHasNoEarlierOutcome (facts : Facts) (floor : Option Floor)
     | some e =>
       simp only [OutcomeRules.earlyOutcomesFirst, he, ↓reduceIte] at h
       exact absurd h (earlyNeverPassesOrFails facts e he).1
-  refine ⟨quiet, ?_⟩
   simp only [OutcomeRules.earlyOutcomesFirst, quiet, ↓reduceIte] at h
   unfold measured at h
   split at h
@@ -156,7 +153,16 @@ theorem passingRunHasNoEarlierOutcome (facts : Facts) (floor : Option Floor)
   · next hu =>
     simp only [OutcomeRules.incompleteIsInconclusive, true_and] at hu
     unfold unfinished at hu
-    omega
+    simp only [early, OutcomeRules.earlyOutcomesStopTheRun, true_and] at quiet
+    split at quiet
+    · cases quiet
+    · split at quiet
+      · cases quiet
+      · split at quiet
+        · cases quiet
+        · split at quiet
+          · cases quiet
+          · refine ⟨?_, ?_, ?_, ?_, by omega⟩ <;> simp_all
 
 /-- A passed gate has a lower bound, with every timeout counted as undetected, that meets the threshold. -/
 theorem passedGateMeetsLowerBound (facts : Facts) (f : Floor)
@@ -164,7 +170,8 @@ theorem passedGateMeetsLowerBound (facts : Facts) (f : Floor)
     (scored : 0 < valid facts.counts) :
     ¬ below f facts.counts.detected
       (facts.counts.detected + facts.counts.undetected + facts.counts.timeouts) := by
-  obtain ⟨quiet, complete⟩ := passingRunHasNoEarlierOutcome facts (some f) h
+  obtain ⟨hi, hb, hv, hp, complete⟩ := passingRunHasNoEarlierOutcome facts (some f) h
+  have quiet : early facts = none := by simp [early, hi, hb, hv, hp]
   rw [gateDecides facts f quiet complete whole scored] at h
   unfold gate at h
   split at h
@@ -264,20 +271,32 @@ theorem requestedFloorTakesPrecedence (f : Floor) (parts : List (Option Floor)) 
     mergedFloor (some f) parts = some (some f) :=
   rfl
 
-def total (parts : List Counts) : Counts := parts.foldl (· + ·) ⟨0, 0, 0, 0⟩
-
-/-- Merged parts decide as the whole run when they sum to its counts and share its other facts. -/
-theorem mergeDecidesAsWhole (parts : List Facts) (merged whole : Facts) (floor : Option Floor)
-    (mergedCounts : merged.counts = total (parts.map (·.counts)))
-    (wholeCounts : whole.counts = total (parts.map (·.counts)))
+/-- A merge decides as the whole run because its counts follow from the shards of one inventory.
+`conclude` is the shared verdict function followed by the count.
+The other facts stay hypotheses because the merge unions the observations of each path. -/
+theorem mergeDecidesAsWhole {α : Type} (observations : List α) (width : Nat) (positive : 0 < width)
+    (conclude : List α → Counts) (merged whole : Facts) (floor : Option Floor)
+    (mergedCounts : merged.counts =
+      conclude (Measurement.interleave observations.length width (Measurement.shard observations width)))
+    (wholeCounts : whole.counts = conclude observations)
     (sameFacts : merged.interrupted = whole.interrupted ∧ merged.baselineFailed = whole.baselineFailed ∧
       merged.invalidMutant = whole.invalidMutant ∧ merged.problems = whole.problems ∧
       merged.shard = whole.shard ∧ merged.emptyScope = whole.emptyScope) :
     outcome merged floor = outcome whole floor := by
+  have counts : merged.counts = whole.counts := by
+    rw [mergedCounts, wholeCounts]
+    exact Measurement.sameVerdicts observations width positive conclude
   obtain ⟨hi, hb, hv, hp, hs, he⟩ := sameFacts
-  simp [outcome, early, mergedCounts, wholeCounts, hi, hb, hv, hp, hs, he]
+  have same : merged = whole := by
+    cases merged
+    cases whole
+    simp_all
+  rw [same]
 
 theorem earlyOutcomesAreSourceBound : OutcomeRules.earlyOutcomesFirst = true := by
+  decide
+
+theorem earlyOutcomeBranchesAreSourceBound : OutcomeRules.earlyOutcomesStopTheRun = true := by
   decide
 
 theorem unfinishedRunsAreSourceBound : OutcomeRules.incompleteIsInconclusive = true := by
@@ -302,10 +321,11 @@ theorem mergeFloorIsSourceBound : OutcomeRules.mergeRefusesOtherFloor = true := 
   decide
 
 theorem productionOutcomeRulesAreSourceBound :
-    OutcomeRules.earlyOutcomesFirst = true ∧ OutcomeRules.incompleteIsInconclusive = true ∧
-      OutcomeRules.boundsCountEachTimeoutOnce = true ∧ OutcomeRules.lowerCountsTimeoutsUndetected = true ∧
-      OutcomeRules.upperCountsTimeoutsDetected = true ∧ OutcomeRules.failureReadsUpperBound = true ∧
-      OutcomeRules.undecidedReadsLowerBound = true ∧ OutcomeRules.mergeRefusesOtherFloor = true := by
+    OutcomeRules.earlyOutcomesFirst = true ∧ OutcomeRules.earlyOutcomesStopTheRun = true ∧
+      OutcomeRules.incompleteIsInconclusive = true ∧ OutcomeRules.boundsCountEachTimeoutOnce = true ∧
+      OutcomeRules.lowerCountsTimeoutsUndetected = true ∧ OutcomeRules.upperCountsTimeoutsDetected = true ∧
+      OutcomeRules.failureReadsUpperBound = true ∧ OutcomeRules.undecidedReadsLowerBound = true ∧
+      OutcomeRules.mergeRefusesOtherFloor = true := by
   decide
 
 end Outcome

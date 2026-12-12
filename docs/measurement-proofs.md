@@ -56,9 +56,11 @@ The gate reads each timeout both ways.
 A passed gate meets the threshold with every timeout counted as undetected, and a failed gate misses it with every timeout counted as detected.
 Any other gated result is inconclusive.
 A merge without its own threshold applies the threshold of every report or refuses the reports.
+The merge theorem reuses the shard result above, so the merged counts equal the counts of the whole run.
+The theorem still assumes that the other facts agree, because the merge combines them from the reports.
 
-The source rules bind the order in `Outcome::of`, the unfinished check, both bounds in `Outcome::_bounds`, the role of `Timeout` in the status table, the gate order, and the floor check in `Merge::merge`.
-The checker rejects counterexamples that reorder the early outcomes, measure an unfinished run, or count a timeout on one side only.
+The source rules bind the order in `Outcome::of`, each early outcome in `Outcome::_early_outcome`, the unfinished check, both bounds in `Outcome::_bounds`, the role of `Timeout` in the status table, the gate order, and the floor check in `Merge::merge`.
+The checker rejects counterexamples that reorder the early outcomes, measure an interrupted or unfinished run, or count a timeout on one side only.
 It also rejects a failure read from the score, a passed undecided gate, and a merge that drops or ignores a disagreeing threshold.
 
 The model compares exact fractions.
