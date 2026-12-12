@@ -573,6 +573,22 @@ subtest 'the time limit of a retried test counts from its last startup attempt' 
       'the time limit and the duration count from the last attempt';
 };
 
+subtest 'a startup that keeps failing before START ends the pool after three attempts' => sub {
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'the POSIX pool retries a supervisor startup' ) or return;
+    my $script   = script( 'unstartable.t', $PLAN . $OK );
+    my $attempts = 0;
+    no warnings 'redefine';
+
+    # The injected failure changes after more attempts than the pool makes, so a retry without an end fails instead of hanging.
+    local *Test::Mutation::Pool::Posix::start = sub (@) {
+        die "an unbounded retry\n" if ++$attempts > 10;
+        return Test::Mutation::Error::raise( 'process-unstartable', reason => 'an injected startup failure' );
+    };
+    my $error = dies { pooled( ManualClock->new( at => 100 ), task( $script, timeout => 5 ) ) };
+    is $error && ref $error ? $error->id : $error, 'process-unstartable', 'the last startup failure reaches the caller';
+    is $attempts,                                  3,                     'the pool starts the test three times';
+};
+
 subtest 'a startup failure other than an unstartable process ends the pool without a retry' => sub {
     Capability::has( 'posix-processes', $^O ne 'MSWin32', 'the POSIX pool retries a supervisor startup' ) or return;
     my $plain  = "an injected plain failure\n";
