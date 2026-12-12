@@ -8,6 +8,7 @@ use POSIX      ();
 use Socket     ();
 use lib 't/lib';
 use Capability;
+use TerminalFrame;
 use FixtureProcess qw(deliver_signal);
 use Test::Mutation::Pool;
 use Test::Mutation::Pool::Posix ();
@@ -74,7 +75,7 @@ subtest 'a pending parent interruption leaves the supervisor able to report the 
             sub {
                 $SIG{TERM}->('TERM');
                 my $process = Test::Mutation::Pool::Posix::start( sub { POSIX::_exit(7) }, [] );
-                $failure = dies { $reply = Test::Mutation::Pool::Posix::finish($process) };
+                $failure = dies { $reply = Test::Mutation::Pool::Posix::finish( TerminalFrame::arrived($process) ) };
                 Test::Mutation::Signals::check();
                 return 1;
             }

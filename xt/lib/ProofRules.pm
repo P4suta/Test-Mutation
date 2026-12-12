@@ -3999,6 +3999,13 @@ sub _byte_constant ( $source, $name ) {
     return 0 + ( $value =~ tr/_//dr );
 }
 
+# A count may be zero, and a leading zero beside other digits makes perl read octal.
+sub _count_constant ( $source, $name ) {
+    my ($value) = $source =~ /^my \$\Q$name\E\s*=\s*(0|[1-9][0-9_]*);/m
+      or die "cannot read the decimal count \$$name";
+    return 0 + ( $value =~ tr/_//dr );
+}
+
 # The TAP reader and the pool bound the bytes that each test keeps, whatever the test prints.
 sub _test_buffer_rules ( $tap_source, $pool_source ) {
     my $tap  = _document($tap_source)  || die 'cannot parse the TAP reader';
@@ -4109,6 +4116,99 @@ sub self_measurement_memory_lean ( $docker_source, $measure_source, $guard_sourc
       'def poolChunkBytes : Nat := ' . _byte_constant( $pool_source, 'CHUNK_BYTES' ),
       ( map { _boolean_rule( $_, $rule{$_} ) } sort keys %rule ),
       'end SelfMeasurementMemoryRules', q{};
+}
+
+# The literal seconds of a constant as whole milliseconds, so the proof compares exact numbers.
+sub _millisecond_constant ( $source, $name ) {
+    my ( $whole, $fraction ) = $source =~ /^my \$\Q$name\E\s*=\s*([0-9]+)(?:[.]([0-9]{1,3}))?;/m;
+    return 0 unless defined $whole;
+    return 1000 * $whole + ( defined $fraction ? substr( $fraction . '000', 0, 3 ) : 0 );
+}
+
+sub _first_capture ( $text, $pattern ) {
+    my ($value) = $text =~ $pattern;
+    return $value;
+}
+
+# The milliseconds of a sum of named constants, and none for any other expression.
+sub _millisecond_sum ( $source, $expression ) {
+    return 0 unless defined $expression && $expression =~ /\A\$[A-Z_]+(?:[+]\$[A-Z_]+)*\z/;
+    my $total = 0;
+    $total += _millisecond_constant( $source, substr $_, 1 ) for split /[+]/, $expression;
+    return $total;
+}
+
+# Each wait of the driver and the pool lasts as long as the wait inside it and a relay margin.
+# A startup that fails before the driver sends START released no command, and the pool retries it a bounded number of times.
+sub posix_deadlines_lean ( $posix_source, $pool_source ) {
+    my $posix = _document($posix_source) || die 'cannot parse the POSIX supervisor';
+    my $pool  = _document($pool_source)  || die 'cannot parse the pool';
+    my $spawn = body( $pool, '_spawn' );
+    my $await =
+        '{my$clock=$pool->{clock};my$until=$clock->now+$seconds;while(@running){my$now=$clock->now;'
+      . 'lastif$now>=$until;my$signals=IO::Select->new($pool->{wake},map{$_->{handles}{control}}@running);'
+      . '_take($pool,$_)for$clock->wait_for($signals,$until-$now)->@*;@running=grep{!$_->{collecting}}@running;}'
+      . 'return@running;}';
+    my $end_all_force = _first_capture( body( $pool, '_end_all' ),
+        qr/;Test::Mutation::Pool::Posix::request\(\$_->\{process\},'K'\)for\@running;_collect\(\$pool,\$_\)for_await_frames\(\$pool,([^,;]+),\@running\);/
+    );
+    $end_all_force = undef if body( $pool, '_await_frames' ) ne $await;
+    my %posix_wait = (
+        driverReadyMillis =>
+          _first_capture( body( $posix, '_ready' ), qr/\A\{my\$reply=_frame_before\(\$channel,\$clock,([^;]+)\);/ ),
+        custodianReadyMillis =>
+          _first_capture( body( $posix, '_guard_startup_frame' ), qr/\A\{my\$until=\$clock->now\+([^;]+);/ ),
+        abortMillis => _first_capture(
+            body( $posix, '_abort_startup' ),
+            qr/;my\$until=\$clock->now\+([^;]+);return_reap_supervisor\(\$process->\{pid\},\$process->\{channel\},\$clock,\$until\);\}\z/
+        ),
+        expiryMillis => _first_capture(
+            body( $posix, '_expire_supervisor' ),
+            qr/;my\$until=\$cleanup_clock->now\+([^;]+);while\(1\)\{/
+        ),
+        sessionStopMillis => _first_capture(
+            body( $posix, '_guard_driver_request' ),
+            qr/_send\(\$session,'K'\);IO::Select->new\(\$session\)->can_read\(([^;()]+)\);my\$stopped=_stop_session_supervisor\(\$pid\);/
+        ),
+        descendantCleanupMillis => _first_capture(
+            body( $posix, '_reap_adopted' ),
+            qr/\A\{local\$SIG\{CHLD\}='DEFAULT';my\$until=\$clock->now\+([^;]+);while\(1\)\{/
+        ),
+    );
+    my %pool_wait = (
+        endAllForceMillis    => $end_all_force,
+        superviseForceMillis => _first_capture(
+            body( $pool, '_supervise' ),
+            qr/\}elsif\(\$now>=\$slot->\{killed\}\+([^)]+)\)\{_collect\(\$pool,\$slot\);\}return;\}\z/
+        ),
+    );
+    my $start =
+        q[_partition_driver($worker,$streams);_ready($host,$clock);]
+      . q[_send($host,'S')orTest::Mutation::Error::raise('process-unstartable',reason=>"$!");]
+      . q[return{pid=>$pid,channel=>$host,guarded=>1};}];
+    my $attempt =
+        'my$started=Test::Mutation::Try::attempt(sub{returnTest::Mutation::Pool::Posix::start('
+      . 'sub{return_exec_child($task,@writers)},\@controllers,\@writers);});'
+      . 'return_started($task,$started->{value},$now,\%pipe)unlessexists$started->{error};';
+    my %rule = (
+        custodianRepliesAtDeadline =>
+          index( body( $posix, '_guard_startup_frame' ), 'if($remaining<=0){_reply($driver,0,0,Errno::ETIMEDOUT());' )
+          >= 0,
+        startSendsStartLast => index( body( $posix, 'start' ), $start ) >= 0,
+        retryWrapsOnlyStart => index( $spawn,                  $attempt ) >= 0
+          && body( $pool, '_unstarted' ) eq
+          q[{returnScalar::Util::blessed($error)&&$error->isa('Test::Mutation::Error')&&$error->ideq'process-unstartable';}],
+        retryBounded => in_order( $spawn, 'my$failures=0;while(1){',
+            'die$started->{error}if!_unstarted($started->{error})||++$failures>=$STARTUP_ATTEMPTS;' )
+          && count_fragment( $spawn, '$failures' ) == 2,
+    );
+    return join "\n", 'namespace PosixDeadlineRules',
+      'def relayMillis : Nat := ' . _millisecond_constant( $posix_source, 'RELAY_SECONDS' ),
+      ( map { "def $_ : Nat := " . _millisecond_sum( $posix_source, $posix_wait{$_} ) } sort keys %posix_wait ),
+      ( map { "def $_ : Nat := " . _millisecond_sum( $pool_source,  $pool_wait{$_} ) } sort keys %pool_wait ),
+      'def startupAttempts : Nat := ' . _count_constant( $pool_source, 'STARTUP_ATTEMPTS' ),
+      ( map { _boolean_rule( $_, $rule{$_} ) } sort keys %rule ),
+      'end PosixDeadlineRules', q{};
 }
 
 my $GATE_PASSES  = q[)if$lower<$floor;return_decision('measured','success');}];

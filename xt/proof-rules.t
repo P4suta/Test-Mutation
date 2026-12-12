@@ -2429,6 +2429,16 @@ subtest 'proofs have independent generated inputs' => sub {
           "$name remains separate from the other proof models";
     }
     for my $name (
+        qw(PosixDeadlineRules DriverWaitsInnerStartup CustodianSilentAtStartupDeadline ExpiryInsideSessionStop StartSentBeforeReady SessionStopInsideCleanup CollectRightAfterForce SupervisedCollectRightAfterForce UnboundedStartupRetry SingleStartupAttempt UnparsedDescendantCleanup)
+      )
+    {
+        my $path = "$directory/$name.lean";
+        ok -f $path, "$name is generated";
+        next if !-f $path;
+        like Test::Mutation::Source::read_bytes($path), qr/namespace PosixDeadlineRules/,
+          "$name remains separate from the other proof models";
+    }
+    for my $name (
         qw(OutcomeRules EarlyOutcomeAfterVerdicts InterruptionMeasured UnfinishedRunMeasured TimeoutCountedUndetected TimeoutsOutsideTheBounds LowerBoundCountsTimeoutsDetected UpperBoundOmitsTimeouts FailureReadsMeasuredScore UndecidedGatePasses MergeDropsDisagreeingFloors MergeKeepsFirstFloor)
       )
     {
@@ -2481,7 +2491,7 @@ subtest 'proofs have independent generated inputs' => sub {
         ++$dispatch_count{$1} if $row =~ /\A\[([A-Z]\w*)=>/;
     }
     my %baseline = map { $_ => 1 }
-      qw(Rules BoundedProcessCaptureRules BoundedWindowsProcessCaptureRules CacheVerificationRules ReportCompilerBoundaryRules SelfMeasurementMemoryRules PatternFlagRules OutcomeRules);
+      qw(Rules BoundedProcessCaptureRules BoundedWindowsProcessCaptureRules CacheVerificationRules ReportCompilerBoundaryRules SelfMeasurementMemoryRules PatternFlagRules PosixDeadlineRules OutcomeRules);
     for my $path ( sort glob "$directory/*.lean" ) {
         my ($variant) = $path =~ m{/([^/]+)[.]lean\z};
         next if !defined $variant || $baseline{$variant};
@@ -2827,6 +2837,62 @@ subtest 'self-measurement memory boundaries are source-bound proof obligations' 
     like $checker, qr/SelfMeasurementMemoryContracts/, 'the checker verifies the memory theorem axioms';
     for my $variant (
         qw(UnboundedMeasurementProcess UnboundedMeasurementContainer DeferredMemoryObservation MemoryReadFailureDoesNotStopChild MemoryChangeDoesNotStopChild GroupMemorySignal BlockingMemoryStop MemoryStopDoesNotReap ReportWithoutMemoryCheck ReportOutsideMemoryCheck UncheckedCompleteLine ReadPastOverlongLine UnboundedUnfinishedLine ReadAfterOverlongStream UnboundedYamlBlock UncountedBlockLine UncountedBlockOpening LargeHeldLine GrowingStreamTail UnboundedDigestTail OverlongTestKeepsGoing)
+      )
+    {
+        like $checker, qr/\Q$variant\E/, "$variant has a checked counterexample";
+    }
+};
+
+subtest 'POSIX deadlines nest inside the deadlines that wait for them' => sub {
+    my $builder = ProofRules->can('posix_deadlines_lean');
+    ok $builder, 'the proof rules expose the POSIX deadline model';
+    if ($builder) {
+        my $deadline_rules = $builder->(
+            Test::Mutation::Source::read_bytes('lib/Test/Mutation/Pool/Posix.pm'),
+            Test::Mutation::Source::read_bytes('lib/Test/Mutation/Pool.pm')
+        );
+        for my $rule (qw(custodianRepliesAtDeadline startSendsStartLast retryWrapsOnlyStart retryBounded)) {
+            like $deadline_rules, qr/def \Q$rule\E : Bool := true/, "$rule is bound to the production source";
+        }
+        for my $wait (
+            [ relayMillis             => 1000, 'the relay margin' ],
+            [ custodianReadyMillis    => 1000, 'the wait of the custodian for its session' ],
+            [ driverReadyMillis       => 2000, 'the wait of the driver for the readiness frame' ],
+            [ abortMillis             => 1000, 'the wait of the driver after a failed startup' ],
+            [ descendantCleanupMillis => 1000, 'the cleanup of the descendants of a session' ],
+            [ sessionStopMillis       => 2000, 'the wait of the custodian for its stopped session' ],
+            [ expiryMillis            => 3000, 'the wait of the driver for a custodian that it stops' ],
+            [ endAllForceMillis       => 5000, 'the wait of the end of the pool after the force' ],
+            [ superviseForceMillis    => 5000, 'the wait of a turn after the force' ],
+            [ startupAttempts         => 3,    'the attempts of a startup' ],
+          )
+        {
+            my ( $name, $value, $meaning ) = @$wait;
+            like $deadline_rules, qr/def \Q$name\E : Nat := \Q$value\E\n/, "the proof input keeps $meaning";
+        }
+    }
+
+    my $model = 'xt/proofs/PosixDeadlines.lean';
+    ok -f $model, 'the POSIX deadline model exists';
+    if ( -f $model ) {
+        my $text = Test::Mutation::Source::read_bytes($model);
+        for my $theorem (
+            qw(custodianFrameDecidesStartup sessionStopContainsSessionCleanup expiryContainsSessionStop forcedFrameReachesPool failureBeforeStartReleasedNoCommand retriedStartupReleasesCommandAtMostOnce timedOutStartupIsRetried startupTimeBounded)
+          )
+        {
+            like $text, qr/theorem \Q$theorem\E\b/, "the model states $theorem";
+        }
+    }
+
+    my $runner = Test::Mutation::Source::read_bytes('xt/bin/check-measurement-proofs');
+    like $runner, qr/PosixDeadlines[.]lean/,          'the proof runner includes the deadline model';
+    like $runner, qr/PosixDeadlinesContracts[.]lean/, 'the proof runner includes the deadline contracts';
+
+    my $checker = Test::Mutation::Source::read_bytes('xt/proofs/check.pl');
+    like $checker, qr/PosixDeadlineRules/,      'the checker compiles the production deadline rules';
+    like $checker, qr/PosixDeadlinesContracts/, 'the checker verifies the deadline theorem axioms';
+    for my $variant (
+        qw(DriverWaitsInnerStartup CustodianSilentAtStartupDeadline ExpiryInsideSessionStop StartSentBeforeReady SessionStopInsideCleanup CollectRightAfterForce SupervisedCollectRightAfterForce UnboundedStartupRetry SingleStartupAttempt UnparsedDescendantCleanup)
       )
     {
         like $checker, qr/\Q$variant\E/, "$variant has a checked counterexample";

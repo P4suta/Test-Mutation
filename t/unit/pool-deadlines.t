@@ -550,4 +550,92 @@ subtest 'a signal ends the wait at once and leaves the tests their grace, then f
     is $status->($stubborn), "9\n", 'its supervisor reaped its signal termination';
 };
 
+subtest 'the time limit of a retried test counts from its last startup attempt' => sub {
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'the POSIX pool retries a supervisor startup' ) or return;
+    my $retried  = script( 'retried-limit.t', $PLAN . $OK );
+    my $clock    = ManualClock->new( at => 100 );
+    my $start    = Test::Mutation::Pool::Posix->can('start');
+    my $attempts = 0;
+    no warnings 'redefine';
+
+    # The first startup takes longer than the time limit of the test, and then fails before it releases the command.
+    local *Test::Mutation::Pool::Posix::start = sub (@args) {
+        return $start->(@args) if $attempts++;
+        $clock->move(10);
+        return Test::Mutation::Error::raise( 'process-unstartable', reason => 'an injected startup failure' );
+    };
+    my $result;
+    my $error = dies { $result = pooled( $clock, task( $retried, timeout => 5 ) )->{$retried} };
+
+    is $error,    undef, 'the retried test ends within its time limit';
+    is $attempts, 2,     'the pool starts the test again after the failed startup';
+    is $result, hash { field timed_out => 0; field passed => 1; field duration => 0; etc },
+      'the time limit and the duration count from the last attempt';
+};
+
+subtest 'a startup that keeps failing before START ends the pool after three attempts' => sub {
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'the POSIX pool retries a supervisor startup' ) or return;
+    my $script   = script( 'unstartable.t', $PLAN . $OK );
+    my $attempts = 0;
+    no warnings 'redefine';
+
+    # The injected failure changes after more attempts than the pool makes, so a retry without an end fails instead of hanging.
+    local *Test::Mutation::Pool::Posix::start = sub (@) {
+        die "an unbounded retry\n" if ++$attempts > 10;
+        return Test::Mutation::Error::raise( 'process-unstartable', reason => 'an injected startup failure' );
+    };
+    my $error = dies { pooled( ManualClock->new( at => 100 ), task( $script, timeout => 5 ) ) };
+    is $error && ref $error ? $error->id : $error, 'process-unstartable', 'the last startup failure reaches the caller';
+    is $attempts,                                  3,                     'the pool starts the test three times';
+};
+
+subtest 'a startup failure other than an unstartable process ends the pool without a retry' => sub {
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'the POSIX pool retries a supervisor startup' ) or return;
+    my $plain  = "an injected plain failure\n";
+    my $other  = dies { Test::Mutation::Error::raise( 'pipe-unopenable', reason => 'an injected typed failure' ) };
+    my $script = script( 'unretried.t', $PLAN . $OK );
+    for my $failure ( [ 'a typed error of another kind', $other ], [ 'an untyped error', $plain ] ) {
+        my ( $name, $raised ) = $failure->@*;
+        my $attempts = 0;
+        no warnings 'redefine';
+        local *Test::Mutation::Pool::Posix::start = sub (@) { $attempts++; die $raised };
+        my $error = dies { pooled( ManualClock->new( at => 100 ), task( $script, timeout => 5 ) ) };
+        is $error,    $raised, "$name reaches the caller as it was raised";
+        is $attempts, 1,       "the pool starts the test once after $name";
+    }
+};
+
+subtest 'the end of the pool waits for the frame of a forced test while its session cleans up' => sub {
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'POSIX sessions publish their frame after their cleanup' )
+      or return;
+    my $stubborn = gated( 'held-cleanup.t', qq{\$SIG{TERM} = 'IGNORE';\n$NOTED$PLAN}, $OK );
+    my $released = "$dir/held-cleanup.released";
+    my $finished = Test::Mutation::Pool::Posix->can('_command_finished');
+    no warnings 'redefine';
+
+    # The session holds its terminal frame after the reap of the command, as a slow cleanup of descendants does.
+    local *Test::Mutation::Pool::Posix::_command_finished = sub (@args) {    ## no critic (Variables::ProtectPrivateVars)
+        Time::HiRes::sleep(0.01) until -e $released;
+        return $finished->(@args);
+    };
+    my $release = sub (@) {
+        open my $handle, '>', $released or die "release the cleanup: $!";
+        close $handle or die "close the cleanup release: $!";
+        return 1;
+    };
+    my $clock = ManualClock->new(
+        at    => 100,
+        steps => [
+            ManualClock::after_ready( "$stubborn.pid", sub (@) { kill 'TERM', $$; return 1 } ), move_by(0.5), $release
+        ]
+    );
+    my $error = dies { pooled( $clock, task( $stubborn, timeout => 20 ) ) };
+
+    is $error && $error->can('signal') ? $error->signal : $error, 'TERM',
+      'the pool ends with the signal and not with a failed terminal read';
+    is [ $clock->asked->@[ 0 .. 2 ] ], [ 5, 0.5, 5 ],
+      'after the force the pool waits up to the force time for the frame';
+    ok ended($stubborn), 'the forced command has exited';
+};
+
 done_testing;

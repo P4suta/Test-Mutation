@@ -1,8 +1,9 @@
 use v5.36;
 use Test2::V0;
-use Errno      ();
-use File::Temp ();
-use POSIX      ();
+use Errno       ();
+use File::Temp  ();
+use POSIX       ();
+use Time::HiRes ();
 use lib 't/lib';
 use Capability;
 
@@ -64,6 +65,52 @@ subtest 'a process that cannot start stops the pool' => sub {
         like pool_error( command => [ $^X, $path ], timeout => $STARTUP_LIMIT ), qr/\Acannot start a process: \S/,
           "a failed fork in $place names the reason";
     }
+};
+
+subtest 'a startup that times out before START is retried, and its command runs once' => sub {
+    my $runs = "$dir/retried-runs";
+    my $held = "$dir/retried-held";
+    my $path = script( 'retried.t', qq{open my \$run, '>>', '$runs' or die;\nprint {\$run} "ran\\n";\nclose \$run;\n} );
+    my $driver = $$;
+    my $setsid = POSIX->can('setsid');
+    my $start  = Test::Mutation::Pool::Posix->can('start');
+    my ( $starts, @results ) = (0);
+    my @queue = (
+        {
+            command         => [ $^X, $path ],
+            env             => {},
+            cwd             => $dir,
+            timeout         => 20,
+            output_limit    => 1_000,
+            stop_on_failure => 0
+        }
+    );
+    no warnings 'redefine';
+
+    # The first session holds READY past the startup deadline of its custodian, and a later session readies at once.
+    local *POSIX::setsid = sub {
+        return $setsid->() if $$ == $driver || -e $held;
+        open my $mark, '>', $held or POSIX::_exit(125);
+        close $mark or POSIX::_exit(125);
+        Time::HiRes::sleep(5);
+        return $setsid->();
+    };
+    local *Test::Mutation::Pool::Posix::start = sub (@args) { $starts++; return $start->(@args) };
+    my $error = dies {
+        Test::Mutation::Pool::run(
+            jobs => 1,
+            next => sub { shift @queue },
+            done => sub ( $task, $result ) { push @results, $result; return }
+        );
+    };
+
+    is $error,    undef, 'the timed-out startup does not end the pool';
+    is $starts,   2,     'the pool starts a new supervisor after the timeout';
+    is \@results, [ hash { field exit => 0; field signal => 0; etc } ], 'the retried test reports its own exit';
+    open my $count, '<', $runs or die "read the runs: $!";
+    my @run = readline $count;
+    close $count or die "close the runs: $!";
+    is scalar @run, 1, 'the command ran exactly once';
 };
 
 subtest 'a pipe that does not close stops the pool' => sub {

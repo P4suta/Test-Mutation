@@ -28,6 +28,7 @@ my $CHUNK_BYTES      = 65_536;
 my $DRAIN_SECONDS    = 1;
 my $GRACE_SECONDS    = 0.5;
 my $FORCE_SECONDS    = 5;
+my $STARTUP_ATTEMPTS = 3;
 my $CHECKPOINT_RETRY = 0.05;
 
 # Perl runs the handler of a signal after the system call that the signal met.
@@ -442,8 +443,19 @@ sub _end_all ($pool) {
     }
     my @running = grep { !$_->{collecting} && !defined $_->{status} } @slots;
     Test::Mutation::Pool::Posix::request( $_->{process}, 'T' ) for @running;
+    @running = _await_frames( $pool, $GRACE_SECONDS, @running );
+    Test::Mutation::Pool::Posix::request( $_->{process}, 'K' ) for @running;
+
+    # A forced session publishes its frame after its cleanup, so the pool reads the frame of a test as it arrives.
+    _collect( $pool, $_ )       for _await_frames( $pool, $FORCE_SECONDS, @running );
+    _close_streams( $pool, $_ ) for @slots;
+    return;
+}
+
+# Collects each test whose frame arrives within the seconds, and returns the tests still running.
+sub _await_frames ( $pool, $seconds, @running ) {
     my $clock = $pool->{clock};
-    my $until = $clock->now + $GRACE_SECONDS;
+    my $until = $clock->now + $seconds;
     while (@running) {
         my $now = $clock->now;
         last if $now >= $until;
@@ -451,25 +463,37 @@ sub _end_all ($pool) {
         _take( $pool, $_ ) for $clock->wait_for( $signals, $until - $now )->@*;
         @running = grep { !$_->{collecting} } @running;
     }
-    Test::Mutation::Pool::Posix::request( $_->{process}, 'K' ) for @running;
-    for my $slot (@running) {
-        _collect( $pool, $slot );
+    return @running;
+}
+
+# A startup that fails before START never released its command, so a new supervisor with new pipes may start it.
+sub _spawn ( $pool, $task, $now ) {
+    my @controllers = map { $_->{handles}{control} } values $pool->{slots}->%*;
+    my $failures    = 0;
+    while (1) {
+        my %pipe;
+        for my $name (@STREAMS) {
+            pipe my $read, my $write or Test::Mutation::Error::raise( 'pipe-unopenable', reason => "$!" );
+            $pipe{$name} = [ $read, $write ];
+        }
+        my @writers = map { $pipe{$_}[1] } @STREAMS;
+        my $started = Test::Mutation::Try::attempt(
+            sub {
+                return Test::Mutation::Pool::Posix::start( sub { return _exec_child( $task, @writers ) },
+                    \@controllers, \@writers );
+            }
+        );
+        return _started( $task, $started->{value}, $now, \%pipe ) unless exists $started->{error};
+        die $started->{error} if !_unstarted( $started->{error} ) || ++$failures >= $STARTUP_ATTEMPTS;    ## no critic (ErrorHandling::RequireCarping)
+
+        # The time limit of a test counts from the start of its command.
+        $now = $pool->{clock}->now;
     }
-    _close_streams( $pool, $_ ) for @slots;
     return;
 }
 
-sub _spawn ( $pool, $task, $now ) {
-    my %pipe;
-    for my $name (@STREAMS) {
-        pipe my $read, my $write or Test::Mutation::Error::raise( 'pipe-unopenable', reason => "$!" );
-        $pipe{$name} = [ $read, $write ];
-    }
-    my @controllers = map { $_->{handles}{control} } values $pool->{slots}->%*;
-    my @writers     = map { $pipe{$_}[1] } @STREAMS;
-    my $process =
-      Test::Mutation::Pool::Posix::start( sub { return _exec_child( $task, @writers ) }, \@controllers, \@writers );
-    return _started( $task, $process, $now, \%pipe );
+sub _unstarted ($error) {
+    return Scalar::Util::blessed($error) && $error->isa('Test::Mutation::Error') && $error->id eq 'process-unstartable';
 }
 
 sub _started ( $task, $process, $now, $pipe ) {
