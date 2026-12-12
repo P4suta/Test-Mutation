@@ -186,6 +186,21 @@ subtest 'a file whose contents match after its tick settles' => sub {
     );
 };
 
+subtest 'a directory in place of a file with read contents is a change' => sub {
+    my $root = tree( 'data.txt' => 'first' );
+    my $now  = ( Time::HiRes::lstat("$root/data.txt") )[9];
+    no warnings 'redefine';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+    local *Time::HiRes::time = sub { return $now };
+    my $before = observe( $root, {} );
+    my $file   = $before->{'data.txt'};
+    like $file, qr/\0[0-9a-f]{64}\z/, 'the recent observation reads the contents';
+    unlink "$root/data.txt" or die "unlink data.txt: $!";
+    mkdir "$root/data.txt"  or die "mkdir data.txt: $!";
+    is Test::Mutation::Tree::changes( $before, observe( $root, $before ) ), ['changed data.txt'],
+      'the directory is a change';
+    is $before->{'data.txt'}, $file, 'the earlier state keeps the signature of the file';
+};
+
 subtest 'a same-size rewrite or a replacement with a preserved modification time is visible' => sub {
     my $root = tree( 'data.txt' => 'first', 'replace.txt' => 'first' );
     my $path = "$root/data.txt";
