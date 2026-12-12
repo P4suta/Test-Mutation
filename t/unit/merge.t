@@ -109,16 +109,38 @@ subtest 'merging applies a common deferred threshold' => sub {
     is [ $result->assessment->@{qw(minimum gate exitCode)} ], [ 90, 'failed', 1 ],
       'the combined score decides the threshold shared by the shard reports';
     my $first = part( '1/2', \@first, min_score => 90 );
-    for my $other_floor ( undef, 50 ) {
+    for my $other ( [ undef, 'no minimum score' ], [ 50, 'a minimum score of 50%' ] ) {
+        my ( $other_floor, $shown ) = $other->@*;
         my $other_part = part( '2/2', \@rest, min_score => $other_floor );
-        is [ merged( $first, $other_part )->assessment->@{qw(score minimum gate exitCode)} ],
-          [ 60, undef, undef, 0 ], 'shards without a common threshold still yield their combined score';
+        is [ Raised::error( sub { merged( $first, $other_part ) } )->@[ 1, 2 ] ],
+          [ 'merge-other-floor', "report 2 asks for $shown, and report 1 asks for a minimum score of 90%" ],
+          'shards without a common threshold leave the merge without a gate, so it refuses them';
+        is [
+            Test::Mutation::Merge::merge( [ { name => 'a', result => $first }, { name => 'b', result => $other_part } ],
+                70 )->assessment->@{qw(score minimum gate exitCode)}
+          ],
+          [ 60, 70, 'failed', 1 ],
+          'a threshold requested for the whole run settles the disagreement';
     }
+    is merged( part( '1/2', \@first ), part( '2/2', \@rest ) )->min_score, undef,
+      'shards without any threshold merge without one';
+    my @thirds = (
+        [ entry( 1, 'Killed' ),   entry( 2, 'Timeout' ) ],
+        [ entry( 3, 'Survived' ), entry( 4, 'Killed' ) ],
+        [ entry( 5, 'Killed' ),   entry( 6, 'NoCoverage' ) ],
+    );
+    my @agreeing = map { part( "$_/3", $thirds[ $_ - 1 ], min_score => 90 ) } 1, 2;
+    is [ Raised::error( sub { merged( @agreeing, part( '3/3', $thirds[2], min_score => 50 ) ) } )->@[ 1, 2 ] ],
+      [ 'merge-other-floor', 'report 3 asks for a minimum score of 50%, and report 1 asks for a minimum score of 90%' ],
+      'a disagreeing report after an agreeing one is refused as well';
     my $reports =
       [ { name => 'first', result => $first }, { name => 'second', result => part( '2/2', \@rest, min_score => 90 ) } ];
-    my $override = Test::Mutation::Merge::merge( $reports, 60 );
-    is [ $override->assessment->@{qw(minimum gate exitCode)} ], [ 60, 'passed', 0 ],
-      'a threshold requested for the whole run takes precedence at the exact combined score';
+    my $override = Test::Mutation::Merge::merge( $reports, 50 );
+    is [ $override->assessment->@{qw(minimum gate exitCode)} ], [ 50, 'passed', 0 ],
+      'a threshold requested for the whole run takes precedence at the exact score that counts the timeout as undetected';
+    my $undecided = Test::Mutation::Merge::merge( $reports, 60 );
+    is [ $undecided->assessment->@{qw(score minimum gate exitCode)} ], [ 60, 60, 'unavailable', 4 ],
+      'the merged timeout leaves a threshold between its two readings undecided';
     my $zero = Test::Mutation::Merge::merge( $reports, 0 );
     is [ $zero->assessment->@{qw(minimum gate exitCode)} ], [ 0, 'passed', 0 ],
       'a zero threshold overrides the higher threshold shared by both shards';

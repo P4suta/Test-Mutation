@@ -122,9 +122,15 @@ sub outcome ( $counts, %fact ) {
     return ( 'baseline-failed', 3 )             if $fact{baseline_failed};
     return ( 'inconclusive',    4 ) if $count{NoVerdict} || $count{Pending} || ( !defined $score && $count{Timeout} );
     my $gated = defined $fact{gate} && !$fact{part};
-    return ( 'nothing', $gated ? 4 : 0 ) if !defined $score;
-    my $below = $gated && $score < $fact{gate};
-    return ( 'measured', $below ? 1 : 0 );
+    return ( 'nothing',  $gated ? 4 : 0 ) if !defined $score;
+    return ( 'measured', 0 )              if !$gated;
+
+    # Each timeout may be a survivor or a detection, so the gate needs the same answer for both readings.
+    my $killed   = $count{Killed} || 0;
+    my $measured = $killed + ( $count{Survived} || 0 ) + ( $count{NoCoverage} || 0 ) + $count{Timeout};
+    return ( 'measured',     1 ) if 100 * ( $killed + $count{Timeout} ) < $fact{gate} * $measured;
+    return ( 'inconclusive', 4 ) if 100 * $killed < $fact{gate} * $measured;
+    return ( 'measured',     0 );
 }
 
 # The percentage of the detected mutants among the valid ones, or nothing without a valid mutant.

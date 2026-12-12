@@ -174,7 +174,7 @@ The default is on for a terminal without NO_COLOR.
 
 =item C<--min-score>
 
-Fail when the score is below N percent.
+Pass only when the score meets N percent with every timeout counted as undetected.
 The configuration key is C<min-score>.
 The Perl argument is C<min_score>.
 The default is none.
@@ -467,7 +467,7 @@ A test fails without a mutant.
 
 =item C<status 4>
 
-The run states no score.
+The run states no score that a gate can rely on.
 
 =item C<status 5>
 
@@ -888,6 +888,11 @@ A report of a merge comes from a part whose tests fail without a mutant.
 
 C<{first} holds part {first_part} of {first_parts}, and {name} holds part {part} of {parts}>
 Two reports of a merge come from runs that split the mutants into different numbers of parts.
+
+=item C<merge-other-floor>
+
+C<{name} asks for {floor}, and {first} asks for {first_floor}>
+Two reports of a merge ask for different thresholds, and the merge names none of its own.
 
 =item C<merge-other-mutants>
 
@@ -1313,6 +1318,11 @@ The verdict of a mutant got a failed load without the result of its syntax check
 
 C<the score {score}% is below the gate of {gate}%>
 The run measured a score below the one that --min-score asks for.
+
+=item C<gate-undecided>
+
+C<the timeouts leave the score between {lower}% and {upper}%, around the gate of {gate}%>
+Timeouts could put the score on either side of the one that --min-score asks for.
 
 =item C<baseline-failed>
 
