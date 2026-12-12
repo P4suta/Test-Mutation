@@ -225,7 +225,7 @@ sub _directory_files ( $directory, $relative, $reports, $skip ) {
             my $prefix     = length $relative ? "$relative/" : q{};
             my @candidates = grep { $reports->{candidates}{$_} && !$skip->{"$prefix$_"} } @names;
 
-            if (@candidates) {
+            if ( @candidates && Test::Mutation::Report::Publication::complete( $lock, $directory, $directory ) ) {
                 my $expected = Test::Mutation::Report::Publication::outputs( $directory, $relative );
                 for my $name (@candidates) {
                     $observed{$name} =

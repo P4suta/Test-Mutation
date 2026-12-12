@@ -130,7 +130,9 @@ subtest 'an unquotable load path keeps its on-disk behavior in a placed run' => 
         my $include = "$name/../lib";
 
         # Windows resolves the parent component before opening the file, and POSIX traverses the named directory.
-        unless ( -f "$root/$include/Quoted.pm" ) {
+        # Perl before 5.22 warns about any failed test of a name containing a newline, which this case expects.
+        my $resolved = do { no warnings 'newline'; -f "$root/$include/Quoted.pm" };
+        unless ($resolved) {
             mkdir "$root/$name" or die "mkdir $name: $!";
         }
         write_file( "$root/test.pl", <<'PERL' );

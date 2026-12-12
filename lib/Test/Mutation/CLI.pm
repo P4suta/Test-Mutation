@@ -525,6 +525,8 @@ sub _previous_report ( $directory, $select ) {
     my $read = Test::Mutation::Try::attempt(
         sub {
             Test::Mutation::Report::Publication::validate_reader( $lock, $directory, $directory );
+            return { selected => undef }
+              unless Test::Mutation::Report::Publication::complete( $lock, $directory, $directory );
             my $selected;
             my @reports;
             for my $format (qw(json html)) {
@@ -600,7 +602,12 @@ sub _stage_report ( $path, $name ) {
     require Digest::SHA;
     require Encode;
     my $logical_path = $path;
-    $path = Test::Mutation::Tree::physical($path) if -l $path;
+    if ( -l $path ) {
+        my $target = Test::Mutation::Tree::physical($path);
+        Test::Mutation::Error::raise( 'file-unwritable', path => $name, reason => 'the link has no resolvable target' )
+          unless defined $target;
+        $path = $target;
+    }
     my $parent    = Test::Mutation::Tree::parent($path);
     my $temporary = File::Temp->new( TEMPLATE => "$parent/.mutation-report-XXXXXXXXXX", PERMS => oct '666' );
     if ( -f $path ) {
@@ -758,6 +765,8 @@ sub _read_report ( $path, $root ) {
     my $read    = Test::Mutation::Try::attempt(
         sub {
             Test::Mutation::Report::Publication::validate_reader( $lock, $directory, $display );
+            Test::Mutation::Error::raise( 'report-publication-incomplete', path => $display )
+              unless Test::Mutation::Report::Publication::complete( $lock, $directory, $display );
             my $report = _read_report_file( $path, $absolute );
             Test::Mutation::Report::Publication::validate_reader( $lock, $directory, $display );
             return $report;

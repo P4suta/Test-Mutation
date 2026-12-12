@@ -90,6 +90,7 @@ declare Facts,
     flip_flop     => Optional [Bool],
     implicit_call => Optional [Bool],
     quantified    => Optional [Bool],
+    unread        => Optional [Bool],
     local_calls   => Optional [ ArrayRef [Str] ],
     call_offset   => Optional [Int],
     operand       => Optional [ Enum [qw(match substitute transliterate dynamic)] ],
@@ -183,6 +184,7 @@ C<operands> holds the offsets of the end of the left operand and the start of th
 C<call_offset> is the insertion point for checking a replacement function in the lexical scope of its call.
 C<local_calls> lists the subroutines that the package of a local call defines and that the call can name.
 C<quantified> indicates that a regular expression quantifier applies to the anchor.
+C<unread> marks a trailing flag C<m> or C<s> that no element of its pattern reads, as L<Test::Mutation::Syntax::PatternFlags> decides.
 C<branches> holds the length of the first branch of a conditional and the place where its second branch starts, both counted from the start of the span.
 C<loose> marks a first branch that holds an operator looser than the conditional, as an assignment, which needs parentheses in the place of the second branch.
 C<anchors> holds the places of the tokens that name the construct of a span wider than a token, such as the question mark and the colon of a conditional or the keyword of a condition.

@@ -77,6 +77,7 @@ local *Test::Mutation::Report::Publication::validate_reader = sub (@arguments) {
     push @validation, \@arguments;
     return 1;
 };
+local *Test::Mutation::Report::Publication::complete = sub (@) { return 1 };
 
 my $read = Test::Mutation::CLI->can('_read_report')->( $path, $directory );
 is $read->entries->[0]{status}, 'Killed', 'the merge reader returns the parsed report';

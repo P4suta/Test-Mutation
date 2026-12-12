@@ -10,5 +10,6 @@ Revision history for Test-Mutation
     - Apply the same score threshold to runs, merged shards, and Perl assertions, and pass it only when the score meets it with every timeout counted as undetected.
     - After adding a test, use `mutation run --undetected` to recheck surviving and uncovered mutants.
     - Pass `--enable early-exit` to include guarded exits in the default profile.
+    - Skip the removal of a trailing m or s flag that no element of its pattern reads.
     - Publish results in the terminal, schema-compatible JSON, a single HTML file, and GitHub Actions summaries.
     - Read the command, configuration, diagnostic, and mutator reference with perldoc mutation.
