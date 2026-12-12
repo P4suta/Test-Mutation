@@ -450,6 +450,11 @@ my @ROWS = (
     ],
     [ 'git-silent', 'environment', 'git {command} failed', 'A git command failed and left no error to read.' ],
     [
+        'git-diff-unreadable', 'environment',
+        'cannot read the changes from git diff: {reason}',
+        q{Git printed a patch that the changed-line reader can't read.}
+    ],
+    [
         'process-unstartable',              'environment',
         'cannot start a process: {reason}', 'The system refuses a new process for a test.'
     ],
