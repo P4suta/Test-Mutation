@@ -14,6 +14,7 @@ use lib 't/lib', 'xt/lib';
 use Gate;
 use ProofRules;
 use Test::Mutation::Source;
+use Test::Mutation::Tap ();
 
 my %source = ProofRules::sources()->%*;
 my $rules  = ProofRules::lean( \%source );
@@ -2413,7 +2414,7 @@ subtest 'proofs have independent generated inputs' => sub {
           "$name remains separate from the other proof models";
     }
     for my $name (
-        qw(SelfMeasurementMemoryRules UnboundedMeasurementProcess UnboundedMeasurementContainer DeferredMemoryObservation MemoryReadFailureDoesNotStopChild MemoryChangeDoesNotStopChild GroupMemorySignal BlockingMemoryStop MemoryStopDoesNotReap ReportWithoutMemoryCheck ReportOutsideMemoryCheck)
+        qw(SelfMeasurementMemoryRules UnboundedMeasurementProcess UnboundedMeasurementContainer DeferredMemoryObservation MemoryReadFailureDoesNotStopChild MemoryChangeDoesNotStopChild GroupMemorySignal BlockingMemoryStop MemoryStopDoesNotReap ReportWithoutMemoryCheck ReportOutsideMemoryCheck UncheckedCompleteLine ReadPastOverlongLine UnboundedUnfinishedLine ReadAfterOverlongStream UnboundedYamlBlock UncountedBlockLine UncountedBlockOpening LargeHeldLine GrowingStreamTail UnboundedDigestTail OverlongTestKeepsGoing)
       )
     {
         my $path = "$directory/$name.lean";
@@ -2663,7 +2664,7 @@ subtest 'report and compiler boundaries are source-bound proof obligations' => s
             Test::Mutation::Source::read_bytes('lib/Test/Mutation/Store/Key.pm')
         );
         for my $rule (
-            qw(opaquePublicationCapability issuedPublicationCapability livePublicationCapability exclusivePublicationCapability ownedPublicationDirectory logicalPublicationBindingChecked publicationReleaseInvalidatesCapability capabilityIssuerChecked readerDirectoryIdentityChecked publicationInstallsEveryFormat lockedCriticalSectionsDoNotFork primaryFailureClassified rollbackFailureClassified cleanupFailureClassified publicationFailureContextPreserved primaryFailurePrecedesReleaseFailure mergeReaderUsesSharedLock mergeReaderReleasesAfterFailure lockedReadersPreserveFailures compilerTargetCanonicalized compilerBindingIdentityRetained pathDependencyCachedAfterRequire privatePathDependencySkipped)
+            qw(opaquePublicationCapability issuedPublicationCapability livePublicationCapability exclusivePublicationCapability ownedPublicationDirectory logicalPublicationBindingChecked publicationReleaseInvalidatesCapability capabilityIssuerChecked readerDirectoryIdentityChecked publicationInstallsEveryFormat lockedCriticalSectionsDoNotFork primaryFailureClassified rollbackFailureClassified cleanupFailureClassified publicationFailureContextPreserved primaryFailurePrecedesReleaseFailure mergeReaderUsesSharedLock mergeReaderReleasesAfterFailure lockedReadersPreserveFailures publicationMarksBeforeInstall rollbackUnmarksAfterRestore commitUnmarksAfterInstall commitKeepsUnfinishedMark reportsNeverReplaceTheMark lockedReadersRefuseIncompletePublication compilerTargetCanonicalized compilerBindingIdentityRetained pathDependencyCachedAfterRequire privatePathDependencySkipped)
           )
         {
             like $boundary_rules, qr/def \Q$rule\E : Bool := true/, "$rule is bound to the production source";
@@ -2684,6 +2685,24 @@ subtest 'report and compiler boundaries are source-bound proof obligations' => s
     like $model, qr/theorem identityMismatchCannotObserve/,
       'a replaced directory cannot satisfy a locked reader observation';
     like $model, qr/theorem forkedCapabilityCannotObserve/, 'a forked process cannot use inherited reader authority';
+    like $model, qr/theorem committedPublicationNeverShowsMixedReports/,
+      'no prefix of a committed publication shows a reader mixed reports';
+    like $model, qr/theorem recoveredPublicationNeverShowsMixedReports/,
+      'no prefix of a rollback, complete or not, shows a reader mixed reports';
+    like $model, qr/theorem finishedPublicationShowsStagedReports/,
+      'a finished publication shows the staged reports even after an earlier unfinished one';
+    like $model, qr/theorem earlierMarkSurvivesPartialCommit/,
+      'a commit beside a report that it leaves keeps the earlier mark';
+    like $model, qr/theorem reportOnTheMarkStopsPublication/, 'a report that resolves to the mark stops publication';
+    like $model, qr/if ReportCompilerBoundaryRules[.]commitKeepsUnfinishedMark && earlier && left then/,
+      'the commit steps consume the production rule for an earlier mark';
+    like $model, qr/if aliased && ReportCompilerBoundaryRules[.]reportsNeverReplaceTheMark then/,
+      'the commit steps consume the production rule for a report on the mark';
+    like $model,
+      qr/def markingSteps : List PublicationStep :=\s+if ReportCompilerBoundaryRules[.]publicationMarksBeforeInstall/,
+      'the publication steps consume the production marking rule';
+    like $model, qr/if ReportCompilerBoundaryRules[.]lockedReadersRefuseIncompletePublication && directory[.]marked/,
+      'the reader model consumes the production refusal rule';
     like $model, qr/theorem logicalPublicationBindingIsSourceBound/,
       'the publication model binds each logical report path to its staged destination';
     like $model, qr/theorem compilerBindingSurvivesRetarget/,
@@ -2701,7 +2720,7 @@ subtest 'report and compiler boundaries are source-bound proof obligations' => s
     for my $variant (
         qw(RegisteredPublicationState StrongPublicationOwner ClonedPublicationLock UncheckedPublicationOwner UncheckedPublicationSeal),
         qw(ForgeablePublicationLock UncheckedPublicationCapability UncheckedLogicalPublicationBinding UncheckedReaderDirectoryIdentity MergeReadAfterIdentityChecks PartialReportInstallation ForkedPublicationCapability ForkingLockedCriticalSection LostPrimaryPublicationFailure LostRollbackPublicationFailure MisclassifiedCleanupFailure LostPublicationFailureContext LostLockedReaderFailureContext),
-        qw(UnlockedMergeReportRead MergeReadBeforeDirectoryLock UnreleasedFailedMergeRead UncanonicalCompilerTarget PhysicalCompilerBinding PrematurePathDependencyCache PrivatePathDependencyStopsCollection)
+        qw(UnlockedMergeReportRead MergeReadBeforeDirectoryLock UnreleasedFailedMergeRead UnmarkedPublication RollbackUnmarksBeforeRestore CommitUnmarksBeforeInstall IgnoredIncompletePublication ListedIncompletePublication UnconditionalCommitUnmark EarlierMarkClearedBesideLeftReport ReportReplacesTheMark UncanonicalCompilerTarget PhysicalCompilerBinding PrematurePathDependencyCache PrivatePathDependencyStopsCollection)
       )
     {
         like $checker, qr/\Q$variant\E/, "$variant has a checked counterexample";
@@ -2715,10 +2734,13 @@ subtest 'self-measurement memory boundaries are source-bound proof obligations' 
         my $memory_rules = $builder->(
             Test::Mutation::Source::read_bytes('xt/realworld/Dockerfile'),
             Test::Mutation::Source::read_bytes('xt/bin/measure-self-in-container'),
-            Test::Mutation::Source::read_bytes('xt/bin/run-with-memory-check')
+            Test::Mutation::Source::read_bytes('xt/bin/run-with-memory-check'),
+            Test::Mutation::Source::read_bytes('lib/Test/Mutation/Tap.pm'),
+            Test::Mutation::Source::read_bytes('lib/Test/Mutation/Pool.pm')
         );
         for my $rule (
-            qw(perProcessAddressSpaceBound aggregateMemoryBound liveCountersObserved readFailureStopsAndReaps changedCountersStopAndReap exactChildStopTarget boundedStopEscalation terminalReapRequired reportRequiresMemoryCheck)
+            qw(perProcessAddressSpaceBound aggregateMemoryBound liveCountersObserved readFailureStopsAndReaps changedCountersStopAndReap exactChildStopTarget boundedStopEscalation terminalReapRequired reportRequiresMemoryCheck),
+            qw(tapCompleteLineBounded tapReadStopsAtOverlong tapOverlongIgnoresInput tapUnfinishedLineBounded tapBlockBounded poolKeepsStreamTails poolReadsBoundedChunks poolDigestTailBounded overlongTestEndsAsOverflow)
           )
         {
             like $memory_rules, qr/def \Q$rule\E : Bool := true/, "$rule is bound to the production source";
@@ -2727,6 +2749,41 @@ subtest 'self-measurement memory boundaries are source-bound proof obligations' 
           'the proof input preserves the per-process address-space limit';
         like $memory_rules, qr/def containerMemoryBytes : Nat := 4294967296/,
           'the proof input preserves the aggregate container memory limit';
+        like $memory_rules, qr/def measureProcessors : Nat := 3\n/,
+          'the proof input keeps the processors of the measurement';
+        like $memory_rules, qr/def tapHeldBytes : Nat := \Q${\ Test::Mutation::Tap::held_bytes() }\E\n/,
+          'the proof input keeps the bound of the TAP reader';
+        like $memory_rules, qr/def poolKeptBytes : Nat := 262144\n/,
+          'the proof input keeps the stream tails of the pool';
+        like $memory_rules, qr/def poolChunkBytes : Nat := 65536\n/, 'the proof input keeps the read size of the pool';
+
+        my @inputs = map { Test::Mutation::Source::read_bytes($_) }
+          qw(xt/realworld/Dockerfile xt/bin/measure-self-in-container xt/bin/run-with-memory-check lib/Test/Mutation/Tap.pm);
+        my $pool = Test::Mutation::Source::read_bytes('lib/Test/Mutation/Pool.pm');
+        my $tap  = pop @inputs;
+        for my $case ( [ HELD_BYTES => 'tap' ], [ KEPT_BYTES => 'pool' ], [ CHUNK_BYTES => 'pool' ] ) {
+            my ( $name, $owner ) = @$case;
+            for my $literal ( '64 * 1024', '0', '010' ) {
+                my %bounded = ( tap => $tap, pool => $pool );
+                $bounded{$owner} =~ s/^(my \$$name\s*=\s*)[0-9_]+;/${1}$literal;/m or die "cannot find \$$name";
+                like dies { $builder->( @inputs, $bounded{tap}, $bounded{pool} ) }, qr/\$$name/,
+                  "a $name of $literal stops the proof input";
+            }
+        }
+        for my $case (
+            [
+                'the line size',
+                'return _continue_block( $work, $line, length $bytes )',
+                'return _continue_block( $work, $line, 0 )'
+            ],
+            [ 'the opening size', '$work->{block}{bytes} = length $bytes', '$work->{block}{bytes} = 0' ],
+          )
+        {
+            my ( $size, $before, $after ) = @$case;
+            my $unbound = ProofRules::replace_in_perl_subroutine( $tap, '_read', $before, $after );
+            like $builder->( @inputs, $unbound, $pool ), qr/def tapBlockBounded : Bool := false/,
+              "a YAML block that drops $size from its count breaks the block bound";
+        }
     }
 
     my $model = 'xt/proofs/SelfMeasurementMemory.lean';
@@ -2740,6 +2797,10 @@ subtest 'self-measurement memory boundaries are source-bound proof obligations' 
         like $text, qr/theorem stopSequenceAlwaysReaps/, 'bounded escalation formally ends with exact reaping';
         like $text, qr/theorem productionMemoryBoundariesAreSourceBound/,
           'the memory model consumes production source predicates';
+        like $text, qr/theorem tapReaderIsCutIndependent/, 'every cut of a stream formally leaves the same TAP reader';
+        like $text, qr/theorem tapReaderHoldsTheBound/,    'the unfinished line formally stays within its bound';
+        like $text, qr/theorem keptTestBytesFitTheAddressSpace/,
+          'the bytes kept for the tests formally fit the address space of the measurement';
     }
 
     my $runner = Test::Mutation::Source::read_bytes('xt/bin/check-measurement-proofs');
@@ -2750,7 +2811,7 @@ subtest 'self-measurement memory boundaries are source-bound proof obligations' 
     like $checker, qr/SelfMeasurementMemoryRules/,     'the checker compiles the production memory rules';
     like $checker, qr/SelfMeasurementMemoryContracts/, 'the checker verifies the memory theorem axioms';
     for my $variant (
-        qw(UnboundedMeasurementProcess UnboundedMeasurementContainer DeferredMemoryObservation MemoryReadFailureDoesNotStopChild MemoryChangeDoesNotStopChild GroupMemorySignal BlockingMemoryStop MemoryStopDoesNotReap ReportWithoutMemoryCheck ReportOutsideMemoryCheck)
+        qw(UnboundedMeasurementProcess UnboundedMeasurementContainer DeferredMemoryObservation MemoryReadFailureDoesNotStopChild MemoryChangeDoesNotStopChild GroupMemorySignal BlockingMemoryStop MemoryStopDoesNotReap ReportWithoutMemoryCheck ReportOutsideMemoryCheck UncheckedCompleteLine ReadPastOverlongLine UnboundedUnfinishedLine ReadAfterOverlongStream UnboundedYamlBlock UncountedBlockLine UncountedBlockOpening LargeHeldLine GrowingStreamTail UnboundedDigestTail OverlongTestKeepsGoing)
       )
     {
         like $checker, qr/\Q$variant\E/, "$variant has a checked counterexample";
