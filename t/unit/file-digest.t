@@ -33,7 +33,7 @@ write_file( "$outside/substitute", 'same' );
 utime( $past, $past, $path, $swap, "$outside/substitute" ) == 3 or die "restore input times: $!";
 Time::HiRes::sleep(2.1);
 my $before;
-is warnings { $before = Test::Mutation::Tree::snapshot( root => $dir, skip => [] ) }, [],
+is warnings { $before = Test::Mutation::Tree::snapshot( root => $dir, skip => [], known => {} ) }, [],
   'the native temporary directory is a valid snapshot root';
 is Test::Mutation::Store::Key::file($path), Digest::SHA::sha256_hex('one'), 'an aged file contains the original bytes';
 write_file( $alias, 'two' );
@@ -42,7 +42,8 @@ is Test::Mutation::Store::Key::file($path), Digest::SHA::sha256_hex('two'),
   'restoring modification time after a same-size edit preserves the new digest';
 rename $swap,                 "$outside/previous" or die "move the old file: $!";
 rename "$outside/substitute", $swap               or die "replace the file: $!";
-is Test::Mutation::Tree::changes( $before, Test::Mutation::Tree::snapshot( root => $dir, skip => [] ) ),
+is Test::Mutation::Tree::changes( $before,
+    Test::Mutation::Tree::snapshot( root => $dir, skip => [], known => $before ) ),
   [ 'changed alias', 'changed input', 'changed moved' ],
   'a hard-linked edit and an identical replacement change the measured tree';
 
@@ -95,7 +96,7 @@ subtest 'filesystems without native identifiers retain content checks' => sub {
         utime $past, $past, $input or die "preserve input time: $!";
         my $digest = Digest::SHA::sha256_hex($bytes);
         is Test::Mutation::Store::Key::file($input), $digest, 'each content digest comes from the file';
-        my $state = Test::Mutation::Tree::snapshot( root => $folder, skip => [] );
+        my $state = Test::Mutation::Tree::snapshot( root => $folder, skip => [], known => {} );
         is( ( split /\0/, $state->{content}, 2 )[1], $digest, 'aged workspace metadata retains the content digest' );
     }
     is $reads, 2, 'a coarse or unavailable identity cannot serve a cached digest';

@@ -330,8 +330,8 @@ sub status_by_line ($result) {
     return { map { $_->{mutant}->from->[0] . q{ } . $_->{mutant}->description => $_->{status} } $result->entries->@* };
 }
 
-sub project_state ($root) {
-    return Test::Mutation::Tree::snapshot( root => $root, skip => ['.mutation'] );
+sub project_state ( $root, $known = {} ) {
+    return Test::Mutation::Tree::snapshot( root => $root, skip => ['.mutation'], known => $known );
 }
 
 subtest 'a mutant that leaves a file changes a copy, and the project and the later mutants stay clear of it' => sub {
@@ -353,7 +353,7 @@ subtest 'a mutant that leaves a file changes a copy, and the project and the lat
           },
           'every mutant has the verdict of its own tests';
         ok $result->conclusive, 'the run is conclusive';
-        is Test::Mutation::Tree::changes( $before, project_state($root) ), [], 'the project is as it was';
+        is Test::Mutation::Tree::changes( $before, project_state( $root, $before ) ), [], 'the project is as it was';
     }
 };
 
@@ -484,8 +484,8 @@ subtest 'a temporary directory inside the project is no part of a copy' => sub {
     my $root     = project( 'lib/Small.pm' => $MODULE, 't/small.t' => $TEST, 'tmp/kept.txt' => 'kept' );
     my $before   = project_state($root);
     my ($result) = run_fixture( $root, jobs => 2, temporary => "$root/tmp" );
-    is [ sort values statuses($result)->%* ],                          [ ('Killed') x 3 ], 'the mutants are measured';
-    is Test::Mutation::Tree::changes( $before, project_state($root) ), [], 'and the project is as it was';
+    is [ sort values statuses($result)->%* ], [ ('Killed') x 3 ],                     'the mutants are measured';
+    is Test::Mutation::Tree::changes( $before, project_state( $root, $before ) ), [], 'and the project is as it was';
 };
 
 subtest 'a project that cannot be copied stops the run with the name of the other place' => sub {

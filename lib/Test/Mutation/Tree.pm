@@ -186,14 +186,17 @@ sub find_entries ( $root, $wanted ) {
 }
 
 signature_for snapshot => (
-    named   => [ root => Str, skip => ArrayRef [Str] ],
+    named   => [ root => Str, skip => ArrayRef [Str], known => HashRef [Str] ],
     returns => HashRef [Str],
 );
 
+# The known signatures are the earlier state that the snapshot will meet in a comparison.
+# A file whose earlier signature has a digest gets a digest again, since a rewrite within the same timestamp tick keeps its metadata.
 sub snapshot ($arg) {
     my $root   = find_root( $arg->root );
     my $recent = Time::HiRes::time() - $RECENT_SECONDS;
     my %skip   = map { $_ => 1 } $arg->skip->@*;
+    my $known  = $arg->known;
     my %state;
     find_entries(
         $root,
@@ -204,14 +207,23 @@ sub snapshot ($arg) {
                 $File::Find::prune = 1;
                 return;
             }
-            $state{$path} = _signature( $File::Find::name, $recent );
+            my $signature = _signature( $File::Find::name, $recent, $known->{$path} );
+            $known->{$path} = $signature if _settles( $known->{$path}, $signature );
+            $state{$path} = $signature;
             return;
         },
     );
     return \%state;
 }
 
-sub _signature ( $path, $recent ) {
+# A signature without a digest settles an earlier one with the same metadata, because the snapshot compared their digests.
+sub _settles ( $earlier, $signature ) {
+    return 0 if !defined $earlier || index( $signature, "\0" ) >= 0;
+    my ( $identity, $digest ) = split /\0/, $earlier, 2;
+    return defined $digest && $identity eq $signature;
+}
+
+sub _signature ( $path, $recent, $earlier = undef ) {
     my @status = Time::HiRes::lstat($path) or return 'gone';
     return "link $status[1] " . readlink $path if -l _;
     my $mode = sprintf '%04o', $status[2] & oct '7777';
@@ -230,11 +242,16 @@ sub _signature ( $path, $recent ) {
             $changed = $recent;
         }
     }
-    return $identity if !$regular || $status[9] < $recent && $changed < $recent;
+    my $settled = $status[9] < $recent && $changed < $recent;
+    my $compare = defined $earlier     && index( $earlier, "\0" ) >= 0;
+    return $identity if !$regular || $settled && !$compare;
     return $identity unless open my $file, '<:raw', $path;
     my $digest = Digest::SHA->new(256)->addfile($file)->hexdigest;
     close $file or Test::Mutation::Error::raise( 'file-unclosable', path => $path, reason => "$!" );
-    return join "\0", $identity, $digest;
+    my $signature = join "\0", $identity, $digest;
+
+    # Once both times leave the recent window, a later write changes them, so the metadata alone suffices again.
+    return $settled && $signature eq $earlier ? $identity : $signature;
 }
 
 sub _changed ( $before, $after ) {
@@ -427,8 +444,9 @@ Test::Mutation::Tree - copy the files of a project and tell whether they changed
 
 =head1 SYNOPSIS
 
-    my $before = Test::Mutation::Tree::snapshot( root => $root, skip => [ '.git', '.mutation' ] );
-    my $changes = Test::Mutation::Tree::changes( $before, Test::Mutation::Tree::snapshot( root => $root, skip => [ '.git', '.mutation' ] ) );
+    my $before = Test::Mutation::Tree::snapshot( root => $root, skip => [ '.git', '.mutation' ], known => {} );
+    my $after  = Test::Mutation::Tree::snapshot( root => $root, skip => [ '.git', '.mutation' ], known => $before );
+    my $changes = Test::Mutation::Tree::changes( $before, $after );
 
     Test::Mutation::Tree::copy( from => $root, to => $copy, skip => ['.git'], link => ['local'] );
     Test::Mutation::Tree::restore( from => $root, to => $copy, changes => $changes );
@@ -504,6 +522,11 @@ A path in C<skip> is left out with all it holds.
 File signatures include the device, inode, mode, size, modification time, and change time.
 The run also hashes readable regular files modified or changed within two seconds of a snapshot.
 Directory signatures include their mode and inode.
+
+C<known> holds the earlier state that the snapshot meets in C<changes>, or an empty hash for a first observation.
+A file whose known signature has a digest gets a digest again, since a same-size rewrite within one timestamp tick keeps the metadata.
+When both times have left the two seconds and the digest still matches, the file settles.
+The snapshot then records the metadata alone, and its known signature takes the same value, so a later snapshot reads no contents.
 
 =head2 changes
 
