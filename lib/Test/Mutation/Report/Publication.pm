@@ -190,6 +190,10 @@ sub _authorize ( $lock, $entries ) {
         $destination = Test::Mutation::Tree::physical($destination) if -l $destination;
         Test::Mutation::Error::raise( 'report-lock-mismatch', path => $entry->{name} )
           unless defined $destination && $destination eq $entry->{path};
+
+        # A case-insensitive file system resolves every spelling of the marker name to the marker.
+        Test::Mutation::Error::raise( 'report-destination-reserved', path => $entry->{name} )
+          if fc( Test::Mutation::Tree::name($destination) ) eq fc($INCOMPLETE);
     }
     return;
 }
@@ -207,11 +211,18 @@ sub _remove_installed ($entry) {
 
 # The publisher marks its directory before the first rename, and only a finished transaction removes the mark.
 # An existing mark belongs to an earlier transaction that left the directory unfinished.
+# A commit clears that mark only when it replaces every report there, since a report it leaves may come from that transaction.
 sub _mark ($entries) {
-    my $path   = Test::Mutation::Tree::parent( $entries->[0]{logical_path} ) . "/$INCOMPLETE";
-    my $handle = _marker( $path, O_RDWR | O_CREAT ) or return { path => $path, created => 0 };
+    my $parent = Test::Mutation::Tree::parent( $entries->[0]{logical_path} );
+    my $path   = "$parent/$INCOMPLETE";
+    my $handle = _marker( $path, O_RDWR | O_CREAT );
+    if ( !$handle ) {
+        my %replaced   = map  { Test::Mutation::Tree::name( $_->{logical_path} ) => 1 } @$entries;
+        my @unreplaced = grep { !$replaced{$_} && ( -e "$parent/$_" || -l "$parent/$_" ) } @FILES;
+        return { path => $path, created => 0, clears => @unreplaced ? 0 : 1 };
+    }
     close $handle or Test::Mutation::Error::raise( 'file-unclosable', path => $path, reason => "$!" );
-    return { path => $path, created => 1 };
+    return { path => $path, created => 1, clears => 1 };
 }
 
 sub _unmark ($mark) {
@@ -374,7 +385,8 @@ sub publish ( $lock, $outputs ) {
                 );
                 push @errors, $removed->{error} if exists $removed->{error};
             }
-            my $unmarked = Test::Mutation::Try::attempt_effect( sub { _unmark($mark) }, 'interruption' );
+            my $unmarked =
+              Test::Mutation::Try::attempt_effect( sub { _unmark($mark) if $mark->{clears}; return }, 'interruption' );
             push @errors, $unmarked->{error} if exists $unmarked->{error};
             die $errors[0] if @errors;    ## no critic (ErrorHandling::RequireCarping)
             return;
@@ -542,6 +554,8 @@ The caller supplies an acquired exclusive directory lock and receives a typed pu
 A completed rollback returns I<Unchanged>, an unrecovered rollback returns I<Indeterminate>, and post-commit cleanup retains I<Committed>.
 The directory carries a marker from before the first rename until a commit or a complete rollback, so a stopped publisher leaves it behind.
 A rollback keeps the marker of an earlier unfinished publication, and a failure to remove the marker after a rollback leaves the outcome I<Indeterminate>.
+A commit removes the marker of an earlier unfinished publication only when it replaces every report file in the directory.
+A report that resolves to the marker name stops publication before any rename.
 
 =head2 record
 

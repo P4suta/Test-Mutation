@@ -3821,20 +3821,38 @@ sub report_compiler_boundary_lean (
           )
           && in_order(
             $mark,
-            'my$path=Test::Mutation::Tree::parent($entries->[0]{logical_path})."/$INCOMPLETE";',
-            'my$handle=_marker($path,O_RDWR|O_CREAT)orreturn{path=>$path,created=>0};',
-            'return{path=>$path,created=>1};'
+            'my$parent=Test::Mutation::Tree::parent($entries->[0]{logical_path});',
+            'my$path="$parent/$INCOMPLETE";',
+            'my$handle=_marker($path,O_RDWR|O_CREAT);',
+            'return{path=>$path,created=>1,clears=>1};'
           ),
         rollbackUnmarksAfterRestore =>
           in_order( $publish, '_rollback(\@entries,\@backups);', '_unmark($mark)if$mark->{created};' )
           && index( $rollback, 'die$errors[0]if@errors;' ) >= 0
           && index( $unmark,   'unlink$mark->{path}orTest::Mutation::Error::raise(' ) >= 0,
         commitUnmarksAfterInstall => count_fragment( $publish, '_unmark($mark)' ) == 2 && in_order(
-            $publish,
-            '$entry->{installed}=1;',
+            $publish, '$entry->{installed}=1;',
             '_unmark($mark)if$mark->{created};',
-            q{my$unmarked=Test::Mutation::Try::attempt_effect(sub{_unmark($mark)},'interruption');},
+            'my$unmarked=Test::Mutation::Try::attempt_effect(sub{_unmark($mark)',
             'push@errors,$unmarked->{error}ifexists$unmarked->{error};'
+        ),
+        commitKeepsUnfinishedMark => index( $publication_text, 'my@FILES=qw(mutation.json mutation.html);' ) >= 0
+          && in_order(
+            $mark,
+            'my$handle=_marker($path,O_RDWR|O_CREAT);',
+            'if(!$handle){',
+            'my%replaced=map{Test::Mutation::Tree::name($_->{logical_path})=>1}@$entries;',
+            q{my@unreplaced=grep{!$replaced{$_}&&(-e"$parent/$_"||-l"$parent/$_")}@FILES;},
+            'return{path=>$path,created=>0,clears=>@unreplaced?0:1};',
+            'return{path=>$path,created=>1,clears=>1};'
+          )
+          && index( $publish, 'attempt_effect(sub{_unmark($mark)if$mark->{clears};return},' ) >= 0,
+        reportsNeverReplaceTheMark => in_order(
+            $authorize,
+            '$destination=Test::Mutation::Tree::physical($destination)if-l$destination;',
+            q{Test::Mutation::Error::raise('report-destination-reserved',path=>$entry->{name})}
+              . 'iffc(Test::Mutation::Tree::name($destination))eqfc($INCOMPLETE);',
+            '}return;}'
         ),
         lockedReadersRefuseIncompletePublication => in_order(
             $complete,                                 'validate_reader($lock,$directory,$display);',

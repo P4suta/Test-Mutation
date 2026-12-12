@@ -237,11 +237,16 @@ theorem failureRolesRemainDistinct (previous staged : Generation) :
 /-!
 The publisher marks its directory before the first rename and removes the mark after a commit or a complete rollback.
 A reader that honors the mark refuses every state in between, including the state of a stopped publisher.
+A commit keeps an earlier mark while the directory holds a report that the commit leaves,
+since that report may come from the unfinished publication.
+A report that resolves to the mark stops the publication, since removing the mark would remove that report.
 -/
 
 structure MarkedDirectory where
   installed : Nat
   marked : Bool
+  /-- The directory holds a report that the publication leaves and that may come from an unfinished one. -/
+  leftover : Bool
   deriving DecidableEq, Repr
 
 inductive PublicationStep where
@@ -260,14 +265,26 @@ def applyPublicationStep (directory : MarkedDirectory) : PublicationStep → Mar
 def runSteps (directory : MarkedDirectory) (steps : List PublicationStep) : MarkedDirectory :=
   steps.foldl applyPublicationStep directory
 
+/-- The directory before a publication, with the mark of an earlier unfinished one and a report it leaves. -/
+def startDirectory (earlier left : Bool) : MarkedDirectory :=
+  ⟨0, earlier, earlier && left⟩
+
 def markingSteps : List PublicationStep :=
   if ReportCompilerBoundaryRules.publicationMarksBeforeInstall then [.mark] else []
 
-def committedSteps (count : Nat) : List PublicationStep :=
-  if ReportCompilerBoundaryRules.commitUnmarksAfterInstall then
-    markingSteps ++ List.replicate count .install ++ [.unmark]
+/-- A commit removes the mark unless an earlier mark stands beside a report that the commit leaves. -/
+def commitUnmarkSteps (earlier left : Bool) : List PublicationStep :=
+  if ReportCompilerBoundaryRules.commitKeepsUnfinishedMark && earlier && left then [] else [.unmark]
+
+/-- A report that resolves to the mark disappears with the mark. -/
+def committedSteps (count : Nat) (earlier left aliased : Bool) : List PublicationStep :=
+  if aliased && ReportCompilerBoundaryRules.reportsNeverReplaceTheMark then []
   else
-    markingSteps ++ [.unmark] ++ List.replicate count .install
+    let lost := if aliased then (commitUnmarkSteps earlier left).map (fun _ => PublicationStep.restore) else []
+    if ReportCompilerBoundaryRules.commitUnmarksAfterInstall then
+      markingSteps ++ List.replicate count .install ++ commitUnmarkSteps earlier left ++ lost
+    else
+      markingSteps ++ commitUnmarkSteps earlier left ++ List.replicate count .install ++ lost
 
 /-- A rollback after `done` installations; the mark of an earlier unfinished publication stays. -/
 def recoveredSteps (done : Nat) (earlier : Bool) : List PublicationStep :=
@@ -289,6 +306,7 @@ def markedReaderObservation (lock : ReaderLock) (count : Nat) (directory : Marke
     MarkedObservation :=
   if readerAuthorized lock then
     if ReportCompilerBoundaryRules.lockedReadersRefuseIncompletePublication && directory.marked then .refused
+    else if directory.leftover then .mixed
     else if directory.installed = 0 then .previous
     else if directory.installed = count then .staged
     else .mixed
@@ -332,7 +350,8 @@ theorem markKeptWithoutUnmark (directory : MarkedDirectory) (steps : List Public
       simpa [runSteps, List.foldl_cons] using ih (applyPublicationStep directory step) kept.2 next
 
 theorem clearDirectoryNeverMixed (lock : ReaderLock) (count : Nat) (directory : MarkedDirectory)
-    (clear : directory.installed = 0) : markedReaderObservation lock count directory ≠ .mixed := by
+    (clear : directory.installed = 0) (kept : directory.leftover = false) :
+    markedReaderObservation lock count directory ≠ .mixed := by
   unfold markedReaderObservation
   split <;> (try split) <;> simp_all
 
@@ -342,6 +361,13 @@ theorem markedDirectoryNeverMixed (lock : ReaderLock) (count : Nat) (directory :
   unfold markedReaderObservation
   split <;> simp_all
 
+theorem startNeverMixed (lock : ReaderLock) (count : Nat) (earlier left : Bool)
+    (refuses : ReportCompilerBoundaryRules.lockedReadersRefuseIncompletePublication = true) :
+    markedReaderObservation lock count (startDirectory earlier left) ≠ .mixed := by
+  cases earlier
+  · exact clearDirectoryNeverMixed lock count _ rfl (by simp [startDirectory])
+  · exact markedDirectoryNeverMixed lock count _ refuses rfl
+
 /--
 A run that marks first and unmarks only as its last step shows a reader a refusal, its start, or its end.
 -/
@@ -349,7 +375,7 @@ theorem markedPrefixNeverMixed (lock : ReaderLock) (count : Nat) (directory : Ma
     (body finish : List PublicationStep) (prefixLength : Nat)
     (refuses : ReportCompilerBoundaryRules.lockedReadersRefuseIncompletePublication = true)
     (bodyKeeps : PublicationStep.unmark ∉ body) (finishShape : finish = [] ∨ finish = [.unmark])
-    (startClear : directory.installed = 0)
+    (startClear : markedReaderObservation lock count directory ≠ .mixed)
     (endClear : markedReaderObservation lock count
       (runSteps directory ([PublicationStep.mark] ++ body ++ finish)) ≠ .mixed) :
     markedReaderObservation lock count
@@ -357,7 +383,7 @@ theorem markedPrefixNeverMixed (lock : ReaderLock) (count : Nat) (directory : Ma
   by_cases short : prefixLength ≤ body.length + 1
   · rw [List.take_append_of_le_length (by simpa using short)]
     cases prefixLength with
-    | zero => simpa [runSteps] using clearDirectoryNeverMixed lock count directory startClear
+    | zero => simpa [runSteps] using startClear
     | succ length =>
         have taken : ([PublicationStep.mark] ++ body).take (length + 1) =
             PublicationStep.mark :: body.take length := by
@@ -373,73 +399,112 @@ theorem markedPrefixNeverMixed (lock : ReaderLock) (count : Nat) (directory : Ma
     rw [List.take_of_length_le whole]
     exact endClear
 
+/-- A publication whose report resolves to the mark takes no step. -/
+theorem reportOnTheMarkStopsPublication (count : Nat) (earlier left : Bool) :
+    committedSteps count earlier left true = [] := by
+  simp [committedSteps, ReportCompilerBoundaryRules.reportsNeverReplaceTheMark]
+
 theorem committedPublicationNeverShowsMixedReports (lock : ReaderLock) (count prefixLength : Nat)
-    (earlier : Bool) :
+    (earlier left aliased : Bool) :
     markedReaderObservation lock count
-      (runSteps ⟨0, earlier⟩ ((committedSteps count).take prefixLength)) ≠ .mixed := by
-  have steps : committedSteps count =
-      [PublicationStep.mark] ++ List.replicate count .install ++ [.unmark] := by
-    simp [committedSteps, markingSteps, ReportCompilerBoundaryRules.publicationMarksBeforeInstall,
-      ReportCompilerBoundaryRules.commitUnmarksAfterInstall]
-  rw [steps]
-  apply markedPrefixNeverMixed lock count ⟨0, earlier⟩ _ _ prefixLength
-  · simp [ReportCompilerBoundaryRules.lockedReadersRefuseIncompletePublication]
-  · simp
-  · simp
-  · rfl
-  · rw [runStepsAppend, runStepsAppend, runInstalls]
-    simp [runSteps, applyPublicationStep, markedReaderObservation]
-    split <;> (try split) <;> simp_all
+      (runSteps (startDirectory earlier left) ((committedSteps count earlier left aliased).take prefixLength)) ≠
+        .mixed := by
+  have refuses : ReportCompilerBoundaryRules.lockedReadersRefuseIncompletePublication = true := by
+    simp [ReportCompilerBoundaryRules.lockedReadersRefuseIncompletePublication]
+  cases aliased
+  · have steps : committedSteps count earlier left false =
+        [PublicationStep.mark] ++ List.replicate count .install ++ commitUnmarkSteps earlier left := by
+      simp [committedSteps, markingSteps, ReportCompilerBoundaryRules.publicationMarksBeforeInstall,
+        ReportCompilerBoundaryRules.commitUnmarksAfterInstall]
+    rw [steps]
+    apply markedPrefixNeverMixed lock count _ _ _ prefixLength refuses
+    · simp
+    · unfold commitUnmarkSteps
+      split <;> simp
+    · exact startNeverMixed lock count earlier left refuses
+    · rw [runStepsAppend, runStepsAppend, runInstalls]
+      cases earlier <;> cases left <;>
+        simp [commitUnmarkSteps, ReportCompilerBoundaryRules.commitKeepsUnfinishedMark, runSteps,
+          applyPublicationStep, startDirectory, markedReaderObservation, refuses] <;>
+        split <;> (try split) <;> simp_all
+  · have stopped : committedSteps count earlier left true = [] := by
+      simp [committedSteps, ReportCompilerBoundaryRules.reportsNeverReplaceTheMark]
+    rw [stopped]
+    simpa [runSteps] using startNeverMixed lock count earlier left refuses
 
 theorem recoveredPublicationNeverShowsMixedReports (lock : ReaderLock) (count done prefixLength : Nat)
-    (earlier : Bool) :
+    (earlier left : Bool) :
     markedReaderObservation lock count
-      (runSteps ⟨0, earlier⟩ ((recoveredSteps done earlier).take prefixLength)) ≠ .mixed := by
+      (runSteps (startDirectory earlier left) ((recoveredSteps done earlier).take prefixLength)) ≠ .mixed := by
+  have refuses : ReportCompilerBoundaryRules.lockedReadersRefuseIncompletePublication = true := by
+    simp [ReportCompilerBoundaryRules.lockedReadersRefuseIncompletePublication]
   have steps : recoveredSteps done earlier =
       [PublicationStep.mark] ++ (List.replicate done .install ++ List.replicate done .restore) ++
         (if earlier then [] else [.unmark]) := by
     simp [recoveredSteps, markingSteps, ReportCompilerBoundaryRules.publicationMarksBeforeInstall,
       ReportCompilerBoundaryRules.rollbackUnmarksAfterRestore]
   rw [steps]
-  apply markedPrefixNeverMixed lock count ⟨0, earlier⟩ _ _ prefixLength
-  · simp [ReportCompilerBoundaryRules.lockedReadersRefuseIncompletePublication]
+  apply markedPrefixNeverMixed lock count _ _ _ prefixLength refuses
   · simp
   · cases earlier <;> simp
-  · rfl
-  · apply clearDirectoryNeverMixed
-    rw [runStepsAppend, runStepsAppend, runStepsAppend, runInstalls, runRestores]
-    cases earlier <;> simp [runSteps, applyPublicationStep]
+  · exact startNeverMixed lock count earlier left refuses
+  · rw [runStepsAppend, runStepsAppend, runStepsAppend, runInstalls, runRestores]
+    cases earlier
+    · apply clearDirectoryNeverMixed <;> simp [runSteps, applyPublicationStep, startDirectory]
+    · apply markedDirectoryNeverMixed lock count _ refuses
+      simp [runSteps, applyPublicationStep]
 
-theorem finishedPublicationShowsStagedReports (count : Nat) (earlier : Bool) (nonempty : 0 < count) :
-    markedReaderObservation validReaderLock count (runSteps ⟨0, earlier⟩ (committedSteps count)) = .staged := by
-  have steps : committedSteps count =
-      [PublicationStep.mark] ++ List.replicate count .install ++ [.unmark] := by
+theorem finishedPublicationShowsStagedReports (count : Nat) (earlier left : Bool) (nonempty : 0 < count)
+    (replaced : earlier = false ∨ left = false) :
+    markedReaderObservation validReaderLock count
+      (runSteps (startDirectory earlier left) (committedSteps count earlier left false)) = .staged := by
+  have positive : count ≠ 0 := by omega
+  have unmarks : commitUnmarkSteps earlier left = [.unmark] := by
+    rcases replaced with chosen | chosen <;> simp [commitUnmarkSteps, chosen]
+  have kept : (earlier && left) = false := by
+    rcases replaced with chosen | chosen <;> simp [chosen]
+  have steps : committedSteps count earlier left false =
+      [PublicationStep.mark] ++ List.replicate count .install ++ commitUnmarkSteps earlier left := by
     simp [committedSteps, markingSteps, ReportCompilerBoundaryRules.publicationMarksBeforeInstall,
       ReportCompilerBoundaryRules.commitUnmarksAfterInstall]
-  have positive : count ≠ 0 := by omega
+  rw [steps, unmarks, runStepsAppend, runStepsAppend, runInstalls]
+  simp [runSteps, applyPublicationStep, markedReaderObservation, readerAuthorized, validReaderLock,
+    startDirectory, kept, positive]
+
+/-- A commit beside a report that it leaves keeps the mark of an earlier unfinished publication. -/
+theorem earlierMarkSurvivesPartialCommit (count : Nat) :
+    markedReaderObservation validReaderLock count
+      (runSteps (startDirectory true true) (committedSteps count true true false)) = .refused := by
+  have steps : committedSteps count true true false =
+      [PublicationStep.mark] ++ List.replicate count .install ++ commitUnmarkSteps true true := by
+    simp [committedSteps, markingSteps, ReportCompilerBoundaryRules.publicationMarksBeforeInstall,
+      ReportCompilerBoundaryRules.commitUnmarksAfterInstall]
   rw [steps, runStepsAppend, runStepsAppend, runInstalls]
-  simp [runSteps, applyPublicationStep, markedReaderObservation, readerAuthorized, validReaderLock, positive]
+  simp [commitUnmarkSteps, ReportCompilerBoundaryRules.commitKeepsUnfinishedMark, runSteps,
+    applyPublicationStep, markedReaderObservation, readerAuthorized, validReaderLock, startDirectory,
+    ReportCompilerBoundaryRules.lockedReadersRefuseIncompletePublication]
 
 theorem recoveredPublicationShowsPreviousReports (count done : Nat) :
-    markedReaderObservation validReaderLock count (runSteps ⟨0, false⟩ (recoveredSteps done false)) =
-      .previous := by
+    markedReaderObservation validReaderLock count
+      (runSteps (startDirectory false false) (recoveredSteps done false)) = .previous := by
   have steps : recoveredSteps done false =
       [PublicationStep.mark] ++ List.replicate done .install ++ List.replicate done .restore ++ [.unmark] := by
     simp [recoveredSteps, markingSteps, ReportCompilerBoundaryRules.publicationMarksBeforeInstall,
       ReportCompilerBoundaryRules.rollbackUnmarksAfterRestore]
   rw [steps, runStepsAppend, runStepsAppend, runStepsAppend, runInstalls, runRestores]
-  simp [runSteps, applyPublicationStep, markedReaderObservation, readerAuthorized, validReaderLock]
+  simp [runSteps, applyPublicationStep, markedReaderObservation, readerAuthorized, validReaderLock,
+    startDirectory]
 
-theorem earlierMarkSurvivesRecovery (count done : Nat) :
-    markedReaderObservation validReaderLock count (runSteps ⟨0, true⟩ (recoveredSteps done true)) =
-      .refused := by
+theorem earlierMarkSurvivesRecovery (count done : Nat) (left : Bool) :
+    markedReaderObservation validReaderLock count
+      (runSteps (startDirectory true left) (recoveredSteps done true)) = .refused := by
   have steps : recoveredSteps done true =
       [PublicationStep.mark] ++ List.replicate done .install ++ List.replicate done .restore := by
     simp [recoveredSteps, markingSteps, ReportCompilerBoundaryRules.publicationMarksBeforeInstall,
       ReportCompilerBoundaryRules.rollbackUnmarksAfterRestore]
   rw [steps, runStepsAppend, runStepsAppend, runInstalls, runRestores]
   simp [runSteps, applyPublicationStep, markedReaderObservation, readerAuthorized, validReaderLock,
-    ReportCompilerBoundaryRules.lockedReadersRefuseIncompletePublication]
+    startDirectory, ReportCompilerBoundaryRules.lockedReadersRefuseIncompletePublication]
 
 theorem opaquePublicationCapabilityIsSourceBound :
     ReportCompilerBoundaryRules.opaquePublicationCapability = true := by
@@ -603,6 +668,8 @@ theorem productionBoundariesAreSourceBound :
       ReportCompilerBoundaryRules.publicationMarksBeforeInstall = true ∧
       ReportCompilerBoundaryRules.rollbackUnmarksAfterRestore = true ∧
       ReportCompilerBoundaryRules.commitUnmarksAfterInstall = true ∧
+      ReportCompilerBoundaryRules.commitKeepsUnfinishedMark = true ∧
+      ReportCompilerBoundaryRules.reportsNeverReplaceTheMark = true ∧
       ReportCompilerBoundaryRules.lockedReadersRefuseIncompletePublication = true := by
   simp [ReportCompilerBoundaryRules.opaquePublicationCapability,
     ReportCompilerBoundaryRules.issuedPublicationCapability,
@@ -630,6 +697,8 @@ theorem productionBoundariesAreSourceBound :
     ReportCompilerBoundaryRules.publicationMarksBeforeInstall,
     ReportCompilerBoundaryRules.rollbackUnmarksAfterRestore,
     ReportCompilerBoundaryRules.commitUnmarksAfterInstall,
+    ReportCompilerBoundaryRules.commitKeepsUnfinishedMark,
+    ReportCompilerBoundaryRules.reportsNeverReplaceTheMark,
     ReportCompilerBoundaryRules.lockedReadersRefuseIncompletePublication]
 
 inductive NoVerdictReason where

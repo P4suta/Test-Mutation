@@ -1030,6 +1030,11 @@ A report transaction needs exclusive ownership of its directory.
 C<{path} resolves to a destination of more than one report file>
 Each report format and the receipt need their own file, so a link that joins two of them stops publication.
 
+=item C<report-destination-reserved>
+
+C<{path} resolves to the .test-mutation-incomplete marker of a report publication>
+A report in place of the marker would vanish when the publication removes the marker, so publication stops first.
+
 =item C<report-receipt-changed>
 
 C<{path} changed after the report read it>
@@ -1052,7 +1057,7 @@ Publication and rollback both failed, so the visible files may belong to differe
 
 =item C<report-publication-incomplete>
 
-C<report publication in {path} did not finish; publish the reports again or remove its .test-mutation-incomplete file>
+C<report publication in {path} did not finish; publish every report format there again, or remove its reports with its .test-mutation-incomplete file>
 A publisher stopped between two renames, so the report files there may come from different runs.
 
 =item C<report-publication-unchanged>

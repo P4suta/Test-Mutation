@@ -504,6 +504,52 @@ subtest 'a completed rollback removes only the marker that its transaction creat
     ok complete(), 'a committed publication removes the earlier marker';
 };
 
+subtest 'a commit keeps an earlier marker while a report that it leaves may come from the unfinished publication' =>
+  sub {
+    seed();
+    write_file( $incomplete, q{} );
+    Test::Mutation::CLI->can('_file_reports')->( $result, $config, ['json'] );
+    ok !complete(), 'a JSON commit beside the HTML report of the unfinished publication keeps the marker';
+    like dies { merged() }, qr/did not finish/, 'a merge still refuses the directory';
+
+    unlink $paths[1] or die "remove the HTML report: $!";
+    Test::Mutation::CLI->can('_file_reports')->( $result, $config, ['json'] );
+    ok complete(),         'a commit that replaces every remaining report removes the marker';
+    ok lives { merged() }, 'a merge reads the committed report';
+  };
+
+subtest 'a commit replaces its own formats and keeps the reports of an earlier commit' => sub {
+    seed();
+    Test::Mutation::CLI->can('_file_reports')->( $result, $config, ['json'] );
+    ok complete(), 'a JSON commit removes the marker that it created';
+    is Test::Mutation::Source::read_bytes( $paths[1] ), "previous html\n",
+      'the HTML report of the earlier commit stays';
+};
+
+subtest 'a report that resolves to the marker stops the publication' => sub {
+    for my $marker ( q{.test-mutation-incomplete}, q{.Test-Mutation-Incomplete} ) {
+        for my $earlier ( 0, 1 ) {
+            seed();
+            unlink $paths[0] or die "remove the JSON report: $!";
+            my $linked = eval { symlink $marker, $paths[0] } ? 1 : 0;
+            return unless Capability::has( 'file-symlinks', $linked, 'the account cannot create a file symbolic link' );
+            write_file( $incomplete, q{} ) if $earlier;
+
+            # Windows resolves a link only to an existing target, so a link to an absent marker stops as a link without a target.
+            my $resolved = defined Test::Mutation::Tree::physical( $paths[0] );
+            my $failure  = dies { publish() };
+            my $primary  = $failure ? $failure->primary : undef;
+            is $primary, object {
+                call id => $resolved ? 'report-destination-reserved' : 'file-unwritable';
+            }, "a link to $marker stops the publication" . ( $earlier ? ' beside an earlier marker' : q{} );
+            is Test::Mutation::Source::read_bytes( $paths[1] ), "previous html\n", 'the HTML report stays';
+            is !!( -e $incomplete ), !!$earlier, 'the publication leaves the marker as it found it';
+            unlink $paths[0] or die "remove the link: $!";
+            unlink $incomplete if $earlier;
+        }
+    }
+};
+
 subtest 'a marker that cannot be created leaves the reports unchanged' => sub {
     my $before = seed();
     no warnings 'redefine';

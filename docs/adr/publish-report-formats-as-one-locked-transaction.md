@@ -9,14 +9,14 @@ date: 2026-12-05
 
 Independent renames expose mixed report generations.
 [Advisory locks](https://perldoc.perl.org/functions/flock) require cooperating participants.
-Replacement and file links can detach locked names or misplace bytes, and `fork` inherits descriptors.
+Replacements and links can detach locked names or misplace bytes, and `fork` inherits descriptors.
 
 ## Decision
 
 Bind each capability to a live handle, directory identity, mode, and issuer PID.
-Accept each stage only under the locked identity of its logical parent and its re-resolved destination.
+Accept stages only under their logical parent's locked identity and re-resolved destination, never the mark.
 Close stages, mark the directory, install formats, classify faults, release, then report.
-Clear the mark after a commit or a complete rollback.
+Commits and complete rollbacks clear their mark, but an earlier mark needs every report replaced.
 Shared-lock readers validate identity around inspection.
 Forbid `fork` within CLI lock scopes.
 
@@ -28,14 +28,14 @@ Locking resolved parents misses direct external readers.
 
 ## Consequences
 
-Readers see one generation or refuse a marked directory.
+Readers see one generation or refuse marked directories; skipped formats keep earlier commits.
 The mark survives process death, not power loss.
-Linked outputs update targets only while their bindings persist.
+Linked outputs follow their current bindings.
 Noncooperating target writers remain uncoordinated.
 Merge inputs need listable parents.
 
 ## Confirmation
 
 Test external targets, forged paths, retargeted links, inherited descriptors, and transaction faults.
-Prove that no publication prefix shows mixed reports, and reject missing identity, partial installation, and forked authority.
+Prove no publication prefix shows mixed reports, and reject missing identity, partial installation, and forked authority.
 Revisit for portable handle access or cross-directory coordination.
