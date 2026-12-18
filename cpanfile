@@ -15,7 +15,7 @@ requires 'TOML::Tiny',                       '0.22';
 requires 'Type::Tiny',                       '2.010001';
 
 on test => sub {
-    requires 'Test2::Suite', '0.000162';
+    requires 'Test2::Suite', '1.302226';
     requires 'Win32::Process' if $^O eq 'MSWin32';
 };
 
