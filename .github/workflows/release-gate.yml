@@ -49,7 +49,7 @@ env:
 jobs:
   candidate:
     name: Check the candidate commit and version
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
       contents: read  # Read the protected controller and both Git trees.
@@ -94,7 +94,7 @@ jobs:
   release:
     name: Build and install the Linux distribution
     needs: candidate
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 90
     outputs:
       archive_sha256: ${{ steps.tested.outputs.sha256 }}
@@ -204,7 +204,7 @@ jobs:
   verified:
     name: Bind the tested archive to its source and build
     needs: [candidate, release, macos, windows]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
       actions: read # Read the artifact's build run and immutable ID.
