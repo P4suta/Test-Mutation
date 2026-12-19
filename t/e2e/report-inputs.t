@@ -1,9 +1,9 @@
 use v5.36;
 use Test2::V0;
-use Cwd        ();
-use File::Temp ();
 use lib 't/lib';
+use PhysicalPath;
 use Capability;
+use Receipts;
 use lib 't/e2e/lib';
 use Fixture qw(copy_of run_fixture write_file);
 use Test::Mutation::Merge;
@@ -11,7 +11,7 @@ use Test::Mutation::Report::Json;
 use Test::Mutation::Report::Publication;
 use Digest::SHA ();
 
-my $root = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+my $root = PhysicalPath::temporary();
 write_file( "$root/lib/Calc.pm", <<'PERL' );
 package Calc;
 sub add { my ( $left, $right ) = @_; return $left + $right }
@@ -77,8 +77,7 @@ PERL
     run_fixture( $root, %settings, cache => 1 );
     my $report = Test::Mutation::Report::Json::render( $before_report, high => 80, low => 60 );
     write_file( "$previous/mutation.json", $report );
-    Test::Mutation::Report::Publication::record( $root, $previous,
-        { 'mutation.json' => Digest::SHA::sha256_hex($report) } );
+    Receipts::record( $root, $previous, { 'mutation.json' => Digest::SHA::sha256_hex($report) } );
     my ($published) = run_fixture( $root, %settings );
     is $published->measurement_digest, $before_report->measurement_digest, 'the only new files are generated reports';
     is subtraction($published), subtraction($before_report), 'a reported directory cannot change an isolated verdict';
@@ -161,7 +160,7 @@ subtest 'cache entries describe the input bytes actually run in the copy' => sub
     my %settings = (
         root      => $root,
         cache     => 1,
-        cache_dir => Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) ),
+        cache_dir => PhysicalPath::temporary(),
         test      => ['t/add.t'],
         jobs      => 1
     );
@@ -182,7 +181,7 @@ subtest 'cache entries describe the input bytes actually run in the copy' => sub
     my $later = Test::Mutation::run(%settings);
     is subtraction($later), 'Killed', 'the later measurement of one cannot reuse the old subtraction verdict';
     for my $relative (qw(t/add.t lib/Calc.pm)) {
-        my %fresh = ( %settings, cache_dir => Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) ) );
+        my %fresh = ( %settings, cache_dir => PhysicalPath::temporary() );
         my $path  = "$root/$relative";
         my $bytes = Test::Mutation::Source::read_bytes($path);
         Test::Mutation::run(
@@ -205,7 +204,7 @@ subtest 'cache entries describe the input bytes actually run in the copy' => sub
 subtest 'a copied project link keeps its declared target even when two targets contain identical bytes' => sub {
     Capability::has_directory_symlinks() or return;
     my $project = copy_of('calc');
-    my $other   = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $other   = PhysicalPath::temporary();
     write_file( "$project/linked/operand", "1\n" );
     write_file( "$other/linked/operand",   "1\n" );
     my $error = dies {

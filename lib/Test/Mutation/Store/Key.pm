@@ -345,7 +345,7 @@ sub _interpreter ($program) {
         );
         my $result = $attempt->{value};
         Test::Mutation::Error::raise( 'interpreter-invalid', program => $program )
-          if !$result || $result->{exit} || $result->{signal};
+          if !$result || $result->{exit} || $result->{signal} || $result->{timed_out} || $result->{overflowed};
         ( $actual, $configuration ) = split /\0/, $result->{output}, 2;
         Test::Mutation::Error::raise( 'interpreter-invalid', program => $program )
           unless length($configuration) && -f $actual;

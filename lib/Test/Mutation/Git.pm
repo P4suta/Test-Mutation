@@ -61,6 +61,16 @@ sub _git ( $root, $revision, @arguments ) {
         die $error;    ## no critic (ErrorHandling::RequireCarping)
     }
     my $result = $attempt->{value};
+    Test::Mutation::Error::raise(
+        'git-failed',
+        command => $arguments[0],
+        reason  => 'it passed the deadline of a probe'
+    ) if $result->{timed_out};
+    Test::Mutation::Error::raise(
+        'git-failed',
+        command => $arguments[0],
+        reason  => 'its output passed the bound of a probe'
+    ) if $result->{overflowed};
     return $result->{output} unless $result->{exit} || $result->{signal};
     Test::Mutation::Error::raise( 'revision-unknown', revision => $revision )
       if defined $revision && !$result->{signal} && $result->{exit} == 1;

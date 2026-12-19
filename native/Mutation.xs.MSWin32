@@ -400,6 +400,30 @@ end_job(object)
             tm_error("Ending test job", error);
 
 void
+terminate_job(object)
+        SV *object
+    PREINIT:
+        DWORD error;
+    CODE:
+        error = tm_terminate(tm_pointer(object, TM_PROCESS));
+        if (error)
+            tm_error("Terminating test job", error);
+
+SV *
+drained(object)
+        SV *object
+    PREINIT:
+        DWORD error;
+        BOOL drained;
+    CODE:
+        error = tm_drained(tm_pointer(object, TM_PROCESS), &drained);
+        if (error)
+            tm_error("Reading test job processes", error);
+        RETVAL = newSViv(drained ? 1 : 0);
+    OUTPUT:
+        RETVAL
+
+void
 release(object)
         SV *object
     PREINIT:

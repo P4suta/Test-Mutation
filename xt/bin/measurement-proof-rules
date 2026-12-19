@@ -1921,8 +1921,8 @@ for my $case (
     [
         DeadlineBeforeStop => pool => '_supervise',
         "        \$task->{stop_on_failure} && Test::Mutation::Tap::failed_already( \$slot->{tap} ) ? 'stopped'\n"
-          . "      : defined \$slot->{deadline} && \$now >= \$slot->{deadline}                          ? 'timed_out'\n",
-        "        defined \$slot->{deadline} && \$now >= \$slot->{deadline}                          ? 'timed_out'\n"
+          . "      : \$now >= \$slot->{deadline}                                                       ? 'timed_out'\n",
+        "        \$now >= \$slot->{deadline}                                                       ? 'timed_out'\n"
           . "      : \$task->{stop_on_failure} && Test::Mutation::Tap::failed_already( \$slot->{tap} ) ? 'stopped'\n"
     ],
     [

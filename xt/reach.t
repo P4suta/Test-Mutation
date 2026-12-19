@@ -22,13 +22,15 @@ sub driver_commands (@steps) {
 # A test file that no task runs checks nothing.
 # The gate reads the tasks and the workflow, and it names every test file that none of their prove commands reaches.
 
+# A wrapper runs the command that follows it, so the prove command of a task may stand behind several wrappers.
+my $WRAPPERS = join q{|},
+  qw(measure-self-in-container check-capture-isolation run-in-private-container run-in-quoted-temporary-directory);
+
 # The prove commands of a list of shell commands, each as its paths and whether it walks into directories.
 sub proves (@commands) {
     my @proves;
     for my $command (@commands) {
-        my $invocation =
-          $command =~
-          s{\Ash xt/bin/(?:measure-self-in-container|check-capture-isolation|run-in-private-container)\s+}{}r;
+        my $invocation = $command =~ s{\A(?:sh xt/bin/(?:$WRAPPERS)\s+)+}{}r;
         my ( $program, @words ) = split q{ }, $invocation =~ s/\Aperl\s+-S\s+//r;
         next if !defined $program || $program ne 'prove';
         my @switches = grep { /\A-/ } @words;
@@ -109,6 +111,9 @@ subtest 'the gate rejects a test file that no command reaches' => sub {
     is proves('sh xt/bin/run-in-private-container prove -l t/e2e'),
       [ { paths => ['t/e2e'], recursive => 0 } ],
       'the macOS containment wrapper exposes the tests that it runs';
+    is proves('sh xt/bin/run-in-private-container sh xt/bin/run-in-quoted-temporary-directory prove -l t/e2e'),
+      [ { paths => ['t/e2e'], recursive => 0 } ],
+      'nested wrappers expose the tests that they run';
     is proves('perl -S cpm install prove'), [], 'another program cannot claim test coverage';
 
     is [

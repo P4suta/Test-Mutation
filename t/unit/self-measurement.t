@@ -1,9 +1,9 @@
 use v5.36;
 use Test2::V0;
-use Cwd        ();
 use Encode     ();
 use File::Temp ();
-use lib 'xt/lib', 't/e2e/lib';
+use lib 'xt/lib', 't/e2e/lib', 't/lib';
+use PhysicalPath;
 use Fixture qw(run_fixture write_file);
 use SelfMeasurement;
 use Test::Mutation::Report::Json;
@@ -11,7 +11,7 @@ use Test::Mutation::Result;
 use Test::Mutation::Select;
 use Test::Mutation::Settings;
 
-my $root = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+my $root = PhysicalPath::temporary();
 write_file( "$root/lib/Addition.pm", "package Addition;\nsub sum { return \$_[0] + \$_[1] }\n1;\n" );
 write_file( "$root/lib/Empty.pm",    "package Empty;\n1;\n" );
 write_file( "$root/t/add.t",         "use Test::More tests => 1;\nuse Addition;\nis Addition::sum(2, 3), 5;\n" );

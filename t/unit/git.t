@@ -3,10 +3,10 @@ use Test2::V0;
 use Cwd            ();
 use File::Basename ();
 use File::Path     ();
-use File::Temp     ();
 use File::Spec     ();
 
 use lib 't/lib';
+use PhysicalPath;
 use Bounded;
 use Capability;
 use Raised;
@@ -17,7 +17,7 @@ use Test::Mutation::Pool;
 my $null = File::Spec->devnull;
 Capability::need( 'git', length qx{git --version 2>"$null"}, 'the test needs the git command' );
 
-my $root = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+my $root = PhysicalPath::temporary();
 
 sub git (@arguments) {
     my @command = ( 'git', '-C', $root, @arguments );
@@ -72,7 +72,7 @@ like Raised::error( sub { changed( $root, 'no-such-revision' ) } ),
   'an unknown revision names the input to fix';
 
 # The temporary directory may lie inside a work tree, so the search of git for a repository stops at its parent.
-my $plain = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+my $plain = PhysicalPath::temporary();
 {
     local $ENV{GIT_CEILING_DIRECTORIES} = File::Basename::dirname($plain);
     like Raised::message( sub { changed( $plain, 'HEAD' ) } ),
@@ -122,6 +122,22 @@ subtest 'Git can enter an explicit root when the caller directory has no name' =
       [ 'environment', 'git-unstartable', qr/\Acannot start git: \S[^\n]*\z/ ],
       'a system that refuses a process gives its reason at once';
 }
+
+subtest 'Git reports a query that passed a bound of its probe' => sub {
+    no warnings 'redefine';
+    for my $case (
+        [ timed_out  => 'git rev-parse failed: it passed the deadline of a probe' ],
+        [ overflowed => 'git rev-parse failed: its output passed the bound of a probe' ]
+      )
+    {
+        my ( $bound, $message ) = @$case;
+        local *Test::Mutation::Pool::capture = sub (@) {
+            return { exit => 0, signal => 0, output => "commit\n", errors => q{}, $bound => 1 };
+        };
+        is Raised::error( sub { changed( $root, 'HEAD' ) } ), [ 'environment', 'git-failed', $message ],
+          "a query with $bound set fails with its reason";
+    }
+};
 
 subtest 'Git distinguishes missing diagnostics from supervisor failures' => sub {
     no warnings 'redefine';

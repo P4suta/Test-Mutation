@@ -5,6 +5,7 @@ use lib 't/e2e/lib', 't/lib', 't/shim/lib';
 use Encode ();
 use POSIX  ();
 use Raised;
+use Capability;
 use ShimHarness ();
 use Fixture     qw(write_file);
 use Test::Mutation::Mutant;
@@ -59,7 +60,16 @@ subtest 'witness coordinates follow executable statements and the embedded Perl 
 };
 
 subtest 'witnesses encode Unicode paths and preserve byte paths without transcoding them' => sub {
-    for my $path ( "work/\x{3042}", "work/\xff" ) {
+    my @paths = ("work/\x{3042}");
+    push @paths, "work/\xff"
+      if Capability::has( 'posix-processes', $^O ne 'MSWin32',
+        'a Windows path holds only characters of its code page' );
+
+    # A Windows witness writes the bytes of the ANSI code page of the host, so the case pins that code page to UTF-8.
+    require Win32 if $^O eq 'MSWin32';
+    no warnings qw(once redefine);
+    local *Win32::GetACP = sub { return 65001 };
+    for my $path (@paths) {
         my $bytes         = utf8::is_utf8($path) ? Encode::encode_utf8($path) : $path;
         my $hex           = unpack 'H*', $bytes;
         my $marked_source = Test::Mutation::Witness::insert( '1;', 0, 2, 7, $path, 9 );
@@ -94,6 +104,7 @@ subtest 'witnesses encode Unicode paths and preserve byte paths without transcod
 };
 
 subtest 'a recording descriptor stays above standard streams and identifies the selected directory' => sub {
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'a POSIX descriptor can hold an open directory' ) or return;
     my $work = File::Temp::tempdir( CLEANUP => 1 );
     my $slot = Test::Mutation::Witness::reserve($work);
     my $fd   = fileno $slot;
@@ -131,6 +142,7 @@ subtest 'a recording descriptor stays above standard streams and identifies the 
 };
 
 subtest 'a full descriptor table preserves the reason the witness cannot reserve a private handle' => sub {
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'a POSIX shell limits the descriptor table' ) or return;
     my $dir   = File::Temp::tempdir( CLEANUP => 1 );
     my $probe = write_file( "$dir/reserve.pl", <<'PERL' );
 use strict;
@@ -184,6 +196,12 @@ sub observation_project () {
         sources    => \%sources,
         targets    => \@targets,
     };
+}
+
+# Windows deletes no file that a handle holds open, so the task descriptor closes before the workspace goes, as in the runner.
+sub released ($run) {
+    delete $run->{task_descriptor};
+    return delete( $run->{workspace} )->release(0);
 }
 
 sub replacement ( $source, $start, $end, $change ) {
@@ -259,26 +277,32 @@ PERL
         ok scalar( grep { $_->[0] eq 'hit' && $_->[1] eq $path && $_->[2] == 2 } @$records ),
           'executing the function records its original line';
     }
-    ok $run->{workspace}->release(0), 'the tracing workspace is released';
+    ok released($run), 'the tracing workspace is released';
 };
 
+# A Windows witness loads the tracer that the runner writes into the work directory.
 subtest 'a standalone compilation witness records a blind load alongside a project shim' => sub {
-    my $root = ShimHarness::project();
-    write_file( "$root/lib/Test/Mutation/Shim/G3.pm", <<'PERL' );
-package Test::Mutation::Shim::G3;
-sub seen { die "project witness called\n" }
+    my $run = observation_project();
+    Test::Mutation::Runner::_prepare_work($run);
+    my $generation = $run->{generation};
+    my $root       = ShimHarness::project();
+    write_file( "$root/lib/Test/Mutation/Shim/G$generation.pm", <<"PERL" );
+package Test::Mutation::Shim::G$generation;
+sub seen { die "project witness called\\n" }
 1;
 PERL
     my $path    = "$root/run.pl";
-    my $program = "use Test::Mutation::Shim::G3 ();\n1;\n";
-    write_file( $path, Test::Mutation::Witness::insert( $program, length($program), 3, 4, "$root/records", 9 ) );
+    my $program = "use Test::Mutation::Shim::G$generation ();\n1;\n";
+    write_file( $path,
+        Test::Mutation::Witness::insert( $program, length($program), $generation, 4, "$run->{work}/records", 9 ) );
     my $result = ShimHarness::run_command(
         root    => $root,
         command => [ $ENV{TEST_MUTATION_SECOND_PERL} || $^X, "-I$root/lib", $path ],
-        env     => { TEST_MUTATION_RECORD_G3 => "$root/records" },
+        env     => { "TEST_MUTATION_RECORD_G$generation" => "$root/records" },
     );
     is $result, { status => 0, signal => 0, stdout => q{}, stderr => q{} }, 'the project witness is not invoked';
     is ShimHarness::all_records($root), [ [ 'blind', 4 ] ], 'the file-level record identifies the compiled target';
+    ok released($run), 'the work directory is released';
 };
 
 subtest 'placing a replacement preserves the witness position around a changed span' => sub {
@@ -326,7 +350,7 @@ subtest 'placing a replacement preserves the witness position around a changed s
         }
     }
     is $run->{witness}{$path}{offset}, $end, 'placing the replacements preserves the original witness coordinates';
-    ok $run->{workspace}->release(0), 'the source and the task descriptor are released';
+    ok released($run), 'the source and the task descriptor are released';
 };
 
 subtest 'successive tests select the prepared project and plain or witnessed source independently' => sub {
@@ -369,7 +393,7 @@ subtest 'successive tests select the prepared project and plain or witnessed sou
     is Test::Mutation::Source::read_bytes("$prepared/prepared"), "setup completed\n", 'the ordered setup is present';
     ok !-e "$prepared/from-reader", 'changes from another reference stay out of the prepared copy';
     Test::Mutation::Runner::_release( $run, $job );
-    ok $run->{workspace}->release(0), 'the job and its private files are released';
+    ok released($run), 'the job and its private files are released';
 };
 
 subtest 'the baseline reinstates source bytes after observing the unmodified project' => sub {
@@ -388,7 +412,7 @@ subtest 'the baseline reinstates source bytes after observing the unmodified pro
       'the original test result survives restoration';
     is Test::Mutation::Source::read_bytes($path), $bytes, 'the target returns to its original content';
     is $run->{baseline_changed}, 1, 'a file created by the test is recorded separately from the witness';
-    ok $run->{workspace}->release(0), 'the observed workspace is released';
+    ok released($run), 'the observed workspace is released';
 };
 
 subtest 'only an applicable original test observation starts an extra diagnostic phase' => sub {
@@ -423,7 +447,8 @@ subtest 'only an applicable original test observation starts an extra diagnostic
         is \@observed, $phases, 'the measured coverage mode, completed baseline, and witness determine the extra work';
         is scalar $result->{failures}->@*, $passed ? 0 : 1, 'the original verdict is preserved';
     }
-    ok $run->{workspace}->release(0), 'the diagnostic workspace is released';
+    undef $handle;
+    ok released($run), 'the diagnostic workspace is released';
 };
 
 subtest 'a bypass warning for one copied target preserves coverage of the following target' => sub {
@@ -443,7 +468,7 @@ subtest 'a bypass warning for one copied target preserves coverage of the follow
       { 'lib/B.pm' => { traced => 1, hits => { 2 => 1 } }, 'lib/C.pm' => { traced => 0, hits => {} } },
       'the bypass preserves the traced lines of B and the file-level coverage of the byte-sensitive C';
     is $tests->{'two.t'}{anomalies}, {}, 'the copy reports the bypass as a warning';
-    ok $run->{workspace}->release(0), 'the private workspace is released';
+    ok released($run), 'the private workspace is released';
 };
 
 subtest 'a witness changes only matching bytes and leaves the other sources available' => sub {
@@ -461,7 +486,7 @@ subtest 'a witness changes only matching bytes and leaves the other sources avai
     Test::Mutation::Runner::_mark_originals( $run, $root, 0 );
     is Test::Mutation::Source::read_bytes("$root/lib/C.pm"), $run->{sources}{'lib/C.pm'}->text,
       'removing the witness restores the original file bytes';
-    ok $run->{workspace}->release(0), 'the observation directory is released';
+    ok released($run), 'the observation directory is released';
 };
 
 subtest 'a test that reads the source runs without witnesses only for the sources it checks' => sub {
@@ -497,7 +522,7 @@ subtest 'a test that reads the source runs without witnesses only for the source
       'successive controls write separate positive record numbers';
     is [ grep { -d $_ } @trials ], [], 'every executed control copy is discarded';
     ok !-d "$run->{work}/controls/1/project", 'the shared clean reference is discarded after the last control';
-    ok $run->{workspace}->release(0),         'the observation directory is released';
+    ok released($run),                        'the observation directory is released';
 };
 
 subtest 'an in-place probe attributes only previously unobserved loads from passing control tests' => sub {
@@ -538,7 +563,7 @@ subtest 'an in-place probe attributes only previously unobserved loads from pass
       'only the source compiled by the test is attributed';
     ok !-d $trial, 'the diagnostic copy is removed after its records are read';
     is $run->{root}, $project, 'the in-place run resumes in the project';
-    ok $run->{workspace}->release(0), 'the private workspace is released';
+    ok released($run), 'the private workspace is released';
 };
 subtest 'a diagnostic trace refines a blind load only after the same original test passes' => sub {
     my $run  = observation_project();
@@ -617,8 +642,8 @@ subtest 'a diagnostic trace refines a blind load only after the same original te
         is $outcome{$test}{record}{served}{"$root/lib/$module.pm"}, { traced => 0, hits => {} },
           "$test preserves file-level evidence when refined coverage is unavailable";
     }
-    ok !-d $probe,                    'the diagnostic files are removed after the trace';
-    ok $run->{workspace}->release(0), 'the private workspace is released';
+    ok !-d $probe,     'the diagnostic files are removed after the trace';
+    ok released($run), 'the private workspace is released';
 };
 ## use critic
 

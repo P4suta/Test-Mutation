@@ -38,16 +38,16 @@ run = "prove -l xt/perl-files.t"
 
 [tasks.test]
 description = "Run the unit, assumption, and contract tests, and the fast subset of the mutant quality harness"
-run = "sh xt/bin/run-in-private-container prove -lr t/unit t/assumptions t/contract t/discovery"
+run = "sh xt/bin/run-in-private-container sh xt/bin/run-in-quoted-temporary-directory prove -lr t/unit t/assumptions t/contract t/discovery"
 
 [tasks.test-shim]
 description = "Run the shim tests"
-run = "sh xt/bin/run-in-private-container prove -l t/shim"
+run = "sh xt/bin/run-in-private-container sh xt/bin/run-in-quoted-temporary-directory prove -l t/shim"
 
 [tasks.e2e]
 description = "Run the end-to-end tests"
 # Each end-to-end test runs its own campaign workers, so two files fill the three processors of the container, as in the driver jobs.
-run = "sh xt/bin/run-in-private-container prove -l -j2 t/e2e"
+run = "sh xt/bin/run-in-private-container sh xt/bin/run-in-quoted-temporary-directory prove -l -j2 t/e2e"
 
 [tasks.gate]
 description = "Run the structural gates over the library"

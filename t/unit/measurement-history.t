@@ -3,6 +3,7 @@ use Test2::V0;
 use Cwd        ();
 use File::Temp ();
 use lib 't/lib';
+use PhysicalPath;
 use Capability;
 use lib 't/contract/lib';
 use Samples;
@@ -258,8 +259,8 @@ subtest 'a vanished checkout leaves the shared history alone' => sub {
 };
 
 subtest 'history uses the physical checkout for reads and writes' => sub {
-    my $home   = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
-    my $parent = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $home   = PhysicalPath::temporary();
+    my $parent = PhysicalPath::temporary();
     my $alias  = "$parent/checkout";
     Capability::has( 'directory-symlinks', symlink( $home, $alias ), 'the account cannot create a checkout link' )
       or return;

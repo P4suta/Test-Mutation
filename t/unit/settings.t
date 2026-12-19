@@ -4,8 +4,8 @@ use Cwd               ();
 use Encode            ();
 use File::Spec        ();
 use File::Spec::Win32 ();
-use File::Temp        ();
 use lib 't/lib';
+use PhysicalPath;
 use Raised;
 use Test::Mutation::Settings;
 use Test::Mutation::Commands;
@@ -14,7 +14,7 @@ use Test::Mutation::Commands;
 
 my %row   = map { $_->name => $_ } Test::Mutation::Settings::rows()->@*;
 my $facts = { processors => 4, env => {} };
-my $root  = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+my $root  = PhysicalPath::temporary();
 
 sub write_file ( $name, $text ) {
     open my $handle, '>:encoding(UTF-8)', "$root/$name" or die "write $name: $!";

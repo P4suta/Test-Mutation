@@ -1,8 +1,10 @@
 use v5.36;
 use Test2::V0;
+use File::Glob ();
 use Cwd        ();
 use File::Temp ();
-use lib 't/e2e/lib';
+use lib 't/e2e/lib', 't/lib';
+use PhysicalPath;
 use Fixture qw(copy_of with_driver_shims write_file);
 use Test::Mutation;
 use Test::Mutation::Outcome;
@@ -40,7 +42,7 @@ sub verdicts ($result) {
 
 for my $change ( 0, 1 ) {
     my $root = copy_of('equivalent');
-    local $ENV{TMPDIR} = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    local $ENV{TMPDIR} = PhysicalPath::temporary();
     my %options = ( root => $root, jobs => 1 );
     is crashed(%options), 77, 'the driver exited at its first detected change without running cleanup';
     write_file( "$root/t/fold.t", "use Test::More tests => 1;\nuse Fold;\npass 'loaded';\n" ) if $change;
@@ -51,12 +53,12 @@ for my $change ( 0, 1 ) {
     is $resumed->tally,    $reference->tally,    'the resumed measurement has the full score';
     is Test::Mutation::Outcome::of( $resumed, 70 )->{exit}->code,
       Test::Mutation::Outcome::of( $reference, 70 )->{exit}->code, 'the resumed threshold decision matches';
-    is [ glob "$ENV{TMPDIR}/mutation-*" ], [], 'the next run reclaimed the abandoned workspace';
+    is [ File::Glob::bsd_glob("$ENV{TMPDIR}/mutation-*") ], [], 'the next run reclaimed the abandoned workspace';
 }
 
 subtest 'interrupted and cached shards agree with a fresh whole measurement' => sub {
     my $root = copy_of('equivalent');
-    local $ENV{TMPDIR} = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    local $ENV{TMPDIR} = PhysicalPath::temporary();
     my %options   = ( root => $root, min_score => 70 );
     my $reference = measure( %options, jobs => 1, cache => 0 );
     is crashed( %options, jobs => 2, shard => '1/2' ), 77, 'one shard stops after checkpointing a detection';

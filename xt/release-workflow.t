@@ -1,11 +1,10 @@
 use v5.36;
 use Test2::V0;
 use CPAN::Meta::YAML ();
-use Cwd              ();
 use ExtUtils::MM     ();
-use File::Temp       ();
 use JSON::PP         ();
 use lib 't/lib', 't/e2e/lib';
+use PhysicalPath;
 use Fixture qw(write_file);
 use Gate;
 use Test::Mutation::Mutator::Catalog ();
@@ -13,7 +12,7 @@ use Test::Mutation::Settings         ();
 
 my $workflow = CPAN::Meta::YAML->read('.github/workflows/release-gate.yml')->[0];
 my $jobs     = $workflow->{jobs};
-my $scratch  = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+my $scratch  = PhysicalPath::temporary();
 
 sub executable ( $path, $text ) {
     write_file( $path, $text );

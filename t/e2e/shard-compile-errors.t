@@ -1,12 +1,11 @@
 use v5.36;
 use Test2::V0;
-use Cwd        ();
-use File::Temp ();
-use lib 't/e2e/lib';
+use lib 't/e2e/lib', 't/lib';
+use PhysicalPath;
 use Fixture qw(run_fixture write_file);
 use Test::Mutation::Merge;
 
-my $area = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+my $area = PhysicalPath::temporary();
 my $root = "$area/project";
 local $ENV{TEST_PROJECT_TABLE} = "$area/limit";
 write_file( "$root/lib/Bound.pm", <<'MODULE' );

@@ -1,5 +1,6 @@
 use v5.36;
 use Test2::V0;
+use File::Spec ();
 use lib 't/contract/lib', 't/e2e/lib', 't/lib';
 use Capability;
 use Gate;
@@ -14,7 +15,8 @@ use Test::Mutation::Tree;
 # S4, the selectors: each kind of selector that matches, matches nothing, or is malformed, from each place a user writes it.
 # Each case runs the real command in a small project of its own.
 
-Capability::need( 'git', length qx{git --version 2>/dev/null}, 'the cases of --since need the git command' );
+my $null = File::Spec->devnull;
+Capability::need( 'git', length qx{git --version 2>"$null"}, 'the cases of --since need the git command' );
 
 # A usage error comes before the first copy and the first test, so each case counts both.
 # A checked subroutine installs its compiled form over the name at a call, so each wrapper calls the sub of Wrapped::inner and stays in place.

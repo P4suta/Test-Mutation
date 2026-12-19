@@ -209,7 +209,8 @@ for my $name ( sort keys %distribution ) {
     # Each copy holds the tree as the first make left it.
     my %moved;
     for my $method ( sort keys %copy ) {
-        ( $moved{$method} = "$root/$name/moved by $method" ) =~ tr/ /-/;
+        ( my $leaf = "moved by $method" ) =~ tr/ /-/;
+        $moved{$method} = "$root/$name/$leaf";
         ok $copy{$method}->( $original, $moved{$method} ), "a copy of the $name distribution by $method";
     }
 

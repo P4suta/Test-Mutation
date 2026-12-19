@@ -63,6 +63,7 @@ BEGIN {
 }
 
 use lib 't/contract/lib', 't/e2e/lib', 't/lib';
+use PhysicalPath;
 use BoundedCommandCapture qw(capture_command);
 use BoundedProcessCapture qw(capture_owned_process);
 use Capability;
@@ -166,7 +167,7 @@ sub merged (@parts) {
 }
 
 sub directory (%files) {
-    my $root = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1, DIR => $scratch ) );
+    my $root = PhysicalPath::temporary( DIR => $scratch );
     for my $path ( sort keys %files ) {
         my ($parent) = "$root/$path" =~ m{\A(.*)/};
         File::Path::make_path($parent);

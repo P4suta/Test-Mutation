@@ -5,7 +5,7 @@ use Gate;
 use Library;
 use LibraryCallers;
 
-# Every sub of the library has a caller in lib or bin, or one of the two tables below names it with a reason.
+# Every sub of the library has a caller in lib or bin, or the table below names it with a reason.
 # A sub that tests alone call runs in no measurement, so its mutants show the strength of those tests and nothing of the tool.
 # The check reads names: a call through a computed name gives a finding, and the entry of the sub then names its caller.
 # One caller suffices, so a sub whose single caller has no caller of its own stays outside the findings.
@@ -16,8 +16,10 @@ my %ENTRY = (
       'xt/bin/confirm-self-measurement measures the tool through it',
     'Test::Mutation::CompilerInputs::compile' =>
       'the O module of Perl calls compile in the copy that the runner writes as a compiler backend',
-    'Test::Mutation::Environment::rows'           => 'xt/lib/Manual.pm writes the manual of the command from it',
-    'Test::Mutation::Message::rows'               => 'xt/lib/Manual.pm writes the manual of the command from it',
+    'Test::Mutation::Environment::rows'    => 'xt/lib/Manual.pm writes the manual of the command from it',
+    'Test::Mutation::Message::rows'        => 'xt/lib/Manual.pm writes the manual of the command from it',
+    'Test::Mutation::Pool::Windows::count' =>
+      'the clock of a caller receives the Windows selector as an IO::Select, whose own count cannot read it',
     'Test::Mutation::Report::Html::render'        => 'the synopsis gives it to a caller who wants the page as one text',
     'Test::Mutation::Report::Html::viewer_digest' => 't/unit/report-html.t compares the bundled viewer with it',
     'Test::Mutation::Report::Html::viewer_version' => 't/unit/report-html.t compares the bundled viewer with it',
@@ -36,23 +38,6 @@ my %ENTRY = (
     'Test::Mutation::Syntax::Precedence::terms'  => 't/assumptions/word-classes.t compares the table with Perl',
     'Test::Mutation::Tap::held_bytes'            => 'xt/proof-rules.t binds the bound of the Lean model to it',
 );
-
-# A remnant does work that the library does through another sub, and tests alone call it.
-# The table may lose a name and gains none: a new sub without a caller gets a caller or leaves the library.
-my %REMNANT = (
-    'Test::Mutation::Pool::Windows::count'        => 'the pool never asks its selector for a count',
-    'Test::Mutation::Report::Publication::record' => 'the command stages a receipt with stage_receipt',
-    'Test::Mutation::Store::load' => 'the runner reads verdicts with of_paths and verification_snapshot',
-);
-my %REMNANT_ALLOWED = map { $_ => 1 } qw(
-  Test::Mutation::Pool::Windows::count
-  Test::Mutation::Report::Publication::record
-  Test::Mutation::Store::load
-);
-
-sub new_remnants ($table) {
-    return [ grep { !$REMNANT_ALLOWED{$_} } sort keys %$table ];
-}
 
 sub uncalled_in (@sources) {
     return LibraryCallers::uncalled( map { LibraryCallers::surface($_) } @sources );
@@ -167,12 +152,6 @@ subtest 'an entry that the reading does not confirm is a finding' => sub {
       'an entry states its reason';
 };
 
-subtest 'the table of remnants rejects a name that replaces a remnant' => sub {
-    is new_remnants( { 'Test::Mutation::Store::load' => 'a reason', 'Example::replacement' => 'a reason' } ),
-      ['Example::replacement'], 'a replacement is a new remnant';
-    is new_remnants( {} ), [], 'the table may lose every name';
-};
-
 my @files = ( 'bin/mutation', Library::modules()->@* );
 my @surfaces;
 for my $file (@files) {
@@ -180,10 +159,7 @@ for my $file (@files) {
     push @surfaces, LibraryCallers::surface( do { local $/ = undef; readline $handle } );
     close $handle or die "close $file: $!";
 }
-is [ grep { exists $REMNANT{$_} } sort keys %ENTRY ], [], 'no sub stands in both tables';
-is new_remnants( \%REMNANT ),                         [], 'the table of remnants gains no name';
-Gate::findings( 'library callers',
-    LibraryCallers::findings( LibraryCallers::uncalled(@surfaces), { %ENTRY, %REMNANT } ) );
+Gate::findings( 'library callers', LibraryCallers::findings( LibraryCallers::uncalled(@surfaces), \%ENTRY ) );
 
 my $subs = 0;
 $subs += scalar $_->{defined}->@* for @surfaces;

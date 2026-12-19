@@ -1,8 +1,11 @@
 use v5.36;
 use Test2::V0;
-use Cwd        ();
+use File::Glob ();
+use Config     qw(%Config);
 use File::Temp ();
 use lib 't/e2e/lib', 't/shim/lib', 't/lib';
+use PhysicalPath;
+use Capability;
 use ShimHarness ();
 use Fixture     qw(write_file);
 use Raised;
@@ -20,7 +23,7 @@ sub place ( $tree, $file, $before, $after ) {
     return Test::Mutation::Workspace::Slot::install( $tree, $file, $after, $products->{twins} );
 }
 
-my $root     = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+my $root     = PhysicalPath::temporary();
 my $original = "package Example;\r\nsub answer { 42 }\r\n1;\r\n";
 my $mutant   = $original =~ s/42/43/r;
 my $path     = 'lib/Example.pm';
@@ -31,7 +34,7 @@ my $placed = place( $root, $path, $original, $mutant );
 is $placed, [ $path, "blib/$path" ], 'the job receives the mutant in its source and the identical built module';
 is Test::Mutation::Source::read_bytes("$root/$_"), $mutant, "exact new bytes in $_" for $placed->@*;
 is( ( ( stat "$root/blib/$path" )[2] & oct '777' ), oct '444', 'a read-only copy keeps its mode' );
-my $outside = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+my $outside = PhysicalPath::temporary();
 write_file( "$outside/Shared.pm", $original );
 symlink $outside, "$root/shared" or die "link: $!";
 my $bad =
@@ -44,7 +47,7 @@ ok !-l "$root/lib/Shared.pm", 'an atomic replacement detaches a linked file';
 is Test::Mutation::Source::read_bytes("$outside/Shared.pm"),  $original, 'external bytes remain original';
 is Test::Mutation::Source::read_bytes("$root/lib/Shared.pm"), $mutant,   'the private file has the changed bytes';
 subtest 'invalid replacement bytes are rejected before a file is replaced' => sub {
-    my $tree = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $tree = PhysicalPath::temporary();
     write_file( "$tree/Target.pm", $original );
     like dies { place( $tree, 'Target.pm', $original, [] ) },
       qr/type constraint "Str"/, 'the placement boundary requires source bytes';
@@ -52,7 +55,7 @@ subtest 'invalid replacement bytes are rejected before a file is replaced' => su
 };
 
 subtest 'built commands keep their installation-specific interpreter and source body' => sub {
-    my $tree      = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $tree      = PhysicalPath::temporary();
     my $source    = "#!/usr/bin/env perl\nprint 7;\n";
     my $changed   = $source =~ s/7/11/r;
     my $installed = $source =~ s{\A[^\n]+}{#!/opt/perl}r;
@@ -71,7 +74,8 @@ subtest 'built commands keep their installation-specific interpreter and source 
       "#!/opt/perl\nprint 11;\n", 'only the body changes below an installed shebang';
     is Test::Mutation::Source::read_bytes("$tree/blib/bin/tool"), $changed,
       'an exact executable copy receives all replacement bytes';
-    is( [ ( stat "$tree/bin/tool" )[2] & oct '7777' ], [ oct '751' ], 'the source remains executable' );
+    is( [ ( stat "$tree/bin/tool" )[2] & oct '7777' ], [ oct '751' ], 'the source remains executable' )
+      if Capability::has( 'posix-processes', $^O ne 'MSWin32', 'a Windows file has no execute bits' );
 
     for my $other ( "#!/opt/perl\nprint 71;\n", "print 7;\n", q{} ) {
         write_file( "$tree/bin/tool",         $source );
@@ -111,6 +115,7 @@ MODULE
 };
 
 subtest 'exec can load the same module without tracing its second interpreter' => sub {
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'a POSIX exec keeps the process' ) or return;
     my $project = ShimHarness::project();
     my $source  = "$project/lib/Example.pm";
     write_file( $source, "package Example;\nsub before { 23 }\nsub after { 47 }\n1;\n" );
@@ -135,7 +140,7 @@ PERL
         env  => { TEST_MUTATION_SPEC => 'traced.spec', TEST_MUTATION_RECORD => "$project/records" }
     );
     is [ $run->@{qw(status stdout stderr)} ], [ 0, '47', q{} ], 'both interpreters execute the module at the same PID';
-    my ($file) = glob "$project/records/*.rec";
+    my ($file) = File::Glob::bsd_glob("$project/records/*.rec");
     like Test::Mutation::Source::read_bytes($file),
       qr/^seen\t\Q$source\E\n.*^begin\t1\n.*^blind\t\Q$source\E\tloaded-at-exit$/ms,
       'the replacement reports its own disk load';
@@ -171,7 +176,7 @@ PERL
         }
     );
     is [ $run->@{qw(status stderr)} ], [ 0, q{} ], 'both observers share the interpreter that executed the module';
-    my ($file) = glob "$project/records/*.rec";
+    my ($file) = File::Glob::bsd_glob("$project/records/*.rec");
     like Test::Mutation::Source::read_bytes($file),
       qr/^seen\t\Q$source\E\n.*^begin\t1\n.*^blind\t\Q$source\E\tloaded-at-exit$/ms,
       'the second observer finds the loaded file';
@@ -181,7 +186,7 @@ PERL
 };
 
 subtest 'an installed command without a blib/bin entry receives the changed bytes' => sub {
-    my $tree = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $tree = PhysicalPath::temporary();
     write_file( "$tree/bin/tool",         $original );
     write_file( "$tree/blib/script/tool", $original );
     is place( $tree, 'bin/tool', $original, $mutant ),
@@ -192,7 +197,7 @@ subtest 'an installed command without a blib/bin entry receives the changed byte
 };
 
 subtest 'a placement writes bytes through a staging handle with a preexisting encoding' => sub {
-    my $tree = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $tree = PhysicalPath::temporary();
     write_file( "$tree/Source.pm", $original );
     my $new = File::Temp->can('new');
     no warnings 'redefine';
@@ -207,7 +212,7 @@ subtest 'a placement writes bytes through a staging handle with a preexisting en
 };
 
 subtest 'a failed placement leaves a typed error and the original bytes' => sub {
-    my $tree = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $tree = PhysicalPath::temporary();
     write_file( "$tree/lib/Present.pm", $original );
     my $absent =
       Raised::error( sub { place( $tree, 'lib/Missing.pm', $original, $mutant ) } );
@@ -230,7 +235,7 @@ subtest 'a failed placement leaves a typed error and the original bytes' => sub 
       'an unsuccessful write leaves the original bytes';
 };
 subtest 'a failing write, mode change or rename preserves the existing entry' => sub {
-    my $tree = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $tree = PhysicalPath::temporary();
     write_file( "$tree/Module.pm", $original );
     my $new = File::Temp->can('new');
     {
@@ -376,7 +381,7 @@ subtest 'a failed test runs again only when the original passes in a different t
 };
 
 subtest 'the test command uses the disk specification for a trial or an agreed disk-only test' => sub {
-    my $tree = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $tree = PhysicalPath::temporary();
     write_file( "$tree/t/read.t",  "1;\n" );
     write_file( "$tree/t/other.t", "1;\n" );
     my $workspace = Test::Mutation::Workspace::acquire($tree);
@@ -469,7 +474,7 @@ subtest 'finishing a mutant removes its source and both specifications before re
 
 subtest 'the original run records whether its tests changed the job copy' => sub {
     for my $changes ( 0, 1 ) {
-        my $tree = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+        my $tree = PhysicalPath::temporary();
         my $run  = {
             root    => $tree,
             project => $tree,
@@ -491,13 +496,14 @@ subtest 'the original run records whether its tests changed the job copy' => sub
 
 subtest 'reproducing a mutant preserves inherited Perl options and library paths' => sub {
     my $project       = Fixture::copy_of('calc');
-    my $library_dir   = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $library_dir   = PhysicalPath::temporary();
+    my $separator     = $Config{path_sep};
     my $config        = Test::Mutation::Settings::of_call( { root => $project, in_place => 1 } );
     my $selection     = Test::Mutation::Select::resolve( config => $config );
     my ($subtraction) = grep { $_->description eq 'replaced + with -' } $selection->mutants->@*;
     my $program       = write_file( "$library_dir/observe.pl", <<'PERL' );
 use Calc;
-open my $out, '>', $ARGV[0] or die "write: $!";
+open my $out, '>:raw', $ARGV[0] or die "write: $!";
 print {$out} join "\n", Calc::add(6, 4), $ENV{PERL5OPT} // q{}, $ENV{PERL5LIB} // q{};
 close $out or die "close: $!";
 PERL
@@ -511,12 +517,14 @@ PERL
         is $status, 0, "$label options allow the command to run";
         my ( $value, $flags, $paths ) = split /\n/, Test::Mutation::Source::read_bytes($output), -1;
         is $value, 2, 'the child loads the specified subtraction mutant';
-        unlike $flags, qr/\A\s|\s\z/,     'absent options introduce no empty switch';
-        unlike $paths, qr/(?:\A|:):|:\z/, 'absent library paths introduce no implicit working directory';
+        unlike $flags, qr/\A\s|\s\z/, 'absent options introduce no empty switch';
+        unlike $paths, qr/(?:\A|\Q$separator\E)\Q$separator\E|\Q$separator\E\z/,
+          'absent library paths introduce no implicit working directory';
 
         if ( length( $options // q{} ) ) {
             ok scalar( grep { $_ eq $options } split /\s+/, $flags ), 'the child inherits the requested switch';
-            ok scalar( grep { $_ eq $libraries } split /:/, $paths ), 'the child inherits the requested library';
+            ok scalar( grep { $_ eq $libraries } split /\Q$separator\E/, $paths ),
+              'the child inherits the requested library';
         }
     }
 };

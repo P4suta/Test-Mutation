@@ -1,15 +1,15 @@
 use v5.36;
 use Test2::V0;
-use Cwd        ();
 use File::Temp ();
-use lib 't/e2e/lib', 'xt/lib';
+use lib 't/e2e/lib', 'xt/lib', 't/lib';
+use PhysicalPath;
 use Fixture qw(run_fixture write_file);
 use SelfMeasurement;
 use Test::Mutation::Report::Json;
 use Test::Mutation::Select;
 use Test::Mutation::Settings;
 
-my $scratch = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+my $scratch = PhysicalPath::temporary();
 my $body    = <<'BODY';
     my $left = $_[0];
     my $right = $_[1];

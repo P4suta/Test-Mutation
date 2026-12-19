@@ -1,5 +1,6 @@
 package Sources;
 use v5.36;
+use List::Util ();
 use PPI;
 
 # What the source text of the library says: its messages, its lists of statuses, its variables of the environment,
@@ -215,6 +216,179 @@ sub documentation ($text) {
         push @references, map { s/\A\s+|\s+\z//gr } grep { defined } $paragraph =~ /C<<\s+(.+?)\s+>>|C<([^<>]+)>/g;
     }
     return { text => join( q{}, @pod ), blocks => \@blocks, references => \@references };
+}
+
+# Perl runs the handler of a signal at its next safe point, so a signal that lands just before a wait starts waits for the whole wait.
+# A wait in the block of a handler, after the handler, keeps the handler of a signal short only with a literal timeout below a second.
+# A watchdog of the process itself and the hooks of warnings and deaths are no signals from another process.
+my %OWN_SIGNAL = map { $_ => 1 } qw(__WARN__ __DIE__ ALRM);
+
+# The units of the timeout of each wait in a second.
+my %UNITS = ( sleep => 1, select => 1, usleep => 1e6, nanosleep => 1e9 );
+
+sub late_handlers ($code) {
+    return _late_handlers( _document($code), 0 );
+}
+
+sub _late_handlers ( $document, $offset ) {
+    $document->index_locations;
+    my @found;
+    my @waits = _long_waits($document);
+    for my $handler ( _handlers($document) ) {
+        my ( $name, $statement ) = @$handler;
+        my $block = _block_of($statement);
+        for my $wait ( grep { _within( $_->[1], $block ) && _follows( $_->[1], $statement ) } @waits ) {
+            push @found, sprintf '%s handler before a wait %s at line %d', $name, $wait->[0],
+              $offset + $wait->[1]->line_number;
+        }
+    }
+    for my $literal ( _all( $document, 'PPI::Token::HereDoc', 'PPI::Token::Quote' ) ) {
+        my $script = _script($literal);
+        next if $script !~ /\$SIG\{/;
+        my $inner = PPI::Document->new( \$script ) or next;
+        push @found, _late_handlers( $inner, $offset + $literal->line_number );
+    }
+    return @found;
+}
+
+sub _all ( $document, @classes ) {
+    return @{
+        $document->find(
+            sub ( $top, $node ) {
+                List::Util::any { $node->isa($_) } @classes;
+            }
+          )
+          || []
+    };
+}
+
+sub _handlers ($document) {
+    my @handlers;
+    for my $statement ( _all( $document, 'PPI::Statement' ) ) {
+        my ($name) = $statement->content =~ /\A\s*(?:local\s+)?\$SIG\{\s*['"]?(\w+)['"]?\s*\}\s*=\s*sub\b/;
+        push @handlers, [ $name, $statement ] if defined $name && !$OWN_SIGNAL{$name};
+    }
+    return @handlers;
+}
+
+# Every wait but one with a single literal timeout below a second, described for a report.
+sub _long_waits ($document) {
+    my @waits;
+    for my $word ( _all( $document, 'PPI::Token::Word' ) ) {
+        my ($call) = $word->content =~ /\A(?:CORE::|Time::HiRes::|POSIX::)?(sleep|usleep|nanosleep|select|pause)\z/
+          or next;
+        next if !_calls($word);
+        my @arguments = _arguments($word);
+        @arguments = _flattened(@arguments) if $call eq 'select';
+        next if $call eq 'select' && @arguments != 4;
+        my $length =
+          $call eq 'pause'
+          ? 'with no bound'
+          : _length( $call eq 'select' ? $arguments[3] : $arguments[0], $UNITS{$call} );
+        push @waits, [ $length, $word ] if defined $length;
+    }
+    return @waits;
+}
+
+# The length of a wait with a timeout, or nothing for a single literal below a second.
+sub _length ( $timeout, $units ) {
+    return 'with no bound'             if !$timeout      || @$timeout == 1 && $timeout->[0]->content eq 'undef';
+    return 'without a literal timeout' if @$timeout != 1 || !$timeout->[0]->isa('PPI::Token::Number');
+    my $seconds = $timeout->[0]->literal / $units;
+    return $seconds >= 1 ? "of $seconds seconds" : undef;
+}
+
+# A word that calls a function, rather than a method, the name of a sub, or a quoted hash key.
+sub _calls ($word) {
+    my ( $before, $after, $parent ) = ( $word->sprevious_sibling, $word->snext_sibling, $word->parent );
+    return 0 if $before && ( $before->content eq '->' || $before->content eq 'sub' );
+    return 0 if $after  && $after->content eq '=>';
+    return !( $parent->parent && $parent->parent->isa('PPI::Structure::Subscript') && $parent->schildren == 1 );
+}
+
+# The arguments of a call as lists of elements, read from its parentheses or as Perl reads the arguments of a list operator.
+# A named unary operator reads a prefix of the first argument, so one literal there is the timeout under either reading.
+sub _arguments ($word) {
+    my $next = $word->snext_sibling;
+    return _split( map { $_->schildren } $next->schildren ) if $next && $next->isa('PPI::Structure::List');
+    my @elements;
+    for ( my $element = $next ; $element ; $element = $element->snext_sibling ) {
+        last
+          if $element->isa('PPI::Token::Structure')
+          || $element->content =~ /\A(?:for|foreach|while|until|if|unless|and|or|xor)\z/;
+        push @elements, $element;
+    }
+    return _split(@elements);
+}
+
+# Elements split at each comma or fat comma into the arguments of a list.
+sub _split (@elements) {
+    my @arguments = ( [] );
+    for my $element (@elements) {
+        if ( $element->isa('PPI::Token::Operator') && $element->content =~ /\A(?:,|=>)\z/ ) {
+            push @arguments, [];
+            next;
+        }
+        push @{ $arguments[-1] }, $element;
+    }
+    return grep { @$_ } @arguments;
+}
+
+# The arguments of a list operator, whose one parenthesized argument, also behind a unary plus, Perl flattens into the list.
+# A wait with a scalar prototype takes the last value of such a list instead, so its timeout stays one nested list.
+sub _flattened (@arguments) {
+    return @arguments if @arguments != 1;
+    my @elements = @{ $arguments[0] };
+    shift @elements   if @elements == 2 && $elements[0]->isa('PPI::Token::Operator') && $elements[0]->content eq '+';
+    return @arguments if @elements != 1 || !$elements[0]->isa('PPI::Structure::List');
+    return _flattened( _split( map { $_->schildren } $elements[0]->schildren ) );
+}
+
+sub _follows ( $later, $earlier ) {
+    my ( $at, $from ) = map { $_->location } $later, $earlier;
+    return ( $at->[0] <=> $from->[0] || $at->[1] <=> $from->[1] ) >= 0;
+}
+
+sub _block_of ($node) {
+    my $parent = $node->parent;
+    $parent = $parent->parent while !$parent->isa('PPI::Structure::Block') && !$parent->isa('PPI::Document');
+    return $parent;
+}
+
+# A loop or a condition runs in the scope of its block, and the body of a sub or of a phase block such as BEGIN runs in its own.
+sub _within ( $node, $block ) {
+    my $inner = _block_of($node);
+    until ( $inner == $block ) {
+        return 0 if $inner->isa('PPI::Document') || _own_scope($inner);
+        $inner = _block_of($inner);
+    }
+    return 1;
+}
+
+sub _own_scope ($block) {
+    my $before = $block->sprevious_sibling;
+    return
+         $block->parent->isa('PPI::Statement::Sub')
+      || $block->parent->isa('PPI::Statement::Scheduled')
+      || ( $before && $before->content eq 'sub' );
+}
+
+# The text of a script that a test writes or runs: an interpolating literal reads as its unescaped text.
+sub _script ($literal) {
+    if ( $literal->isa('PPI::Token::HereDoc') ) {
+        my $text = join q{}, $literal->heredoc;
+        return $literal->content =~ /<<~?\s*'/ ? $text : _unescaped($text);
+    }
+    my $text = $literal->string;
+    return $literal->isa('PPI::Token::Quote::Single') || $literal->isa('PPI::Token::Quote::Literal')
+      ? $text
+      : _unescaped($text);
+}
+
+my %ESCAPE = ( n => "\n", t => "\t", r => "\r" );
+
+sub _unescaped ($text) {
+    return $text =~ s{\\(.)}{exists $ESCAPE{$1} ? $ESCAPE{$1} : $1}gesr;
 }
 
 1;

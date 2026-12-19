@@ -1,11 +1,13 @@
 use v5.36;
 use Test2::V0;
+use B          ();
+use File::Glob ();
 use lib 't/e2e/lib', 't/lib';
+use PhysicalPath;
 use Capability;
 use Config;
-use Cwd        ();
-use File::Temp ();
-use Fixture    qw(copy_of ran ran_from tree_digest with_driver_shims write_file);
+use Cwd     ();
+use Fixture qw(copy_of ran ran_from tree_digest with_driver_shims write_file);
 use Test::Mutation::Mutator::Catalog;
 use Test::Mutation::Runner;
 use Test::Mutation::Settings;
@@ -13,7 +15,7 @@ use Test::Mutation::Settings;
 my $root = copy_of('calc');
 
 subtest 'command help and reference settings are available outside a project' => sub {
-    my $empty = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $empty = PhysicalPath::temporary();
     my $help  = ran( 0, $empty, 'help' );
     like $help->{stdout}, qr/^  baseline\s+/m, 'the reference names the unmodified test run';
     my $show = ran( 0, $empty, 'help', 'show' );
@@ -81,7 +83,7 @@ subtest 'list prints every mutant without running a test' => sub {
 };
 
 subtest '--root runs the command as if it had started in the named directory' => sub {
-    my $elsewhere = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $elsewhere = PhysicalPath::temporary();
     my $listed    = ran( 0, $elsewhere, '--root', $root, 'list' );
     is $listed->{stdout}, ran( 0, $root, 'list' )->{stdout},                   'list names the mutants of the project';
     is ran( 0, $elsewhere, 'list', '-C', $root )->{stdout}, $listed->{stdout}, 'the option may follow the command';
@@ -96,7 +98,7 @@ subtest '--root runs the command as if it had started in the named directory' =>
     my $missing = ran( 2, $elsewhere, '--root', "$elsewhere/none", 'list' );
     is [ $missing->@{qw(exit stdout)} ], [ 2, q{} ], 'a directory that does not exist is a usage error';
     like $missing->{stderr}, qr/\Amutation: cannot enter \Q$elsewhere\E\/none: [^\n]+\n\z/, 'with one line';
-    is [ glob "$elsewhere/*" ], [], 'the directory of the caller gets no file';
+    is [ File::Glob::bsd_glob("$elsewhere/*") ], [], 'the directory of the caller gets no file';
 
     my $library = Cwd::abs_path('lib');
     local $ENV{PERL5LIB} = join $Config{path_sep}, grep { $_ ne $library } split /\Q$Config{path_sep}\E/,
@@ -127,13 +129,14 @@ subtest 'list marks suppressed mutants and honors the mutator options' => sub {
 
 subtest 'list and run refuse every broken suppression comment of every file before a test starts' => sub {
     my $copy    = copy_of('calc');
-    my $outside = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $outside = PhysicalPath::temporary();
     write_file( "$copy/lib/Broken.pm",
         "package Broken;\n## use mutate\nsub one { return \$_[0] + 1 }    ## no mutate (nonesuch)\n1;\n" );
     write_file( "$copy/lib/Idle.pm",
         "package Idle;\nsub two { return \$_[0] - 1 }    ## no mutate (regex-anchor)\n1;\n" );
     write_file( "$copy/t/marker.t",
-        "open my \$out, '>', '$outside/ran' or die;\nclose \$out;\nuse Test::More tests => 1;\nok 1;\n" );
+        "open my \$out, '>', ${\ B::perlstring( $outside . '/ran' ) } or die;\nclose \$out;\nuse Test::More tests => 1;\nok 1;\n"
+    );
     my $refusal =
         'mutation: invalid suppression comments: lib/Broken.pm:2: ## use mutate ends no open block; '
       . 'lib/Broken.pm:3: unknown mutator nonesuch; lib/Idle.pm:2: "## no mutate (regex-anchor)" suppresses no mutant';

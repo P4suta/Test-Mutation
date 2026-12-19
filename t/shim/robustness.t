@@ -323,4 +323,22 @@ subtest 'the start is visible before the test loads a target or registers an END
     like $lost->{stderr}, qr/\Amutation: cannot open record .*\n\z/, 'an unavailable record directory is reported once';
 };
 
+# A symbolic name reads an apostrophe or a double colon of a path as a package separator.
+subtest 'the lines of a path that the interpreter has not compiled leave the symbol table alone' => sub {
+    my $root   = project();
+    my $script = write_file( "$root/script.pl", <<'PERL' );
+use strict;
+use warnings;
+use Test::Mutation::Shim ();
+my %before = map { $_ => 1 } keys %main::;
+for my $path ( "/nowhere/o'neil/target.pl", '/nowhere/A::B/target.pl' ) {
+    print scalar @{ Test::Mutation::Shim::_source_lines($path) }, "\n";
+}
+print join( ',', sort grep { !$before{$_} } keys %main:: ), "\n";
+PERL
+    my $run = run_perl( root => $root, args => [ '-I' . lib_dir(), $script ] );
+    is $run->{stdout}, "0\n0\n\n", 'such a path has no lines, and the lookup adds no glob or package to main'
+      or diag $run->{stderr};
+};
+
 done_testing;

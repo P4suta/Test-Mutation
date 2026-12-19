@@ -25,6 +25,54 @@ sub direct_skips ($code) {
     return [ map { sprintf 'line %d calls %s', $_->line_number, $_->content } @calls ];
 }
 
+# cmd.exe fails a redirect to /dev/null and runs nothing, so a probe of a capability reads nothing on Windows.
+sub null_redirects ($code) {
+    my $document = PPI::Document->new( \$code ) or die "the test file does not parse\n";
+    my @commands = grep { $_->content =~ m{>\s*/dev/null} }
+      map { @{ $document->find($_) || [] } } 'PPI::Token::QuoteLike::Command', 'PPI::Token::QuoteLike::Backtick';
+    return [ map { sprintf 'line %d redirects a shell command to /dev/null', $_->line_number } @commands ];
+}
+
+# On Windows, Cwd::abs_path keeps a short name such as RUNNER~1 in a temporary directory, where the driver reports the long name.
+my %TEMPORARY_DIRECTORIES = map { $_ => 1 } qw(tempdir File::Temp::tempdir);
+
+sub short_temporaries ($code) {
+    my $document = PPI::Document->new( \$code ) or die "the test file does not parse\n";
+    my @calls    = grep {
+        my $list  = $_->snext_sibling;
+        my $first = $list && $list->isa('PPI::Structure::List') && $list->find_first('PPI::Token::Word');
+        $first && $TEMPORARY_DIRECTORIES{ $first->content }
+    } grep { $_->content =~ /\A(?:Cwd::)?abs_path\z/ } @{ $document->find('PPI::Token::Word') || [] };
+    return [ map { sprintf 'line %d resolves a temporary directory with Cwd::abs_path', $_->line_number } @calls ];
+}
+
+# The glob of Perl splits its pattern at each space and reads the quotes in it, so a spaced temporary directory matches nothing.
+# File::Glob::bsd_glob reads its pattern whole.
+sub split_globs ($code) {
+    my $document = PPI::Document->new( \$code ) or die "the test file does not parse\n";
+    my @calls    = grep {
+        my ( $before, $after ) = ( $_->sprevious_sibling, $_->snext_sibling );
+        !( $before && $before->content eq '->' ) && !( $after && $after->content eq '=>' )
+    } grep { $_->content =~ /\A(?:CORE::(?:GLOBAL::)?)?glob\z/ } @{ $document->find('PPI::Token::Word') || [] };
+    my @operators =
+      grep { $_->content !~ /\A<\$?\w*>\z/ } @{ $document->find('PPI::Token::QuoteLike::Readline') || [] };
+    return [
+        map { sprintf 'line %d globs with the glob of Perl', $_->line_number }
+          sort { $a->line_number <=> $b->line_number } @calls,
+        @operators
+    ];
+}
+
+# A symbolic name reads an apostrophe or a double colon of a path as a package separator.
+# The stash of main reads the name of the glob of a source file whole.
+sub symbolic_source_globs ($code) {
+    my @lines = split /\n/, $code;
+    return [
+        map  { sprintf 'line %d names the glob of a source file symbolically', $_ + 1 }
+        grep { $lines[$_] =~ /[\@%\$*]\{\s*"(?:(?:main)?::)?_<\$/ } keys @lines
+    ];
+}
+
 sub lexical_scope ($element) {
     my $scope = $element->parent;
     $scope = $scope->parent
@@ -155,6 +203,46 @@ subtest 'the gate rejects a test that skips on its own' => sub {
     is direct_skips("snapshot( root => \$root, skip => ['.git'] );\n"), [], 'a key of a list';
 };
 
+subtest 'the gate rejects a shell command that redirects to /dev/null' => sub {
+    is null_redirects("my \$git = length qx{git --version 2>/dev/null};\n"),
+      ['line 1 redirects a shell command to /dev/null'], 'a probe in qx';
+    is null_redirects("ok 1;\nmy \$online = `getconf _NPROCESSORS_ONLN 2> /dev/null`;\n"),
+      ['line 2 redirects a shell command to /dev/null'], 'a probe in backticks';
+    is null_redirects("my \$null = File::Spec->devnull;\nmy \$git = length qx{git --version 2>\"\$null\"};\n"), [],
+      'the null device of File::Spec';
+    is null_redirects("system 'git', '-c', 'core.hooksPath=/dev/null', 'init';\nmy \$t = q{2>/dev/null};\n"), [],
+      'a path argument of git and a string';
+};
+
+subtest 'the gate rejects a temporary directory that Cwd::abs_path resolves' => sub {
+    is short_temporaries("my \$root = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );\n"),
+      ['line 1 resolves a temporary directory with Cwd::abs_path'], 'a qualified call';
+    is short_temporaries("ok 1;\nmy \$root = abs_path( tempdir( CLEANUP => 1 ) );\n"),
+      ['line 2 resolves a temporary directory with Cwd::abs_path'], 'an imported call';
+    is short_temporaries("my \$root = PhysicalPath::temporary();\nmy \$lib = Cwd::abs_path('lib');\n"), [],
+      'the physical path of a temporary directory and another directory';
+    is short_temporaries("my \$t = q{Cwd::abs_path( File::Temp::tempdir() )};\n"), [], 'a string';
+};
+
+subtest 'the gate rejects the glob of Perl, which splits a temporary directory at its spaces' => sub {
+    is split_globs("my \@files = glob \"\$root/*\";\n"), ['line 1 globs with the glob of Perl'], 'a call of glob';
+    is split_globs("ok 1;\nmy \@files = CORE::glob(\"\$root/*\");\n"), ['line 2 globs with the glob of Perl'],
+      'a qualified call';
+    is split_globs("my \@files = <\$root/*>;\n"), ['line 1 globs with the glob of Perl'], 'a glob in angle brackets';
+    is split_globs("my \@files = File::Glob::bsd_glob(\"\$root/*\");\n"),             [], 'the glob of File::Glob';
+    is split_globs("my \$line = <\$handle>;\nmy \$in = <STDIN>;\nmy \$next = <>;\n"), [], 'a read of a handle';
+    is split_globs("my \$t = q{glob '*'};\nmy \%h = ( glob => 1 );\n\$set->glob;\n"), [],
+      'a string, a key, and a method';
+};
+
+subtest 'the gate rejects a symbolic name of the glob of a source file' => sub {
+    my $rejected = ['line 1 names the glob of a source file symbolically'];
+    is symbolic_source_globs("my \$lines = \\\@{\"main::_<\$path\"};\n"), $rejected, 'an array of a qualified name';
+    is symbolic_source_globs("my \$table = *{\"_<\$main\"}{ARRAY};\n"),   $rejected, 'a glob of an unqualified name';
+    is symbolic_source_globs("my \$lines = \\\@{ \$main::{\"_<\$path\"} };\n"), [],  'the stash of main';
+    is symbolic_source_globs("my \$glob = \\*{'main::_<bin/fake-main'};\n"),    [],  'a literal name';
+};
+
 subtest 'signal callbacks require a capability gate on their execution path' => sub {
     my $callback = "capture( signal_when => sub { return 'TERM' } );\n";
     is ungated_signal_callbacks($callback), ['ungated signal callback'], 'an unconditional callback is rejected';
@@ -177,18 +265,49 @@ subtest 'signal callbacks require a capability gate on their execution path' => 
       [], 'a forced Windows adapter path cannot deliver a POSIX signal';
 };
 
-my @files = map { Library::tests($_)->@* } 't', 'xt';
-my @found;
-my @ungated_signal_callbacks;
-for my $file ( grep { !m{\At/(?:fixtures|corpus)/} } @files ) {
+sub source ($file) {
     open my $handle, '<:encoding(UTF-8)', $file or die "read $file: $!";
     my $code = do { local $/ = undef; readline $handle };
     close $handle or die "close $file: $!";
+    return $code;
+}
+
+my @files   = map  { Library::tests($_)->@* } 't', 'xt';
+my @helpers = grep { !m{\A(?:t/fixtures|t/corpus|xt/controls)/} } map { Library::modules($_)->@* } 't', 'xt';
+my @found;
+my @ungated_signal_callbacks;
+my @null_redirects;
+my @short_temporaries;
+my @split_globs;
+my @symbolic_source_globs;
+
+for my $file ( grep { !m{\At/(?:fixtures|corpus)/} } @files ) {
+    my $code = source($file);
     push @found,                    map { "$file: $_" } direct_skips($code)->@*;
     push @ungated_signal_callbacks, map { "$file: $_" } ungated_signal_callbacks($code)->@* if $file ne __FILE__;
+    push @null_redirects,           map { "$file: $_" } null_redirects($code)->@*;
+    push @short_temporaries,        map { "$file: $_" } short_temporaries($code)->@*;
+    push @split_globs,              map { "$file: $_" } split_globs($code)->@*;
+    push @symbolic_source_globs,    map { "$file: $_" } symbolic_source_globs($code)->@*;
 }
-is \@found,                    [], 'no test skips without naming a capability';
+my @modules = Library::modules('lib')->@*;
+for my $file ( @helpers, @modules ) {
+    my $code = source($file);
+    push @symbolic_source_globs, map { "$file: $_" } symbolic_source_globs($code)->@*;
+    next if $file =~ m{\Alib/};
+    push @null_redirects,    map { "$file: $_" } null_redirects($code)->@*;
+    push @short_temporaries, map { "$file: $_" } short_temporaries($code)->@*;
+    push @split_globs,       map { "$file: $_" } split_globs($code)->@*;
+}
+is \@found,          [], 'no test skips without naming a capability';
+is \@null_redirects, [], 'every shell command in a test or its helpers redirects to the null device of File::Spec';
+is \@short_temporaries, [],
+  'every temporary directory of a test or its helpers takes its physical path from PhysicalPath';
+is \@split_globs,              [], 'every test and helper globs with File::Glob::bsd_glob';
 is \@ungated_signal_callbacks, [], 'every test with a signal callback names its POSIX capability';
-Gate::checked( 'test files', scalar @files, at_least => 80 );
+is \@symbolic_source_globs,    [], 'every module and test reads the glob of a source file from the stash of main';
+Gate::checked( 'test files',   scalar @files,   at_least => 80 );
+Gate::checked( 'test helpers', scalar @helpers, at_least => 70 );
+Gate::checked( 'modules',      scalar @modules, at_least => 60 );
 
 done_testing;

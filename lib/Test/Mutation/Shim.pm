@@ -483,11 +483,12 @@ sub _record {
     return;
 }
 
+# A symbolic name reads an apostrophe or a double colon of a path as a package separator, so the glob comes from the stash of main.
+# The interpreter creates the glob of a file that it has not compiled, with its lines, when it compiles the file under the trace flags.
 sub _source_lines {
     my ($path) = @_;
-    no strict 'refs';    ## no critic (TestingAndDebugging::ProhibitNoStrict)
-    return \@{ $main::{"_<$path"} } if defined $main::{"_<$path"};
-    return \@{"main::_<$path"};
+    my $glob = $main::{"_<$path"};
+    return $glob ? \@{$glob} : [];
 }
 
 sub _breakable_lines {

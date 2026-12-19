@@ -1,13 +1,17 @@
 use v5.36;
 use Test2::V0;
-use Cwd        ();
+use B          ();
 use File::Temp ();
-use lib 't/e2e/lib';
+use lib 't/e2e/lib', 't/lib';
+use PhysicalPath;
 use Fixture qw(run_fixture statuses write_file);
 
 # prove names its library directories in full, so a test may change its directory before it loads a module.
 
-my $root = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+my $root = PhysicalPath::temporary();
+
+# A temporary directory may hold a quote or a dollar sign, so the generated test reads the directory as a Perl literal.
+my $elsewhere = B::perlstring("$root/elsewhere");
 write_file( "$root/lib/Late.pm",
     "package Late;\nuse strict;\nuse warnings;\nsub next_one { return \$_[0] + 1 }\n1;\n" );
 write_file( "$root/t/late.t", <<"PERL" );
@@ -19,7 +23,7 @@ require Late;
 is Late::next_one(2), 3, 'the next one';
 my \@full = map { File::Spec->canonpath(\$_) } grep { File::Spec->file_name_is_absolute(\$_) } \@INC;
 is scalar( grep { /\\blib\\z/ && -f "\$_/Late.pm" } \@full ), 1, 'the relative directory is named in full';
-is scalar( grep { \$_ eq File::Spec->canonpath('$root/elsewhere') } \@full ), 1, 'a directory named in full stays';
+is scalar( grep { \$_ eq File::Spec->canonpath($elsewhere) } \@full ), 1, 'a directory named in full stays';
 ok \$^W, 'another switch stays';
 PERL
 

@@ -1,9 +1,10 @@
 use v5.36;
 use Test2::V0;
+use Config      qw(%Config);
 use File::Temp  ();
-use POSIX       ();
 use Time::HiRes ();
 use lib 't/e2e/lib', 't/lib';
+use Capability;
 use Fixture qw(write_file);
 use Wrapped;
 use Test::Mutation;
@@ -46,26 +47,30 @@ my $selected = Test::Mutation::Select::resolve( config => $config, read_only => 
 my @ids      = map { $_->id } grep { $_->mutator eq 'arithmetic' } $selected->mutants->@*;
 is scalar @ids, 2, 'each test exercises one selected addition';
 
+# Another process holds the write lock until the noisy test drains, and Windows offers no fork for it.
+# The holder marks the lock in a file, so the test reads no output of a child that loads the store.
+write_file( "$control/hold.pl", <<'HOLD' );
+use v5.36;
+use Time::HiRes ();
+use Test::Mutation::Store;
+my ( $path, $control ) = @ARGV;
+my $db = Test::Mutation::Store::database($path);
+$db->do('BEGIN IMMEDIATE');
+open my $locked, '>', "$control/locked" or die "mark the lock: $!";
+close $locked or die "close the lock marker: $!";
+my $until = Time::HiRes::time() + 3;
+Time::HiRes::sleep(0.01) while !-e "$control/drained" && Time::HiRes::time() < $until;
+my $drained = -e "$control/drained";
+$db->do('COMMIT');
+exit( $drained ? 0 : 73 );
+HOLD
+
 sub hold_until_drained ($path) {
-    pipe my $ready, my $notify or die "pipe: $!";
-    my $child = fork;
-    die "fork: $!" unless defined $child;
-    if ( !$child ) {
-        close $ready or die "close lock reader: $!";
-        my $db = Test::Mutation::Store::database($path);
-        $db->do('BEGIN IMMEDIATE');
-        write_file( "$control/locked", 'ready' );
-        syswrite $notify, 'x' or die "announce lock: $!";
-        close $notify or die "close lock writer: $!";
-        my $until = Time::HiRes::time() + 3;
-        Time::HiRes::sleep(0.01) while !-e "$control/drained" && Time::HiRes::time() < $until;
-        my $drained = -e "$control/drained";
-        $db->do('COMMIT');
-        POSIX::_exit( $drained ? 0 : 73 );
-    }
-    close $notify                          or die "close lock writer: $!";
-    sysread( $ready, my $acknowledged, 1 ) or die "wait for write lock: $!";
-    close $ready                           or die "close lock reader: $!";
+    local $ENV{PERL5LIB} = join $Config{path_sep}, grep { !ref } @INC;
+    open my $child, '|-', $^X, "$control/hold.pl", $path, $control or die "start the lock holder: $!";
+    my $until = Time::HiRes::time() + 60;
+    Time::HiRes::sleep(0.01) while !-e "$control/locked" && Time::HiRes::time() < $until;
+    -e "$control/locked" or die "the lock holder took no write lock\n";
     return $child;
 }
 
@@ -95,11 +100,12 @@ my $result;
         }
     );
 }
-waitpid $locker, 0;
+close $locker;
 is $? >> 8,             0,             'the other test drains its diagnostics while a SQLite write lock is held';
 is [ sort @published ], [ sort @ids ], 'each completion is published after its durable checkpoint';
 is [ map { $_->{status} } $result->entries->@* ], [qw(Killed Killed)], 'both tests retain their observed verdicts';
 subtest 'an interrupt commits a completed test before reporting its unfinished peer' => sub {
+    Capability::has( 'posix-processes', $^O ne 'MSWin32', 'a POSIX process can send a signal to itself' ) or return;
     unlink "$control/locked", "$control/drained" or die "reset checkpoint gates: $!";
     my $path = Test::Mutation::Store::path( $config, 0 );
     my $db   = Test::Mutation::Store::database($path);

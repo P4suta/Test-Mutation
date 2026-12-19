@@ -1,14 +1,15 @@
 use v5.36;
 use Test2::V0;
+use lib 't/lib';
+use PhysicalPath;
 use Cwd               ();
 use Encode            ();
 use File::Basename    ();
 use File::Spec::Win32 ();
-use File::Temp        ();
 use Test::Mutation::Store::Key;
 use Test::Mutation::Windows::Path;
 
-my $base = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+my $base = PhysicalPath::temporary();
 my %targets;
 my @projects;
 for my $site (qw(first second)) {

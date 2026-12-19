@@ -1,5 +1,6 @@
 use v5.36;
 use Test2::V0;
+use File::Glob  ();
 use Config      qw(%Config);
 use File::Path  ();
 use File::Spec  ();
@@ -541,7 +542,7 @@ subtest 'a copy ends at a signal that waits' => sub {
         )
     };
     isa_ok $error, ['Test::Mutation::Interrupted'], 'the copy dies with the interruption';
-    is [ glob "$root-copy/*" ], [], 'before it copies a file';
+    is [ File::Glob::bsd_glob("$root-copy/*") ], [], 'before it copies a file';
     Test::Mutation::Tree::remove("$root-copy");
 };
 

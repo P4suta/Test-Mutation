@@ -1,12 +1,12 @@
 use v5.36;
 use Test2::V0;
-use Cwd        ();
-use File::Temp ();
 use lib 't/e2e/lib', 't/lib';
+use PhysicalPath;
 use Capability;
 use Fixture qw(copy_of run_fixture statuses write_file);
 use Test::Mutation::Report::Terminal;
 use Test::Mutation::Store;
+use StoredVerdicts;
 
 my $root     = copy_of('calc');
 my ($first)  = run_fixture($root);
@@ -39,7 +39,7 @@ subtest 'a new compiler input protocol rechecks the original tests and their ver
 subtest 'a legacy cache reuses only independently verifiable observations' => sub {
     my $directory = "$root/.mutation";
     my $database  = "$directory/measurement.sqlite";
-    my $records   = Test::Mutation::Store::load($database);
+    my $records   = StoredVerdicts::load($database);
     my $originals = Test::Mutation::Store::originals($database);
     delete $_->{observations} for values %$records;
     my ( $unidentified, $different ) = sort keys %$records;
@@ -143,7 +143,7 @@ subtest 'changing whether Perl can compare a mutant invalidates its old equivale
 };
 
 subtest 'a changed source without a mutant of its own invalidates the tests that load it' => sub {
-    my $project = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $project = PhysicalPath::temporary();
     my $inner   = sub ($limit) {
         return "package Inner;\nuse strict;\nuse warnings;\nuse constant LIMIT => $limit;\n1;\n";
     };
@@ -172,7 +172,7 @@ subtest 'a changed source without a mutant of its own invalidates the tests that
 subtest 'a named interpreter is keyed by its resolved executable' => sub {
     Capability::has( 'posix-processes', $^O ne 'MSWin32', 'a script with a shebang line replaces the interpreter' )
       or return;
-    my $project = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $project = PhysicalPath::temporary();
     write_file( "$project/lib/One.pm", "package One; sub next_value { return \$_[0] + 1 } 1;\n" );
     write_file( "$project/t/count.t",  "use Test::More tests => 1;\nuse One;\nis One::next_value(1), 2;\n" );
     my $portable = "#!$^X\nexec {q{$^X}} q{$^X}, \@ARGV or die \$!;\n";

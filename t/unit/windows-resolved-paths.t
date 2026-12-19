@@ -2,8 +2,8 @@ use v5.36;
 use utf8;
 use Test2::V0;
 use lib 't/lib';
+use PhysicalPath;
 use Capability;
-use Cwd        ();
 use Encode     ();
 use File::Spec ();
 use File::Temp ();
@@ -69,7 +69,7 @@ subtest 'physical paths can be joined to Perl filesystem names' => sub {
     is Test::Mutation::Tree::physical('alias'), undef, 'a replacement character cannot identify the physical target';
 };
 if ( $^O eq 'MSWin32' ) {
-    my $base = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $base = PhysicalPath::temporary();
     mkdir "$base/directory" or die "create the target directory: $!";
     my $file   = File::Temp->new( DIR => "$base/directory" );
     my $target = $resolve->("$base/directory");

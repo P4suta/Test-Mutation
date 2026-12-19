@@ -317,9 +317,12 @@ my @decoded;
     is [ $parsed, $reports ], [ 0, 0 ], 'list reads the index and skips both parsers';
     is $row_decodes, 0,
       'listing the warm catalog avoids pure Perl JSON decoding for every stored candidate and verdict';
-    my $loads = 0;
-    my $load  = Test::Mutation::Store->can('load');
-    local *Test::Mutation::Store::load = sub (@arguments) { $loads++; return $load->(@arguments) };
+    my $loads  = 0;
+    my $stored = Test::Mutation::Store->can('_stored');
+    local *Test::Mutation::Store::_stored = sub ( $db, $table, @selection ) {    ## no critic (Variables::ProtectPrivateVars)
+        $loads++ if $table eq 'verdict' && !defined $selection[0];
+        return $stored->( $db, $table, @selection );
+    };
     $restored = 0;
     my $run = World::observe( [ 'run', '--mutant', $id, '--jobs', '1', '--format', 'terminal' ], cwd => $root );
     is $run->{exit}, 0, 'the named mutant is remeasured through the CLI';

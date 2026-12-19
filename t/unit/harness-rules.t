@@ -2,13 +2,13 @@ use v5.36;
 use Test2::V0;
 use Cwd        ();
 use File::Spec ();
-use File::Temp ();
 use lib 't/e2e/lib', 't/lib';
+use PhysicalPath;
 use Fixture qw(write_file);
 use Raised;
 use Test::Mutation::Schedule;
 
-my $project  = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+my $project  = PhysicalPath::temporary();
 my $caller   = Cwd::getcwd();
 my $serial   = "---\nseq: 't/*.t'\n";
 my $parallel = "---\npar: 't/*.t'\n";

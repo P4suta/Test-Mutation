@@ -1,7 +1,8 @@
 package FixtureProcess;
 use v5.36;
 use Exporter 'import';
-use POSIX ();
+use File::Spec ();
+use POSIX      ();
 
 our @EXPORT_OK = qw(deliver_signal has_exited observe_exit read_pid release_script);
 
@@ -49,7 +50,8 @@ sub has_exited ($record) {
         return $wait ? $wait->(0) : 1;
     }
     return 1 if !kill 0, $pid;
-    return qx{ps -o stat= -p $pid 2>/dev/null} =~ /\A\s*Z/ ? 1 : 0;
+    my $null = File::Spec->devnull;
+    return qx{ps -o stat= -p $pid 2>"$null"} =~ /\A\s*Z/ ? 1 : 0;
 }
 
 1;

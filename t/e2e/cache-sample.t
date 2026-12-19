@@ -1,20 +1,21 @@
 use v5.36;
 use Test2::V0;
-use Cwd        ();
-use File::Temp ();
 use lib 't/e2e/lib';
 use Fixture qw(interrupt_on_marker run_fixture write_file);
 use Test::Mutation::Report::Json;
 use Test::Mutation::Runner;
 use Test::Mutation::Settings;
 use Test::Mutation::Store;
+use lib 't/lib';
+use PhysicalPath;
+use StoredVerdicts;
 
 sub begin_verification ( $path, $ids ) {
     my $snapshot = Test::Mutation::Store::verification_snapshot( $path, $ids );
     return Test::Mutation::Store::begin_verification( $path, $ids, $snapshot->{generation} );
 }
 
-my $parent = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+my $parent = PhysicalPath::temporary();
 my $root   = "$parent/project";
 local $ENV{CHECK_CHANGED_VALUE} = "$parent/check";
 write_file( "$root/lib/Value.pm", "package Value;\nsub plus { return \$_[0] + 1 }\n1;\n" );
@@ -59,7 +60,7 @@ ok !$restored->conclusive, 'the report preserves the failed cache check';
 
 run_fixture( $root, equivalence => 0 );
 my $cache_file = "$root/.mutation/measurement.sqlite";
-my $saved      = Test::Mutation::Store::load($cache_file);
+my $saved      = StoredVerdicts::load($cache_file);
 ok keys %$saved, 'the project holds measured verdicts before its source changes';
 write_file( "$root/lib/Value.pm", "package Value;\n1;\n" );
 unlink "$root/t/value.t"       or die "remove the test: $!";
@@ -73,13 +74,12 @@ for my $case (
     my ( $label, $cache, $options ) = @$case;
     my $settings = Test::Mutation::Settings::of_call( { root => $root, cache => $cache } );
     my $run      = Test::Mutation::Runner::run( $settings, sub { return }, $options );
-    is $run->entries,                            [],     "$label has no mutant to measure";
-    is Test::Mutation::Store::load($cache_file), $saved, "$label preserves the preceding verdict inventory";
+    is $run->entries,                     [],     "$label has no mutant to measure";
+    is StoredVerdicts::load($cache_file), $saved, "$label preserves the preceding verdict inventory";
 }
 my ($empty) = run_fixture( $root, equivalence => 0 );
 is $empty->entries, [], 'removing the last mutation produces an empty inventory';
-is Test::Mutation::Store::load("$root/.mutation/measurement.sqlite"), {},
-  'records of the last removed source are pruned';
+is StoredVerdicts::load("$root/.mutation/measurement.sqlite"), {}, 'records of the last removed source are pruned';
 
 subtest 'a warm copy checks the configuration bytes that the tests will read' => sub {
     my $project  = "$parent/config-input";

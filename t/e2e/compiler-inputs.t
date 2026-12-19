@@ -1,15 +1,14 @@
 use v5.36;
 use Test2::V0;
 use Config;
-use Cwd        ();
-use File::Temp ();
-use lib 't/e2e/lib';
+use lib 't/e2e/lib', 't/lib';
+use PhysicalPath;
 use Fixture qw(ran run_fixture write_file);
 use Test::Mutation::Merge;
 use Test::Mutation::Report::Json;
 use Test::Mutation::Source;
 
-my $area = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+my $area = PhysicalPath::temporary();
 
 subtest 'an opaque phase can change a package variable without changing the compiled program' => sub {
     my $root = "$area/global";

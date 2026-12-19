@@ -26,6 +26,7 @@ Keeping the read or the mark leaves reuse, same-code exclusion, or shard merges 
 The run key omits the files that listed modules read, such as `portable.perl`.
 A module that `Config` loads from another directory keeps its read and its mark.
 Each run starts one more interpreter.
+A probe past a bound lists no module, and those reads keep the inputs unknown.
 
 ## Confirmation
 

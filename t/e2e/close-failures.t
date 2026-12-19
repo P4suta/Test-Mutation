@@ -41,7 +41,7 @@ like dies {
   'a source file that does not close stops the analysis';
 like dies {
     failing_in( qr/::Runner::_spew\z/, sub { run_fixture($root) } )
-}, qr/\Acannot close \S+: /, 'a work file that does not close stops the run';
+}, qr/\Acannot close .+: /, 'a work file that does not close stops the run';
 like dies {
     failing_in( qr/::Runner::_first_line\z/, sub { run_fixture($root) } )
 }, qr/\Acannot close t\/\w+[.]t: /, 'a test file that does not close stops the run';
@@ -59,7 +59,7 @@ like dies {
             );
         }
     )
-}, qr/\Acannot close \S+: /, 'a work file that does not close stops a command with a mutant';
+}, qr/\Acannot close .+: /, 'a work file that does not close stops a command with a mutant';
 is leftovers( File::Temp::tempdir( CLEANUP => 1 ), $root ), [], 'and the command leaves no work directory';
 
 sub command (@arguments) {

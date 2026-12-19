@@ -4,7 +4,7 @@ use Digest::SHA ();
 use Errno       ();
 use File::Temp  ();
 use Config;
-use Fcntl qw(LOCK_EX LOCK_SH O_NONBLOCK O_RDWR);
+use Fcntl qw(LOCK_EX LOCK_SH O_CREAT O_NONBLOCK O_RDWR);
 use POSIX ();
 use Test::Mutation::Windows::Path;
 
@@ -13,7 +13,7 @@ our (
     $close_at,          $close_calls,           $deny_rollback_source, $deny_source,
     $deny_target,       $deny_installed_remove, $lock_released,        $rename_denials,
     $short_stage_write, $unlink_at,             $unlink_calls,         $receipt_close_failure,
-    $receipt_write,     $receipt_read_error,    $mark_close_failure,
+    $receipt_write,     $receipt_read_error,    $mark_close_failure,   $mark_open_error,
 );
 ## use critic
 
@@ -88,6 +88,15 @@ BEGIN {    ## no critic (Subroutines::ProhibitExcessComplexity)
         }
         return CORE::unlink(@paths);
     };
+    *CORE::GLOBAL::sysopen = sub : prototype(*$$;$) {
+        my ( undef, $path, $flags ) = @_;
+        my $caller = ( caller 1 )[3] || 'main';
+        if ( $mark_open_error && $flags & O_CREAT && $caller eq 'Test::Mutation::Report::Publication::_marker' ) {
+            $! = $mark_open_error;       ## no critic (Variables::RequireLocalizedPunctuationVars)
+            return 0;
+        }
+        return @_ > 3 ? CORE::sysopen( $_[0], $path, $flags, $_[3] ) : CORE::sysopen( $_[0], $path, $flags );
+    };
 }
 
 use lib 't/lib', 't/contract/lib', 't/e2e/lib';
@@ -97,6 +106,7 @@ use Samples;
 use Wrapped;
 use Test::Mutation::CLI;
 use Test::Mutation::Report::Publication;
+use Receipts;
 use Test::Mutation::Settings;
 use Test::Mutation::Source;
 use Test::Mutation::Store::Key;
@@ -111,7 +121,7 @@ my @paths     = ( ( map { "$directory/mutation.$_" } qw(json html) ), "$director
 sub seed () {
     my @previous = ( "previous json\n", "previous html\n" );
     write_file( $paths[$_], $previous[$_] ) for 0 .. $#previous;
-    Test::Mutation::Report::Publication::record(
+    Receipts::record(
         $root,
         $directory,
         {
@@ -551,16 +561,28 @@ subtest 'a report that resolves to the marker stops the publication' => sub {
     }
 };
 
+# The file system refuses to create the marker, through sysopen or through the native opener on Windows.
+sub refused_marker ($run) {
+    local $mark_open_error = Errno::EACCES();
+    return $run->() unless $^O eq 'MSWin32';
+    my $open = Test::Mutation::Report::Windows->can('_open_marker');
+    no warnings 'redefine';
+    ## no critic (Variables::ProtectPrivateVars, Variables::RequireLocalizedPunctuationVars)
+    local *Test::Mutation::Report::Windows::_open_marker = sub ( $path, $write, $create ) {
+        return $open->( $path, $write, $create ) unless $create;
+        $^E = 5;
+        return;
+    };
+    ## use critic
+    return $run->();
+}
+
 subtest 'a marker that cannot be created leaves the reports unchanged' => sub {
     my $before = seed();
-    no warnings 'redefine';
-    local *Test::Mutation::Report::Publication::_mark = sub (@) {    ## no critic (Variables::ProtectPrivateVars)
-        Test::Mutation::Error::raise( 'file-unwritable', path => $incomplete, reason => 'injected failure' );
-    };
-    my ( undef, $outcome ) = transaction();
-    is $outcome->{outcome}, 'Unchanged', 'the transaction stops before its first rename';
-    like $outcome->{primary}, qr/cannot write .*[.]test-mutation-incomplete/,
-      'the marker failure is the primary failure';
+    my ( undef, $outcome ) = refused_marker( \&transaction );
+    is $outcome->{outcome}, 'Unchanged',                             'the transaction stops before its first rename';
+    is $outcome->{primary}, object { call id => 'file-unwritable' }, 'the marker failure is the primary failure';
+    like $outcome->{primary}, qr/cannot write .*[.]test-mutation-incomplete/, 'the failure names the marker';
     is stable(), $before, 'every report keeps its preceding bytes';
 };
 
@@ -715,7 +737,7 @@ subtest 'a rollback removes an installed format with no preceding file' => sub {
     seed();
     unlink $paths[0] or die "remove preceding JSON report: $!";
     unlink $paths[2] or die "remove preceding publication receipt: $!";
-    Test::Mutation::Report::Publication::record( $root, $directory,
+    Receipts::record( $root, $directory,
         { 'mutation.html' => Digest::SHA::sha256_hex( Test::Mutation::Source::read_bytes( $paths[1] ) ) } );
     my $before = stable();
     local $deny_target          = $paths[1];
@@ -828,9 +850,9 @@ subtest 'receipt reads and direct writes report incomplete I/O' => sub {
     }
     for my $written ( undef, 1 ) {
         local $receipt_write = sub { $! = Errno::EIO(); return $written };    ## no critic (Variables::RequireLocalizedPunctuationVars)
-        is dies { Test::Mutation::Report::Publication::record( $root, $directory, {} ) },
+        is dies { Test::Mutation::Report::Publication::stage_receipt( $root, $directory, {} ) },
           object { call id => 'file-unwritable'; call message => match qr/[.]test-mutation-outputs/ },
-          'the direct writer reports a failed or short receipt write';
+          'staging reports a failed or short receipt write';
     }
 };
 

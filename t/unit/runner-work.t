@@ -7,7 +7,9 @@ use Encode            ();
 use File::Spec::Win32 ();
 use File::Temp        ();
 use lib 't/lib';
+use PhysicalPath;
 use ManualClock;
+use StoredVerdicts;
 use lib 't/e2e/lib';
 use Fixture qw(copy_of);
 use lib 't/shim/lib';
@@ -21,7 +23,7 @@ use Test::Mutation::Store::Key;
 use Test::Mutation::Workspace;
 
 # Parallel test processes draw the same temporary names from the date seed of Test2, so removed directories stay in a private root.
-local @ENV{qw(TMPDIR TMP TEMP)} = ( Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) ) ) x 3;
+local @ENV{qw(TMPDIR TMP TEMP)} = ( PhysicalPath::temporary() ) x 3;
 
 my $root      = copy_of('calc');
 my $config    = Test::Mutation::Settings::of_call( { root => $root, baseline_timeout => 37 } );
@@ -532,7 +534,7 @@ subtest 'a durable published result completes its checkpoint without another wai
     my $run = {
         sources  => $selection->sources,
         listener => sub ( $event, $record ) {
-            push @published, Test::Mutation::Store::load($path)->{ $record->{mutant}->id }{status};
+            push @published, StoredVerdicts::load($path)->{ $record->{mutant}->id }{status};
             return;
         }
     };
@@ -593,7 +595,7 @@ subtest 'original test writes invalidate saved observations in the applicable ex
       )
     {
         my ( $label, $copied, $cached, $observes ) = @$case;
-        my $project = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+        my $project = PhysicalPath::temporary();
         my $settings =
           Test::Mutation::Settings::of_call( { root => $project, cache => $cached, in_place => !$copied } );
         my $run = { root => $project, project => $project, config => $settings, stats => {}, targets => [] };

@@ -1,5 +1,6 @@
 use v5.36;
 use Test2::V0;
+use File::Spec ();
 use lib 't/lib', 'xt/discovery/lib';
 use Capability;
 use Gate;
@@ -88,7 +89,8 @@ $bench{'cache'} = sub ($engine) {
 };
 
 # The relation of a run on the changed lines needs a repository with one changed line.
-my $git     = length qx{git --version 2>/dev/null};
+my $null    = File::Spec->devnull;
+my $git     = length qx{git --version 2>"$null"};
 my $changed = Discovery::Project->new;
 $known->write($changed);
 if ($git) {

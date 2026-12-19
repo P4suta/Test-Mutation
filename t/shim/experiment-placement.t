@@ -1,14 +1,14 @@
 use strict;
 use warnings;
 use Test::More;
-use Cwd        ();
-use Errno      ();
-use File::Temp ();
+use lib 't/lib';
+use PhysicalPath;
+use Errno ();
 
 # Experiment E14: the placement of a mutant writes a temporary file and renames it over the target.
 # A built distribution keeps its copies under blib with mode 0444, so the rename has to work over a file that nobody may write.
 
-my $dir       = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+my $dir       = PhysicalPath::temporary();
 my $windows   = $^O eq 'MSWin32';
 my $superuser = !$windows && $> == 0;
 

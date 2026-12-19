@@ -1,5 +1,8 @@
 package Discovery::Project;
 use v5.36;
+use File::Glob ();
+use lib 't/lib';
+use PhysicalPath;
 use Cwd                   ();
 use Digest::SHA           ();
 use Fcntl                 qw(LOCK_EX LOCK_NB LOCK_UN);
@@ -23,7 +26,7 @@ my %OWNER;
 my %PENDING;
 
 sub new ( $class, %arg ) {
-    my $scratch = Cwd::abs_path( File::Temp::tempdir( 'discovery-XXXXXX', TMPDIR => 1 ) );
+    my $scratch = PhysicalPath::resolve( File::Temp::tempdir( 'discovery-XXXXXX', TMPDIR => 1 ) );
     my $name    = defined $arg{name} ? $arg{name} : 'project';
     my $self    = bless {
         scratch            => $scratch,
@@ -312,7 +315,7 @@ sub _discard ($scratch) {
 
     # A test of a case may hold a fixed path outside the scratch directory, which carries the name of that directory.
     my ($token) = $scratch =~ m{([^/]+)\z};
-    unlink glob "/tmp/$token-*";
+    unlink File::Glob::bsd_glob("/tmp/$token-*");
     return;
 }
 

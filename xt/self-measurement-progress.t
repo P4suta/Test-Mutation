@@ -1,14 +1,14 @@
 use v5.36;
 use Test2::V0;
-use Cwd        ();
-use File::Temp ();
+use Cwd ();
 use lib 't/e2e/lib', 't/lib', 't/shim/lib', 'xt/lib';
+use PhysicalPath;
 use Fixture qw(write_file);
 use Gate;
 use SelfMeasurement;
 use ShimHarness qw(run_command);
 
-my $project = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+my $project = PhysicalPath::temporary();
 my $measure = Cwd::abs_path('xt/bin/confirm-self-measurement');
 write_file( "$project/lib/Totals.pm", <<'PERL' );
 package Totals;

@@ -1,15 +1,14 @@
 use v5.36;
 use Test2::V0;
-use Cwd        ();
-use File::Temp ();
 use lib 't/e2e/lib', 't/lib';
+use PhysicalPath;
 use Bounded;
 use Fixture qw(run_fixture write_file);
 use Test::Mutation::Pool;
 use Test::Mutation::Select;
 use Test::Mutation::Settings;
 
-my $root = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+my $root = PhysicalPath::temporary();
 write_file( "$root/lib/Arithmetic.pm", <<'MODULE' );
 package Arithmetic;
 sub checked { return $_[0] + $_[1] }

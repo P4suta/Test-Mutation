@@ -1,5 +1,6 @@
 package Discovery::Faults;
 use v5.36;
+use File::Glob ();
 use Discovery::Check;
 use Discovery::Known;
 use Discovery::Project;
@@ -32,7 +33,7 @@ sub bench ( $files = $FILLER_FILES ) {
 }
 
 sub _exists ($pattern) {
-    my @found = glob $pattern;
+    my @found = File::Glob::bsd_glob($pattern);
     return scalar @found;
 }
 

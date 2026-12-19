@@ -23,7 +23,7 @@ sub Local::WindowsExitJob::exit_code ($self) {
     return $self->{exit};
 }
 
-sub Local::WindowsExitJob::end_job ($self) {
+sub Local::WindowsExitJob::terminate_job ($self) {
     $self->{ended}++;
     return;
 }
@@ -121,7 +121,7 @@ subtest 'Windows process observation ends exactly once after exit' => sub {
     is $reaped->( $slot, 20 ), 1,      'an exited Windows process completes the slot';
     is $slot->{status},        7 << 8, 'the native exit code becomes a wait status';
     is $slot->{ended},         20,     'the observation instant is retained';
-    is $exited->{ended},       1,      'the exited process is ended exactly once';
+    is $exited->{ended},       1,      'the job of the exited process is terminated exactly once';
 };
 
 subtest 'terminal collection releases ownership before recording a result' => sub {

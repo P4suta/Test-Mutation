@@ -1,8 +1,7 @@
 use v5.36;
 use Test2::V0;
-use Cwd        ();
-use File::Temp ();
 use lib 't/e2e/lib', 't/lib';
+use PhysicalPath;
 use Fixture qw(write_file);
 use Raised;
 use Test::Mutation::Mutant::Generator;
@@ -11,7 +10,7 @@ use Test::Mutation::Settings;
 
 # A runner entry, a verdict, and a saved result each belong to one identifier, so two mutants with one would share them.
 subtest 'a run whose mutants share an identifier stops before any test runs' => sub {
-    my $root = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $root = PhysicalPath::temporary();
     write_file( "$root/lib/Pair.pm", "package Pair;\nsub one { return 1 + 2 }\n\nsub two { return 3 + 4 }\n1;\n" );
     write_file( "$root/t/pair.t",    "use Test::More;\nok 1;\ndone_testing;\n" );
     my $config  = Test::Mutation::Settings::of_call( { root => $root, cache => 0 } );

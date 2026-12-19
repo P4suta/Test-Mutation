@@ -351,7 +351,7 @@ sub _interpreter ( $root, $name ) {
     );
     my $result = $attempt->{value};
     Test::Mutation::Error::raise( 'interpreter-invalid', program => $name )
-      if !$result || $result->{exit} || $result->{signal};
+      if !$result || $result->{exit} || $result->{signal} || $result->{timed_out} || $result->{overflowed};
     my $version = $result->{output};
     Test::Mutation::Error::raise( 'interpreter-invalid', program => $name )
       if $version !~ /\A[0-9]+(?:[.][0-9]+)?\z/ || $version < 5.010;

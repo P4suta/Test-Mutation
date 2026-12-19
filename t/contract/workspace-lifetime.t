@@ -1,10 +1,10 @@
 use v5.36;
-use Cwd        ();
-use File::Temp ();
 use Test2::V0;
+use lib 't/lib';
+use PhysicalPath;
 use Test::Mutation::Workspace;
 
-my $base    = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+my $base    = PhysicalPath::temporary();
 my $project = "$base/source";
 my $temp    = "$base/temporary";
 mkdir $project or die "create project: $!";

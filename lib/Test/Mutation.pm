@@ -1,6 +1,5 @@
 package Test::Mutation;
 use v5.36;
-use Cwd             ();
 use Exporter        qw(import);
 use Types::Standard qw(ArrayRef Bool CodeRef HashRef InstanceOf Maybe Slurpy Str);
 use Type::Params    qw(signature_for);
@@ -8,6 +7,7 @@ use Test::Mutation::Runner;
 use Test::Mutation::Outcome;
 use Test::Mutation::Exit;
 use Test::Mutation::Settings;
+use Test::Mutation::Tree;
 
 our $VERSION = '0.001';
 our @EXPORT  = qw(mutation_score_ok);    ## no critic (Modules::ProhibitAutomaticExportation)
@@ -41,8 +41,8 @@ sub mutation_score_ok ($settings) {
     require Test::Builder;
     require Test::Mutation::Report::Terminal;
     my $builder = Test::Builder->new;
-    my $outer   = defined $ENV{TEST_MUTATION_ROOT} ? Cwd::abs_path( $ENV{TEST_MUTATION_ROOT} ) : undef;
-    my $own     = Cwd::abs_path( $settings{root} );
+    my $outer   = defined $ENV{TEST_MUTATION_ROOT} ? Test::Mutation::Tree::physical( $ENV{TEST_MUTATION_ROOT} ) : undef;
+    my $own     = Test::Mutation::Tree::physical( $settings{root} );
     if ( defined $outer && defined $own && $outer eq $own ) {
         $builder->skip('inside a mutation run');
         return 1;

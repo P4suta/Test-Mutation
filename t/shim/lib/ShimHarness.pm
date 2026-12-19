@@ -4,7 +4,6 @@ use warnings;
 use Config     qw(%Config);
 use Cwd        ();
 use File::Path ();
-use File::Temp ();
 use Exporter 'import';
 use lib 't/lib';
 
@@ -50,8 +49,10 @@ sub has {
     return 0;
 }
 
+# A fixture child loads the harness inside its project, where t/lib names no directory, so PhysicalPath loads when a project begins.
 sub project {
-    my $root = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    require PhysicalPath;
+    my $root = PhysicalPath::temporary();
     File::Path::mkpath("$root/records");
     return $root;
 }

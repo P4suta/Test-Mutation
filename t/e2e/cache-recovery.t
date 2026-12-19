@@ -1,12 +1,12 @@
 use v5.36;
 use Test2::V0;
 use File::Spec ();
-use File::Temp ();
-use lib 't/e2e/lib';
+use lib 't/e2e/lib', 't/lib';
 use Fixture qw(ran write_file);
+use PhysicalPath;
 use Test::Mutation::Source;
 
-my $root = File::Temp::tempdir( CLEANUP => 1 );
+my $root = PhysicalPath::temporary();
 write_file( "$root/lib/Example.pm", "package Example; sub sum { return \$_[0] + \$_[1] } 1;\n" );
 write_file( "$root/t/example.t",    "use Test::More tests => 1; use Example; is Example::sum(1, 2), 3;\n" );
 my $store   = "$root/.mutation/measurement.sqlite";

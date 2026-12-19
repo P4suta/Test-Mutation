@@ -32,8 +32,8 @@ sub import {
     if ( $with{array} ) {
 
         # The array of the source lines exists before the interpreter reads the first line.
-        no strict 'refs';
-        my $lines = \@{"main::_<$0"};
+        # A symbolic name would read an apostrophe of the path as a package separator, so the glob comes from the stash.
+        my $lines = $main::{"_<$0"} ? \@{ $main::{"_<$0"} } : [];
     }
 
     # The flags of the shim: a trace point for every statement, and no optimization that drops one.
@@ -56,9 +56,8 @@ sub import {
 
 END {
     $^P = 0;
-    no strict 'refs';
     no warnings 'numeric';
-    my $lines     = \@{"main::_<$0"};
+    my $lines     = $main::{"_<$0"} ? \@{ $main::{"_<$0"} } : [];
     my @breakable = grep { defined $lines->[$_] && int( $lines->[$_] ) != int "$lines->[$_]" } 1 .. $#{$lines};
     my %files     = map  { m{([^/]+)\z} ? ( $1 => 1 ) : () } keys %hit;
     syswrite STDOUT, join q{}, map { "$_\n" } 'saved=' . scalar @{$lines}, "breakable=@breakable",

@@ -1,8 +1,15 @@
 use v5.36;
 use Test2::V0;
 use lib 't/lib';
+use Capability;
 use Judge;
 use Test::Mutation::Attribution;
+
+Capability::need(
+    'posix-processes',
+    $^O ne 'MSWin32',
+    'the compiler judge forks a server and a child for each variant'
+);
 
 my $valid = "use strict;\nsub result { return 42 }\n1;\n";
 my $parse = "use strict;\nsub result { return ( }\n1;\n";

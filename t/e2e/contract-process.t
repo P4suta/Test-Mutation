@@ -1,10 +1,10 @@
 use v5.36;
 use Test2::V0;
+use B ();
 use lib 't/contract/lib', 't/e2e/lib', 't/lib';
+use PhysicalPath;
 use Config;
-use Cwd        ();
-use File::Temp ();
-use Fixture    qw(copy_of ran tree_digest write_file);
+use Fixture qw(copy_of ran tree_digest write_file);
 use Gate;
 use Invariants;
 use Space;
@@ -14,11 +14,11 @@ use Test::Mutation::Exit;
 # The cases in t/contract plan in one process, and these cases show the same contract at the command line.
 
 my @codes   = map { $_->code } Test::Mutation::Exit::rows()->@*;
-my $outside = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+my $outside = PhysicalPath::temporary();
 my $marker  = "$outside/started";
 
 # The sentinel writes to a place outside the project and the temporary directory, so a copy of the project writes there too.
-my $sentinel = "use Test::More tests => 1;\nopen my \$mark, '>>', '$marker' or die \"mark: \$!\";\n"
+my $sentinel = "use Test::More tests => 1;\nopen my \$mark, '>>', ${\ B::perlstring($marker) } or die \"mark: \$!\";\n"
   . "print {\$mark} \"started\\n\" or die \"mark: \$!\";\nclose \$mark or die \"mark: \$!\";\nok 1, 'the sentinel';\n";
 my $root = copy_of('calc');
 write_file( "$root/t/sentinel.t", $sentinel );

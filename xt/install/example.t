@@ -9,6 +9,7 @@ use File::Temp     ();
 use IPC::Open3     ();
 use JSON::PP       ();
 use lib 't/lib';
+use PhysicalPath;
 use Gate;
 
 sub read_text ($path) {
@@ -48,7 +49,7 @@ my $installer = first_installer( $windows, map { File::Spec->catfile( $_, $name 
 bail_out('cpanm is required to install the distribution') unless defined $installer;
 $installer = Cwd::abs_path($installer);
 note "installer: $installer";
-my $scratch = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+my $scratch = PhysicalPath::temporary();
 subtest 'the installer search uses the platform file permissions' => sub {
     my $launcher = File::Temp->new( DIR => $scratch );
     print {$launcher} qq{\@perl -x -S "%~dp0cpanm" %*\r\n};

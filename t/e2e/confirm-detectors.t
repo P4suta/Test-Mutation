@@ -1,14 +1,14 @@
 use v5.36;
 use Test2::V0;
-use Cwd        ();
-use File::Temp ();
+use Cwd ();
 use lib 't/e2e/lib', 't/lib';
+use PhysicalPath;
 use BoundedCommandCapture        qw(capture_command);
 use Fixture                      qw(ran with_driver_shims write_file);
 use Test::Mutation::Report::Json ();
 use Test::Mutation::Source       ();
 
-my $scratch = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+my $scratch = PhysicalPath::temporary();
 my $project = "$scratch/project";
 my $script  = Cwd::abs_path('xt/bin') . '/confirm-self-measurement';
 my $report  = "$project/mutation-report/mutation.json";

@@ -1,6 +1,7 @@
 use strict;
 use warnings;
 use Test::More;
+use File::Glob ();
 use lib 't/shim/lib';
 use ShimHarness qw(project write_file write_spec run_perl records lib_dir);
 
@@ -86,7 +87,8 @@ subtest 'the shim serves without a record directory' => sub {
     is $run->{status},                  0,   'exit status';
     is $run->{stderr},                  q{}, 'no warnings';
     is fields( $run->{stdout} )->{add}, 2,   'the mutant is served';
-    is_deeply [ glob "$root/*.rec $root/*/*.rec" ], [], 'no record file is written';
+    is_deeply [ File::Glob::bsd_glob("$root/*.rec"), File::Glob::bsd_glob("$root/*/*.rec") ], [],
+      'no record file is written';
 };
 
 subtest 'use lib after activation leaves the hook first' => sub {

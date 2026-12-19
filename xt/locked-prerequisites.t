@@ -1,5 +1,6 @@
 use v5.36;
 use Test2::V0;
+use File::Glob               ();
 use Carton::Dist             ();
 use CPAN::Meta::Requirements ();
 use File::Temp               ();
@@ -344,7 +345,8 @@ subtest 'the gate rejects an install that may leave the snapshot' => sub {
 };
 
 subtest 'every install of the project takes its modules from the snapshot alone' => sub {
-    my @files    = ( 'mise.toml', 'xt/realworld/Dockerfile', sort glob '.github/workflows/*.yml' );
+    my @files =
+      ( 'mise.toml', 'xt/realworld/Dockerfile', sort { $a cmp $b } File::Glob::bsd_glob('.github/workflows/*.yml') );
     my %text     = map { $_ => Test::Mutation::Source::read_bytes($_) } @files;
     my @installs = map { /\bcpm[ ]install\b/g } values %text;
     Gate::findings( 'the installs', [ map { open_installs($_)->@* } values %text ] );

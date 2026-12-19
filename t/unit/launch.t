@@ -1,17 +1,16 @@
 use v5.36;
 use Test2::V0;
 use Config     qw(%Config);
-use Cwd        ();
 use File::Path ();
 use File::Spec ();
-use File::Temp ();
 use lib 't/e2e/lib', 't/lib';
+use PhysicalPath;
 use Fixture qw(write_file);
 use Raised;
 use Test::Mutation::Launch;
 use Test::Mutation::Settings;
 
-my $root       = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+my $root       = PhysicalPath::temporary();
 my $separator  = $Config{path_sep};
 my $shim       = "$root/with space${separator}separator";
 my @project    = map { File::Spec->catdir( $root, $_ ) } 'lib', 'local lib', 'inc', 'more';

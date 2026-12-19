@@ -23,13 +23,22 @@ use if $^O eq 'MSWin32', 'Test::Mutation::Pool::Windows';
 
 our $VERSION = '0.001';
 
-my $KEPT_BYTES       = 262_144;
-my $CHUNK_BYTES      = 65_536;
+my $KEPT_BYTES  = 262_144;
+my $CHUNK_BYTES = 65_536;
+
+# A capture gets the default deadline of a test of the unmodified run and the output limit of a test.
+my $CAPTURE_SECONDS  = 600;
+my $CAPTURE_BYTES    = 268_435_456;
 my $DRAIN_SECONDS    = 1;
 my $GRACE_SECONDS    = 0.5;
 my $FORCE_SECONDS    = 5;
 my $STARTUP_ATTEMPTS = 3;
 my $CHECKPOINT_RETRY = 0.05;
+
+# A Windows job that the pool terminated holds its slot until it holds no process, and the pool looks again at this interval.
+# A root or another process that outlives the termination by the bound fails the run.
+my $JOB_LOOK_SECONDS = 0.05;
+my $JOB_STOP_SECONDS = 60;
 
 # Perl runs the handler of a signal after the system call that the signal met.
 # A signal between the last look of a turn and its wait therefore waits with it, and this bound ends such a wait.
@@ -44,8 +53,8 @@ my $TASK = Dict [
     lease           => Optional [Str],
     digest_line     => Optional [CodeRef],
     observation     => Optional [ Dict [ directory => Str, descriptor => PositiveInt ] ],
-    timeout         => Maybe [PositiveNum],
-    output_limit    => Maybe [PositiveInt],
+    timeout         => PositiveNum,
+    output_limit    => PositiveInt,
     capture         => Optional [Bool],
     stop_on_failure => Bool,
     tap_verdict     => Optional [Bool],
@@ -130,7 +139,14 @@ sub run ($arg) {
 
 signature_for capture => (
     positional => [ ArrayRef [Str], Str ],
-    returns    => Dict [ exit => Int, signal => Int, output => Str, errors => Str ],
+    returns    => Dict [
+        exit       => Int,
+        signal     => Int,
+        timed_out  => Bool,
+        overflowed => Bool,
+        output     => Str,
+        errors     => Str,
+    ],
 );
 
 sub capture ( $command, $cwd ) {
@@ -138,8 +154,8 @@ sub capture ( $command, $cwd ) {
         command         => $command,
         cwd             => $cwd,
         env             => {},
-        timeout         => undef,
-        output_limit    => undef,
+        timeout         => $CAPTURE_SECONDS,
+        output_limit    => $CAPTURE_BYTES,
         stop_on_failure => 0,
         capture         => 1,
     };
@@ -149,7 +165,7 @@ sub capture ( $command, $cwd ) {
         next => sub { my $pending = $task; $task = undef; return $pending },
         done => sub ( $finished, $outcome ) { $result = $outcome; return },
     );
-    return { map { $_ => $result->{$_} } qw(exit signal output errors) };
+    return { map { $_ => $result->{$_} } qw(exit signal timed_out overflowed output errors) };
 }
 
 sub _channels () {
@@ -257,16 +273,19 @@ sub _read_windows ( $pool, $slot ) {
 }
 
 sub _patience ( $pool, $now ) {
-    my @deadlines = grep { defined } map { _deadline($_) } values $pool->{slots}->%*;
+    my @deadlines = map { _deadline($_) } values $pool->{slots}->%*;
     my $nearest   = List::Util::min( $now + $LONGEST_WAIT, @deadlines );
     return List::Util::max( 0, $nearest - $now );
 }
 
 # The moment at which the pool acts on a test that sends no news, and a moment passes once.
 sub _deadline ($slot) {
-    return $slot->{ended} + $DRAIN_SECONDS  if defined $slot->{status};
-    return $slot->{killed} + $FORCE_SECONDS if defined $slot->{killed};
-    return $slot->{asked} + $GRACE_SECONDS  if defined $slot->{asked};
+    return $slot->{looked} + $JOB_LOOK_SECONDS if defined $slot->{looked};
+    return $slot->{ended} + $DRAIN_SECONDS     if defined $slot->{status};
+    return $slot->{killed} + $FORCE_SECONDS    if defined $slot->{killed};
+
+    # The end of a Windows root wakes the wait through the completion port, so the wait lasts until the bound.
+    return $slot->{asked} + ( $slot->{job} ? $JOB_STOP_SECONDS : $GRACE_SECONDS ) if defined $slot->{asked};
     return $slot->{deadline};
 }
 
@@ -306,11 +325,14 @@ sub _unregister_endpoint ( $pool, $handle ) {
 }
 
 sub _consume ( $slot, $name, $chunk ) {
+    my $room = $slot->{task}{output_limit} - $slot->{printed};
+    $slot->{printed} += length $chunk;
+
+    # A capture keeps its two streams whole up to the bound of its task.
     if ( $slot->{task}{capture} ) {
-        $slot->{$name} .= $chunk;
+        $slot->{$name} .= substr $chunk, 0, $room if $room > 0;
         return;
     }
-    $slot->{printed} += length $chunk;
     $slot->{$name} = substr $slot->{$name} . $chunk, -$KEPT_BYTES;
     return if $name ne 'output';
     _digest_output( $slot, $chunk );
@@ -349,11 +371,15 @@ sub _supervise ( $pool, $slot, $now ) {
     # A failure that the pool has read decides the end of a stopping test, even in the turn that also reaches a limit.
     my $cause =
         $task->{stop_on_failure} && Test::Mutation::Tap::failed_already( $slot->{tap} ) ? 'stopped'
-      : defined $slot->{deadline} && $now >= $slot->{deadline}                          ? 'timed_out'
+      : $now >= $slot->{deadline}                                                       ? 'timed_out'
       : _overflowed( $slot, $task )                                                     ? 'overflowed'
       :                                                                                   undef;
     _ask_to_end( $pool, $slot, $now, $cause ) if defined $cause && !defined $slot->{asked};
-    return                                    if !defined $slot->{asked} || $now < $slot->{asked} + $GRACE_SECONDS;
+    if ( $slot->{job} ) {
+        _outlived('the root process of a test') if defined $slot->{asked} && $now >= $slot->{asked} + $JOB_STOP_SECONDS;
+        return;
+    }
+    return if !defined $slot->{asked} || $now < $slot->{asked} + $GRACE_SECONDS;
 
     if ( !defined $slot->{killed} ) {
         Test::Mutation::Pool::Posix::request( $slot->{process}, 'K' );
@@ -370,7 +396,11 @@ sub _supervise ( $pool, $slot, $now ) {
 # A line beyond the bound of the TAP reader leaves the verdict of a test unknown, as output beyond the limit does.
 sub _overflowed ( $slot, $task ) {
     return _overlong( $task, $slot->{tap} )
-      || defined $task->{output_limit} && $slot->{printed} > $task->{output_limit};
+      || $slot->{printed} > $task->{output_limit};
+}
+
+sub _dropped ($slot) {
+    return $slot->{task}{capture} && $slot->{printed} > $slot->{task}{output_limit};
 }
 
 sub _overlong ( $task, $tap ) {
@@ -378,14 +408,12 @@ sub _overlong ( $task, $tap ) {
 }
 
 sub _ask_to_end ( $pool, $slot, $now, $cause ) {
+    $slot->{asked} = $now;
     if ( $slot->{job} ) {
         $slot->{$cause} = 1;
-        $slot->{job}->end_job;
-        $slot->{status} = $slot->{job}->exit_code << 8;
-        $slot->{ended}  = $pool->{clock}->now;
+        $slot->{job}->terminate_job;
         return;
     }
-    $slot->{asked} = $now;
     $slot->{cause} = $cause;
     Test::Mutation::Pool::Posix::request( $slot->{process}, 'T' );
     return;
@@ -397,7 +425,7 @@ sub _reaped ( $slot, $now ) {
     return 0 unless defined $exit;
     $slot->{status} = $exit << 8;
     $slot->{ended}  = $now;
-    $slot->{job}->end_job;
+    $slot->{job}->terminate_job;
     return 1;
 }
 
@@ -413,9 +441,26 @@ sub _collect ( $pool, $slot ) {
 
 # A process that left the group may hold a pipe after the test ended, so the pool reads for a while and then stops.
 sub _finished ( $slot, $now ) {
-    return 0 if !defined $slot->{status};
+    return 0 if !defined $slot->{status} || !_emptied( $slot, $now );
     return 1 if !$slot->{open};
     return $now >= $slot->{ended} + $DRAIN_SECONDS ? 1 : 0;
+}
+
+# A Windows job holds its slot until it holds no process, so no process of one test runs beside the next test of the slot.
+# The bound counts from the first termination of the job: the request of the pool, which comes before the end of the root, or that end.
+sub _emptied ( $slot, $now ) {
+    if ( !$slot->{job} || $slot->{job}->drained ) {
+        delete $slot->{looked};
+        return 1;
+    }
+    my $stopped = defined $slot->{asked} ? $slot->{asked} : $slot->{ended};
+    _outlived('a process of a test') if $now >= $stopped + $JOB_STOP_SECONDS;
+    $slot->{looked} = $now;
+    return 0;
+}
+
+sub _outlived ($process) {
+    return Test::Mutation::Error::raise( 'process-wait-failed', reason => "$process outlived the end of its job" );
 }
 
 sub _close_streams ( $pool, $slot ) {
@@ -437,7 +482,7 @@ sub _close_streams ( $pool, $slot ) {
 sub _end_all ($pool) {
     my @slots = values $pool->{slots}->%*;
     if ( $pool->{windows} ) {
-        $_->{job}->end_job for grep { $_->{job} } @slots;
+        $_->{job}->terminate_job for grep { $_->{job} } @slots;
         _close_streams( $pool, $_ ) for @slots;
         return;
     }
@@ -513,7 +558,7 @@ sub _slot ( $task, $now ) {
         digest   => Digest::SHA->new(256),
         tap      => Test::Mutation::Tap::start(),
         started  => $now,
-        deadline => ( defined $task->{timeout} ? $now + $task->{timeout} : undef ),
+        deadline => $now + $task->{timeout},
     };
 }
 
@@ -567,8 +612,9 @@ sub _result ($slot) {
     my $tap = Test::Mutation::Tap::finish( $slot->{tap} );
 
     # A test that ended before the pool looked keeps one cause, and an overlong stream gives none of its own.
+    # A capture that dropped bytes past its bound overflowed, however soon it ended.
     my $overflowed = $slot->{overflowed}
-      || _overlong( $slot->{task}, $tap ) && !$slot->{stopped} && !$slot->{timed_out};
+      || ( _overlong( $slot->{task}, $tap ) || _dropped($slot) ) && !$slot->{stopped} && !$slot->{timed_out};
     my $limited = $slot->{timed_out} || $overflowed;
     return {
         exit       => $slot->{status} >> 8,
@@ -619,6 +665,9 @@ The supervisor signals that group and kills remaining members before it reaps th
 On supported Linux systems it also reaps descendants that the kernel assigns to it.
 When cleanup cannot establish ownership of a detached descendant, its lease keeps the workspace in place.
 On Windows the job contains the root process and all its descendants until the pool releases them.
+When the root ends or a test reaches a limit, the pool terminates the job without waiting.
+The slot of the test stays in use until the job holds no process.
+A root or another process that outlives the termination by 60 seconds fails the run with C<process-wait-failed>.
 Windows also terminates those processes when the driver exits unexpectedly and its last job handle closes.
 
 =head1 FUNCTIONS
@@ -640,7 +689,9 @@ An undefined value in C<env> removes the variable.
 A true C<tap_verdict> marks a test whose result comes from its TAP stream, and other tasks print any lines.
 An optional C<digest_line> transforms ordinary lines for the digest and preserves the raw diagnostic output.
 Lines longer than the input chunk size pass through intact.
+C<timeout> is the number of seconds that the task may run.
 C<output_limit> is the number of bytes that the task may print on its two streams together.
+Every task has both bounds.
 
 A result has the keys C<exit>, C<signal>, C<timed_out>, C<overflowed>, C<stopped>, C<passed>, C<early>, C<duration>, C<output>, C<errors>, and C<digest>.
 C<passed> is true when the process ended within its limits and L<Test::Mutation::Tap> passes its stream and its wait status.
@@ -649,6 +700,8 @@ C<output> and C<errors> hold the ends of the two streams, and C<digest> is the S
 
 =head2 capture
 
-Runs one command in the supplied working directory and returns its exit code, signal, and complete standard output and standard error.
+Runs one command in the supplied working directory, with a deadline of 600 seconds and a bound of 256 MiB on its two streams together.
+It returns the exit code, the signal, C<timed_out> and C<overflowed> as for a task, and the standard output and standard error up to the bound.
+A command that passed a bound ended before its own end, so its streams may lack their last bytes.
 
 =cut

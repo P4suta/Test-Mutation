@@ -1,6 +1,7 @@
 use v5.36;
 use Test2::V0;
 use File::Path qw(make_path);
+use File::Spec ();
 use File::Temp ();
 use lib 't/lib';
 use Capability;
@@ -268,8 +269,9 @@ subtest 'processors runs sysctl only where the list of processors is missing' =>
     open my $handle, '>', $command or die "write: $!";
 
     # The echo of dash takes -n for its own option, so the command writes its arguments with printf.
-    print {$handle} "#!/bin/sh\nprintf '%s\\n' \"\$*\" >> $missing/asked\necho 8\n" or die "write: $!";
-    close $handle                                                                   or die "close: $!";
+    # The command finds its directory from its own path, which may hold a space.
+    print {$handle} "#!/bin/sh\nprintf '%s\\n' \"\$*\" >> \"\${0%/*}/asked\"\necho 8\n" or die "write: $!";
+    close $handle                                                                       or die "close: $!";
     chmod 0755, $command or die "chmod: $!";
 
     is Test::Mutation::Host::processors( root => $listed, sysctl => $command ), limited( 2, 'online' ),
@@ -285,7 +287,8 @@ subtest 'processors runs sysctl only where the list of processors is missing' =>
 };
 
 subtest 'processors asks the platform' => sub {
-    my ($online) = qx{getconf _NPROCESSORS_ONLN 2>/dev/null} =~ /\A([1-9][0-9]*)\n\z/;
+    my $null = File::Spec->devnull;
+    my ($online) = qx{getconf _NPROCESSORS_ONLN 2>"$null"} =~ /\A([1-9][0-9]*)\n\z/;
     Capability::need( 'processor-count', defined $online, 'getconf reports no processor count' );
     my $count = Test::Mutation::Host::processors();
     ok $count->{count} <= $online, "never more than the $online processors online";

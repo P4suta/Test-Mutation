@@ -1,14 +1,13 @@
 use v5.36;
 use Test2::V0;
-use Cwd          ();
-use File::Temp   ();
 use POSIX        ();
 use Scalar::Util ();
 use lib 't/lib';
+use PhysicalPath;
 use BoundedCommandCapture qw(capture_command);
 use Capability;
 
-my $root   = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+my $root   = PhysicalPath::temporary();
 my $result = capture_command(
     command =>
       [ $^X, '-e', 'binmode STDOUT; binmode STDERR; print "$ENV{ONLY}\\r\\n"; print STDERR "error\\r\\n"; exit 7' ],

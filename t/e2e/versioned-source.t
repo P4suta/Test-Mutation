@@ -1,8 +1,7 @@
 use v5.36;
 use Test2::V0;
-use Cwd        ();
-use File::Temp ();
-use lib 't/e2e/lib';
+use lib 't/e2e/lib', 't/lib';
+use PhysicalPath;
 use Fixture qw(copy_of run_fixture statuses write_file);
 use Test::Mutation::Merge;
 use Test::Mutation::Source;
@@ -24,7 +23,7 @@ sub with_line ( $kind, $fixture, $module ) {
 }
 
 sub directory () {
-    return Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    return PhysicalPath::temporary();
 }
 
 for my $kind ( sort keys %LINE ) {

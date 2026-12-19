@@ -1,17 +1,16 @@
 use v5.36;
 use Test2::V0;
-use Cwd         ();
 use Digest::SHA ();
 use Encode      ();
-use File::Temp  ();
 use Time::HiRes ();
 use lib 't/e2e/lib', 't/lib';
+use PhysicalPath;
 use FileTimeFixture ();
 use Fixture         qw(write_file);
 use Test::Mutation::Build;
 use Test::Mutation::Tree;
 
-my $base   = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+my $base   = PhysicalPath::temporary();
 my $source = write_file( "$base/original/lib/Clock.pm", "1;\n" );
 
 sub clocks ( $mode, $path, @times ) {

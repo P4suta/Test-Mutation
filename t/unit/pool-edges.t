@@ -92,7 +92,10 @@ subtest 'a test gets no descriptor beyond the standard three' => sub {
     my $path = script( 'descriptors.t',
         q{use POSIX (); print "1..1\nok 1\n"; print "# open ", join( q{ }, grep { POSIX::fstat($_) } 3 .. 40 ), "\n";}
     );
-    my ($alone)  = qx{$^X $path}                              =~ /^# open (.*)$/m;
+    open my $run, '-|', $^X, $path or die "run $path: $!";
+    my ($alone) = do { local $/ = undef; readline $run }
+      =~ /^# open (.*)$/m;
+    close $run or die "close $path: $!";
     my ($pooled) = run_all( 1, task($path) )->{$path}{output} =~ /^# open (.*)$/m;
     is $pooled, $alone, 'the open descriptors match a run from a shell';
 };
@@ -282,7 +285,7 @@ $SIG{TERM} = sub {
 open my $out, '>', "$0.pid";
 print {$out} $$;
 close $out;
-sleep 30;
+select undef, undef, undef, 0.05 for 1 .. 600;
 PERL
     is interrupted( tasks => [$patient], started => ["$patient.pid"] ), "TERM\n", 'the pool raises the signal';
     ok -s "$patient.cleaned", 'a handler that needs a quarter of a second finishes its work';
@@ -294,7 +297,7 @@ subtest 'a signal ends a child that ignores it, with or without the ps command' 
     my $code = <<'PERL';
 if ( !fork ) { $SIG{TERM} = 'IGNORE'; open my $out, '>', "$0.child"; print {$out} $$; close $out; sleep 30; exit 0 }
 $SIG{TERM} = sub { exit 0 };
-sleep 30;
+select undef, undef, undef, 0.05 for 1 .. 600;
 PERL
     my $with = script( 'deaf-child.t', $code );
     interrupted( tasks => [$with], started => ["$with.child"] );

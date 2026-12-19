@@ -1,9 +1,8 @@
 use v5.36;
 use Test2::V0;
 use Config;
-use Cwd        ();
-use File::Temp ();
 use lib 't/e2e/lib', 't/lib';
+use PhysicalPath;
 use Capability;
 use Fixture qw(run_fixture with_driver_shims write_file);
 use Test::Mutation::Merge;
@@ -11,7 +10,7 @@ use Test::Mutation::Report::Json;
 use Test::Mutation::Runner;
 use Test::Mutation::Settings;
 
-my $area    = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+my $area    = PhysicalPath::temporary();
 my $library = "$area/external";
 local $ENV{TEST_PROJECT_LIBRARY} = $library;
 local $ENV{TEST_PROJECT_LIMIT}   = 5;

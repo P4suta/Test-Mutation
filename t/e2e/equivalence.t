@@ -1,8 +1,7 @@
 use v5.36;
 use Test2::V0;
-use Cwd        ();
-use File::Temp ();
-use lib 't/e2e/lib';
+use lib 't/e2e/lib', 't/lib';
+use PhysicalPath;
 use Fixture qw(copy_of run_fixture statuses write_file);
 
 my $root = copy_of('equivalent');
@@ -44,7 +43,7 @@ subtest 'a mutant that compiles to the code of the original is ignored' => sub {
 };
 
 subtest 'a file that does not compile on its own keeps its survivors and warns' => sub {
-    my $project = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $project = PhysicalPath::temporary();
     write_file( "$project/lib/Bound.pm",
         "package Bound;\nuse strict;\nuse warnings;\nBEGIN { die \"no application\\n\" if !\$main::APPLICATION }\nsub size { return 10 > 5 ? 'big' : 'small' }\n1;\n"
     );
@@ -65,7 +64,7 @@ subtest 'a file that does not compile on its own keeps its survivors and warns' 
 };
 
 subtest 'a mutant that only a setting of a test brings to life stays a survivor' => sub {
-    my $project = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $project = PhysicalPath::temporary();
     my $setting = "use constant STRICT => \$ENV{TEST_STRICT_SETTING} ? 1 : 0;\n";
     write_file( "$project/lib/Setting.pm", "package Setting;\n${setting}1;\n" );
     write_file( "$project/lib/Own.pm",     <<"PERL" );
@@ -94,7 +93,7 @@ PERL
 };
 
 subtest 'a mutant that no test reaches is compared too' => sub {
-    my $project = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $project = PhysicalPath::temporary();
 
     # The generator leaves out a negation on the line of its keyword, as in plain.
     # A negation below its keyword stays a mutant, and the comparison of code ignores it.
@@ -172,7 +171,7 @@ subtest 'the comparison can be turned off' => sub {
 };
 
 subtest 'the Unicode name hints preserve constant folding and literal addresses' => sub {
-    my $project = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $project = PhysicalPath::temporary();
     write_file( "$project/lib/Named.pm", <<'MODULE' );
 package Named;
 use charnames qw(:full);

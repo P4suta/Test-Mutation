@@ -1,11 +1,10 @@
 use v5.36;
 use Test2::V0;
-use Cwd        ();
-use Encode     ();
-use Errno      ();
-use File::Temp ();
-use Symbol     ();
-use XSLoader   ();
+use Cwd      ();
+use Encode   ();
+use Errno    ();
+use Symbol   ();
+use XSLoader ();
 
 my $denied;
 
@@ -18,13 +17,14 @@ BEGIN {
     };
 }
 
-use lib 't/e2e/lib';
+use lib 't/e2e/lib', 't/lib';
+use PhysicalPath;
 use Fixture qw(write_file);
 use Test::Mutation::Source;
 use Test::Mutation::Windows::Path;
 use Test::Mutation::Workspace::Slot;
 
-my $slot = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+my $slot = PhysicalPath::temporary();
 my $path = write_file( "$slot/input.pm", "original\n" );
 $denied = $path;
 my ( @native, $error );

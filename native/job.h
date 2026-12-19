@@ -145,6 +145,44 @@ tm_stop(tm_process *process)
     return tm_stop_started(process, GetTickCount64());
 }
 
+/* The pool terminates a job without waiting and looks in later turns for the moment that the job holds no process. */
+static DWORD
+tm_terminate(tm_process *process)
+{
+    if (!process->root || process->stopped)
+        return ERROR_SUCCESS;
+    if (!TerminateJobObject(process->job, 1))
+        return GetLastError();
+    return ERROR_SUCCESS;
+}
+
+static DWORD
+tm_drained(tm_process *process, BOOL *drained)
+{
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION accounting;
+    DWORD waited;
+    *drained = FALSE;
+    if (!process->root || process->stopped) {
+        *drained = TRUE;
+        return ERROR_SUCCESS;
+    }
+    waited = WaitForSingleObject(process->root, 0);
+    if (waited == WAIT_FAILED)
+        return GetLastError();
+    if (waited == WAIT_TIMEOUT)
+        return ERROR_SUCCESS;
+    if (waited != WAIT_OBJECT_0)
+        return ERROR_GEN_FAILURE;
+    if (!QueryInformationJobObject(process->job, JobObjectBasicAccountingInformation,
+                                   &accounting, sizeof(accounting), NULL))
+        return GetLastError();
+    if (accounting.ActiveProcesses)
+        return ERROR_SUCCESS;
+    process->stopped = TRUE;
+    *drained = TRUE;
+    return ERROR_SUCCESS;
+}
+
 static DWORD
 tm_quiesce(tm_stream *stream, ULONGLONG started)
 {

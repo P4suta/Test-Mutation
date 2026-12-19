@@ -1,8 +1,7 @@
 use v5.36;
 use Test2::V0;
-use Cwd        ();
-use File::Temp ();
 use lib 't/e2e/lib', 't/lib';
+use PhysicalPath;
 use Fixture qw(run_fixture statuses write_file);
 use Test::Mutation::Pool;
 
@@ -19,7 +18,7 @@ else                           { print "not ok 1\n"; sleep 30 }
 PERL
 
 sub project (%files) {
-    my $root = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $root = PhysicalPath::temporary();
     write_file( "$root/$_", $files{$_} ) for sort keys %files;
     return $root;
 }

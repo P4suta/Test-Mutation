@@ -1,9 +1,9 @@
 use v5.36;
 use Test2::V0;
-use Cwd        ();
 use Encode     ();
 use File::Temp ();
 use lib 't/e2e/lib', 't/lib';
+use PhysicalPath;
 use Capability;
 use Fixture qw(write_file);
 use Test::Mutation::Source;
@@ -19,7 +19,7 @@ my ($encoded) = grep { defined } map {
 } chr(0x6e2c), chr(0xe9), chr(0x3b1), chr(0x416), chr(0x5d0), chr(0x627), chr(0xe01);
 ok defined $encoded, "the active encoding $page supplies a non-ASCII filename";
 my $name    = ( $encoded // 'module' ) . ' [slot] &.pm';
-my $base    = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+my $base    = PhysicalPath::temporary();
 my $slot    = "$base/slot";
 my $outside = write_file( "$base/neighbor/library.pm", "outside\n" );
 my $source  = write_file( "$slot/$name",               "initial\n" );

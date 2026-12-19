@@ -6,6 +6,7 @@ use Devel::Cover::DB;
 use File::Path ();
 use File::Temp ();
 use lib 't/e2e/lib', 't/shim/lib', 't/lib', 'xt/lib';
+use PhysicalPath;
 use Fixture qw(write_file);
 use Gate;
 use LibraryCoverage;
@@ -45,7 +46,7 @@ subtest 'coverage aggregation rejects a source change' => sub {
       'coverage from another source revision is rejected';
 };
 
-my $project  = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+my $project  = PhysicalPath::temporary();
 my $measure  = Cwd::abs_path('xt/bin/measure-coverage');
 my $test_lib = "$project/test-lib";
 my $paths    = join $Config{path_sep}, grep { defined && length } $test_lib, Cwd::abs_path('t/lib'),

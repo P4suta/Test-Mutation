@@ -1,11 +1,10 @@
 use v5.36;
 use Test2::V0;
-use Cwd        ();
-use File::Temp ();
-use lib 't/e2e/lib';
+use lib 't/e2e/lib', 't/lib';
+use PhysicalPath;
 use Fixture qw(run_fixture write_file);
 
-my $root = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+my $root = PhysicalPath::temporary();
 write_file( "$root/lib/Adder.pm", "package Adder;\nsub sum { return \$_[0] + \$_[1] }\n1;\n" );
 my $strong = "use Test::More tests => 1;\nuse Adder;\nis Adder::sum(4, 1), 5;\n";
 my $weak   = "use Test::More tests => 1;\nuse Adder;\nis Adder::sum(4, 0), 4;\n";

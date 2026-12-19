@@ -15,6 +15,7 @@ use ManualClock;
 use Test::Mutation::Settings;
 use Test::Mutation::Source;
 use Test::Mutation::Store;
+use StoredVerdicts;
 use Test::Mutation::Store::PrivateDirectory;
 
 if ( @ARGV && $ARGV[0] eq 'writer' ) {
@@ -51,7 +52,7 @@ subtest 'only a valid private cache owner can release its directory' => sub {
 
 subtest 'an empty lookup leaves the project tree untouched' => sub {
     my $missing = "$directory/absent/measurement.sqlite";
-    is Test::Mutation::Store::load($missing),      {},                           'a new checkout has no saved verdicts';
+    is StoredVerdicts::load($missing),             {},                           'a new checkout has no saved verdicts';
     is Test::Mutation::Store::originals($missing), { build => [], tests => {} }, 'the baseline lookup is empty';
     ok !-e "$directory/absent", 'looking for reusable records creates no directory';
 };
@@ -74,7 +75,7 @@ sub begin_verification ( $path, $ids ) {
 }
 Test::Mutation::Store::save( "$directory/cache.json", { first  => $record } );
 Test::Mutation::Store::save( $database,               { second => $record } );
-is Test::Mutation::Store::load($database), { first => $record, second => $record },
+is StoredVerdicts::load($database), { first => $record, second => $record },
   'the new store imports compatible JSON verdicts before adding its own';
 
 subtest 'reusable records can be read before an interrupted migration resumes' => sub {
@@ -82,7 +83,7 @@ subtest 'reusable records can be read before an interrupted migration resumes' =
     my $old   = "$directory/partial/cache.json";
     Test::Mutation::Store::save( $old, { earlier => $record }, undef, {}, $saved );
     for my $case (
-        [ verdicts => \&Test::Mutation::Store::load,      { earlier => $record } ],
+        [ verdicts => \&StoredVerdicts::load,             { earlier => $record } ],
         [ baseline => \&Test::Mutation::Store::originals, $saved ]
       )
     {
@@ -96,7 +97,7 @@ subtest 'reusable records can be read before an interrupted migration resumes' =
     my %unidentified = %$record;
     delete @unidentified{qw(path source)};
     Test::Mutation::Store::save( $old, { other => $record, unidentified => \%unidentified } );
-    is Test::Mutation::Store::load( "$directory/partial/verdicts.sqlite", [qw(missing unidentified earlier)] ),
+    is StoredVerdicts::load( "$directory/partial/verdicts.sqlite", [qw(missing unidentified earlier)] ),
       { earlier => $record }, 'selection from the JSON fallback requires both a requested identifier and known source';
 };
 
@@ -108,7 +109,7 @@ subtest 'cache paths preserve filename punctuation' => sub {
     my $literal = "$directory/cache;name=100%24$query#/measurement.sqlite";
     Test::Mutation::Store::save( $literal, { punctuated => $record } );
     ok -f $literal, 'the database occupies the complete requested path';
-    is Test::Mutation::Store::load($literal), { punctuated => $record }, 'the requested database contains the verdict';
+    is StoredVerdicts::load($literal), { punctuated => $record }, 'the requested database contains the verdict';
 };
 
 subtest 'a cache file in another format keeps its bytes and falls back to legacy records' => sub {
@@ -118,12 +119,12 @@ subtest 'a cache file in another format keeps its bytes and falls back to legacy
     open my $file, '>:raw', $path or die "create $path: $!";
     print {$file} $data;
     close $file or die "close $path: $!";
-    is lives { is Test::Mutation::Store::load($path), {}, 'a missing legacy cache yields no verdict' }, T(),
+    is lives { is StoredVerdicts::load($path), {}, 'a missing legacy cache yields no verdict' }, T(),
       'reading an unrecognized file counts as a cache miss';
     my $baseline = { build => ['perl'], tests => {} };
     Test::Mutation::Store::save( "$root/cache.json", { previous => $record }, undef, {}, $baseline );
     is lives {
-        is Test::Mutation::Store::load($path), { previous => $record }, 'verified legacy verdicts are available';
+        is StoredVerdicts::load($path), { previous => $record }, 'verified legacy verdicts are available';
         is Test::Mutation::Store::originals($path), $baseline, 'the legacy build is available';
     }, T(), 'legacy fallback works when the SQLite path contains other bytes';
     like dies { Test::Mutation::Store::save( $path, { later => $record } ) }, qr/\Q$path\E.*--no-cache.*--cache-dir/,
@@ -140,7 +141,7 @@ subtest 'an explicit legacy cache can be named zero' => sub {
     my $error = dies { Test::Mutation::Store::database( "$folder/measurement.sqlite", '0' ) };
     chdir $before or die "restore $before: $!";
     is $error, undef, 'the path is valid even though its spelling is false in Perl';
-    is Test::Mutation::Store::load("$folder/measurement.sqlite"), { requested => $record },
+    is StoredVerdicts::load("$folder/measurement.sqlite"), { requested => $record },
       'only the explicitly requested file supplies migrated observations';
 };
 
@@ -148,7 +149,7 @@ subtest 'an unsupported SQLite schema remains an actionable error' => sub {
     my $path       = "$directory/future.sqlite";
     my $connection = DBI->connect( "dbi:SQLite:dbname=$path", undef, undef, { RaiseError => 1, PrintError => 0 } );
     $connection->do('PRAGMA user_version = 314');
-    like dies { Test::Mutation::Store::load($path) }, qr/unsupported database schema 314/,
+    like dies { StoredVerdicts::load($path) }, qr/unsupported database schema 314/,
       'the reader reports the version of an existing SQLite database';
     like dies { Test::Mutation::Store::save( $path, { later => $record } ) }, qr/unsupported database schema 314/,
       'the writer preserves an unsupported schema';
@@ -186,10 +187,10 @@ subtest 'an unreadable SQLite database reports the access failure' => sub {
     my $path = "$directory/protected/measurement.sqlite";
     Test::Mutation::Store::save( $path, { earlier => $record } );
     chmod oct('000'), $path or die "protect $path: $!";
-    my $error = dies { Test::Mutation::Store::load($path) };
+    my $error = dies { StoredVerdicts::load($path) };
     chmod oct('600'), $path or die "restore $path: $!";
     like $error, qr/cannot read \Q$path\E/, 'a permission error remains visible at the database path';
-    is Test::Mutation::Store::load($path), { earlier => $record }, 'restoring access recovers the original verdict';
+    is StoredVerdicts::load($path), { earlier => $record }, 'restoring access recovers the original verdict';
 };
 
 subtest 'an unreadable cached verdict is measured again without losing its neighbors' => sub {
@@ -201,7 +202,7 @@ subtest 'an unreadable cached verdict is measured again without losing its neigh
     );
     $connection->do( 'UPDATE verdict SET data = ? WHERE id = ?', undef, '{',    'broken' );
     $connection->do( 'UPDATE verdict SET data = ? WHERE id = ?', undef, 'null', 'missing' );
-    is Test::Mutation::Store::load($path), { intact => $record }, 'only the intact verdict can be reused';
+    is StoredVerdicts::load($path), { intact => $record }, 'only the intact verdict can be reused';
 };
 
 subtest 'a damaged build setting preserves independently recorded baseline observations' => sub {
@@ -252,7 +253,7 @@ subtest 'invalidating one source takes bounded work as unrelated verdicts grow' 
             is Test::Mutation::Store::save( $path, {}, undef, { $record->{path} => $current->{source} } ), $remaining,
               'only the obsolete verdict is removed';
         }
-        is Test::Mutation::Store::load( $path, [qw(changed current)] ), { current => $current },
+        is StoredVerdicts::load( $path, [qw(changed current)] ), { current => $current },
           'the matching source revision remains reusable';
         return $hundreds;
     };
@@ -277,7 +278,7 @@ subtest 'another writer can finish the schema after the first probe' => sub {
     my $connection = $open->( $path, sub ($file) { Test::Mutation::Store::save( $file, { peer => $record } ) } );
     is $connection->selectcol_arrayref('SELECT id FROM verdict'), ['peer'],
       'the first writer opens the schema and observations committed by its peer';
-    is Test::Mutation::Store::load($path), { peer => $record }, 'the completed observation remains readable';
+    is StoredVerdicts::load($path), { peer => $record }, 'the completed observation remains readable';
     like dies {
         $open->(
             "$directory/raced/future.sqlite",
@@ -297,7 +298,7 @@ subtest 'each request reads the file acquired by its first connection' => sub {
                 return Test::Mutation::Store::database($path)->selectcol_arrayref('SELECT id FROM verdict');
             }
         ],
-        [ verdicts => sub ($path) { return [ keys Test::Mutation::Store::load($path)->%* ] } ]
+        [ verdicts => sub ($path) { return [ keys StoredVerdicts::load($path)->%* ] } ]
       )
     {
         my ( $name, $read ) = @$case;
@@ -323,7 +324,7 @@ subtest 'each request reads the file acquired by its first connection' => sub {
         is $ids,   ['original'], "the $name request keeps its first database";
         is $opens, 1,            "one $name request opens one connection";
         rename $next, $path or die "replace the closed database: $!" unless $replaced;
-        is Test::Mutation::Store::load($path), { replacement => $record }, 'a later request opens the replacement file';
+        is StoredVerdicts::load($path), { replacement => $record }, 'a later request opens the replacement file';
     }
 };
 
@@ -348,7 +349,7 @@ subtest 'concurrent writers publish only committed observations' => sub {
         is [ $writer->@{qw(stdout stderr)} ], [ q{}, q{} ], 'a writer emits no captured bytes';
     }
     my $both = { 1 => $record, 2 => $record };
-    is Test::Mutation::Store::load($path), $both, 'both writers survive concurrent database creation';
+    is StoredVerdicts::load($path), $both, 'both writers survive concurrent database creation';
     my $connection = Test::Mutation::Store::database($path);
     like dies {
         Test::Mutation::Store::transaction(
@@ -361,7 +362,7 @@ subtest 'concurrent writers publish only committed observations' => sub {
     }, qr/interrupted publication/, 'an interrupted transaction returns its original failure';
     is $connection->selectcol_arrayref('SELECT id FROM verdict ORDER BY id'), [qw(1 2)],
       'the writer sees the previously committed observations after its transaction fails';
-    is Test::Mutation::Store::load($path), $both, 'a rolled-back write preserves every committed observation';
+    is StoredVerdicts::load($path), $both, 'a rolled-back write preserves every committed observation';
     is dies {
         Test::Mutation::Store::transaction( $connection,
             sub { $connection->do(q{INSERT INTO setting VALUES ('next','ready')}) } );
@@ -411,7 +412,7 @@ subtest 'concurrent verification outcomes serialize by cache generation' => sub 
     }
     like $finished{1}, qr/\Afinished:[01]\n\z/, 'agreement either commits first or becomes stale';
     is $finished{0}, "finished:1\n", 'mismatch invalidation commits for the observed generation';
-    is Test::Mutation::Store::load($path), {}, 'the serialized outcomes leave no reusable verdict';
+    is StoredVerdicts::load($path), {}, 'the serialized outcomes leave no reusable verdict';
     is Test::Mutation::Store::originals($path), { build => [], tests => {} },
       'the serialized mismatch removes the reusable baseline';
     isnt begin_verification( $path, ['observed'] ), $evidence,
@@ -504,7 +505,7 @@ subtest 'a nonblocking checkpoint retries only a competing writer' => sub {
     is $writer->sqlite_busy_timeout, 0, 'SQLite returns control immediately while another writer holds the lock';
     $peer->do('COMMIT');
     is $write->( 'example', $record, 0 ), 1, 'the pending observation commits when the lock clears';
-    is Test::Mutation::Store::load($path), { example => $record }, 'another connection sees the commit';
+    is StoredVerdicts::load($path), { example => $record }, 'another connection sees the commit';
     my $error;
     is warnings {
         $error = dies { $write->( 'malformed', $malformed, 0 ) }
@@ -536,7 +537,7 @@ subtest 'a blocking checkpoint uses the remainder of the original lock timeout' 
     is $writer->sqlite_busy_timeout,      750,   'SQLite can wait the remaining whole milliseconds';
     is $write->( 'next', $record, 1 ),    1,     'the next checkpoint commits independently';
     is $writer->sqlite_busy_timeout,      2_000, 'a new checkpoint receives the full lock timeout';
-    is Test::Mutation::Store::load($path), { delayed => $record, next => $record }, 'both commits are durable';
+    is StoredVerdicts::load($path), { delayed => $record, next => $record }, 'both commits are durable';
 };
 
 subtest 'SQLite acknowledges a removal even when the verdict is already absent' => sub {
@@ -544,10 +545,10 @@ subtest 'SQLite acknowledges a removal even when the verdict is already absent' 
     my $write   = Test::Mutation::Store::checkpoints($path);
     my $pending = { %$record, status => 'Pending', reason => 'interrupted' };
     is $write->( 'example', $record ), undef, 'a caller without a wait argument receives no acknowledgement';
-    is Test::Mutation::Store::load($path), { example => $record }, 'the completed observation was committed';
+    is StoredVerdicts::load($path), { example => $record }, 'the completed observation was committed';
     is $write->( 'example', $pending, 1 ), 1, 'the writer acknowledges removal of the superseded verdict';
     is $write->( 'example', $pending, 1 ), 1, 'a retry can acknowledge the same removal';
-    is Test::Mutation::Store::load($path), {}, 'an interrupted observation leaves no reusable verdict';
+    is StoredVerdicts::load($path), {}, 'an interrupted observation leaves no reusable verdict';
 };
 
 subtest 'a malformed checkpoint cannot replace a reusable verdict' => sub {
@@ -558,7 +559,7 @@ subtest 'a malformed checkpoint cannot replace a reusable verdict' => sub {
       'a reference cannot become the identifier of another saved verdict';
     like dies { $write->( 'saved', { %$record, duration => [] }, 1 ) }, qr/type constraint/,
       'a completed observation requires a numeric duration';
-    is Test::Mutation::Store::load($path), { saved => $record }, 'both refusals preserve the original verdict';
+    is StoredVerdicts::load($path), { saved => $record }, 'both refusals preserve the original verdict';
 };
 
 subtest 'legacy checkpoints defer file locking until the caller can wait' => sub {
@@ -568,7 +569,7 @@ subtest 'legacy checkpoints defer file locking until the caller can wait' => sub
     ok !-e "$path.lock", 'a deferred checkpoint creates no lock file';
     is $write->( 'first', $record, 1 ), 1, 'a blocking retry acknowledges the saved observation';
     is $write->( 'second', $record ), undef, 'a caller without a wait argument retains its return contract';
-    is Test::Mutation::Store::load($path), { first => $record, second => $record }, 'both observations are durable';
+    is StoredVerdicts::load($path), { first => $record, second => $record }, 'both observations are durable';
 };
 
 subtest 'measurements in a read-only checkout' => sub {
@@ -585,7 +586,7 @@ subtest 'measurements in a read-only checkout' => sub {
     my $shared = Test::Mutation::Settings::of_call( { root => $read_only, cache_dir => $directory } );
     is Test::Mutation::Store::path($shared), $database, 'a writer uses the explicitly selected cache directory';
     my $private = Test::Mutation::Store::path($config);
-    is Test::Mutation::Store::load($private), { first => $record },
+    is StoredVerdicts::load($private), { first => $record },
       'input-identified verdicts migrate from a read-only checkout into the private database';
     ok !-e $stored, 'migration leaves the checkout intact';
     chmod oct('755'), $read_only or die "chmod: $!";
@@ -603,8 +604,7 @@ subtest 'a read-only checkout can recover an unfinished legacy migration' => sub
     close $empty or die "close $sqlite: $!";
     chmod oct('555'), $root or die "protect $root: $!";
     my $copy = Test::Mutation::Store::path($config);
-    is Test::Mutation::Store::load($copy), { previous => $record },
-      'the private measurement retains the legacy verdict';
+    is StoredVerdicts::load($copy), { previous => $record }, 'the private measurement retains the legacy verdict';
     is -s $sqlite, 0, 'the unfinished database in the checkout still contains no schema';
     chmod oct('755'), $root or die "restore $root: $!";
 };

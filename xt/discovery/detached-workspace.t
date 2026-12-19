@@ -10,6 +10,7 @@ use IO::Socket::UNIX ();
 use POSIX            ();
 use Socket           ();
 use lib 't/lib', 't/e2e/lib';
+use PhysicalPath;
 use Capability;
 use Fixture qw(write_file);
 use Gate;
@@ -82,7 +83,7 @@ my $command = Cwd::abs_path('bin/mutation');
 my %checked;
 for my $shape (qw(group daemon)) {
     subtest "the workspace of a detached $shape is retained until its lease closes" => sub {
-        my $base = Cwd::abs_path( File::Temp::tempdir( 'detached-XXXXXX', DIR => '/tmp', CLEANUP => 1 ) );
+        my $base = PhysicalPath::resolve( File::Temp::tempdir( 'detached-XXXXXX', DIR => '/tmp', CLEANUP => 1 ) );
         my ( $project, $temporary ) = map { "$base/$_" } qw(project workspaces);
         File::Path::make_path($temporary);
         write_file( "$project/lib/Sum.pm", "package Sum;\nsub add { return \$_[0] + \$_[1] }\n1;\n" );
@@ -144,8 +145,8 @@ for my $shape (qw(group daemon)) {
 }
 
 subtest 'workspace cleanup rejects reclamation while a preexisting process holds the original lease' => sub {
-    my $temporary = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
-    my $project   = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $temporary = PhysicalPath::temporary();
+    my $project   = PhysicalPath::temporary();
     local $ENV{TMPDIR} = $temporary;
     socketpair my $controller, my $peer, Socket::AF_UNIX(), Socket::SOCK_STREAM(), 0 or die "create socket: $!";
     my $worker = fork;

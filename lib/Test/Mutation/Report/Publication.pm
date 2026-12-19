@@ -2,7 +2,7 @@ package Test::Mutation::Report::Publication;
 use v5.36;
 use Digest::SHA     ();
 use Errno           ();
-use Fcntl           qw(LOCK_EX LOCK_NB O_CREAT O_EXCL O_NOFOLLOW O_NONBLOCK O_RDONLY O_RDWR SEEK_SET S_ISREG);
+use Fcntl           qw(LOCK_EX LOCK_NB O_CREAT O_EXCL O_NOFOLLOW O_NONBLOCK O_RDONLY O_RDWR S_ISREG);
 use File::Temp      ();
 use Scalar::Util    ();
 use Types::Standard qw(ArrayRef Bool Defined Dict Enum HashRef InstanceOf Int Maybe Optional Str StrMatch Undef);
@@ -483,30 +483,6 @@ sub stage_receipt ( $root, $directory, $digests ) {
     return { path => $path, logical_path => $path, name => $path, file => $file, observed => $observed };
 }
 
-signature_for record => ( positional => [ Str, Str, $RECORD ], returns => Undef );
-
-sub record ( $root, $directory, $digests ) {
-    my $project = Test::Mutation::Tree::physical($root)      or return;
-    my $place   = Test::Mutation::Tree::physical($directory) or return;
-    return unless Test::Mutation::Tree::contains( $project, $place );
-    my $relative = Test::Mutation::Tree::relative( $project, $place );
-    my $path     = "$place/$NAME";
-    my $old      = {};
-    my $file     = _marker( $path, O_RDWR | O_CREAT );
-    if ( !$file ) {
-        $file = _marker( $path, O_RDWR ) or return;
-        $old  = _outputs( $file, $relative );
-        return unless exists $old->{$NAME};
-        sysseek $file, 0, SEEK_SET or Test::Mutation::Error::raise( 'file-unwritable', path => $path, reason => "$!" );
-    }
-    my $text = _receipt_text( $relative, $old, $digests );
-    my $size = syswrite $file, $text;
-    Test::Mutation::Error::raise( 'file-unwritable', path => $path, reason => "$!" )
-      if !defined $size || $size != length $text;
-    close $file or Test::Mutation::Error::raise( 'file-unclosable', path => $path, reason => "$!" );
-    return;
-}
-
 1;
 
 __END__
@@ -557,16 +533,11 @@ A rollback keeps the marker of an earlier unfinished publication, and a failure 
 A commit removes the marker of an earlier unfinished publication only when it replaces every report file in the directory.
 A report that resolves to the marker name stops publication before any rename.
 
-=head2 record
-
-Records the SHA-256 digests of published UTF-8 bytes in the report directory under the publisher's directory lock.
-The project-relative directory and both digests identify the record.
-An external report directory or an unrelated file at the metadata path receives no record.
-
 =head2 stage_receipt
 
 Stages a publication receipt beside its report files without changing its public path.
 An existing valid receipt contributes the digest of any format outside the transaction.
+A report directory outside the project or an unrelated entry at the receipt path gets no receipt.
 
 =head2 outputs
 

@@ -1,9 +1,11 @@
 use v5.36;
 use Test2::V0;
+use File::Glob ();
 use Config;
 use Cwd        ();
 use File::Temp ();
 use lib 't/e2e/lib', 't/lib';
+use PhysicalPath;
 use Capability;
 use Fixture qw(run_fixture statuses write_file);
 use Raised;
@@ -21,7 +23,7 @@ my $TEST   = "use Test::More tests => 1;\nuse Small;\nis Small::next_one(2), 3, 
 my $WORK_DIRECTORY = qr/\Amutation-[[:alnum:]]{6} in the temporary directory\z/;
 
 sub project (%files) {
-    my $root = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $root = PhysicalPath::temporary();
     write_file( "$root/$_", $files{$_} ) for sort keys %files;
     return $root;
 }
@@ -39,7 +41,7 @@ subtest 'a project without a test gets a warning, and its mutants have no covera
     is $result->warnings, ['no test files match'], 'the warning';
     is [ map { [ $_->@{qw(status reason)} ] } $result->entries->@* ], [ ( [ 'NoCoverage', 'unreached' ] ) x 3 ],
       'every mutant is listed without coverage, since no test reaches it';
-    is [ glob "$root/.mutation/*" ], ["$root/.mutation/measurement.sqlite"],
+    is [ File::Glob::bsd_glob("$root/.mutation/*") ], ["$root/.mutation/measurement.sqlite"],
       'the source index remains available without acquiring a work directory';
 };
 
@@ -128,7 +130,7 @@ subtest 'a suppressed mutant among others is ignored, and the others run in the 
 };
 
 subtest 'an error of the listener stops the run and leaves no work directory' => sub {
-    my $temporary = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $temporary = PhysicalPath::temporary();
     local $ENV{TMPDIR} = $temporary;
     my $root   = project( 'lib/Small.pm' => $MODULE, 't/small.t' => $TEST );
     my $config = Test::Mutation::Settings::of_call( { root => $root, jobs => 1 } );
@@ -136,7 +138,7 @@ subtest 'an error of the listener stops the run and leaves no work directory' =>
         Test::Mutation::Runner::run( $config,
             sub ( $event, $data ) { die "the listener broke\n" if $event eq 'mutant' } )
     }, "the listener broke\n", 'the error passes through unchanged';
-    is [ glob "$temporary/mutation-*" ], [], 'the workspace is removed';
+    is [ File::Glob::bsd_glob("$temporary/mutation-*") ], [], 'the workspace is removed';
 };
 
 subtest 'separate baseline copies preserve parallel jobs after a project-local conflict' => sub {
@@ -210,11 +212,11 @@ subtest 'the work files of a finished task are removed while the run goes on' =>
     $count{$_}++ for values statuses($result)->%*;
     is \%count, { CompileError => 3, Killed => 3, NoCoverage => 3, Survived => 1, Ignored => 2 },
       'the run has compile errors, detected mutants, and mutants whose code is compared';
-    my ($workspace) = glob "$temporary/mutation-*";
+    my ($workspace) = File::Glob::bsd_glob("$temporary/mutation-*");
     my $work = "$workspace/work";
     ok defined $work && -d "$work/shim", 'the work directory stays on request';
     ok -d "$workspace/slot/1",           'retained job slots start at one';
-    is [ map { s{\A\Q$work\E/}{}r } map { glob "$work/$_/*" } qw(records tmp mutants) ], [],
+    is [ map { s{\A\Q$work\E/}{}r } map { File::Glob::bsd_glob("$work/$_/*") } qw(records tmp mutants) ], [],
       'and it holds no record, no temporary directory, and no mutant file';
     ok !-e "$work/stderr", 'and no file of error output, which the pool holds in memory';
 };
@@ -269,7 +271,7 @@ subtest 'the tests inherit the library path and the options of the interpreter' 
     my $slash = '[/\\\\]';
     my $environment =
         "use Test::More tests => 3;\nuse Small;\nis Small::next_one(2), 3, 'the next one';\n"
-      . "like \$ENV{PERL5OPT}, qr{\\A%s-I\\S+/shim -MTest::Mutation::Shim::G\\d+\\z}, 'the options';\n"
+      . "like \$ENV{PERL5OPT}, qr{\\A%s(?:-I\\S+/shim|-Mlib\\+pack\\(q\\(H\\*\\),q\\([0-9a-f]+\\)\\)) -MTest::Mutation::Shim::G\\d+\\z}, 'the options';\n"
       . "like \$ENV{PERL5LIB}, qr{\\A$directory${slash}lib%s$separator$directory/shim\\z}, 'the library path';\n";
     my $run = sub ( $options, $library, @expected ) {
         my $root = project( 'lib/Small.pm' => $MODULE, 't/small.t' => sprintf $environment, @expected );
@@ -378,7 +380,7 @@ subtest 'the tests of each mutant start from the state that the unmodified run l
     open my $handle, '<', $log->filename or die "read: $!";
     chomp( my @lines = readline $handle );
     my @sizes       = map { ( split q{ } )[0] } @lines;
-    my @directories = map { ( split q{ } )[1] } @lines;
+    my @directories = map { ( split q{ }, $_, 2 )[1] } @lines;
     is \@sizes, [ 4, 8, 8, 8, 8 ], 'each mutant finds the one line that the unmodified run wrote';
     is [ map { $_ eq $directories[1] ? 'same' : 'other' } @directories ], [qw(other same other same same)],
       'the unmodified control runs in a separate copy while each mutant uses the reusable job copy';
@@ -455,9 +457,9 @@ subtest 'a directory without any right in the temporary directory of a test goes
       . "chmod 0, \"\$ENV{TMPDIR}/sealed\" or die \$!;\nis Small::next_one(2), 3, 'the next one';\n";
     my $root = project( 'lib/Small.pm' => $MODULE, 't/small.t' => $sealing );
     my ($result) = run_fixture( $root, jobs => 1 );
-    is [ sort values statuses($result)->%* ], [ ('Killed') x 3 ], 'the mutants are measured';
-    is $result->warnings,                     [],                 'without a warning';
-    is [ glob "$root/.mutation/run-*" ],      [],                 'and the work directory is gone';
+    is [ sort values statuses($result)->%* ],             [ ('Killed') x 3 ], 'the mutants are measured';
+    is $result->warnings,                                 [],                 'without a warning';
+    is [ File::Glob::bsd_glob("$root/.mutation/run-*") ], [],                 'and the work directory is gone';
 };
 
 subtest 'a work directory that resists removal stays, and a warning names it' => sub {
@@ -465,7 +467,7 @@ subtest 'a work directory that resists removal stays, and a warning names it' =>
     no warnings 'redefine';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
     local *Test::Mutation::Tree::remove = sub { die "stuck\n" };
     my ( $result, undef, $temporary ) = run_fixture( $root, jobs => 1, in_place => 1, leaves => $WORK_DIRECTORY );
-    my ($work) = glob "$temporary/mutation-*";
+    my ($work) = File::Glob::bsd_glob("$temporary/mutation-*");
     is $result->warnings,
       [
         '--in-place uses the module hook, which can miss absolute paths and child processes',
@@ -482,10 +484,10 @@ subtest 'the work directory leaves the project with its last file' => sub {
     run_fixture( $root, jobs => 1, in_place => 1, cache => 0 );
     ok !-e "$root/.mutation", 'nor does a run in the project itself';
     run_fixture( $root, jobs => 1, cache => 1 );
-    is [ map { s{\A\Q$root\E/}{}r } glob "$root/.mutation/*" ], [qw(.mutation/measurement.sqlite)],
+    is [ map { s{\A\Q$root\E/}{}r } File::Glob::bsd_glob("$root/.mutation/*") ], [qw(.mutation/measurement.sqlite)],
       'the database remains in the cache directory';
     run_fixture( $root, jobs => 1, cache => 0 );
-    is [ map { s{\A\Q$root\E/}{}r } glob "$root/.mutation/*" ], [qw(.mutation/measurement.sqlite)],
+    is [ map { s{\A\Q$root\E/}{}r } File::Glob::bsd_glob("$root/.mutation/*") ], [qw(.mutation/measurement.sqlite)],
       'and a later run without a cache keeps it';
 };
 
@@ -501,11 +503,11 @@ subtest 'a project that cannot be copied stops the run with the name of the othe
     Capability::need( 'unprivileged', $> != 0, 'the superuser reads every file' );
     my $root = project( 'lib/Small.pm' => $MODULE, 't/small.t' => $TEST, 'private/key.txt' => 'secret' );
     chmod 0, "$root/private/key.txt" or die "chmod: $!";
-    my $scratch = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $scratch = PhysicalPath::temporary();
     like dies { run_fixture( $root, jobs => 1, temporary => $scratch ) },
-      qr{\Acannot copy the project: cannot copy \Q$root\E/private/key[.]txt to \S+: [^;]+; --in-place runs the tests in the project itself\n\z},
+      qr{\Acannot copy the project: cannot copy \Q$root\E/private/key[.]txt to .+?: [^;]+; --in-place runs the tests in the project itself\n\z},
       'the error names the file and the option';
-    is [ glob "$scratch/*" ], [], 'and no copy is left';
+    is [ File::Glob::bsd_glob("$scratch/*") ], [], 'and no copy is left';
     my ($inside) = run_fixture( $root, jobs => 1, in_place => 1 );
     is [ sort values statuses($inside)->%* ], [ ('Killed') x 3 ], 'the run in the project itself measures the mutants';
     chmod oct '600', "$root/private/key.txt" or die "chmod: $!";

@@ -1,8 +1,8 @@
 use v5.36;
 use Test2::V0;
-use Cwd        ();
 use File::Temp ();
-use lib 't/e2e/lib';
+use lib 't/e2e/lib', 't/lib';
+use PhysicalPath;
 use Fixture qw(run_fixture write_file);
 
 use Test::Mutation::Source;
@@ -11,7 +11,7 @@ my $source  = Test::Mutation::Source::read_bytes('t/fixtures/exclusive/lib/Exclu
 my $guarded = Test::Mutation::Source::read_bytes('t/fixtures/exclusive/t/resource.t');
 
 sub project (%files) {
-    my $root = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $root = PhysicalPath::temporary();
     write_file( "$root/lib/Exclusive.pm", $source );
     write_file( "$root/$_",               $files{$_} ) for sort keys %files;
     return $root;

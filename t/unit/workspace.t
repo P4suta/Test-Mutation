@@ -1,6 +1,7 @@
 use v5.36;
 use Test2::V0;
 use lib 't/lib';
+use PhysicalPath;
 use Capability;
 use Config     qw(%Config);
 use Cwd        ();
@@ -13,8 +14,8 @@ use Test::Mutation::Types qw(PosixChildPid);
 use Test::Mutation::Workspace;
 use Test::Mutation::Workspace::Processes;
 
-my $project = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
-my $parent  = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+my $project = PhysicalPath::temporary();
+my $parent  = PhysicalPath::temporary();
 local $ENV{TMPDIR} = $parent;
 my $first = Test::Mutation::Workspace::acquire($project);
 my $held  = $first->directory;

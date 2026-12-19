@@ -4,6 +4,7 @@ use Encode     ();
 use File::Temp ();
 use lib 't/contract/lib', 't/e2e/lib', 't/lib';
 use BoundedOutput;
+use Capability;
 use Fixture ();
 use Samples;
 use World;
@@ -40,7 +41,7 @@ for my $has_output ( 0, 1 ) {
     like $capture->stderr, qr/\Q$bytes\E/, 'the diagnostic encodes the original spelling in UTF-8';
 }
 
-{
+if ( Capability::has( 'posix-processes', $^O ne 'MSWin32', 'a POSIX system opens a pseudo-terminal from /dev/ptmx' ) ) {
     open my $terminal, '+<', '/dev/ptmx' or die "open a pseudo-terminal: $!";
     is Test::Mutation::CLI::_terminal($terminal), 1, 'the CLI recognizes a live terminal descriptor';    ## no critic (Subroutines::ProtectPrivateSubs)
     close $terminal or die "close the pseudo-terminal: $!";

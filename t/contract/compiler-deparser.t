@@ -1,8 +1,7 @@
 use v5.36;
 use Test2::V0;
-use Cwd        ();
-use File::Temp ();
-use lib 't/e2e/lib';
+use lib 't/e2e/lib', 't/lib';
+use PhysicalPath;
 use Fixture qw(copy_of run_fixture write_file);
 use Test::Mutation;
 use Test::Mutation::Pool;
@@ -114,7 +113,7 @@ PERL
 ok $workspace->release(0), 'the inputs and generated backend can be removed';
 
 subtest 'a source that checks for the deparser cannot certify its compiler comparison' => sub {
-    my $project = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $project = PhysicalPath::temporary();
     write_file( "$project/lib/Limit.pm", <<'PERL' );
 package Limit;
 BEGIN {

@@ -1,6 +1,5 @@
 use v5.36;
 use Test2::V0;
-use Cwd          ();
 use Errno        ();
 use Fcntl        ();
 use File::Temp   ();
@@ -47,6 +46,7 @@ BEGIN {
 }
 
 use lib 't/e2e/lib', 't/lib';
+use PhysicalPath;
 use Capability;
 use Fixture qw(write_file);
 use Raised;
@@ -58,7 +58,7 @@ use Test::Mutation::Settings;
 use Test::Mutation::Workspace;
 
 # Parallel test processes draw the same temporary names from the date seed of Test2, so removed directories stay in a private root.
-local @ENV{qw(TMPDIR TMP TEMP)} = ( Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) ) ) x 3;
+local @ENV{qw(TMPDIR TMP TEMP)} = ( PhysicalPath::temporary() ) x 3;
 
 my $work = File::Temp::tempdir( CLEANUP => 1 );
 my $task = "$work/tmp/first";

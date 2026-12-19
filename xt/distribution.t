@@ -6,10 +6,10 @@ use IO::Uncompress::Gunzip ();
 use Config                 qw(%Config);
 use Cwd                    ();
 use File::Path             ();
-use File::Temp             ();
 use JSON::PP               ();
 use Module::CPANfile;
 use lib 't/lib', 't/e2e/lib';
+use PhysicalPath;
 use Fixture qw(write_file);
 use Gate;
 use Test::Mutation;
@@ -106,7 +106,7 @@ subtest 'an update of a Perl prerequisite waits for its locked version' => sub {
 };
 
 my $root    = Cwd::getcwd();
-my $scratch = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+my $scratch = PhysicalPath::temporary();
 
 open my $list, q{-|}, 'git', 'ls-files', '--cached', '--others', '--exclude-standard', '-z' or die "git: $!";
 my @files = split /\0/, do { local $/ = undef; readline $list };
@@ -172,7 +172,11 @@ is $meta->{no_index}, { directory => [ 't', 'xt' ], package => ['DB'] },
 is $meta->{prereqs}{runtime}{requires}, $declared->{runtime}{requires}, 'runtime requirements match cpanfile';
 is $meta->{prereqs}{test}{requires},    $declared->{test}{requires},    'test requirements match cpanfile';
 
-my $version = qx{$^X -I$scratch/blib/lib $scratch/blib/script/mutation --version};
+# A list of arguments keeps each path whole, whatever spaces the scratch directory holds.
+open my $built, '-|', $^X, "-I$scratch/blib/lib", "$scratch/blib/script/mutation", '--version'
+  or die "run the built command: $!";
+my $version = do { local $/ = undef; readline $built };
+close $built;
 is $version, 'mutation ' . Test::Mutation->VERSION . "\n", 'the built command runs';
 
 sub test_files {

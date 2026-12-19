@@ -1,10 +1,12 @@
 use v5.36;
 use Test2::V0;
+use File::Glob  ();
 use Config      qw(%Config);
 use Cwd         ();
 use File::Temp  ();
 use Time::HiRes ();
 use lib 't/e2e/lib', 't/lib';
+use PhysicalPath;
 use BoundedProcessCapture qw(capture_owned_process);
 use Capability;
 use Fixture qw(copy_of write_file);
@@ -66,10 +68,10 @@ $SIG{TERM} = sub {
 open my $ready, '>', $ENV{MUTATION_INTERRUPT_READY} or die "open: $!";
 print {$ready} $$ or die "write: $!";
 close $ready or die "close: $!";
-sleep 30;
+select undef, undef, undef, 0.05 for 1 .. 600;
 ok 1, 'slept';
 TEST
-        my $scratch = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+        my $scratch = PhysicalPath::temporary();
         local $ENV{TMPDIR} = $scratch;
 
         my $child;
@@ -98,13 +100,13 @@ TEST
         ok wait_for( sub { !( $child && kill 0, $child ) && !processes_under($scratch)->@* } ),
           'no process of the run is left'
           or diag join q{}, processes_under($scratch)->@*;
-        is [ glob "$scratch/*" ], [], 'the workspace and its copies are removed';
+        is [ File::Glob::bsd_glob("$scratch/*") ], [], 'the workspace and its copies are removed';
     };
 }
 
 subtest 'a signal during the mutant runs keeps the finished results' => sub {
     my $root    = copy_of('calc');
-    my $scratch = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $scratch = PhysicalPath::temporary();
     local $ENV{TMPDIR} = $scratch;
     write_file( "$root/t/interrupt.t", <<'TEST' );
 use Test::More tests => 3;
@@ -138,7 +140,7 @@ TEST
     my $json = text_of("$root/mutation-report/mutation.json");
     like $json, qr/"status"\s*:\s*"Killed"/,  'the JSON report keeps a completed verdict';
     like $json, qr/"status"\s*:\s*"Pending"/, 'the JSON report marks the unfinished mutants as pending';
-    is [ glob "$scratch/*" ], [], 'the private workspace is removed';
+    is [ File::Glob::bsd_glob("$scratch/*") ], [], 'the private workspace is removed';
 };
 
 done_testing;

@@ -1,6 +1,7 @@
 use v5.36;
 use utf8;
 use Test2::V0;
+use File::Glob        ();
 use CPAN::Meta::YAML  ();
 use Cwd               ();
 use ExtUtils::ParseXS ();
@@ -2559,7 +2560,7 @@ subtest 'proofs have independent generated inputs' => sub {
     }
     my %baseline = map { $_ => 1 }
       qw(Rules BoundedProcessCaptureRules BoundedWindowsProcessCaptureRules CacheVerificationRules ReportCompilerBoundaryRules SelfMeasurementMemoryRules VerdictRules PatternFlagRules PosixDeadlineRules CoverageRecordRules OutcomeRules JobProgressRules);
-    for my $path ( sort glob "$directory/*.lean" ) {
+    for my $path ( sort { $a cmp $b } File::Glob::bsd_glob("$directory/*.lean") ) {
         my ($variant) = $path =~ m{/([^/]+)[.]lean\z};
         next if !defined $variant || $baseline{$variant};
         is $dispatch_count{$variant} || 0, 1, "$variant has one exact checker dispatch";

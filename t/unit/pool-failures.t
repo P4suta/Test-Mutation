@@ -1,5 +1,6 @@
 use v5.36;
 use Test2::V0;
+use B           ();
 use Errno       ();
 use File::Temp  ();
 use POSIX       ();
@@ -70,7 +71,8 @@ subtest 'a process that cannot start stops the pool' => sub {
 subtest 'a startup that times out before START is retried, and its command runs once' => sub {
     my $runs = "$dir/retried-runs";
     my $held = "$dir/retried-held";
-    my $path = script( 'retried.t', qq{open my \$run, '>>', '$runs' or die;\nprint {\$run} "ran\\n";\nclose \$run;\n} );
+    my $path = script( 'retried.t',
+        qq{open my \$run, '>>', ${\ B::perlstring($runs) } or die;\nprint {\$run} "ran\\n";\nclose \$run;\n} );
     my $driver = $$;
     my $setsid = POSIX->can('setsid');
     my $start  = Test::Mutation::Pool::Posix->can('start');
@@ -131,8 +133,9 @@ subtest 'a pipe that does not close stops the pool' => sub {
 
 subtest 'a supervisor stream close failure cannot release the command' => sub {
     my $marker = "$dir/unexpected-command";
-    my $path   = script( 'unreleased.t', "open my \$ran, '>', '$marker' or die \"mark command: \$!\"; close \$ran;\n" );
-    my $error  = do {
+    my $path   = script( 'unreleased.t',
+        "open my \$ran, '>', ${\ B::perlstring($marker) } or die \"mark command: \$!\"; close \$ran;\n" );
+    my $error = do {
         local $close_fails_in = qr/::Pool::Posix::_partition_supervisor\z/;
         pool_error( command => [ $^X, $path ], timeout => $STARTUP_LIMIT );
     };

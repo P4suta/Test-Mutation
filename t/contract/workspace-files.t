@@ -1,9 +1,12 @@
 use v5.36;
 use Test2::V0;
-use Cwd        ();
+use Config     qw(%Config);
 use File::Temp ();
 use Fcntl      qw(:flock);
 use POSIX      ();
+use lib 't/lib';
+use PhysicalPath;
+use Capability;
 
 our ( $write_fault, $read_fault, $after_read, $close_fault );    ## no critic (Variables::ProhibitPackageVars)
 our $io_package = 'Test::Mutation::Workspace';                   ## no critic (Variables::ProhibitPackageVars)
@@ -45,8 +48,9 @@ BEGIN {
 
 use Test::Mutation::Workspace;
 use Test::Mutation::Report::Publication;
+use Receipts;
 
-my $parent  = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+my $parent  = PhysicalPath::temporary();
 my $project = File::Temp::tempdir( CLEANUP => 1 );
 local $ENV{TMPDIR} = $parent;
 
@@ -66,7 +70,7 @@ subtest 'failed reads and partial writes cannot certify report files' => sub {
     my $root    = File::Temp::tempdir( CLEANUP => 1 );
     my $digests = { 'mutation.json' => 'b' x 64 };
     local $io_package = 'Test::Mutation::Report::Publication';
-    Test::Mutation::Report::Publication::record( $root, $root, $digests );
+    Receipts::record( $root, $root, $digests );
     {
         local $read_fault = 1;
         my $found;
@@ -76,7 +80,7 @@ subtest 'failed reads and partial writes cannot certify report files' => sub {
     }
     for my $fault (qw(short failed)) {
         local $write_fault = $fault;
-        like dies { Test::Mutation::Report::Publication::record( $root, $root, $digests ) },
+        like dies { Receipts::record( $root, $root, $digests ) },
           qr/\Acannot write .*\.test-mutation-outputs: /, "a $fault write prevents successful publication";
     }
 };
@@ -128,7 +132,8 @@ subtest 'acquisition either returns a complete workspace or removes the partial 
         is workspaces(), [], 'the failed lease close leaves no partial directory';
     }
     like dies { Test::Mutation::Workspace::acquire('/') }, qr/no temporary directory outside the project/,
-      'the root of the filesystem leaves no eligible temporary parent';
+      'the root of the filesystem leaves no eligible temporary parent'
+      if Capability::has( 'posix-processes', $^O ne 'MSWin32', 'each Windows drive has a root of its own' );
     is $ENV{TMPDIR}, $parent, 'looking for another temporary directory preserves the caller environment';
 };
 
@@ -145,13 +150,16 @@ subtest 'a candidate is reclaimed only while the opened marker still names the s
     is warnings { $reclaim->($dir) }, [],    'a missing marker ends reclamation before any filehandle inspection';
     ok -d $dir, 'a directory without an owner marker is retained';
     put( "$parent/marker", $marker );
-    symlink "$parent/marker", $path or die $!;
-    {
-        local $after_read = sub { die "a symlink target was read\n" };
+
+    # A Windows reader opens the link itself, so a read there names no target.
+    if ( Capability::has_file_symlinks() ) {
+        symlink "$parent/marker", $path or die $!;
+        local $after_read = $^O eq 'MSWin32' ? undef : sub { die "a symlink target was read\n" };
         $reclaim->($dir);
         ok -l $path, 'cleanup never reads an owner marker through a symlink';
+        ok -d $dir,  'a linked owner marker keeps the directory';
+        unlink $path or die $!;
     }
-    unlink $path or die $!;
     for my $replace ( 0, 1 ) {
         put( $path, $marker );
         local $after_read = sub {
@@ -161,20 +169,22 @@ subtest 'a candidate is reclaimed only while the opened marker still names the s
         $reclaim->($dir);
         ok -d $dir, 'a removed or replaced owner marker prevents deletion';
     }
-    unlink $path                 or die $!;
-    POSIX::mkfifo( $path, 0600 ) or die $!;
-    {
-        local $SIG{ALRM} = sub { die "cleanup blocked opening a FIFO\n" };
-        alarm 1;
-        my $error = dies { $reclaim->($dir) };
-        alarm 0;
-        is $error, undef, 'an owner FIFO cannot block the next run';
-    }
-    ok -p $path, 'a special file cannot identify an abandoned workspace';
     unlink $path or die $!;
+    if ( Capability::has( 'posix-processes', $Config{d_mkfifo}, 'the platform offers no named pipe' ) ) {
+        POSIX::mkfifo( $path, 0600 ) or die $!;
+        {
+            local $SIG{ALRM} = sub { die "cleanup blocked opening a FIFO\n" };
+            alarm 1;
+            my $error = dies { $reclaim->($dir) };
+            alarm 0;
+            is $error, undef, 'an owner FIFO cannot block the next run';
+        }
+        ok -p $path, 'a special file cannot identify an abandoned workspace';
+        unlink $path or die $!;
+    }
     put( $path, $marker );
-    symlink $dir, "$parent/mutation-bbbbbb" or die $!;
-    {
+    if ( Capability::has_directory_symlinks() ) {
+        symlink $dir, "$parent/mutation-bbbbbb" or die $!;
         local $after_read = sub { die "a linked directory was entered\n" };
         $reclaim->("$parent/mutation-bbbbbb");
     }
@@ -192,6 +202,8 @@ subtest 'an explicit release reports whether the lock and cleanup completed' => 
     my $saved = Test::Mutation::Workspace::acquire($project);
     isa_ok dies { $saved->finish_lease('extra') }, ['Error::TypeTiny'], 'lease verification rejects extra arguments';
     isa_ok dies { $saved->release_status() },      ['Error::TypeTiny'], 'release requires the retention choice';
+    if (
+        Capability::has( 'posix-processes', $^O ne 'MSWin32', 'a Windows pipe accepts a seek and then blocks a read' ) )
     {
         pipe my $reader, my $writer or die "create unseekable owner stream: $!";
         my $unseekable = Test::Mutation::Workspace->new( directory => $saved->directory, _lock => $reader );

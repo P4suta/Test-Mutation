@@ -1,13 +1,13 @@
 use v5.36;
 use Test2::V0;
-use Cwd        ();
-use File::Temp ();
-use lib 't/e2e/lib';
+use Cwd ();
+use lib 't/e2e/lib', 't/lib';
+use PhysicalPath;
 use Fixture qw(write_file);
 use Test::Mutation::Pool;
 use Test::Mutation::Store::Key;
 
-my $directory = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+my $directory = PhysicalPath::temporary();
 my $selected  = "$directory/alternate perl";
 write_file( $selected, "selected program\n" );
 my $actual = Cwd::abs_path($^X);
@@ -42,11 +42,13 @@ isa_ok dies { Test::Mutation::Store::Key::interpreter_build( $selected, 'extra' 
   'the build metadata query requires exactly one interpreter';
 
 for my $failure (
-    { exit   => 1 },
-    { signal => 9 },
-    { output => $actual },
-    { output => "$actual\0" },
-    { output => "$directory/missing\0$config" }, undef
+    { exit       => 1 },
+    { signal     => 9 },
+    { timed_out  => 1 },
+    { overflowed => 1 },
+    { output     => $actual },
+    { output     => "$actual\0" },
+    { output     => "$directory/missing\0$config" }, undef
   )
 {
     $result = defined $failure ? { output => $data, errors => q{}, exit => 0, signal => 0, %$failure } : undef;

@@ -70,7 +70,8 @@ jobs:
         env:
           CHECK_PERL: ${{ matrix.perl }}
           # The release gate verifies the archive with the system Perl of its runner, so the verifier runs on every series here.
-          CHECK_COMMAND: perl -S prove -lr -j2 t/unit t/shim t/assumptions t/contract t/discovery t/e2e xt/release-archive.t
+          # A symbolic name reads an apostrophe as a package separator, so each series runs under a temporary directory that holds one.
+          CHECK_COMMAND: sh xt/bin/run-in-quoted-temporary-directory perl -S prove -lr -j2 t/unit t/shim t/assumptions t/contract t/discovery t/e2e xt/release-archive.t
 
   shim:
     name: shim on Perl ${{ matrix.perl }}
@@ -94,7 +95,7 @@ jobs:
           # The shim tests use subtests, which the Test::More bundled with Perl 5.10 lacks.
           install-modules: Test::More
       # The experiment with a moved build needs make and a compiler, and it fails here where they are missing.
-      - run: prove -l t/shim
+      - run: sh xt/bin/run-in-quoted-temporary-directory prove -l t/shim
         env:
           TEST_MUTATION_REQUIRE: toolchain
           HARNESS_PERL_SWITCHES: -Mlib=t/lib -MNoUncapturedWarnings -MNoVanishedSharedTemporaries -MNoLostWrappers
@@ -102,7 +103,7 @@ jobs:
   windows:
     name: installed driver on Windows
     runs-on: windows-2025
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -125,6 +126,9 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           gmake install
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          gmake test TEST_FILES="t/unit/windows-job-stop.t t/unit/bounded-windows-process-capture.t t/unit/bounded-windows-process-policy.t t/unit/bounded-command-capture.t t/unit/windows-events.t t/unit/build.t t/contract/messages.t t/unit/native-path.t t/unit/command-outcome.t t/unit/runner-transitions.t t/unit/publication-lock.t t/unit/publication-capability.t t/unit/publication-transaction.t t/unit/publication-diagnostics.t t/unit/publication-lock-outcomes.t t/unit/previous-report-lock.t t/unit/merge-report-lock.t t/unit/windows-publication.t t/unit/compiler-input-roots.t t/unit/windows-driver-exit.t t/unit/windows-pool.t t/unit/windows-workspace-permissions.t t/unit/project.t t/unit/runner-work.t t/unit/signals.t t/contract/windows-measurement-handle.t t/shim/compiler-absolute-paths.t t/shim/compiler-inputs.t t/shim/harness.t t/shim/load-state.t t/e2e/changed-directory.t t/e2e/cli-errors.t t/e2e/journeys.t t/e2e/library.t t/e2e/windows-exec.t"
+          # The tests take a temporary directory by a short name whose long name holds a space and an apostrophe, as a user profile can.
+          $quoted = New-Item -ItemType Directory (Join-Path $env:LOCALAPPDATA "Temp\a space and an apostrophe's")
+          $env:TEMP = $env:TMP = (New-Object -ComObject Scripting.FileSystemObject).GetFolder($quoted.FullName).ShortPath
+          gmake test TEST_FILES="t/unit/windows-job-stop.t t/unit/bounded-windows-process-capture.t t/unit/bounded-windows-process-policy.t t/unit/bounded-command-capture.t t/unit/windows-events.t t/unit/build.t t/contract/*.t t/unit/native-path.t t/unit/command-outcome.t t/unit/runner-transitions.t t/unit/publication-lock.t t/unit/publication-capability.t t/unit/publication-transaction.t t/unit/publication-diagnostics.t t/unit/publication-lock-outcomes.t t/unit/previous-report-lock.t t/unit/merge-report-lock.t t/unit/windows-publication.t t/unit/compiler-input-roots.t t/unit/windows-driver-exit.t t/unit/windows-pool.t t/unit/windows-workspace-permissions.t t/unit/project.t t/unit/runner-work.t t/unit/signals.t t/shim/compiler-absolute-paths.t t/shim/compiler-inputs.t t/shim/harness.t t/shim/load-state.t t/e2e/changed-directory.t t/e2e/cli-errors.t t/e2e/journeys.t t/e2e/library.t t/e2e/windows-exec.t"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           perl xt/bin/check-installed-driver $prefix

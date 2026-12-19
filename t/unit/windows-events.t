@@ -17,6 +17,8 @@ use Test::Mutation::Pool::Windows;
 use lib 't/lib';
 use WindowsEvents::Job;
 use WindowsEvents::Clock;
+use Raised;
+use Wrapped;
 
 sub wide_text ($bytes) {
     return Encode::decode( 'UTF-16LE', $bytes );
@@ -88,9 +90,49 @@ sub run_tasks ( $clock, $done, @tasks ) {
 subtest 'raw Windows commands need only native launch inputs' => sub {
     my $p = job( 23, 0, [ ["a\0b"], [undef] ], [ ['diagnostic'], [undef] ] );
     my $r = exercise( sub ($clock) { Test::Mutation::Pool::capture( ['bin/tool.exe'], 'C:\\work' ) }, [ $p, 21 ], );
-    is $r->{result}, { exit => 23, signal => 0, output => "a\0b", errors => 'diagnostic' },
-      'a command with no test deadlines returns its complete result';
+    is $r->{result},
+      { exit => 23, signal => 0, timed_out => 0, overflowed => 0, output => "a\0b", errors => 'diagnostic' },
+      'a command within the bounds of a capture returns its complete result';
     is $p->{ended}, 1, 'the raw command uses the same job ownership';
+};
+
+subtest 'a capture on Windows reports the end of its job at the deadline' => sub {
+    my $p    = job( 1, 5, [ [], [undef] ], [ [], [undef] ] );
+    my $pool = Wrapped::inner( \*Test::Mutation::Pool::run );
+    my $r    = exercise(
+        sub ($clock) {
+            $clock->{step} = 2;
+            no warnings 'redefine';
+
+            # The wrapper gives the capture the simulated clock and a deadline that two waits reach.
+            local *Test::Mutation::Pool::run = sub (%options) {
+                my $next = $options{next};
+                return $pool->(
+                    %options,
+                    clock => $clock,
+                    next  => sub { my $task = $next->() or return; return { %$task, timeout => 2 } },
+                );
+            };
+            return Test::Mutation::Pool::capture( ['bin/tool.exe'], 'C:\\work' );
+        },
+        [ $p, 21 ],
+    );
+    is $r->{result}, hash { field timed_out => 1; field overflowed => 0; field exit => 1; etc },
+      'the result of the capture reports the timeout';
+    ok $p->{ended}, 'the native job received the termination request';
+};
+
+subtest 'a capture that ended before the pool looked reports the bytes past its bound' => sub {
+    my $spent = job( 0, 0, [ [ 'x' x 11 ], [undef] ], [ [undef] ] );
+    my $r     = exercise(
+        sub ($clock) {
+            run_tasks( $clock, sub { }, task( capture => 1, output_limit => 10 ) );
+        },
+        [ $spent, 11 ]
+    );
+    is $r->{result}[1][0],
+      hash { field exit => 0; field timed_out => 0; field overflowed => 1; field output => 'x' x 10; etc },
+      'the result reports the overflow with the bytes up to the bound';
 };
 
 subtest 'kernel readiness feeds complete stdout and stderr to the common pool' => sub {
@@ -246,7 +288,8 @@ subtest 'Windows launches never hold a POSIX process identifier' => sub {
 subtest 'an observation owner lives exactly as long as its native job' => sub {
     my $weak;
     my $exit_code = \&WindowsEvents::Job::exit_code;
-    my $end_job   = \&WindowsEvents::Job::end_job;
+    my $terminate = \&WindowsEvents::Job::terminate_job;
+    my $drained   = \&WindowsEvents::Job::drained;
     no warnings qw(once redefine);    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
     local *Test::Mutation::Witness::native_handle = sub ($directory) {
         my $owner = bless {}, 'WindowsEvents::ObservationOwner';
@@ -259,11 +302,16 @@ subtest 'an observation owner lives exactly as long as its native job' => sub {
         ok defined $weak, 'the candidate handle remains registered while the native job can create descendants';
         return $exit_code->($job);
     };
-    local *WindowsEvents::Job::end_job = sub ($job) {
+    local *WindowsEvents::Job::terminate_job = sub ($job) {
         ok defined $weak, 'the observation remains owned while the native job closes its descendants';
-        return $end_job->($job);
+        return $terminate->($job);
+    };
+    local *WindowsEvents::Job::drained = sub ($job) {
+        ok defined $weak, 'the observation remains owned until the native job holds no process';
+        return $drained->($job);
     };
     my $p = job( 0, 0, [ [undef] ], [ [undef] ] );
+    $p->{undrained} = 2;
     exercise(
         sub ($clock) {
             run_tasks( $clock, sub { }, task( observation => { directory => 'C:\\work\\tmp\\1', descriptor => 5 } ) );
@@ -380,10 +428,10 @@ subtest 'a deadline terminates only the active job' => sub {
         field overflowed => 0;
         field stopped    => 0;
         field passed     => 0;
-        field duration   => 2;
+        field duration   => 4;
         field exit       => 1;
         etc
-    }, 'the kernel confirmed termination at the deadline before the last pipe read';
+    }, 'the duration lasts until the turn after the deadline, in which the pool sees the root end';
     ok $p->{ended}, 'the native job received the termination request';
     is $result{'long.exe'}, hash { field passed => 1; field timed_out => 0; field exit => 0; etc },
       'the job with time remaining finishes its own TAP normally';
@@ -421,6 +469,99 @@ subtest 'an already exited root keeps its status when the deadline also arrives'
     );
     is $failed->{result}[1][0], hash { field exit => 37; field passed => 0; etc },
       'the native root exit code decides the result even when all assertions passed';
+};
+
+# A run on the simulated clock that keeps the seconds of each wait and the moment of its end, even when it fails.
+sub timed ( $step, @results ) {
+    my ( @seconds, $now );
+    my $error = Raised::error(
+        sub {
+            exercise(
+                sub ($clock) {
+                    my $wait = $clock->can('wait_for');
+                    no warnings 'redefine';    ## no critic (TestingAndDebugging::ProhibitNoWarnings)
+                    local *WindowsEvents::Clock::wait_for = sub ( $timer, $select, $seconds ) {
+                        push @seconds, $seconds;
+                        my $ready = $wait->( $timer, $select, $seconds );
+                        $now = $timer->{now};
+                        return $ready;
+                    };
+                    $clock->{step} = $step;
+                    run_tasks( $clock, sub { }, task() );
+                },
+                @results
+            );
+        }
+    );
+    return { error => $error, seconds => \@seconds, now => $now };
+}
+
+subtest 'a slot holds its job until the job holds no process' => sub {
+    my @events;
+    my $first = job( 0, 0, [ ["1..1\nok 1\n"], [undef] ], [ [undef] ] );
+    my $next  = job( 0, 0, [ ["1..1\nok 1\n"], [undef] ], [ [undef] ] );
+    $first->{undrained} = 3;
+    my $r = exercise(
+        sub ($clock) {
+            $clock->{step} = 0.1;
+            my @queue = ( task(), task() );
+            return Test::Mutation::Pool::run(
+                jobs  => 1,
+                clock => $clock,
+                next  => sub { shift @queue },
+                done  => sub (@) { push @events, [ done => $first->{undrained} ]; return },
+            );
+        },
+        sub { push @events, ['launch'];                        return ( $first, 11 ) },
+        sub { push @events, [ launch => $first->{undrained} ]; return ( $next,  12 ) },
+    );
+    is $r->{result}, 2, 'both tasks complete';
+    is \@events, [ ['launch'], [ done => 0 ], [ launch => 0 ], [ done => 0 ] ],
+      'the first job holds no process before its result and before the next launch';
+    is $first->{terminations}, 1, 'the end of the root terminates the rest of its job once';
+};
+
+subtest 'a job that keeps a process past the bound fails the run with a typed error' => sub {
+    my $stuck = job( 0, 0, [ ["1..1\nok 1\n"], [undef] ], [ [undef] ] );
+    $stuck->{undrained} = 1_000_000;
+    my $run = timed( 10, [ $stuck, 11 ] );
+    is $run->{error},
+      [ 'environment', 'process-wait-failed', match qr/a process of a test outlived the end of its job/ ],
+      'the run names the process that outlived its job';
+    is $run->{now}, 80, 'the run fails at the turn that reaches 60 seconds after the end of the root';
+    is [ $run->{seconds}->@[ 1 .. 5 ] ], [ ( float(0.05) ) x 5 ], 'the pool looks at the job again at its own interval';
+};
+
+subtest 'the bound of a job counts from its first termination when the root ends late' => sub {
+    my $slow = job( 1, 5, [ [] ], [ [] ] );
+    $slow->{deaf}      = 1;
+    $slow->{undrained} = 1_000_000;
+    my $run = timed( 10, [ $slow, 11 ] );
+    is $run->{error},
+      [ 'environment', 'process-wait-failed', match qr/a process of a test outlived the end of its job/ ],
+      'the run names the process that outlived its job';
+    is $run->{now}, 80, 'the run fails 60 seconds after the deadline, though the root ended 50 seconds after it';
+};
+
+subtest 'a job that empties waits for its open streams up to the drain deadline' => sub {
+    my $quiet = job( 0, 0, [ ["1..1\nok 1\n"] ], [ [] ] );
+    $quiet->{undrained} = 1;
+    my $run = timed( 0.5, [ $quiet, 11 ] );
+    is $run->{error}, undef, 'the run completes';
+    is [ $run->{seconds}->@[ 1, 2 ] ], [ float(0.05), float(0.5) ],
+      'after the job holds no process, the wait lasts until the drain deadline of the streams';
+};
+
+subtest 'a root that outlives the termination of its job fails the run with a typed error' => sub {
+    my $deaf = job( 1, 1_000_000, [ [] ], [ [] ] );
+    $deaf->{deaf} = 1;
+    my $run = timed( 10, [ $deaf, 11 ] );
+    is $run->{error},
+      [ 'environment', 'process-wait-failed', match qr/the root process of a test outlived the end of its job/ ],
+      'the run names the root that outlived its job';
+    is $run->{now},           80, 'the run fails at the turn that reaches 60 seconds after the deadline';
+    is $run->{seconds}[1],    5,  'after the termination, the turn waits its longest wait for the end of the root';
+    is $deaf->{terminations}, 2,  'the deadline and the end of the run each terminate the job';
 };
 
 subtest 'the drain deadline releases native handles before starting another task' => sub {

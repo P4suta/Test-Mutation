@@ -4,6 +4,7 @@ use Cwd        ();
 use File::Temp ();
 use TOML::Tiny ();
 use lib 't/lib', 't/contract/lib', 't/e2e/lib', 'xt/lib';
+use PhysicalPath;
 use lib 't/shim/lib';
 use Manual;
 use ShimHarness qw(run_command);
@@ -191,7 +192,7 @@ subtest 'public command examples run on the distributed Calc fixture' => sub {
 };
 
 subtest 'the examples of the Perl API run as written' => sub {
-    my $root    = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $root    = PhysicalPath::temporary();
     my $library = Cwd::abs_path('lib');
     Fixture::write_file( "$root/lib/Total.pm",
         "package Total;\nsub sum { my (\$a, \$b) = \@_; return \$a + \$b }\n1;\n" );

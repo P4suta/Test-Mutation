@@ -1,5 +1,6 @@
 use v5.36;
 use Test2::V0;
+use File::Glob       ();
 use CPAN::Meta::YAML ();
 use File::Temp       ();
 use YAML::PP         ();
@@ -86,7 +87,7 @@ sub skipped_revocations (@paths) {
 }
 
 subtest 'the token action revokes every write token when its job ends' => sub {
-    my @workflows = glob '.github/workflows/*.yml';
+    my @workflows = File::Glob::bsd_glob('.github/workflows/*.yml');
     Gate::checked( 'workflows', scalar @workflows, at_least => 2 );
     is skipped_revocations(@workflows), [], 'no workflow keeps an installation token after its job';
 

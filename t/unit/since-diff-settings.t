@@ -1,11 +1,11 @@
 use v5.36;
 use Test2::V0;
-use Cwd        ();
 use File::Path ();
 use File::Spec ();
 use File::Temp ();
 
 use lib 't/lib';
+use PhysicalPath;
 use Capability;
 use Test::Mutation::Git;
 
@@ -125,7 +125,7 @@ sub expected_lines ( $old, $old_newline, $new, $new_newline ) {
 }
 
 for my $case ( 1 .. 30 ) {
-    my $root = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $root = PhysicalPath::temporary();
     git( $root, 'init', '-q' );
     my @chosen   = ( sort { rand() <=> 0.5 } @NAMES )[ 0 .. 1 + int rand 3 ];
     my @settings = map { $SETTINGS[ int rand @SETTINGS ]->@* } 1 .. 1 + int rand 4;

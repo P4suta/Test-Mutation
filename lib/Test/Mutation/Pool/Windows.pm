@@ -63,7 +63,9 @@ sub run_command ( $command, $cwd ) {
         $selector->can_read(1);
         Test::Mutation::Signals::check();
     }
-    $process->end_job;
+
+    # The release of the process waits a bounded time for the job to hold no process, and a native owner keeps a job past it.
+    $process->terminate_job;
     return [ $exit << 8, 0, q{} ];
 }
 

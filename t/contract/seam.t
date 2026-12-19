@@ -1,11 +1,11 @@
 use v5.36;
 use Test2::V0;
 use lib 't/contract/lib', 't/e2e/lib', 't/lib';
+use PhysicalPath;
 use Cwd               ();
 use Errno             ();
 use File::Basename    ();
 use File::Spec::Win32 ();
-use File::Temp        ();
 use BoundedOutput;
 use Capability;
 use Fixture qw(copy_of write_file);
@@ -20,7 +20,7 @@ use Test::Mutation::Runner;
 # Carrying the plan out is the one step that changes the directory, starts a test, and prints.
 
 my $root      = copy_of('calc');
-my $elsewhere = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+my $elsewhere = PhysicalPath::temporary();
 
 sub plan_of ( $argv, %fact ) {
     return World::observe( $argv, cwd => $root, %fact, run => 'cheap' )->{plan};

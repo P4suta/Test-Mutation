@@ -1,6 +1,7 @@
 use v5.36;
 use Test2::V0;
-use Config ();
+use Config     ();
+use File::Spec ();
 use lib 't/lib', 'xt/discovery/lib';
 use Capability;
 use Gate;
@@ -243,7 +244,8 @@ sub retained_detached ( $name, $sanity ) {
     return map { "process=$name: $_" } @found;
 }
 
-my $toolchain          = length qx{make --version 2>/dev/null} && length qx{$Config::Config{cc} --version 2>/dev/null};
+my $null               = File::Spec->devnull;
+my $toolchain          = length qx{make --version 2>"$null"} && length qx{$Config::Config{cc} --version 2>"$null"};
 my @axes               = qw(loading process io taint files path build suite);
 my %detached_on_darwin = map { $_ => 1 } qw(child-leaves-group daemonize);
 my ( @members, @shared, @lone, @retained );

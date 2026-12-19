@@ -1,14 +1,13 @@
 use v5.36;
 use Test2::V0;
 use Config;
-use Cwd        ();
-use File::Temp ();
-use lib 't/e2e/lib';
+use lib 't/e2e/lib', 't/lib';
+use PhysicalPath;
 use Fixture qw(run_fixture write_file);
 use Test::Mutation::Merge;
 
 subtest 'a phase hidden in an imported subroutine changes observable verdicts' => sub {
-    my $area = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $area = PhysicalPath::temporary();
     my $root = "$area/project";
     local $ENV{PERL5OPT}            = '-Mstrict';
     local $ENV{PERL5LIB}            = join $Config{path_sep}, "$area/modules", grep { defined } $ENV{PERL5LIB};

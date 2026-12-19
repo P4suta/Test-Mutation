@@ -1,7 +1,9 @@
 use strict;
 use warnings;
 use Test::More;
+use File::Glob   ();
 use Scalar::Util qw(dualvar);
+use Symbol       ();
 use lib 't/shim/lib';
 use ShimHarness          qw(all_records lib_dir project run_perl write_file);
 use Test::Mutation::Shim ();
@@ -53,7 +55,7 @@ PERL
         is $run->{status}, 0,                        'the selected script completes' or diag $run->{stderr};
         is $run->{stdout}, "value=3 program data\n", 'the filter preserves the program and DATA';
         is $run->{stderr}, q{},                      'an unavailable alternate path does not warn';
-        my ($file) = glob "$directory/*.rec";
+        my ($file) = File::Glob::bsd_glob("$directory/*.rec");
         open my $records, '<', $file or die "read records: $!";
         my @hits = grep { /^hit\t/ } <$records>;
         close $records or die "close records: $!";
@@ -155,9 +157,11 @@ PERL
 };
 
 subtest 'debugger line entries compare their integer flags with the source text' => sub {
-    my $path  = 'example::with::colons';
-    my $lines = Test::Mutation::Shim::_source_lines($path);              ## no critic (Subroutines::ProtectPrivateSubs)
-    @$lines = ( undef, dualvar( 1.8, '1.3' ), dualvar( 2, '1.0' ), undef );
+    my $path = 'example::with::colons';
+
+    # The interpreter keeps the lines of a compiled file in a glob that the stash of main holds under the whole name.
+    local $main::{"_<$path"} = *{ Symbol::gensym() };
+    @{ $main::{"_<$path"} } = ( undef, dualvar( 1.8, '1.3' ), dualvar( 2, '1.0' ), undef );
     is_deeply [ Test::Mutation::Shim::_breakable_lines($path) ], [2],    ## no critic (Subroutines::ProtectPrivateSubs)
       'only the numeric flag of a breakable statement differs';
 };
@@ -177,10 +181,12 @@ local *Filter::Util::Call::filter_add = sub { ($filter) = @_ };
 local *Filter::Util::Call::filter_read = sub { $_ = $bytes; return $count };
 my $main = 'bin/fake-main';
 local $0 = $main;
+# The interpreter holds the glob of its main program before the shim starts, and the shim gives the glob its array of lines.
+my $glob = do { no strict 'refs'; \*{'main::_<bin/fake-main'} };
 my $module = 'lib/Target.pm';
 Test::Mutation::Shim::activate({trace => 1, placed => 1, observe => 1,
     targets => [{original => $main, serve => $main}, {original => $module, serve => $module}]}, 'records');
-my $table = do { no strict 'refs'; *{"main::_<$main"}{ARRAY} };
+my $table = *{$glob}{ARRAY};
 print 'lines-ready=', defined $table ? 1 : 0, "\n";
 print 'start=', $^P & 6, "\n";
 die "missing main filter\n" unless $filter;

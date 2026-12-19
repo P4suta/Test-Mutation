@@ -1,5 +1,6 @@
 use v5.36;
 use Test2::V0;
+use B           ();
 use Cwd         ();
 use Digest::SHA ();
 use File::Temp  ();
@@ -114,7 +115,7 @@ subtest 'a time limit ends the test and its children' => sub {
     my $path   = script( 'hang.t', <<"PERL" );
 \$| = 1;
 print "1..1\\n";
-if ( !fork ) { sleep 2; open my \$out, '>', '$marker'; exit 0 }
+if ( !fork ) { sleep 2; open my \$out, '>', ${\ B::perlstring($marker) }; exit 0 }
 sleep 30;
 PERL
     my $started = Time::HiRes::time();
@@ -134,7 +135,7 @@ print {$ready} "ready\n" or die $!;
 close $ready or die $!;
 $| = 1;
 print "1..1\n";
-sleep 30;
+select undef, undef, undef, 0.05 for 1 .. 600;
 PERL
     my $clock = ManualClock->new(
         steps => [ ManualClock::after_ready( "$path.ready", sub ( $clock, @ ) { $clock->move(0.5) } ) ] );
@@ -166,7 +167,7 @@ subtest 'a line beyond the bound of the TAP reader ends the test as overflowed' 
     my $bytes   = Test::Mutation::Tap::held_bytes() + 1;
     my $endless = script( 'endless-line.t', qq{\$| = 1; print "1..1\\n", "x" x $bytes; sleep 30;\n} );
     my $started = Time::HiRes::time();
-    is run_one( $endless, output_limit => undef, tap_verdict => 1 ),
+    is run_one( $endless, output_limit => 1_000_000_000, tap_verdict => 1 ),
       hash { field overflowed => 1; field passed => 0; etc },
       'a test that keeps printing one line meets the output limit';
     ok Time::HiRes::time() - $started < 10, 'without waiting for it';
@@ -352,7 +353,7 @@ subtest 'a signal ends the polite tasks, the stubborn tasks, and their children'
     ) or return;
     my $note   = q{open my $out, '>', "$0.pid"; print {$out} $$; close $out;};
     my $polite = script( 'polite.t',
-        qq{\$SIG{TERM} = sub { open my \$out, '>', "\$0.cleaned"; print {\$out} 1; close \$out; exit 0 };\n$note sleep 30;}
+        qq{\$SIG{TERM} = sub { open my \$out, '>', "\$0.cleaned"; print {\$out} 1; close \$out; exit 0 };\n$note select undef, undef, undef, 0.05 for 1 .. 600;}
     );
     my $stubborn = script( 'deaf.t', qq{\$SIG{TERM} = 'IGNORE';\n$note sleep 30;} );
     my $family   = script( 'family.t',
@@ -489,7 +490,7 @@ print "1..1\nok 1\n";
 open my $ready, '>', "$0.ready" or die $!;
 print {$ready} "ready\n" or die $!;
 close $ready or die $!;
-sleep 30;
+select undef, undef, undef, 0.05 for 1 .. 600;
 PERL
     my $clock = ManualClock->new(
         steps => [ ManualClock::after_ready( "$path.ready", sub ( $clock, @ ) { $clock->move(0.5) } ) ] );
@@ -580,6 +581,13 @@ subtest 'the digest filters complete and final lines up to the input chunk size'
       'an exact-size line is filtered with and without its terminator';
     is $result->{digest}, Digest::SHA::sha256_hex( '<filtered>' . ( 'b' x 65_536 ) . "\n<filtered>" ),
       'the one-byte-longer line retains all its bytes across pipe reads';
+};
+
+subtest 'a task without a deadline or a byte bound never starts' => sub {
+    my $path = script( 'unbounded.t', "print qq{1..0\\n};\n" );
+    for my $bound (qw(timeout output_limit)) {
+        isa_ok dies { run_one( $path, $bound => undef ) }, ['Error::TypeTiny'], "a task with no $bound is rejected";
+    }
 };
 
 done_testing;

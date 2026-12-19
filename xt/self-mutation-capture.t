@@ -127,7 +127,7 @@ PERL
       'a single bounded read from an external probe';
     is violations("my \$description = 'open my child pipe; local \$/; readline child';\n"), [],
       'a string cannot introduce a child pipe';
-    is violations("my \$version = qx{git --version 2>/dev/null};\n"), [], 'a silenced fixed-output probe';
+    is violations("my \$version = qx{git --version 2>\"\$null\"};\n"), [], 'a silenced fixed-output probe';
     is violations("open my \$ps, q{-|}, 'ps', '-axo', 'pid=,command=' or die \$!; my \@rows = <\$ps>;\n"), [],
       'a bounded external process snapshot';
     my $bounded_handles = <<'PERL';
@@ -234,19 +234,19 @@ for my $file (@$files) {
     push @found, SelfMutationCaptureGate::violations( $file, $code )->@*;
 }
 my $exceptions = {
-    't/e2e/repeated-verdicts.t:217 captures a child through an unbounded single pipe' =>
+    't/e2e/repeated-verdicts.t:218 captures a child through an unbounded single pipe' =>
       'the child loads no project module and prints one hash key from eight single-byte literals',
     't/unit/git.t:29 captures a child through an unbounded single pipe' =>
       'Git prints one object identifier from the temporary test repository',
-    't/unit/launch.t:75 captures a child through an unbounded single pipe' =>
+    't/unit/launch.t:74 captures a child through an unbounded single pipe' =>
       'the child loads a temporary fixture module and prints one digit',
     't/unit/since-diff-settings.t:65 captures a child through an unbounded single pipe' =>
       'Git prints one object identifier from the temporary test repository',
-    't/unit/pool-edges.t:183 redirects STDOUT to an unbounded scalar' =>
+    't/unit/pool-edges.t:186 redirects STDOUT to an unbounded scalar' =>
       'the pool owns task output, and the driver scalar remains undefined',
-    't/unit/pool-edges.t:184 redirects STDERR to an unbounded scalar' =>
+    't/unit/pool-edges.t:187 redirects STDERR to an unbounded scalar' =>
       'the pool owns task diagnostics, and the driver scalar remains undefined',
-    't/unit/pool-edges.t:95 captures a command through an unbounded command substitution' =>
+    't/unit/pool-edges.t:95 captures a child through an unbounded single pipe' =>
       'the generated POSIX descriptor probe loads no project module and prints one bounded line',
 };
 Gate::findings( 'self-mutation capture', SelfMutationCaptureGate::apply_exceptions( \@found, $exceptions ) );

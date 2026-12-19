@@ -173,21 +173,6 @@ sub finish_verification ( $path, $verification, $consistent ) {
     );
 }
 
-signature_for load =>
-  ( positional => [ Str, Maybe [ ArrayRef [Str] ], { default => undef } ], returns => HashRef [$RECORD] );
-
-sub load ( $path, $ids ) {
-    my $records;
-    if ( $path =~ /[.]sqlite\z/ ) {
-        my $db = read_database($path);
-        return _stored( $db, 'verdict', $ids ) if $db;
-        $records = _identified( _read( _legacy_path($path) ) );
-    }
-    else { $records = _validated( _read($path)->{mutants}, $RECORD ) }
-    return $records unless defined $ids;
-    return { map { $_ => $records->{$_} } grep { exists $records->{$_} } @$ids };
-}
-
 signature_for of_paths => ( positional => [ Str, ArrayRef [Str] ], returns => HashRef [$RECORD] );
 
 sub of_paths ( $path, $paths ) {
@@ -462,8 +447,12 @@ sub checkpoints ($path) {
 }
 
 sub _identified ($data) {
-    my $verdicts = _validated( $data->{mutants}, $RECORD );
+    my $verdicts = _verdicts($data);
     return { map { $_ => $verdicts->{$_} } grep { defined $verdicts->{$_}{source} } keys %$verdicts };
+}
+
+sub _verdicts ($data) {
+    return _validated( $data->{mutants}, $RECORD );
 }
 
 sub _originals ($data) {
@@ -528,7 +517,7 @@ sub _merge_records ( $path, $updates, $inventory, $sources, $changes ) {
             else         { delete $originals->{tests}{$test} }
         }
     }
-    my %records  = ( _validated( $data->{mutants}, $RECORD )->%*, %$updates );
+    my %records  = ( _verdicts($data)->%*, %$updates );
     my %eligible = map { $_ => 1 } @{ $inventory || [ keys %records ] };
     my %kept     = map { $_ => $records{$_} } grep {
         my $record = $records{$_};
@@ -558,13 +547,14 @@ Test::Mutation::Store - results of earlier runs, keyed by what each result depen
 
 =head1 SYNOPSIS
 
-    my $records = Test::Mutation::Store::load('.mutation/cache.json');
+    my $records = Test::Mutation::Store::of_paths( '.mutation/measurement.sqlite', ['lib/Example.pm'] );
     my $key     = Test::Mutation::Store::Key::digest( $version, $source_text, @test_digests );
     my $reuse   = $records->{$id} && $records->{$id}{inputs} eq $key;
 
 =head1 DESCRIPTION
 
 A record holds the result of one mutant and, under C<inputs>, the key of its inputs.
+It holds a status of L<Test::Mutation::Status>, the reason that its status calls for, and a sentence about the case in C<detail>.
 No field is named after a key, because a secret scanner reads such a name next to a digest as a credential.
 A later run reuses the record when the key of the same mutant is unchanged.
 
@@ -623,13 +613,6 @@ The generation identifies the exact reusable cache content that the sample obser
 A stale agreement leaves a newer pending sample unchanged.
 Pass a false third argument to reject the sample and atomically invalidate reusable verdicts and baseline observations.
 A rejection still invalidates its generation after an agreement, but cannot invalidate replacement cache content.
-
-=head2 load
-
-Returns the records of a cache file by mutant identifier.
-An optional list of identifiers restricts the lookup to the requested mutants.
-A missing file, a file of another format, and a malformed record count as absent.
-A record holds a status of L<Test::Mutation::Status>, the reason that its status calls for, and a sentence about the case in C<detail>.
 
 =head2 of_paths
 

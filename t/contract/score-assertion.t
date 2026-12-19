@@ -49,4 +49,29 @@ subtest 'the active project is identified by its resolved path' => sub {
     is $checks[0]->reason, 'inside a mutation run', 'the test explains the skip';
 };
 
+# Cwd::abs_path leaves a link unresolved on Windows, where the physical path of the tree resolves it.
+subtest 'the active project is identified by the physical path of the tree' => sub {
+    my $alias    = "$other/junction";
+    my $physical = \&Test::Mutation::Tree::physical;
+    no warnings 'redefine';
+    local *Test::Mutation::Tree::physical = sub ($path) { $physical->( $path eq $alias ? $project : $path ) };
+    local *Test::Mutation::Runner::run    = sub { die "the assertion started a nested measurement\n" };
+    local $ENV{TEST_MUTATION_ROOT}        = $alias;
+    my $answer;
+    my $events = Test2::API::intercept { $answer = mutation_score_ok( root => $project ) };
+    is $answer, 1, 'the skip returns true';
+    is [ map { $_->reason } grep { $_->isa('Test2::Event::Skip') } @$events ], ['inside a mutation run'],
+      'a link that the tree resolves selects the active project';
+};
+
+subtest 'a root without a physical path is no active project' => sub {
+    no warnings 'redefine';
+    local *Test::Mutation::Tree::physical = sub ($path) { return };
+    my @calls;
+    local *Test::Mutation::Runner::run = sub ( $config, $listener ) { push @calls, $config->root; return $sample };
+    local $ENV{TEST_MUTATION_ROOT} = $project;
+    my $events = Test2::API::intercept { mutation_score_ok( root => $project, min => 0 ) };
+    is \@calls, [$project], 'the assertion measures the project';
+};
+
 done_testing;

@@ -4,6 +4,7 @@ use File::Temp ();
 use IO::Handle ();
 use IO::Select ();
 use lib 't/contract/lib', 't/e2e/lib', 't/lib';
+use Capability;
 use Gate;
 use Invariants;
 use Samples;
@@ -196,13 +197,22 @@ subtest 'the CLI delays only regular file progress during preparation of a copy'
         like $after, $case->[1], 'the next safe stage releases the queue';
         close $file or die $!;
     }
-    pipe my $reader, my $writer or die $!;
-    $writer->autoflush(1);
-    my $pipe = IO::Select->new($reader);
-    is $observe->( $writer, [], $checked, sub { $pipe->can_read(0) ? 1 : 0 } ), [ 1, 1 ],
-      'a real pipe carries progress as soon as analysis succeeds';
-    close $writer or die $!;
-    close $reader or die $!;
+    if (
+        Capability::has(
+            'posix-processes',
+            $^O ne 'MSWin32',
+            'Windows selects on a socket alone, so a pipe shows no readiness'
+        )
+      )
+    {
+        pipe my $reader, my $writer or die $!;
+        $writer->autoflush(1);
+        my $pipe = IO::Select->new($reader);
+        is $observe->( $writer, [], $checked, sub { $pipe->can_read(0) ? 1 : 0 } ), [ 1, 1 ],
+          'a real pipe carries progress as soon as analysis succeeds';
+        close $writer or die $!;
+        close $reader or die $!;
+    }
     my ( $file, $path ) = File::Temp::tempfile( UNLINK => 1 );
     $file->autoflush(1);
     is $observe->( $file, ['--in-place'], $checked, sub { -s $path ? 1 : 0 } ), [ 1, 1 ],

@@ -1,5 +1,6 @@
 use v5.36;
 use Test2::V0;
+use File::Glob ();
 use File::Temp ();
 use lib 't/lib', 't/e2e/lib';
 use Capability;
@@ -112,8 +113,9 @@ my $base    = File::Temp->newdir;
 my $own     = Kills::copied( "$base/main", qw(lib t bin) );
 my $config  = Test::Mutation::Settings::of_call( { root => $own, profile => 'extended' } );
 my $made    = Test::Mutation::Runner::analyze($config);
-my @tests   = sort { -s "$own/$a" <=> -s "$own/$b" || $a cmp $b } map { s{\A\Q$own\E/}{}r } glob "$own/t/unit/*.t";
-my %text    = map  { $_ => Oracle::file_source("$own/$_")->text } @tests;
+my @tests =
+  sort { -s "$own/$a" <=> -s "$own/$b" || $a cmp $b } map { s{\A\Q$own\E/}{}r } File::Glob::bsd_glob("$own/t/unit/*.t");
+my %text = map { $_ => Oracle::file_source("$own/$_")->text } @tests;
 my %named;
 
 for my $path ( keys $made->{sources}->%* ) {

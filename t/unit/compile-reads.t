@@ -1,9 +1,9 @@
 use v5.36;
 use Test2::V0;
-use Config     qw(%Config);
-use Cwd        ();
-use File::Temp ();
+use Config qw(%Config);
+use Cwd    ();
 use lib 't/e2e/lib', 't/lib';
+use PhysicalPath;
 use Capability;
 use Fixture        qw(run_fixture write_file);
 use Test::Mutation ();
@@ -127,7 +127,7 @@ subtest 'lexical changes to other features preserve native class declarations' =
 
 subtest 'a compiler search path inside the project can resolve to an external library' => sub {
     local $ENV{PERL5OPT} = '-Mstrict';
-    my $area     = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $area     = PhysicalPath::temporary();
     my $project  = "$area/project";
     my $external = "$area/external";
     write_file( "$project/a-local/Local.pm", "package Local; sub floor () { 1 } 1;\n" );
@@ -189,7 +189,7 @@ PERL
 };
 
 subtest 'the interpreter names the modules that its configuration loads from its own library' => sub {
-    my $area        = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $area        = PhysicalPath::temporary();
     my $interpreter = "$area/interpreter";
     my $vendor      = "$area/vendor";
     write_file( "$vendor/Config.pm", <<'PERL' );
@@ -212,10 +212,28 @@ PERL
     write_file( "$vendor/Config.pm", "print qq{d$interpreter\\0m$setting};\ndie qq{broken configuration\\n};\n" );
     is Test::Mutation::Runner::_interpreter_configuration( $^X, $area ),                     ## no critic (Subroutines::ProtectPrivateSubs)
       {}, 'a configuration that fails names no module';
+
+    # A probe that passed a bound ended early, so its list may lack a library that holds a listed module.
+    my $listing = "d$interpreter\0m$setting";
+    for my $bound ( undef, qw(timed_out overflowed) ) {
+        no warnings 'redefine';
+        local *Test::Mutation::Pool::capture = sub (@) {
+            return {
+                exit   => 0,
+                signal => 0,
+                output => $listing,
+                errors => q{},
+                ( defined $bound ? ( $bound => 1 ) : () )
+            };
+        };
+        is Test::Mutation::Runner::_interpreter_configuration( $^X, $area ),    ## no critic (Subroutines::ProtectPrivateSubs)
+          defined $bound ? {} : { Test::Mutation::Tree::absolute($setting) => 1 },
+          defined $bound ? "a probe with $bound set names no module" : 'a complete listing names its module';
+    }
 };
 
 subtest 'a module of the interpreter configuration keeps its reads outside the inputs' => sub {
-    my $area = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $area = PhysicalPath::temporary();
     my $source =
       "package Defaults;\nsub settings_file { return 'settings' }\nopen my \$in, '<', settings_file() or die;\n1;\n";
     my $listed = write_file( "$area/listed/Defaults.pm", $source );
@@ -239,7 +257,7 @@ subtest 'a module of the interpreter configuration keeps its reads outside the i
 
 subtest 'a file opened by the configuration of the interpreter leaves the inputs known' => sub {
     local $ENV{PERL5OPT} = '-Mstrict';
-    my $area      = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $area      = PhysicalPath::temporary();
     my $project   = "$area/project";
     my $vendor    = "$area/vendor";
     my $library   = "$area/interpreter-vendor";
@@ -273,7 +291,7 @@ PERL
 };
 
 subtest 'a mutant that empties the file operand supplies its own compile-time inputs' => sub {
-    my $root = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $root = PhysicalPath::temporary();
     write_file( "$root/limit.dat",    "7\n" );
     write_file( "$root/lib/Bound.pm", <<'MODULE' );
 package Bound;
@@ -299,7 +317,7 @@ MODULE
 };
 
 subtest 'a job without tests leaves the original compilation in the project' => sub {
-    my $root = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $root = PhysicalPath::temporary();
     write_file( "$root/limit.dat",    "7\n" );
     write_file( "$root/lib/Bound.pm", <<'MODULE' );
 package Bound;
@@ -330,7 +348,7 @@ MODULE
 };
 
 subtest 'standalone compilation records the external file used by an explicit BEGIN subroutine' => sub {
-    my $area = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $area = PhysicalPath::temporary();
     my $root = "$area/project";
     local $ENV{PERL5OPT}            = '-Mstrict';
     local $ENV{TEST_COMPILER_LIMIT} = write_file( "$area/limit", "4\n" );
@@ -355,7 +373,7 @@ PERL
 };
 
 subtest 'an import can redirect a relative input before the compiler opens it' => sub {
-    my $area = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $area = PhysicalPath::temporary();
     my $root = "$area/project";
     local $ENV{TEST_LIMIT_DIRECTORY} = "$area/data";
     write_file( "$root/limit", "3\n" );
@@ -404,7 +422,7 @@ PERL
 };
 
 subtest 'a detecting test depends on the file read by an imported constant' => sub {
-    my $area = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $area = PhysicalPath::temporary();
     my $root = "$area/project";
     local $ENV{PERL5OPT}          = '-Mstrict';
     local $ENV{PERL5LIB}          = join $Config{path_sep}, "$area/modules", grep { defined } $ENV{PERL5LIB};
@@ -467,7 +485,7 @@ PERL
 
 subtest 'a run names the sources whose compiler inputs stay unknown' => sub {
     my $warning = Test::Mutation::Message::warning('compiler-inputs-unknown');
-    my $root    = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $root    = PhysicalPath::temporary();
     write_file( "$root/lib/Fixed.pm", "package Fixed;\nuse strict;\nsub one { return \$_[0] + 1 }\n1;\n" );
     write_file( "$root/t/sum.t",      "use Test::More tests => 1; use Fixed; is Fixed::one(1), 2;\n" );
     my ($known) = run_fixture( $root, cache => 0, jobs => 1 );

@@ -1,6 +1,5 @@
 use v5.36;
 use Test2::V0;
-use Cwd        ();
 use File::Temp ();
 use JSON::PP   ();
 use lib 't/e2e/lib';
@@ -10,11 +9,14 @@ use Test::Mutation::Record;
 use Test::Mutation::Runner;
 use Test::Mutation::Settings;
 use Test::Mutation::Store;
+use lib 't/lib';
+use PhysicalPath;
+use StoredVerdicts;
 use Test::Mutation::Store::Key;
 use Test::Mutation::Status;
 
 # Parallel test processes draw the same temporary names from the date seed of Test2, so removed directories stay in a private root.
-local @ENV{qw(TMPDIR TMP TEMP)} = ( Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) ) ) x 3;
+local @ENV{qw(TMPDIR TMP TEMP)} = ( PhysicalPath::temporary() ) x 3;
 
 my $dir = File::Temp::tempdir( CLEANUP => 1 );
 
@@ -55,7 +57,7 @@ sub begin_verification ( $path, $ids ) {
     my $checkpoint      = Test::Mutation::Store::checkpoints($path);
     my $acknowledgement = $checkpoint->( 'first', $completed, 0 );
     is(
-        [ $acknowledgement, Test::Mutation::Store::load($path) ],
+        [ $acknowledgement, StoredVerdicts::load($path) ],
         [ 1,                { first => $completed } ],
         'a nonblocking checkpoint acknowledges the verdict visible to the next reader'
     ) or do { done_testing; exit 1 };
@@ -93,11 +95,11 @@ subtest 'records survive a round trip' => sub {
         dddddddddddd => record( status => 'CompileError', reason => 'compile-phase' ),
     );
     is Test::Mutation::Store::save( $path, \%records ), 4,         'save returns the number of stored records';
-    is Test::Mutation::Store::load($path),              \%records, 'the loaded records equal the saved records';
+    is StoredVerdicts::load($path),                     \%records, 'the loaded records equal the saved records';
     my $selected = 'bbbbbbbbbbbb';
-    is Test::Mutation::Store::load( $path, [ 'ffffffffffff', $selected ] ), { $selected => $records{$selected} },
+    is StoredVerdicts::load( $path, [ 'ffffffffffff', $selected ] ), { $selected => $records{$selected} },
       'a JSON lookup returns the requested verdict and omits missing and unrequested identifiers';
-    is Test::Mutation::Store::load( $path, [] ), {}, 'an empty selection returns no JSON verdicts';
+    is StoredVerdicts::load( $path, [] ), {}, 'an empty selection returns no JSON verdicts';
 
     open my $handle, '<', $path or die "open: $!";
     my $text = do { local $/ = undef; readline $handle };
@@ -111,28 +113,28 @@ subtest 'the cache keeps the statuses that the catalog marks as stable' => sub {
     my @rows = Test::Mutation::Status::rows()->@*;
     Test::Mutation::Store::save( $path,
         { map { $_->name => record( status => $_->name, reason => $_->reasons->[0] ) } @rows } );
-    is [ sort keys Test::Mutation::Store::load($path)->%* ], [qw(CompileError Ignored Killed NoCoverage Survived)],
+    is [ sort keys StoredVerdicts::load($path)->%* ], [qw(CompileError Ignored Killed NoCoverage Survived)],
       'a result that depends on the machine or on an unfinished run is left out';
     is [ sort map { $_->name } grep { $_->cached } @rows ], [qw(CompileError Ignored Killed NoCoverage Survived)],
       'and the catalog names the same statuses';
 };
 
 subtest 'an unusable file is an empty cache' => sub {
-    is Test::Mutation::Store::load("$dir/missing.json"),                         {}, 'a missing file';
-    is Test::Mutation::Store::load( write_text( 'broken.json', '{ not json' ) ), {}, 'a file that is not JSON';
+    is StoredVerdicts::load("$dir/missing.json"),                         {}, 'a missing file';
+    is StoredVerdicts::load( write_text( 'broken.json', '{ not json' ) ), {}, 'a file that is not JSON';
     my $format = Test::Mutation::Store::format_version();
     my $valid  = '{"inputs":"k","status":"Killed","reason":null,"detail":null,"by":null,"tests_run":1,"duration":1,'
       . '"code":null}';
     my $reasonless = $valid =~ s/"Killed"/"Timeout"/r;
     my $old        = '{"inputs":"k","status":"Killed","reason":null,"by":null,"tests_run":1,"duration":1,"code":null}';
-    is Test::Mutation::Store::load( write_text( 'version.json', qq({"version":2,"mutants":{"aaaaaaaaaaaa":$old}}) ) ),
+    is StoredVerdicts::load( write_text( 'version.json', qq({"version":2,"mutants":{"aaaaaaaaaaaa":$old}}) ) ),
       {}, 'a file of the earlier format, whose reasons are sentences';
-    is Test::Mutation::Store::load( write_text( 'list.json', qq({"version":$format,"mutants":[]}) ) ), {},
+    is StoredVerdicts::load( write_text( 'list.json', qq({"version":$format,"mutants":[]}) ) ), {},
       'a file whose records are a list';
-    is Test::Mutation::Store::load( write_text( 'array.json', '[1]' ) ), {}, 'a file that holds a list';
+    is StoredVerdicts::load( write_text( 'array.json', '[1]' ) ), {}, 'a file that holds a list';
     my $records = qq({"version":$format,"mutants":{"aaaaaaaaaaaa":{"inputs":"k"},"bbbbbbbbbbbb":$valid,)
       . qq("cccccccccccc":$reasonless}});
-    is [ keys Test::Mutation::Store::load( write_text( 'record.json', $records ) )->%* ], ['bbbbbbbbbbbb'],
+    is [ keys StoredVerdicts::load( write_text( 'record.json', $records ) )->%* ], ['bbbbbbbbbbbb'],
       'a malformed record and a record without the reason of its status are left out';
 };
 
@@ -163,7 +165,7 @@ subtest 'partial baseline writes retain independent observations and measured ve
             Test::Mutation::Store::save( $path, {}, undef, {}, { build => $build, tests => {}, reset => 1 } );
             is Test::Mutation::Store::originals($path), { build => $build, tests => {} },
               'a reset clears every original even when no replacement tests are supplied';
-            is Test::Mutation::Store::load($path), { prior => record() }, 'baseline updates preserve verdicts';
+            is StoredVerdicts::load($path), { prior => record() }, 'baseline updates preserve verdicts';
         };
     }
     my $broken = JSON::PP->new->encode(
@@ -217,7 +219,7 @@ subtest 'verification outcomes apply only to their observed cache generation' =>
     my $pending = begin_verification( $late_path, ['aaaaaaaaaaaa'] );
     ok Test::Mutation::Store::finish_verification( $late_path, $accepted, 0 ),
       'a late rejection invalidates the cache generation that it observed';
-    is Test::Mutation::Store::load($late_path), {}, 'a late rejection removes a known-bad cached verdict';
+    is StoredVerdicts::load($late_path), {}, 'a late rejection removes a known-bad cached verdict';
     isnt begin_verification( $late_path, ['aaaaaaaaaaaa'] ), $pending,
       'a late rejection clears a pending sample of the invalidated generation';
 
@@ -234,7 +236,7 @@ subtest 'verification outcomes apply only to their observed cache generation' =>
     isnt $current->{generation}, $stale->{generation}, 'a cache update changes its content generation';
     ok !Test::Mutation::Store::finish_verification( $changed_path, $stale, 0 ),
       'a rejection cannot invalidate another cache generation';
-    is Test::Mutation::Store::load($changed_path), $updated, 'a stale rejection preserves replacement verdicts';
+    is StoredVerdicts::load($changed_path), $updated, 'a stale rejection preserves replacement verdicts';
     is begin_verification( $changed_path, ['aaaaaaaaaaaa'] ), $current,
       'a stale rejection preserves the replacement pending sample';
 };
@@ -279,13 +281,13 @@ subtest 'rejecting a sample invalidates verdicts and pending state atomically' =
     );
     like dies { Test::Mutation::Store::finish_verification( $path, $pending, 0 ) }, qr/rejected finish/,
       'a failed invalidation reports its database error';
-    is Test::Mutation::Store::load($path),      $records,         'rollback keeps every verdict';
+    is StoredVerdicts::load($path),             $records,         'rollback keeps every verdict';
     is Test::Mutation::Store::originals($path), $originals,       'rollback keeps the baseline observations and build';
     is begin_verification( $path, [ keys %$records ] ), $pending, 'rollback keeps the exact pending sample';
     $db->do('DROP TRIGGER reject_verification_finish');
     ok Test::Mutation::Store::finish_verification( $path, $pending, 0 ),
       'a completed rejection commits one invalidation';
-    is Test::Mutation::Store::load($path), {}, 'the completed rejection removes every verdict';
+    is StoredVerdicts::load($path), {}, 'the completed rejection removes every verdict';
     is Test::Mutation::Store::originals($path), { build => [], tests => {} },
       'the completed rejection removes every reusable baseline observation';
 };
@@ -346,7 +348,7 @@ subtest 'writing an inventory checks each known source while holding the writer 
     };
     is Test::Mutation::Store::save( $file, {}, [qw(current other legacy stale)], { 'lib/Changed.pm' => 'current' } ),
       3, 'a removed mutant and a verdict with outdated source bytes leave the inventory';
-    is Test::Mutation::Store::load($file), { current => $current, other => $distant, legacy => $legacy },
+    is StoredVerdicts::load($file), { current => $current, other => $distant, legacy => $legacy },
       'a matching source, an unexamined source and a record without source metadata survive';
     is \@during_write, [0], 'a competing handle cannot acquire the same lock while the inventory is updated';
     ok $available->(), 'the next writer can acquire the lock after publication';
@@ -502,7 +504,7 @@ subtest 'each saved verdict requires the observations that justify its status' =
     $run->{unbound_compiler}{ $unrecorded->id } = 1;
     my @settled = map { Test::Mutation::Runner::_save_observation( $run, $cache, $_ ) } @entries;
     is \@settled, [ (1) x @entries ], 'stored verdicts and ineligible verdicts both acknowledge the checkpoint';
-    $cache->{records} = Test::Mutation::Store::load( $cache->{path} );
+    $cache->{records} = StoredVerdicts::load( $cache->{path} );
     is [ sort keys $cache->{records}->%* ], [ sort map { $_->id } $hit, $uncovered ],
       'only verdicts with verified inputs and eligible detectors enter the cache';
     my $snapshot_ids = sub ( $narrowed, $mutants ) {
@@ -568,7 +570,7 @@ subtest 'each saved verdict requires the observations that justify its status' =
     ok !exists $saved->{observations}, 'an older verdict can omit its observation history';
     $saved->{observations} = [];
     Test::Mutation::Runner::_save_observation( $run, $cache, $saved );
-    $cache->{records} = Test::Mutation::Store::load( $cache->{path} );
+    $cache->{records} = StoredVerdicts::load( $cache->{path} );
     my @values       = map { Test::Mutation::Mutant->new( $uncovered->%*, comparable => $_ ) } ( q{}, undef );
     my @observations = map { $reuse->( $cache, $_, [] ) } @values;
     is [ map { $_ && $_->{status} } @observations ],
@@ -792,7 +794,7 @@ PERL
         is $run->{reused},           $mismatch || $retry ? 0 : 2, "$label accounts for the reused verdicts";
         is $run->{code_of_mutant}, $mismatch || $retry ? {} : { $other_id => 'code' },
           "$label retains only verified deparsed code";
-        is Test::Mutation::Store::load($cache_path), $mismatch ? {} : $saved, "$label determines what is left on disk";
+        is StoredVerdicts::load($cache_path), $mismatch ? {} : $saved, "$label determines what is left on disk";
         is \@completed, $interrupted || ( $partial || $malformed ) && !$mismatch
           ? []
           : [ [ $cache_path, 'replay-token', 'cache-generation', $mismatch ? 0 : 1 ] ],

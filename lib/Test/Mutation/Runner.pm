@@ -2563,7 +2563,7 @@ sub _interpreter_configuration ( $perl, $cwd ) {
         }
     );
     my $result = $attempt->{value};
-    return {} if !$result || $result->{exit} || $result->{signal};
+    return {} if !$result || $result->{exit} || $result->{signal} || $result->{timed_out} || $result->{overflowed};
     my ( @libraries, @modules, %configuration );
     for my $entry ( split /\0/, $result->{output} ) {
         my $path = Test::Mutation::Tree::absolute( substr $entry, 1 );

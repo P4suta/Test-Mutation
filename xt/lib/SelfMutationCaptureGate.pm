@@ -23,9 +23,9 @@ sub _significant_tokens ($statement) {
 }
 
 sub _fixed_output_probe ($command) {
-    return 1 if $command =~ /\A(?:qx\{git --version(?: 2>(?:\/dev\/null|"\$null"))?\}|`git --version`)\z/;
-    return 1 if $command eq 'qx{getconf _NPROCESSORS_ONLN 2>/dev/null}';
-    return 1 if $command eq 'qx{ps -o stat= -p $pid 2>/dev/null}';
+    return 1 if $command =~ /\A(?:qx\{git --version(?: 2>"\$null")?\}|`git --version`)\z/;
+    return 1 if $command eq 'qx{getconf _NPROCESSORS_ONLN 2>"$null"}';
+    return 1 if $command eq 'qx{ps -o stat= -p $pid 2>"$null"}';
     return 0;
 }
 

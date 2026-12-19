@@ -4,9 +4,9 @@ use Cwd         ();
 use Digest::SHA ();
 use File::Find  ();
 use File::Path  ();
-use File::Temp  ();
 use Exporter 'import';
 use lib 't/lib';
+use PhysicalPath;
 use Test2::API              qw(context);
 use Test::Mutation          ();
 use Test::Mutation::Signals ();
@@ -107,7 +107,7 @@ sub ran ( $exit, $root, @arguments ) {
 }
 
 sub ran_from ( $library, $exit, $root, @arguments ) {
-    my $temporary  = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $temporary  = PhysicalPath::temporary();
     my @known      = leftovers( $temporary, $root )->@*;
     my $run        = _spawn( $library, $root, $temporary, @arguments );
     my $context    = context();
@@ -129,7 +129,7 @@ sub ran_from ( $library, $exit, $root, @arguments ) {
 
 sub copy_of ($name) {
     my $source = Cwd::abs_path("t/fixtures/$name");
-    my $target = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $target = PhysicalPath::temporary();
     File::Find::find(
         {
             no_chdir => 1,
@@ -169,7 +169,7 @@ sub tree_digest ($root) {
 sub run_fixture ( $root, %settings ) {
     my $leaves    = delete $settings{leaves};
     my $temporary = delete $settings{temporary};
-    $temporary = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) ) if !defined $temporary;
+    $temporary = PhysicalPath::temporary() if !defined $temporary;
     my @known = leftovers( $temporary, $root )->@*;
     my @events;
 

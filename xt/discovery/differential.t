@@ -1,5 +1,6 @@
 use v5.36;
 use Test2::V0;
+use File::Spec ();
 use lib 't/lib', 'xt/discovery/lib';
 use Capability;
 use Gate;
@@ -17,7 +18,8 @@ Discovery::Tier::announce();
 my $seed   = Discovery::Tier::seed();
 my $memo   = {};
 my $engine = Discovery::Engine->new( memo => $memo );
-my $git    = length qx{git --version 2>/dev/null};
+my $null   = File::Spec->devnull;
+my $git    = length qx{git --version 2>"$null"};
 
 sub run_of (%status) {
     return { status => {%status}, by => { map { $_ => 't/a.t' } grep { $status{$_} eq 'Killed' } keys %status } };

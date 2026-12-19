@@ -352,6 +352,7 @@ my $counter;
 bless {}, 'Sample::Object';
 tie $counter, 'Sample::Counter';
 waitpid $x, 0;
+sysseek $x, 0, 0 or die "rewind: $!";
 foreach my $item (@list) { } continue { }
 sub counted { state $count; goto &code }
 __END__

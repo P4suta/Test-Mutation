@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+
+if [ "$#" -eq 0 ]; then
+	echo 'The quoted temporary directory needs a command.' >&2
+	exit 2
+fi
+
+# A user profile can hold a space and an apostrophe, so a test that splits or quotes its temporary directory fails here.
+TMPDIR="${TMPDIR:-/tmp}/a space and an apostrophe's"
+mkdir -p "${TMPDIR}"
+export TMPDIR
+exec "$@"

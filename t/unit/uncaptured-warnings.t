@@ -2,8 +2,8 @@ use v5.36;
 use Test2::V0;
 use Cwd        ();
 use File::Copy ();
-use File::Temp ();
 use lib 't/lib';
+use PhysicalPath;
 use BoundedCommandCapture qw(capture_command);
 
 # The harness loads NoUncapturedWarnings into each test process, so a warning that a test leaves uncaptured fails its file.
@@ -59,7 +59,7 @@ subtest 'processes that the test starts run without the check' => sub {
     is $mixed->{stdout}, "-MDevel::Cover -w\n",
       'a nested harness keeps the other switches without the check or its library';
 
-    my $spaced = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) ) . '/helper library';
+    my $spaced = PhysicalPath::temporary() . '/helper library';
     mkdir $spaced                                                  or die "create $spaced: $!";
     File::Copy::copy( "$helper/NoUncapturedWarnings.pm", $spaced ) or die "copy the helper: $!";
     my $from_spaced = capture_command(

@@ -1,15 +1,14 @@
 use v5.36;
 use Test2::V0;
-use lib 't/e2e/lib';
+use lib 't/e2e/lib', 't/lib';
+use PhysicalPath;
 use Config;
-use Cwd        ();
-use File::Temp ();
-use Fixture    qw(ran_from write_file run_fixture);
+use Fixture qw(ran_from write_file run_fixture);
 use Test::Mutation;
 use Test::Mutation::Launch;
 use Test::Mutation::Runner;
 
-my $root  = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+my $root  = PhysicalPath::temporary();
 my %files = (
     'lib/Calc.pm' => "package Calc;\nsub add { return \$_[0] + \$_[1] }\nsub scale { return \$_[0] * \$_[1] }\n1;\n",
     't/calc.t'    => <<'TEST',
@@ -41,7 +40,7 @@ my %inside = map { $_->{mutant}->id => $_->{status} } $in_place->entries->@*;
 is $inside{ $add->id },      'Survived', 'repeating setup in the project does not detect an equivalent result';
 is $inside{ $multiply->id }, 'Killed',   'a test with one-time setup can detect multiplication in the project';
 subtest 'an in-place test has the state that earlier original tests prepared' => sub {
-    my $ordered = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $ordered = PhysicalPath::temporary();
     write_file( "$ordered/lib/Calc.pm", $files{'lib/Calc.pm'} );
     write_file( "$ordered/t/a.t",       "use Test::More tests => 1;\nok mkdir('prepared'), 'prepare once';\n" );
     write_file( "$ordered/t/b.t",       <<'TEST' );
@@ -56,8 +55,8 @@ TEST
 };
 
 subtest 'a test can detect the bytes of a target before it loads the module' => sub {
-    my $reader  = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
-    my $outside = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $reader  = PhysicalPath::temporary();
+    my $outside = PhysicalPath::temporary();
     write_file( "$reader/lib/Calc.pm", $files{'lib/Calc.pm'} );
     write_file( "$reader/t/read.t",    <<'TEST' );
 use Test::More tests => 1;
@@ -84,7 +83,7 @@ TEST
 };
 
 subtest 'the test can require a plain Perl library search path' => sub {
-    my $plain = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $plain = PhysicalPath::temporary();
     delete local $ENV{PERL5OPT};
     write_file( "$plain/lib/Calc.pm", $files{'lib/Calc.pm'} );
     write_file( "$plain/t/search.t",  <<'TEST' );
@@ -99,7 +98,7 @@ TEST
 };
 
 subtest 'disk fallback preserves a lookup hook installed by the caller' => sub {
-    my $project = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $project = PhysicalPath::temporary();
     write_file( "$project/lib/Calc.pm",            $files{'lib/Calc.pm'} );
     write_file( "$project/caller/CallerLoader.pm", <<'MODULE' );
 package CallerLoader;
@@ -123,7 +122,7 @@ TEST
 };
 
 subtest 'a directory round trip cannot give coverage to an unused source' => sub {
-    my $project = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $project = PhysicalPath::temporary();
     write_file( "$project/lib/Resident.pm",       "package Resident;\nsub value { return \$_[0] + 17 }\n1;\n" );
     write_file( "$project/other/lib/Resident.pm", "package Resident;\nsub value { return \$_[0] + 29 }\n1;\n" );
     write_file( "$project/t/resident.t",          <<'TEST' );
@@ -157,7 +156,7 @@ TEST
 };
 
 subtest 'a fixture CLI receives the outer mutation and its child keeps the caller preload' => sub {
-    my $area       = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $area       = PhysicalPath::temporary();
     my $generation = 1 + ( $ENV{TEST_MUTATION_GENERATION} || 0 );
     my $module     = "Test/Mutation/Shim/G$generation.pm";
     my $shim       = "$area/outer shim";

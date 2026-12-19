@@ -3,6 +3,7 @@ use Test2::V0;
 use Cwd        ();
 use File::Temp ();
 use lib 't/contract/lib', 't/e2e/lib', 't/lib';
+use PhysicalPath;
 use Fixture qw(copy_of with_driver_shims write_file);
 use Gate;
 use Samples;
@@ -41,7 +42,7 @@ sub ungiven ( $pairs, $given ) {
 }
 
 sub project (%files) {
-    my $root = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $root = PhysicalPath::temporary();
     write_file( "$root/$_", $files{$_} ) for sort keys %files;
     return $root;
 }
@@ -129,11 +130,11 @@ my $flood = "use Small;\nmy \$next = Small::next_one(2);\ndefined \$next or die 
         $options{next} = sub {
             my $task = $next->() or return;
 
-            # A capture, such as the probe of the interpreter, runs without a byte budget.
-            my $bytes = $task->{output_limit};
-            return $task unless defined $bytes;
+            # A capture, such as the probe of the interpreter, keeps its own bound.
+            return $task if $task->{capture};
 
             # Scale the byte budget so the pipe fills before the independent deadline.
+            my $bytes = $task->{output_limit};
             $task->{output_limit} = int( $bytes / 4096 );
             return $task;
         };
@@ -246,7 +247,7 @@ subtest 'an unavailable observation cannot yield a detected or surviving mutant'
 require Small;
 my $dir = $ENV{"TEST_MUTATION_RECORD_G$generation"};
 opendir my $entries, $dir or die $!;
-unlink "$dir/$_" or die $! for grep { /[.]rec\z/ } readdir $entries;
+truncate "$dir/$_", 0 or die $! for grep { /[.]rec\z/ } readdir $entries;
 closedir $entries or die $!;
 PERL
     );

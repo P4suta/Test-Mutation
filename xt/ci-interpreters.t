@@ -1,10 +1,9 @@
 use v5.36;
 use Test2::V0;
 use CPAN::Meta::YAML ();
-use Cwd              ();
-use File::Temp       ();
 use TOML::Tiny       ();
 use lib 't/lib', 't/e2e/lib';
+use PhysicalPath;
 use Fixture qw(write_file);
 use Gate;
 use Library;
@@ -33,6 +32,15 @@ my $smoke = join "\n", map { $_->{run} || q{} } @windows_steps;
 like $smoke, qr/\bgmake install\b/,                      'the Windows smoke installs its compiled driver';
 like $smoke, qr{\bperl xt/bin/check-installed-driver\b}, 'the installed command and API run the consumer example';
 like $smoke, qr/\bgmake test TEST_FILES=/,               'the Windows smoke runs focused source tests';
+like $smoke, qr/a space and an apostrophe's.*\.ShortPath.*\bgmake test TEST_FILES=/s,
+  'the Windows tests take a short temporary name whose long name holds a space and an apostrophe';
+
+# The test harness of MakeMaker expands each pattern of the list, so a test runs when a name or a pattern matches its path.
+my ($listed)    = $smoke =~ /\bTEST_FILES="([^"]*)"/;
+my $patterns    = join '|', map { quotemeta =~ s{\\[*]}{[^/]*}gr } split q{ }, $listed // q{};
+my $listed_test = qr/\A(?:$patterns)\z/;
+ok 't/contract/messages.t' =~ $listed_test && 't/contract/lib/Space.pm' !~ $listed_test,
+  'a pattern of the smoke matches the tests of one directory';
 
 my @native = grep {
     Test::Mutation::Source::read_bytes($_) =~ /Capability::(?:need|has)\(\s*(?:'windows-native'|"windows-native")/
@@ -70,7 +78,7 @@ for my $test (@maintained) {
     ok -f $test, "the maintained Windows test exists: $test";
 }
 for my $test ( @native, @maintained ) {
-    like $smoke, qr/\Q$test\E/, "the Windows smoke includes $test";
+    like $test, $listed_test, "the Windows smoke includes $test";
 }
 my $tasks = TOML::Tiny::from_toml( Test::Mutation::Source::read_bytes('mise.toml') )->{tasks};
 is $tasks->{'check-ci-interpreters'}{run}, 'perl xt/bin/check-ci-interpreters',
@@ -85,10 +93,13 @@ is $driver_checkout->{with}{'fetch-depth'}, 0, 'the hosted driver bundle include
 is $driver_step->{run}, 'perl xt/bin/check-ci-interpreters driver "$CHECK_PERL"',
   'the hosted driver uses the isolated interpreter runner';
 is $driver_step->{env}{CHECK_COMMAND},
-  'perl -S prove -lr -j2 t/unit t/shim t/assumptions t/contract t/discovery t/e2e xt/release-archive.t',
-  'the hosted driver supplies the command that runs inside the private PID namespace';
+  'sh xt/bin/run-in-quoted-temporary-directory perl -S prove -lr -j2 t/unit t/shim t/assumptions t/contract t/discovery t/e2e xt/release-archive.t',
+  'the hosted driver supplies the command that runs inside the private PID namespace under a quoted temporary directory';
+my ($shim_step) = grep { ( $_->{run} || q{} ) =~ /\bprove\b/ } $workflow->{jobs}{shim}{steps}->@*;
+is $shim_step->{run}, 'sh xt/bin/run-in-quoted-temporary-directory prove -l t/shim',
+  'the hosted shim tests run under a quoted temporary directory on every old series';
 
-my $scratch = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+my $scratch = PhysicalPath::temporary();
 my $docker  = write_file( "$scratch/docker", <<'SH' );
 #!/bin/sh
 set -eu

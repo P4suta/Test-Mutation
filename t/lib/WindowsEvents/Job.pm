@@ -20,4 +20,17 @@ sub end_job ($self) {
     return;
 }
 
+# A root marked deaf outlives the termination of its job, and each count in undrained keeps one more look at a nonempty job.
+sub terminate_job ($self) {
+    ++$self->{terminations};
+    $self->{ended} = 1 unless $self->{deaf};
+    return;
+}
+
+sub drained ($self) {
+    return 0 unless defined $self->exit_code;
+    return 0 if $self->{undrained} && $self->{undrained}--;
+    return 1;
+}
+
 1;

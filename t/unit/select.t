@@ -5,8 +5,8 @@ use Cwd               ();
 use Digest::SHA       ();
 use File::Spec        ();
 use File::Spec::Win32 ();
-use File::Temp        ();
 use lib 't/e2e/lib', 't/lib';
+use PhysicalPath;
 use Capability;
 use Fixture qw(copy_of with_driver_shims write_file);
 use Raised;
@@ -16,7 +16,7 @@ use Test::Mutation::Selection;
 use Test::Mutation::Runner;
 use Test::Mutation::Settings;
 
-my $root  = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+my $root  = PhysicalPath::temporary();
 my @files = qw(lib/A.pm lib/Nested/B.pm library/C.pm);
 push @files, 'lib/Nested/lib/Again.pm';
 push @files, 'lib/Time:Now.pm' if $Config{osname} ne 'MSWin32';
@@ -41,7 +41,7 @@ subtest 'a source operand must resolve before its name can match the inventory' 
 };
 
 subtest 'directory and file links select source paths under their physical project' => sub {
-    my $directory = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $directory = PhysicalPath::temporary();
     my $project   = "$directory/project";
     write_file( "$project/lib/Linked.pm", "package Linked;\nsub value { 7 }\n1;\n" );
     my $location = $project;
@@ -117,7 +117,7 @@ for my $operand ( q{}, qw(absent lib/other.txt lib:1 lib/A.pm: lib/A.pm:0 lib/A.
 }
 
 subtest 'the selection carries matching files, mutants and the bytes that produced them' => sub {
-    my $project = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $project = PhysicalPath::temporary();
     my $text    = "package Example;\r\nsub add { return \$_[0] + \$_[1] }\r\n1;\r\n";
     write_file( "$project/lib/Example.pm", $text );
     write_file( "$project/t/one.t",        "use Test::More tests => 1;\nok 1;\n" );
@@ -157,7 +157,7 @@ subtest 'the selection carries matching files, mutants and the bytes that produc
       'an unmatched test exclusion fails as well';
     is Raised::error( sub { $resolve->( mutant => [ $add->id, 'z' ] ) } )->[1], 'mutant-unknown',
       'an earlier match cannot hide a bad prefix';
-    my $clean    = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $clean    = PhysicalPath::temporary();
     my $defaults = Test::Mutation::Settings::of_call( { root => $clean } );
     is Test::Mutation::Select::resolve( config => $defaults )->mutants, [], 'the default globs may select nothing';
     my $explicit = Test::Mutation::Settings::of_call( { root => $clean, source => $defaults->source } );
@@ -236,6 +236,15 @@ subtest 'the selection carries matching files, mutants and the bytes that produc
         local $ENV{PERL5OPT} = '-Mstrict';
         is $resolve->( perl => 'perl-under-test' )->perl, $program,
           'the supported lower boundary is probed without loading application switches';
+
+        for my $bound (qw(timed_out overflowed)) {
+            local *Test::Mutation::Pool::capture = sub ( $command, $cwd ) {
+                return { exit => 0, signal => 0, errors => q{}, output => $version, $bound => 1 };
+            };
+            is Raised::error( sub { $resolve->( perl => 'perl-under-test' ) } ),
+              [ 'usage', 'interpreter-invalid', 'cannot use "perl-under-test" as the Perl interpreter' ],
+              "a version probe with $bound set selects no interpreter";
+        }
     }
     $whole->verify_copy($project);
     my @phases;
@@ -258,7 +267,7 @@ subtest 'the selection carries matching files, mutants and the bytes that produc
 };
 
 subtest 'an exclusion needs a match only among the files that its own layer or an earlier one chose' => sub {
-    my $project = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $project = PhysicalPath::temporary();
     write_file( "$project/lib/Example.pm",       "package Example;\nsub add { return \$_[0] + \$_[1] }\n1;\n" );
     write_file( "$project/lib/Vendored/Copy.pm", "package Vendored::Copy;\nsub one { return 1 }\n1;\n" );
     write_file( "$project/t/one.t",              "use Test::More tests => 1;\nok 1;\n" );
@@ -328,7 +337,7 @@ subtest 'the analysis identifies both parsers when only one version is loaded' =
 };
 
 subtest 'the Windows executable suffix is resolved in search path order' => sub {
-    my $project = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $project = PhysicalPath::temporary();
     my $first   = write_file( "$project/first/task-perl.exe",  'first interpreter' );
     my $later   = write_file( "$project/second/task-perl.exe", 'second interpreter' );
     chmod 0755, $first, $later or die "chmod: $!";
@@ -347,7 +356,7 @@ subtest 'the Windows executable suffix is resolved in search path order' => sub 
 };
 
 subtest 'a report identifies the requested lines and the inputs that support them' => sub {
-    my $project = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $project = PhysicalPath::temporary();
     my $first   = 'lib/A.pm';
     my $chosen  = 'lib/Z.pm';
     write_file( "$project/$first",   "package A;\nsub one { return 1 + 1 }\n1;\n" );

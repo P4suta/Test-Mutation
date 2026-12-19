@@ -1,9 +1,9 @@
 use v5.36;
 use Test2::V0;
-use Config     qw(%Config);
-use Cwd        ();
-use File::Temp ();
-use lib 't/e2e/lib';
+use B      ();
+use Config qw(%Config);
+use lib 't/e2e/lib', 't/lib';
+use PhysicalPath;
 use Fixture qw(ran run_fixture tree_digest write_file);
 use Test::Mutation::Settings;
 use Test::Mutation::Source;
@@ -12,7 +12,7 @@ my $module = "package Built;\nsub value { return \$_[0] + 2 }\nsub unused { retu
 my $test   = "use Test::More tests => 1;\nuse lib 'blib/lib';\nuse Built;\nis Built::value(3), 5;\n";
 
 sub project () {
-    my $root = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $root = PhysicalPath::temporary();
     write_file( "$root/lib/Built.pm", $module );
     write_file( "$root/t/built.t",    $test );
     return $root;
@@ -72,7 +72,7 @@ subtest 'a generated copy that does not update has a reason' => sub {
 
 subtest 'a product that a repeated placement leaves behind ends the read check' => sub {
     my $root   = project();
-    my $states = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+    my $states = PhysicalPath::temporary();
     write_file( "$root/.proverc",  "-b\n" );
     write_file( "$root/t/built.t", <<'TEST' );
 use Test::More tests => 2;
@@ -89,12 +89,13 @@ close $output or die $!;
 CONFIGURE
 
     # The generator writes each distinct source once, so the second placement of a mutant leaves the original product.
+    my $states_in_perl = B::perlstring("$states/");
     write_file( "$root/generate.pl", <<"GENERATOR" );
 use File::Path qw(make_path);
 use Digest::SHA qw(sha256_hex);
 open my \$in, '<:raw', 'lib/Built.pm' or die \$!;
 my \$source = do { local \$/; <\$in> };
-my \$seen = '$states/' . sha256_hex(\$source);
+my \$seen = $states_in_perl . sha256_hex(\$source);
 exit 0 if -e \$seen;
 open my \$mark, '>', \$seen or die \$!;
 close \$mark or die \$!;

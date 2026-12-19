@@ -59,6 +59,7 @@ BEGIN {
 }
 
 use lib 't/contract/lib', 't/e2e/lib', 't/lib';
+use PhysicalPath;
 use Capability;
 use Fixture qw(write_file);
 use Raised;
@@ -67,7 +68,7 @@ use Test::Mutation::Git;
 use Test::Mutation::Settings;
 use Test::Mutation::Select;
 
-my $project = Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) );
+my $project = PhysicalPath::temporary();
 write_file( "$project/lib/Addition.pm", 'package Addition; sub sum { $_[0] + $_[1] } 1;' );
 my $output = "$project/reports";
 mkdir $output or die $!;
@@ -95,12 +96,16 @@ sub refused ($code) {
 sub version_program ($root) {
     if ( $^O eq 'MSWin32' ) {
         require ExtUtils::CBuilder;
+
+        # The Windows linker of ExtUtils::CBuilder deletes each apostrophe from its paths, so the build names its files inside the root.
+        my $source   = File::Spec->rel2abs('t/contract/fixtures/interpreter-version.c');
+        my $previous = Cwd::getcwd();
+        chdir $root or die "enter $root: $!";
         my $builder = ExtUtils::CBuilder->new( quiet => 1 );
-        my $object  = $builder->compile(
-            source      => 't/contract/fixtures/interpreter-version.c',
-            object_file => "$root/probe$Config{obj_ext}"
-        );
-        return $builder->link_executable( objects => $object, exe_file => "$root/program.exe" );
+        my $object  = $builder->compile( source => $source, object_file => "probe$Config{obj_ext}" );
+        $builder->link_executable( objects => $object, exe_file => 'program.exe' );
+        chdir $previous or die "return to $previous: $!";
+        return "$root/program.exe";
     }
     my $path = write_file( "$root/program", "#!$^X\n" . <<'PROGRAM' );
 print $ENV{TEST_MUTATION_PROBE_VERSION};

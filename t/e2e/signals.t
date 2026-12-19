@@ -1,8 +1,8 @@
 use v5.36;
 use Test2::V0;
-use Cwd        ();
-use File::Temp ();
+use Cwd ();
 use lib 't/e2e/lib', 't/lib';
+use PhysicalPath;
 use BoundedProcessCapture qw(capture_owned_process);
 use Capability;
 use Fixture qw(copy_of leftovers ran run_fixture);
@@ -57,7 +57,7 @@ subtest 'a signal ends a run in the project before its first test' => sub {
 subtest 'a signal for the tool ends exec with its status when the command has ended' => sub {
     my $root = copy_of('calc');
     my ($identifier) = ran( 0, $root, 'list' )->{stdout} =~ /\A([0-9a-f]{12})  /;
-    my ( $scratch, $temporary ) = map { Cwd::abs_path( File::Temp::tempdir( CLEANUP => 1 ) ) } 1 .. 2;
+    my ( $scratch, $temporary ) = map { PhysicalPath::temporary() } 1 .. 2;
     my $script = 'open my $out, q{>}, $ARGV[0] or die; close $out; select undef, undef, undef, 1; exit 7';
 
     my $observed;
